@@ -34,6 +34,7 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   extractShellWrapperInlineCommand,
+  isLiteralShellWrapperExecutable,
   isShellWrapperInvocation,
 } from "./shell-wrapper-resolution.js";
 import {
@@ -269,7 +270,7 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
         if (inlineValue && (await resolvesToExistingFile(inlineValue, params.cwd))) {
           return null;
         }
-        const nextToken = readTrimmedArgToken(params.argv, i + 1);
+        const nextToken = params.argv[i + 1];
         if (!inlineValue && nextToken && (await resolvesToExistingFile(nextToken, params.cwd))) {
           return null;
         }
@@ -675,7 +676,6 @@ async function requiresStableInterpreterBinding(
   ) {
     return true;
   }
-  const directExecutable = unwrapped.argv[0] ?? "";
   if (
     looksLikeExplicitPathToken(directExecutable) &&
     !(await resolvesToExistingFile(directExecutable, cwd))
@@ -868,11 +868,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: false, message: UNSTABLE_SHELL_TARGET };
   }
   if (operand === null) {
+    const shellCommand = params.shellCommand ?? (isLiteralShellWrapperExecutable(unwrapped.argv[0] ?? "") ? null : extractShellWrapperInlineCommand(unwrapped.argv));
     const unbound =
-      params.shellCommand === null
+      shellCommand === null
         ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
         : unwrapped.opaqueMultiplexerSeen ||
-          (await shellPayloadNeedsStableBinding(params.shellCommand, params.cwd, executable, params.env));
+          (await shellPayloadNeedsStableBinding(shellCommand, params.cwd, executable, params.env));
     if (unbound) {
       return {
         ok: false,

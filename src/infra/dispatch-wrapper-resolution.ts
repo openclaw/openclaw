@@ -95,7 +95,7 @@ function scanWrapperInvocation(
       idx += 1;
       break;
     }
-    const directive = params.onToken(token, normalizeLowercaseStringOrEmpty(token));
+    const directive = params.onToken(token, token.toLowerCase());
     if (directive === "stop") {
       break;
     }

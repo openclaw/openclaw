@@ -1041,6 +1041,8 @@ describe("mutable file operand binding", () => {
   });
   it.runIf(process.platform !== "win32").each([
     ["/usr/bin/python3", "-u", "./job.py", "-c", "./config.json"],
+    ["/usr/bin/python3", "-u", "./space.py ", "./config.json"],
+    ["/usr/bin/nice", " --", "/usr/bin/true"],
     ["/usr/bin/env", "/work/venv/bin/python3", "./job.py"],
     ["/usr/bin/env", "python3", "./job.py"],
     ["/usr/bin/env", "/bin/sh", "/work/job.sh"],
@@ -1050,6 +1052,7 @@ describe("mutable file operand binding", () => {
     await withTempDir("forwarded-script-", async (cwd) => {
       await fsp.writeFile(path.join(cwd, "job.py"), "first");
       await fsp.writeFile(path.join(cwd, "config.json"), "{}");
+      await fsp.writeFile(path.join(cwd, "space.py "), "literal");
       vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockImplementation(
         async (file) => file.startsWith("/work/"),
       );
@@ -1070,11 +1073,12 @@ describe("mutable file operand binding", () => {
   it.runIf(process.platform !== "win32").each([
     ["/usr/bin/python3", "./job.py"],
     ["/usr/bin/python3", "./job.py", "-c", "pass"],
+    ["/usr/bin/python3", "-u", "./space.py "],
     ["/usr/bin/env", "/usr/bin/python3", "./job.py"],
   ])("binds the script forwarded to a protected interpreter %s %s %s", async (...forwarded) => {
     await withTempDir("forwarded-script-", async (dir) => {
       const cwd = await fsp.realpath(dir);
-      const script = path.join(cwd, "job.py");
+      const script = path.join(cwd, forwarded[1] === "-u" ? "space.py " : "job.py");
       await fsp.writeFile(script, "first");
       vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
       const shellCommand = '"$0" "$@"';
@@ -1088,6 +1092,23 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "refuses to hide an interpreter file behind a shell alias",
+    async () => {
+      await withTempDir("shell-alias-", async (cwd) => {
+        const alias = path.join(cwd, "BASH");
+        await fsp.symlink("/bin/bash", alias);
+        await fsp.writeFile(path.join(cwd, "job.py"), "first");
+        await expect(
+          prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text: `'${alias}' -c 'python3 ./job.py'` },
+            cwd,
+          }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "keeps a protected positional executable eligible through a shell wrapper",

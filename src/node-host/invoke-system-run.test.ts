@@ -2557,6 +2557,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     .each([
       { command: ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"] },
       { command: ["/tmp/BASH", "-c", "python3 -c pass"] },
+      { command: ["/usr/bin/env", "-i", "/tmp/BASH", "-c", "python3 -c pass"] },
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "python3 -c pass"] },
     ])(
     "checks nested commands in strict mode even under full/off: $command",
     async ({ command }) => {
@@ -2583,6 +2585,22 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "does not skip an empty nice utility to launch the next allowed path",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-nice-"));
+      const pattern = executable(cwd, "fixture");
+      const agents = { main: { allowlist: [{ pattern }] } };
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents }));
+      const prefix = ["/usr/bin/nice", "-n", "0"];
+      const empty = await runLocal({ cwd, command: [...prefix, "", pattern] });
+      expect(empty.runCommand).not.toHaveBeenCalled();
+      expectError(empty.sendInvokeResult, "approval required");
+      const allowed = await runLocal({ cwd, command: [...prefix, pattern] });
+      expectOk(allowed.sendInvokeResult);
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "replays a direct executable grant only with the original empty argument",

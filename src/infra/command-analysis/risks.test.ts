@@ -48,6 +48,19 @@ describe("command-analysis risks", () => {
     },
   );
 
+  it("shares the inspection budget across forwarded shells", () => {
+    const shell = ["sh", "-c", '"$0" "$@"'];
+    const ordinary = ["echo", "ok"];
+    expectNoInlineEval([...shell, ...shell, ...ordinary]);
+    expectNoInlineEval([...shell, "sh", "-c", "echo ok"]);
+    expectInlineEval([...shell, "sh", "-c", "python3 -c pass"]);
+    const nested = Array.from({ length: 6 }, () => [...shell]).flat();
+    expect(detectInlineEvalArgv([...nested, ...ordinary])).not.toBeNull();
+    const words = ["echo", "x".repeat(66 * 1024)];
+    expectNoInlineEval([...shell, ...words]);
+    expect(detectInlineEvalArgv([...shell, ...shell, ...words])).not.toBeNull();
+  });
+
   it("detects inline eval through transparent carriers", () => {
     const find = ["find", ".", "-exec", "id", "{}", ";"];
     const trampoline = ["sh", "-lc", '$0 "$@"', "find", "."];

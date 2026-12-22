@@ -735,11 +735,6 @@ async function evaluateSegments(
   const allowSkills = params.autoAllowSkills === true && skillBinTrust.size > 0;
 
   for (const segment of segments) {
-    if (segment.resolution?.policyBlocked === true) {
-      segmentAllowlistEntries.push(null);
-      segmentSatisfiedBy.push(null);
-      return result;
-    }
     const payload = extractShellWrapperInlineCommand(segment.argv);
     if (payload && !segment.nestedInlineEval) {
       segment.nestedInlineEval =
@@ -751,6 +746,11 @@ async function evaluateSegments(
             platform: params.platform,
           }),
         ) ?? undefined;
+    }
+    if (segment.resolution?.policyBlocked === true) {
+      segmentAllowlistEntries.push(null);
+      segmentSatisfiedBy.push(null);
+      return result;
     }
     const { effectiveArgv, inlineCommand, match, matches } = await resolveSegmentAllowlistMatch({
       segment,

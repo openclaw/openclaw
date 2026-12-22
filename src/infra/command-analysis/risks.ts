@@ -9,7 +9,10 @@ import {
   MAX_COMMAND_EXPLANATION_NODES,
   MAX_COMMAND_EXPLANATION_SOURCE_CHARS,
 } from "../command-explainer/tree-sitter-runtime.js";
-import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
+import {
+  MAX_DISPATCH_WRAPPER_DEPTH,
+  unwrapKnownDispatchWrapperInvocation,
+} from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
@@ -85,123 +88,109 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
   return index > 0 ? argv.slice(index) : argv;
 }
 
-function detectShellPositionalCarrierInlineEvalArgvInternal(
-  argv: string[],
-  seenArgv: Set<string>,
-): InterpreterInlineEvalHit | null {
-  const executableArgv = stripLeadingEnvAssignments(argv);
-  const executable = normalizeExecutableToken(executableArgv[0] ?? "");
-  if (!isShellWrapperExecutable(executable)) {
-    return null;
-  }
-  if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable)) {
-    return null;
-  }
-  const key = commandArgvKey(executableArgv);
-  if (seenArgv.has(key)) {
-    return null;
-  }
-  seenArgv.add(key);
-
-  const inlineMatch = resolveInlineCommandMatch(executableArgv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
-    return null;
-  }
-  const slots = parseShellPositionalCarrier(inlineMatch.command);
-  if (!slots) {
-    return null;
-  }
-  const start = inlineMatch.valueTokenIndex + 1;
-  const carriedArgv: string[] = [];
-  let remaining = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
-  for (const slot of slots) {
-    const uncertain = (): InterpreterInlineEvalHit => ({
-      executable: executableArgv[0] ?? executable,
-      normalizedExecutable: executable,
-      flag: "$" + slot.position,
-      argv: executableArgv,
-    });
-    const all = slot.position === "*" || slot.position === "@";
-    const first = start + (all ? 1 : Number(slot.position));
-    const end = all ? executableArgv.length : first + 1;
-    const offset = carriedArgv.length;
-    for (let i = first; i < end; i++) {
-      const word = executableArgv[i] ?? "";
-      remaining -= word.length + 1;
-      if (remaining < 0 || carriedArgv.length >= MAX_COMMAND_EXPLANATION_NODES) {
-        return uncertain();
-      }
-      if (slot.quoted) {
-        carriedArgv.push(word);
-      } else {
-        if (/[*?[]/u.test(word)) {
-          return uncertain();
-        }
-        for (const [part] of word.matchAll(/[^ \t\n]+/gu)) {
-          if (carriedArgv.length >= MAX_COMMAND_EXPLANATION_NODES) {
-            return uncertain();
-          }
-          carriedArgv.push(part);
-        }
-      }
-    }
-    if (slot.quoted && slot.position === "*") {
-      if (offset >= MAX_COMMAND_EXPLANATION_NODES) {
-        return uncertain();
-      }
-      carriedArgv.push(carriedArgv.splice(offset).join(" "));
-    }
-  }
-  return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
-}
-
-function detectCarrierInlineEvalArgvInternal(
-  argv: string[],
-  seenArgv: Set<string>,
-): InterpreterInlineEvalHit | null {
-  const executableArgv = stripLeadingEnvAssignments(argv);
-  const key = commandArgvKey(executableArgv);
-  if (seenArgv.has(key)) {
-    return null;
-  }
-  seenArgv.add(key);
-
-  const dispatchUnwrap = unwrapKnownDispatchWrapperInvocation(executableArgv);
-  if (dispatchUnwrap.kind === "unwrapped") {
-    return detectInlineEvalArgvInternal(dispatchUnwrap.argv, seenArgv);
-  }
-
-  const carriedArgv = resolveCarrierCommandArgv(executableArgv);
-  if (!carriedArgv) {
-    return null;
-  }
-  return detectInlineEvalArgvInternal(carriedArgv, seenArgv);
-}
-
-export function detectCarrierInlineEvalArgv(argv: string[]): InterpreterInlineEvalHit | null {
-  return detectCarrierInlineEvalArgvInternal(argv, new Set());
-}
-
-function detectInlineEvalArgvInternal(
+export function detectInlineEvalArgv(
   argv: string[] | undefined | null,
-  seenArgv: Set<string>,
 ): InterpreterInlineEvalHit | null {
   if (!Array.isArray(argv)) {
     return null;
   }
-  return (
-    detectInterpreterInlineEvalArgv(argv) ??
-    detectShellPositionalCarrierInlineEvalArgvInternal(argv, seenArgv) ??
-    detectCarrierInlineEvalArgvInternal(argv, seenArgv)
-  );
-}
-
-export function detectInlineEvalArgv(
-  argv: string[] | undefined | null,
-): InterpreterInlineEvalHit | null {
-  return detectInlineEvalArgvInternal(argv, new Set());
+  let current = argv;
+  let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
+  let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
+  let shellDepth = 0;
+  while (current.length > 0) {
+    const hit = detectInterpreterInlineEvalArgv(current);
+    if (hit) {
+      return hit;
+    }
+    const words = stripLeadingEnvAssignments(current);
+    const executable = words[0] ?? "";
+    const normalizedExecutable = normalizeExecutableToken(executable);
+    const uncertain = (flag: string): InterpreterInlineEvalHit => ({
+      executable,
+      normalizedExecutable,
+      flag,
+      argv: words,
+    });
+    if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
+      const dispatch = unwrapKnownDispatchWrapperInvocation(words);
+      const carried =
+        dispatch.kind === "unwrapped" ? dispatch.argv : resolveCarrierCommandArgv(words);
+      if (!carried) {
+        return null;
+      }
+      remainingWords -= carried.length;
+      if (remainingWords < 0) {
+        return uncertain("<command>");
+      }
+      current = carried;
+      continue;
+    }
+    const inline = resolveInlineCommandMatch(words, POSIX_INLINE_COMMAND_FLAGS, {
+      allowCombinedC: true,
+    });
+    if (inline.valueTokenIndex === null || !inline.command) {
+      return null;
+    }
+    if (
+      shellDepth >= MAX_DISPATCH_WRAPPER_DEPTH ||
+      inline.command.length > MAX_COMMAND_EXPLANATION_SOURCE_CHARS
+    ) {
+      return uncertain("-c");
+    }
+    const slots = parseShellPositionalCarrier(inline.command);
+    if (!slots) {
+      if (shellDepth === 0) {
+        return null;
+      }
+      const payload = splitShellArgs(inline.command, { rejectShellSyntax: true });
+      if (!payload || payload.length > remainingWords) {
+        return uncertain("-c");
+      }
+      remainingWords -= payload.length;
+      current = payload;
+      shellDepth++;
+      continue;
+    }
+    if (slots.length > remainingWords) {
+      return uncertain("-c");
+    }
+    const start = inline.valueTokenIndex + 1;
+    current = [];
+    shellDepth++;
+    for (const slot of slots) {
+      const all = slot.position === "*" || slot.position === "@";
+      const first = start + (all ? 1 : Number(slot.position));
+      const end = all ? words.length : first + 1;
+      const offset = current.length;
+      for (let i = first; i < end; i++) {
+        const word = words[i] ?? "";
+        remainingChars -= word.length + 1;
+        remainingWords -= 1;
+        if (remainingChars < 0 || remainingWords < 0) {
+          return uncertain("$" + slot.position);
+        }
+        if (slot.quoted) {
+          current.push(word);
+        } else {
+          if (/[*?[]/u.test(word)) {
+            return uncertain("$" + slot.position);
+          }
+          for (const [part] of word.matchAll(/[^ \t\n]+/gu)) {
+            remainingWords -= 1;
+            if (remainingWords < 0) {
+              return uncertain("$" + slot.position);
+            }
+            current.push(part);
+          }
+        }
+      }
+      if (slot.quoted && slot.position === "*") {
+        current.push(current.splice(offset).join(" "));
+      }
+    }
+  }
+  return null;
 }
 
 export function segmentsForInspection(
