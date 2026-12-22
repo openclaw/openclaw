@@ -455,7 +455,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/music-generation` | Music generation provider/request/result types |
     | `plugin-sdk/video-generation` | Video generation provider/request/result types |
     | `plugin-sdk/transcripts` | Transcript source provider types, registry, meeting-provider bridge factory, session descriptors, and utterance metadata |
-    | `plugin-sdk/live-visual` | Live visual provider, session, timed input and browser-source output types, plus `resolveLiveVisualProvider`, which binds sessions to the provider plugin's lifetime |
+    | `plugin-sdk/live-visual` | Live visual provider, session and browser-source types, plus `resolveLiveVisualProvider` |
     | `plugin-sdk/webhook-targets` | Webhook target registry and route-install helpers |
 
   </Accordion>
