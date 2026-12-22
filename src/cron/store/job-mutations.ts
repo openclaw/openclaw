@@ -9,7 +9,6 @@ import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
-import { clearCronInferenceBindingForUpdate } from "../inference-binding.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -25,6 +24,7 @@ import {
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
   canRetainCronRecipientSource,
+  clearCronInferenceBindingForUpdate,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   resolveCronOperatorExecutionRevision,
@@ -440,6 +440,7 @@ export function planCronJobMutation(
       clearCronInferenceBindingForUpdate(
         previousJob,
         nextJob,
+        mutation.patch,
         defaultAgentId,
         options.inferenceBinding === null,
       );

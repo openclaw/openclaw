@@ -4,7 +4,7 @@ import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
 import { retainCronOperatorSource } from "../operator-source-retention.js";
@@ -24,6 +24,7 @@ import {
 } from "../tools-allow-provenance.js";
 import { cronJobUsesToolRuntime, resolveCronRunToolsAllow } from "../tools-allow.js";
 import type {
+  CronJobPatch,
   CronStoredJob,
   CronToolsAllowExecTarget,
   CronToolsAllowExecTargetRequirement,
@@ -201,6 +202,35 @@ export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronS
     executionChanged:
       (cronJobNameEntersPrompt(next) && next.name !== previous.name) || scriptExecutionChanged,
   };
+}
+
+export function clearCronInferenceBindingForUpdate(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  patch: CronJobPatch,
+  defaultAgentId: string | undefined,
+  explicit = false,
+): void {
+  if (!next.inferenceBinding) {
+    return;
+  }
+  const modelSelection =
+    patch.payload?.kind === "agentTurn" && Object.hasOwn(patch.payload, "model")
+      ? patch.payload
+      : undefined;
+  const passiveFormEcho =
+    modelSelection?.message !== undefined &&
+    !resolveCronExecutionChanges(previous, next).executionChanged;
+  if (
+    explicit ||
+    (modelSelection && (modelSelection.model === null || !passiveFormEcho)) ||
+    tryResolveCronJobEffectiveAgentId(previous, defaultAgentId) !==
+      resolveCronJobEffectiveAgentId(next, defaultAgentId) ||
+    ("model" in previous.payload ? previous.payload.model : undefined) !==
+      ("model" in next.payload ? next.payload.model : undefined)
+  ) {
+    delete next.inferenceBinding;
+  }
 }
 
 export function reconcileCronOperatorSource(params: {

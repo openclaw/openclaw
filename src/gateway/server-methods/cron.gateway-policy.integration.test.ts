@@ -2018,6 +2018,7 @@ it.each([
   "form echo",
   "model only",
   "model with schedule",
+  "model with message",
   "CLI with schedule",
   "clear with schedule",
 ] as const)("preserves explicit legacy account selection for %s", async (mode) => {
@@ -2053,7 +2054,11 @@ it.each([
       mode === "form echo"
         ? { payload: job.payload, schedule: { kind: "every", everyMs: 7_200_000 } }
         : {
-            payload: { kind: "agentTurn", model: model ?? null },
+            payload: {
+              kind: "agentTurn",
+              model: model ?? null,
+              ...(mode === "model with message" ? { message: "Read changed notes" } : {}),
+            },
             ...(mode.endsWith("with schedule")
               ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } }
               : {}),
@@ -2069,6 +2074,51 @@ it.each([
     );
   });
 });
+
+it.each([false, true])(
+  "honors plugin model selection without bypassing a saved requester (sealed=%s)",
+  async (sealed) => {
+    await withSharedOwner(async ({ cron, context, readJobs, source }) => {
+      const job: CronStoredJob = {
+        ...createCronJob({
+          ...jobInput,
+          payload: { kind: "agentTurn", message: "Read notes", model: "openai/gpt-5" },
+        }),
+        inferenceBinding: { provider: "openai", profileId: "openai:work", source: "user" },
+      };
+      if (sealed) {
+        job.operatorSource = {
+          source,
+          executionRevision: resolveCronOperatorExecutionRevision(job),
+        };
+      }
+      await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+      await cron.status();
+      const before = await readJobs();
+      const pluginCron = expectDefined(
+        createPluginServiceCronGetter({
+          getCron: () => cron,
+          lease: createPluginRuntimeCapabilityLease("fixture plugin"),
+          isStopping: () => false,
+          pluginId: "fixture-plugin",
+        })(),
+        "plugin service cron",
+      );
+      const update = pluginCron.update(job.id, {
+        payload: { kind: "agentTurn", model: "openai/gpt-5" },
+      });
+      if (sealed) {
+        await expect(update).rejects.toThrow("original requester");
+        expect(await readJobs()).toEqual(before);
+      } else {
+        await update;
+        expect(
+          resolveCronLegacyPinnedProfileId((await readJobs()).jobs[0], "openai"),
+        ).toBeUndefined();
+      }
+    });
+  },
+);
 
 it("lets the owner pause a host job whose saved execution seal is stale", async () => {
   await withSharedOwner(async ({ context, call, readJobs, source }) => {

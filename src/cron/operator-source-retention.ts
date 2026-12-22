@@ -55,7 +55,7 @@ function controlSourceGrant(snapshot: OperatorRunRecoverySnapshot) {
     sourceIngress: snapshot.sourceIngress,
     grant: snapshot.grant,
     authPolicy,
-    device: snapshot.device,
+    device: snapshot.device ? { deviceId: snapshot.device.deviceId } : undefined,
   };
 }
 

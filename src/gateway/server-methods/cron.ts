@@ -24,11 +24,11 @@ import {
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
 import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
-import { clearCronInferenceBindingForUpdate } from "../../cron/inference-binding.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   canRetainCronRecipientSource,
+  clearCronInferenceBindingForUpdate,
   resolveCronExecutionChanges,
   cronOwnerDeviceSource,
   resolveCronOperatorExecutionRevision,
@@ -240,10 +240,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       accountOnly ||
       (patch.payload?.kind === "agentTurn" &&
         Object.hasOwn(patch.payload, "model") &&
-        (patch.payload.model === null ||
-          (client?.connect.client.id === GATEWAY_CLIENT_NAMES.CLI &&
-            client.connect.client.mode === GATEWAY_CLIENT_MODES.CLI) ||
-          Object.keys(patch.payload).length === 2));
+        client?.connect.client.id === GATEWAY_CLIENT_NAMES.CLI &&
+        client.connect.client.mode === GATEWAY_CLIENT_MODES.CLI);
     if (accountOnly && splitTrailingAuthProfile(accountModel).profile) {
       respondInvalidCronParams(
         respond,
@@ -409,6 +407,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       clearCronInferenceBindingForUpdate(
         jobToUpdate,
         nextJob,
+        definitionPatch,
         context.cron.getDefaultAgentId(),
         clearsInferenceBinding,
       );

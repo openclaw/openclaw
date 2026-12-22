@@ -557,7 +557,13 @@ it("keeps an older explicit account pin until a model or agent edit, or a remind
   expect(update({ name: "renamed" })).toEqual(legacyPin);
   expect(update({ payload: { kind: "agentTurn", message: "new text" } })).toEqual(legacyPin);
   expect(update({ agentId: "main" })).toEqual(legacyPin);
-  expect(update({ payload: { kind: "agentTurn", model: "openai/original" } })).toEqual(legacyPin);
+  expect(update({ payload: job.payload, schedule: { kind: "every", everyMs: 7_200_000 } })).toEqual(
+    legacyPin,
+  );
+  expect(update({ payload: { kind: "agentTurn", model: "openai/original" } })).toBeUndefined();
+  expect(
+    update({ payload: { kind: "agentTurn", message: "new text", model: "openai/original" } }),
+  ).toBeUndefined();
   expect(update({ payload: { kind: "agentTurn", model: "openai/gpt-5" } })).toBeUndefined();
   expect(update({ agentId: "other" })).toBeUndefined();
   expect(update({}, { inferenceBinding: null })).toBeUndefined();
@@ -589,9 +595,13 @@ it("authorizes the final stored definition before clearing a saved account pin",
       },
       { nowMs: NOW, defaultAgentId: "main" },
     ).job;
-  expect(
-    update({ agentId: "main", payload: { kind: "agentTurn", model: "openai/original" } }),
-  ).toMatchObject({ inferenceBinding: job.inferenceBinding, operatorSource: job.operatorSource });
+  expect(update({ agentId: "main", payload: job.payload })).toMatchObject({
+    inferenceBinding: job.inferenceBinding,
+    operatorSource: job.operatorSource,
+  });
+  expect(() => update({ payload: { kind: "agentTurn", model: "openai/original" } })).toThrow(
+    "original requester",
+  );
   expect(() => update({}, null)).toThrow("original requester");
   expect(() => update({ payload: { kind: "agentTurn", model: "openai/changed" } })).toThrow(
     "original requester",

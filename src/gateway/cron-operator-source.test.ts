@@ -8,6 +8,7 @@ import { retainCronControlSource, restoreCronOperatorSource } from "./cron-opera
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createHistoryJob, createReadService } from "./server-methods/cron-read.test-support.js";
+import { operatorRecoverySnapshotFixture } from "./server/client-fixtures.test-support.js";
 
 function restore(signal?: AbortSignal) {
   return restoreCronOperatorSource({
@@ -186,6 +187,78 @@ it.each([false, true])(
       }
     } finally {
       read.mockRestore();
+    }
+  },
+);
+
+it.each(["device-1", "device-2"])(
+  "renews a rotated credential only for the original device (%s)",
+  (deviceId) => {
+    const key = "agent:main:rotated-credential";
+    const source = {
+      version: 1 as const,
+      kind: "gateway" as const,
+      agentId: "main",
+      sourceRunId: "original",
+      snapshot: operatorRecoverySnapshotFixture("profile-1", "old-generation", {
+        scopes: ["operator.write"],
+        sourceIngress: "control-ui",
+        authPolicy: {
+          generation: "old",
+          grantGeneration: "old-generation",
+          role: "operator",
+          authMethod: "device-token",
+        },
+        device: { deviceId: "device-1", key: "a".repeat(64) },
+        automationAdmin: false,
+      }),
+    };
+    const job: CronStoredJob = {
+      ...createHistoryJob("main", key),
+      id: "rotated-credential",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      state: {},
+      operatorSource: { source, executionRevision: "" },
+    };
+    job.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(job);
+    const fresh = {
+      ...source,
+      sourceRunId: "renewal",
+      snapshot: operatorRecoverySnapshotFixture("profile-1", "new-generation", {
+        scopes: ["operator.admin"],
+        sourceIngress: "control-ui",
+        authPolicy: {
+          generation: "new",
+          grantGeneration: "new-generation",
+          role: "operator",
+          authMethod: "device-token",
+        },
+        device: { deviceId, key: "b".repeat(64) },
+        automationAdmin: true,
+        controlUiAdmin: true,
+        localOperator: true,
+      }),
+    };
+    const retained = retainCronControlSource({
+      job,
+      executionChanged: false,
+      context: createDirectChatContext(),
+      capture: { operatorSource: fresh },
+    });
+    if (deviceId === "device-1") {
+      expect(retained.operatorSource).toMatchObject({
+        sourceRunId: "renewal",
+        snapshot: {
+          device: { deviceId, key: "b".repeat(64) },
+          scopes: ["operator.write"],
+          automationAdmin: false,
+          controlUiAdmin: false,
+          localOperator: false,
+        },
+      });
+    } else {
+      expect(retained.operatorSource).toEqual(source);
     }
   },
 );
