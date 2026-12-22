@@ -11,6 +11,7 @@ import { validateSystemRunExecutionContext } from "../../packages/gateway-protoc
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { describeInterpreterInlineEval } from "../infra/command-analysis/inline-eval.js";
 import {
+  detectInlineEvalArgv,
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
@@ -394,7 +395,7 @@ async function evaluateSystemRunPolicyPhase(
     ? null
     : plan && !plan.ok && plan.inspection === "incomplete"
       ? "a shell command that could not be fully inspected"
-      : detectInlineEvalInSegments(segments);
+      : (detectInlineEvalInSegments(segments) ?? detectInlineEvalArgv(parsed.argv));
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(

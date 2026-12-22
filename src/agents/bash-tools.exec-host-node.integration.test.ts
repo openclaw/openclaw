@@ -904,6 +904,57 @@ it("denies caller allowlist/off misses before dispatch to a permissive node", as
   expect(invokeCount).toBe(0);
 });
 
+it.each(["canonical", "legacy"])(
+  "does not use Gateway files to authorize a node's positional command with %s text",
+  async (form) => {
+    const cwd = request.workdir;
+    const dir = path.join(cwd, "~");
+    await fs.mkdir(path.join(dir, "sub"), { recursive: true });
+    await fs.symlink("~/sub", path.join(cwd, "link"), "dir");
+    const local = path.join(dir, "tool");
+    await fs.writeFile(local, "echo local\n", { mode: 0o755 });
+    saveRules([{ pattern: local }, { pattern: printfRealPath }], { security: "full", ask: "off" });
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        return {
+          payload: {
+            plan: {
+              argv: params.params.command,
+              cwd,
+              commandText:
+                form === "legacy"
+                  ? params.params.rawCommand
+                  : formatExecCommand(params.params.command),
+            },
+            execPolicy: { security: "full", ask: "off" },
+          },
+        };
+      }
+      return invoke(method, options, params);
+    });
+    const run = (program: string) =>
+      execute({
+        security: "allowlist",
+        command: 'sh -c \'"$0" "$@"\' ' + quoteCliArg(program) + " hello",
+      });
+    const alias = path.join(cwd, "alias");
+    await fs.symlink(printfRealPath, alias);
+    for (const program of ["~/tool", "./link/../tool", cwd + "/link/../tool", alias]) {
+      await expect(run(program)).rejects.toThrow("allowlist miss");
+    }
+    expect(invokeCount).toBe(0);
+    expect((await run(printfRealPath)).details).toMatchObject({
+      status: "completed",
+      aggregated: "hello",
+    });
+    expect(invokeCount).toBe(1);
+  },
+);
+
 it.each([
   { channel: "webchat", decision: "allow-once" },
   { channel: "a2a", decision: "allow-always" },
@@ -1091,20 +1142,28 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
 
-it.each([
-  "allowed",
-  "denied",
-  "canonical",
-  "gateway-only",
-  "both-allowlists",
-  "gateway-tightened",
-  "canonical-tightened",
-] as const)(
-  "keeps remote absolute-path matching independent of Gateway aliases (%s)",
-  async (policy) => {
+it.each(
+  [
+    "allowed",
+    "denied",
+    "canonical",
+    "gateway-only",
+    "both-allowlists",
+    "gateway-tightened",
+    "canonical-tightened",
+  ].flatMap((policy) => [
+    { policy, positional: false },
+    { policy, positional: true },
+  ]),
+)(
+  "keeps remote absolute-path matching independent of Gateway aliases ($policy, positional=$positional)",
+  async ({ policy, positional }) => {
     const gatewayRestricted = policy === "gateway-only" || policy === "both-allowlists";
     const canonical = policy === "canonical" || policy === "canonical-tightened";
-    const allowed = policy === "allowed" || canonical;
+    const allowed = (!positional && policy === "allowed") || canonical;
+    const needsApproval =
+      policy === "denied" ||
+      (positional && (policy === "allowed" || policy === "gateway-tightened"));
     const nodeState = await createOpenClawTestState({
       label: "remote-path-node",
       scenario: "minimal",
@@ -1160,8 +1219,11 @@ it.each([
       ask: "off",
       safeBins: [],
     });
+    const program = quoteCliArg(command);
     const execution = tool.execute("remote-path-proof", {
-      command: `${quoteCliArg(command)} remote-path-proof`,
+      command: positional
+        ? 'sh -c \'"$0" "$@"\' ' + program + " remote-path-proof"
+        : `${program} remote-path-proof`,
     });
     if (allowed) {
       expect((await execution).details).toMatchObject({
@@ -1171,7 +1233,7 @@ it.each([
     } else {
       await expect(execution).rejects.toThrow(/exec denied/);
     }
-    expect(calledRpc("exec.approval.request")).toBe(policy === "denied");
+    expect(calledRpc("exec.approval.request")).toBe(needsApproval);
     expect(invokeCount).toBe(allowed ? 1 : 0);
     expect(launches).toHaveBeenCalledTimes(allowed ? 1 : 0);
   },

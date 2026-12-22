@@ -155,11 +155,8 @@ async function isSafeBinUsage(params: {
     return false;
   }
   const resolution = params.resolution;
-  const execName = normalizeOptionalLowercaseString(resolution?.executableName);
-  if (!execName) {
-    return false;
-  }
-  if (!params.safeBins.has(execName)) {
+  const execName = resolution?.executableName;
+  if (!execName || !params.safeBins.has(execName)) {
     return false;
   }
   const trustPath = await resolveExecutableTrustPath(resolution);
@@ -214,15 +211,18 @@ type ExecAllowlistContext = {
   allowShellBuiltins?: boolean;
   enforcePlannedArgv?: boolean;
   transportArgv?: string[];
-  remoteAbsolutePaths?: boolean;
+  remotePaths?: "caller" | "node";
 };
 
+function skillBinName(name: string) {
+  return process.platform === "win32" ? normalizeOptionalLowercaseString(name) : name;
+}
+
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
-  const trimmed = normalizeOptionalString(value);
-  if (!trimmed) {
+  if (!value) {
     return null;
   }
-  const resolved = path.resolve(trimmed);
+  const resolved = path.resolve(value);
   if (process.platform === "win32") {
     return normalizeLowercaseStringOrEmpty(resolved.replace(/\\/g, "/"));
   }
@@ -237,7 +237,7 @@ function buildSkillBinTrustIndex(
     return trustByName;
   }
   for (const entry of entries) {
-    const name = normalizeOptionalLowercaseString(entry.name);
+    const name = skillBinName(entry.name);
     const resolvedPath = normalizeSkillBinResolvedPath(entry.resolvedPath);
     if (!name || !resolvedPath) {
       continue;
@@ -263,11 +263,11 @@ async function isSkillAutoAllowedSegment(params: {
   if (!execution?.resolvedPath || !trustPath) {
     return false;
   }
-  const rawExecutable = execution.rawExecutable?.trim() ?? "";
+  const rawExecutable = execution.rawExecutable;
   if (!rawExecutable || isPathScopedExecutableToken(rawExecutable)) {
     return false;
   }
-  const executableName = normalizeOptionalLowercaseString(execution.executableName);
+  const executableName = skillBinName(execution.executableName);
   const resolvedPath = normalizeSkillBinResolvedPath(trustPath);
   if (!executableName || !resolvedPath) {
     return false;
@@ -450,7 +450,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const executionResolution = resolveExecutionTargetResolution(resolution);
   const rawExecutable = executableResolution?.rawExecutable ?? "";
   const remoteAbsolutePath =
-    params.context.remoteAbsolutePaths &&
+    params.context.remotePaths === "node" &&
     !isWindowsPlatform(params.context.platform) &&
     process.platform !== "win32" &&
     path.posix.isAbsolute(rawExecutable)
@@ -519,6 +519,7 @@ async function resolveSegmentAllowlistMatch(params: {
     ? await resolveShellWrapperPositionalArgvCandidate({
         carrier,
         segment: allowlistSegment,
+        remote: params.context.remotePaths !== undefined,
         cwd: params.context.cwd,
         env: params.context.env,
         platform: params.context.platform,
@@ -1228,6 +1229,7 @@ type ShellWrapperPositionalArgvCandidate = {
 async function resolveShellWrapperPositionalArgvCandidate(params: {
   carrier: NonNullable<ReturnType<typeof parseShellPositionalCarrier>>;
   segment: ExecCommandSegment;
+  remote?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
@@ -1251,7 +1253,10 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     resolvePosixInlineCommand(argv),
     params.carrier,
   );
-  if (carriedIndex === null || (params.segment.firstExpansion ?? Infinity) <= carriedIndex) {
+  if (
+    typeof carriedIndex !== "number" ||
+    (params.segment.firstExpansion ?? Infinity) <= carriedIndex
+  ) {
     return undefined;
   }
   if (!(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))) {
@@ -1272,6 +1277,23 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   const carriedName = normalizeExecutableToken(carriedExecutable);
   if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {
     return undefined;
+  }
+
+  if (params.remote) {
+    if (!path.posix.isAbsolute(carriedExecutable) || carriedExecutable.split("/").includes("..")) {
+      return undefined;
+    }
+    const target = path.posix.normalize(carriedExecutable);
+    const callerPath = await resolveExecutableRealPath(carriedExecutable);
+    if (callerPath && callerPath !== target) {
+      return undefined;
+    }
+    return {
+      path: target,
+      trustPath: target,
+      argv: [target, ...carriedTailArgv],
+      durable,
+    };
   }
 
   const resolution = await resolveCommandResolutionFromArgv(

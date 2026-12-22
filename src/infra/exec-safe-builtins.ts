@@ -18,7 +18,7 @@ export function isSafeBuiltinSegment(params: {
   if (isWindowsPlatform(params.platform ?? process.platform)) {
     return false;
   }
-  const head = params.segment.argv[0]?.trim();
+  const head = params.segment.argv[0];
   if (!head) {
     return false;
   }

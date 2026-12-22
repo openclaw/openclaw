@@ -37,6 +37,8 @@ function isPosixShellStdinOption(token: string, enabledOption?: string): boolean
   );
 }
 
+export type ShellFileOperand = { argvIndex: number; filePath?: string } | "unstable" | null;
+
 export function isLookupPreservingAssignment(word: string): boolean {
   return isEnvAssignmentToken(word) && !word.startsWith("PATH=");
 }

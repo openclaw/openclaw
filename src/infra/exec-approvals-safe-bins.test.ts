@@ -56,6 +56,32 @@ async function evaluateSafeBinApproval(
 }
 
 describe("exec approvals safe bins", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps implicit trust on the literal executable",
+    async () => {
+      const cwd = makeExecApprovalsTempDir();
+      const skillBins = [{ name: "report", resolvedPath: makeExecutable(cwd, "report") }];
+      const trustedSafeBinDirs = await getTrustedSafeBinDirs({ extraDirs: [cwd] });
+      makeExecutable(cwd, "wc");
+      for (const name of ["wc", "report", "pwd"]) {
+        makeExecutable(cwd, name + " ");
+        for (const token of [name, name + " "]) {
+          const result = await evaluateShellAllowlistWithAuthorization({
+            command: '"' + token + '"',
+            cwd,
+            env: makePathEnv(cwd),
+            allowlist: [],
+            autoAllowSkills: true,
+            skillBins,
+            trustedSafeBinDirs,
+            safeBins: resolveSafeBins(),
+          });
+          expect(result.allowlistSatisfied, token).toBe(token === name);
+        }
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["blocks explicitly profiled sed scripts", ["sed", "e"], false, { sed: {} }],
     ["blocks expansion in long options", ["head", "--bytes=${IFS}16"], false],

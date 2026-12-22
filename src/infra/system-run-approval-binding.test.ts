@@ -1179,7 +1179,7 @@ describe("mutable file operand binding", () => {
 
   it
     .skipIf(process.platform === "win32")
-    .each(["sh ./link/../job", "sh -c '\"$0\"' ./link/../job"])(
+    .each(["sh ./link/../job", "sh -c '\"$0\"' ./link/../job", "sh -c '\"$0\"' job"])(
     "rechecks the physical target of %s",
     async (text) => {
       await withTempDir("openclaw-system-run-binding-", async (raw) => {
@@ -1188,9 +1188,11 @@ describe("mutable file operand binding", () => {
         fs.symlinkSync("dir/child", path.join(cwd, "link"));
         const script = path.join(cwd, "dir", "job");
         const neighbor = path.join(cwd, "job");
-        fs.writeFileSync(script, "true\n");
+        fs.writeFileSync(script, "true\n", { mode: 0o755 });
         fs.writeFileSync(neighbor, "true\n");
-        const binding = await bind({ kind: "shell", text }, cwd);
+        const binding = await bind({ kind: "shell", text }, cwd, {
+          PATH: path.dirname(script) + ":/bin",
+        });
         expect(scriptPaths(binding)).toEqual([script]);
         fs.writeFileSync(neighbor, "false\n");
         await expectRevalidation(binding, cwd);

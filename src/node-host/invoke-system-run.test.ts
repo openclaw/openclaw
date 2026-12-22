@@ -2552,6 +2552,21 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "checks forwarded argv in strict mode even under full/off",
+    async () => {
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny"));
+      const command = ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"];
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      const strict = await runLocal({ command });
+      expect(strict.runCommand).not.toHaveBeenCalled();
+      expectError(strict.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: false } } });
+      const ordinary = await runLocal({ command });
+      expect(ordinary.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does not let timeout fallback satisfy strict inline review", async () => {
     const plan = await strictInlinePlan("openclaw-fallback-inline-");
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });

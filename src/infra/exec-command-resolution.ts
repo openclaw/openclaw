@@ -551,6 +551,14 @@ export function matchAllowlist(
     if (!pathSelector && (pattern === "*" || !allowBasename)) {
       continue;
     }
+    if (
+      entry.source === "allow-always" &&
+      path.posix.isAbsolute(pattern) &&
+      /[*?]/u.test(pattern) &&
+      pattern !== trustPath
+    ) {
+      continue;
+    }
     const { matches, argRegex } = prepareAllowlistEntry(entry, pattern);
     const patternMatches = pathSelector
       ? matches(trustPath)

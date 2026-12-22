@@ -21,7 +21,7 @@ import {
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
-import { resolveExecFilePath } from "./executable-path.js";
+import { resolveExecutablePathAsync, resolveExecFilePath } from "./executable-path.js";
 import { resolvePosixInlineCommand, resolveShellPositionalTargetIndex } from "./shell-inline-command.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
@@ -60,6 +60,7 @@ import {
   isAmbiguousShellScriptPath,
   isLookupPreservingAssignment,
   resolvePosixShellOperand,
+  type ShellFileOperand,
 } from "./system-run-shell-file-operand.js";
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
@@ -415,11 +416,12 @@ async function resolveDirectScriptExecutableIndex(
   return (await pathLooksMutableForShellPayload(resolvedPath)) ? unwrapped.baseIndex : null;
 }
 
-async function resolveMutableFileOperandIndex(
+async function resolveMutableFileOperand(
   argv: string[],
   cwd: string | undefined,
+  env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<number | null> {
+): Promise<ShellFileOperand> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -436,20 +438,26 @@ async function resolveMutableFileOperandIndex(
       return null;
     }
     if (!operand.inline) {
-      return unwrapped.baseIndex + operand.index;
+      return { argvIndex: unwrapped.baseIndex + operand.index };
     }
     const inline = resolvePosixInlineCommand(unwrapped.argv);
     const index = resolveShellPositionalTargetIndex(unwrapped.argv, inline);
-    const target = index === null ? undefined : unwrapped.argv[index];
-    return index !== null && target?.includes("/") &&
-      (await pathLooksMutableForShellPayload(resolveExecFilePath(target, cwd)))
-      ? unwrapped.baseIndex + index
-      : null;
+    if (typeof index !== "number") {
+      return index;
+    }
+    const target = unwrapped.argv[index] ?? "";
+    const filePath = target.includes("/")
+      ? resolveExecFilePath(target, cwd)
+      : await resolveExecutablePathAsync(target, { cwd, env, literalArgv: true, useCache: false });
+    if (!filePath) {
+      return "unstable";
+    }
+    return (await pathLooksMutableForShellPayload(filePath)) ? { argvIndex: unwrapped.baseIndex + index, filePath } : null;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
-      return unwrapped.baseIndex + 1;
+      return { argvIndex: unwrapped.baseIndex + 1 };
     }
   }
   if (executable === "bun") {
@@ -458,7 +466,7 @@ async function resolveMutableFileOperandIndex(
       cwd,
     });
     if (bunIndex !== null) {
-      return unwrapped.baseIndex + bunIndex;
+      return { argvIndex: unwrapped.baseIndex + bunIndex };
     }
   }
   if (executable === "deno") {
@@ -467,7 +475,7 @@ async function resolveMutableFileOperandIndex(
       cwd,
     });
     if (denoIndex !== null) {
-      return unwrapped.baseIndex + denoIndex;
+      return { argvIndex: unwrapped.baseIndex + denoIndex };
     }
   }
   if (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
@@ -477,7 +485,8 @@ async function resolveMutableFileOperandIndex(
     return null;
   }
   if (!isMutableScriptRunner(executable)) {
-    return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
+    const argvIndex = await resolveDirectScriptExecutableIndex(unwrapped, cwd);
+    return argvIndex === null ? null : { argvIndex };
   }
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
@@ -486,7 +495,7 @@ async function resolveMutableFileOperandIndex(
     optionsWithFileValue:
       executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
   });
-  return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
+  return genericIndex === null ? null : { argvIndex: unwrapped.baseIndex + genericIndex };
 }
 
 async function hasUnboundShellScript(command: string, cwd: string | undefined): Promise<boolean> {
@@ -533,6 +542,7 @@ async function shellPayloadNeedsStableBinding(
   shellCommand: string,
   cwd: string | undefined,
   shellExecutable: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const needsLiteralCheck =
     /[;&|<>]/u.test(shellCommand) ||
@@ -602,7 +612,7 @@ async function shellStepNeedsStableBinding(
     firstToken === "source" ||
     (looksLikeExplicitPathToken(raw) && (await isAmbiguousShellScriptPath(raw, cwd))) ||
     (await requiresStableInterpreterBinding(argv, cwd, unwrapped)) ||
-    (await resolveMutableFileOperandIndex(argv, cwd, unwrapped)) !== null
+    (await resolveMutableFileOperand(argv, cwd, undefined, unwrapped)) !== null
   ) {
     return true;
   }
@@ -663,14 +673,14 @@ async function pnpmDlxInvocationNeedsFailClosedBinding(
     }
     if (token === "--") {
       if (afterDlx) {
-        return (await resolveMutableFileOperandIndex(argv.slice(idx + 1), cwd)) !== null;
+        return (await resolveMutableFileOperand(argv.slice(idx + 1), cwd)) !== null;
       }
       idx += 1;
       continue;
     }
     if (!token.startsWith("-")) {
       if (afterDlx) {
-        return (await resolveMutableFileOperandIndex(argv.slice(idx), cwd)) !== null;
+        return (await resolveMutableFileOperand(argv.slice(idx), cwd)) !== null;
       }
       if (token !== "dlx") {
         return false;
@@ -729,7 +739,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+  { ok: true; argvIndex: number | null; programFile?: string; filePath?: string } | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
@@ -807,16 +817,16 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
-  const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
-  if (argvIndex === null) {
-    if (hasUnstableShellTarget(params.argv, params.firstExpansion)) {
-      return { ok: false, message: UNSTABLE_SHELL_TARGET };
-    }
+  const operand = await resolveMutableFileOperand(params.argv, params.cwd, params.env, unwrapped);
+  if (operand === "unstable" || (operand === null && hasUnstableShellTarget(params.argv, params.firstExpansion))) {
+    return { ok: false, message: UNSTABLE_SHELL_TARGET };
+  }
+  if (operand === null) {
     const unbound =
       params.shellCommand === null
         ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
         : unwrapped.opaqueMultiplexerSeen ||
-          (await shellPayloadNeedsStableBinding(params.shellCommand, params.cwd, executable));
+          (await shellPayloadNeedsStableBinding(params.shellCommand, params.cwd, executable, params.env));
     if (unbound) {
       return {
         ok: false,
@@ -827,6 +837,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: null };
   }
+  const { argvIndex } = operand;
   const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
   if (
     !rawOperand ||
@@ -839,5 +850,5 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  return { ok: true, argvIndex };
+  return { ok: true, ...operand };
 }

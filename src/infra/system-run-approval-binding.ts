@@ -275,7 +275,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
     (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
       : await resolveShellScriptPath(
-          target.programFile ?? params.argv[target.argvIndex],
+          target.filePath ?? target.programFile ?? params.argv[target.argvIndex],
           params.cwd,
         );
   if (!filePath) {
@@ -311,6 +311,7 @@ export async function revalidateApprovedMutableFileOperand(params: {
 }
 
 export type SystemRunMutableFileBinding = {
+  searchPath?: string;
   commands: string[][];
   operands: Array<
     { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
@@ -535,7 +536,7 @@ async function prepareMutableFileBindingsForArgv(params: {
   }
   return {
     ok: true,
-    binding: { commands, operands },
+    binding: { commands, operands, searchPath: params.env?.PATH },
   };
 }
 
@@ -656,7 +657,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   return {
     ok: true,
     binding: {
-      commands: ordinary.binding.commands,
+      ...ordinary.binding,
       operands: [...ordinary.binding.operands, ...executables.binding.operands],
     },
   };
@@ -865,7 +866,7 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands.map((argv) => ({ argv })),
     cwd: params.cwd,
-    env: params.env,
+    env: params.env ?? { PATH: params.binding.searchPath },
   });
   if (!current.ok) {
     return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };

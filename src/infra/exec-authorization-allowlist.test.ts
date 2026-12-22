@@ -313,6 +313,30 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each(["job?", "job*"])(
+    "replays a generated %s path literally and a manual glob as written",
+    async (name) => {
+      const cwd = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(cwd, name);
+      const bound = {
+        pattern,
+        source: "allow-always" as const,
+        argPattern: buildCwdBoundHashedArgPattern([pattern, "alpha"], cwd),
+      };
+      const options = { cwd, allowlist: [bound] };
+      expect((await evaluate('./"' + name + '" alpha', options)).allowlistSatisfied).toBe(true);
+      for (const sibling of ["job1", "job "]) {
+        makeExecutable(cwd, sibling);
+        const command = './"' + sibling + '" alpha';
+        expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+        const manual = { pattern };
+        expect(
+          (await evaluate(command, { cwd, allowlist: [bound, manual] })).allowlistMatches,
+        ).toEqual([manual]);
+      }
+    },
+  );
+
   it("keeps path-only authority independent of a generated literal grant", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");

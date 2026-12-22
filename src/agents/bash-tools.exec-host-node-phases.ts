@@ -463,7 +463,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     command: string,
     cwd: string | undefined,
     allowlist: ExecAllowlistEntry[] = [],
-    remoteAbsolutePaths = false,
+    remotePaths: "caller" | "node" = "caller",
   ) =>
     evaluateShellAllowlistWithAuthorization({
       command,
@@ -474,7 +474,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       env: analysisEnv,
       unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
-      remoteAbsolutePaths,
+      remotePaths,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);
@@ -523,7 +523,9 @@ export async function analyzeNodeApprovalRequirement(params: {
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
-  let analysisOk = baseAllowlistEval.analysisOk;
+  let analysisOk =
+    baseAllowlistEval.analysisOk ||
+    (isNodeTransport && preparedCommand.ok && autoReviewBindingEval.analysisOk);
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
@@ -593,7 +595,8 @@ export async function analyzeNodeApprovalRequirement(params: {
               !allowlistEval.allowlistSatisfied &&
               params.hostSecurity === "full" &&
               params.prepared.execPolicy?.security === "allowlist" &&
-              (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
+              (await evaluateCommand(entry.command, entry.cwd, allowlist, "node"))
+                .allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
               commandText: uncertainCwd ? undefined : entry.command,

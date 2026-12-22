@@ -385,14 +385,14 @@ export function resolveShellPositionalTargetIndex(
   argv: readonly string[],
   inline: { command: string | null; valueTokenIndex: number | null },
   slots = inline.command ? parseShellPositionalCarrier(inline.command) : null,
-): number | null {
+): number | "unstable" | null {
   if (!slots || inline.valueTokenIndex === null) {
     return null;
   }
   const index = inline.valueTokenIndex + 1;
   const token = argv[index];
   if (!token || (!slots[0]?.quoted && /[\s*?[]/u.test(token))) {
-    return null;
+    return "unstable";
   }
   return index;
 }

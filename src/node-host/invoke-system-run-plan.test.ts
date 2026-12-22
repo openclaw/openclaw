@@ -365,6 +365,34 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "binds a positional PATH target and refuses expansion before approval",
+    async () => {
+      const cwd = createFixtureDir("positional-command-");
+      const bin = path.join(cwd, "bin");
+      fs.mkdirSync(bin);
+      writeFakeRuntimeBin(bin, "job");
+      await withEnvAsync({ PATH: bin }, async () => {
+        const prepare = (payload: string, name: string) =>
+          buildSystemRunApprovalPlan({ command: ["/bin/sh", "-c", payload, name], cwd });
+        expect((await prepare("$0", "./bin/jo*")).ok).toBe(false);
+        expect((await prepare('"$0"', "missing")).ok).toBe(false);
+        const prepared = await prepare('"$0"', "job");
+        requireSuccess(prepared);
+        const { mutableFileOperand: snapshot, argv } = prepared.plan;
+        if (!snapshot) {
+          throw new Error("missing executable snapshot");
+        }
+        const file = path.join(bin, "job");
+        expect(snapshot.path).toBe(fs.realpathSync(file));
+        const check = () => revalidateApprovedMutableFileOperand({ snapshot, argv, cwd });
+        expect(await check()).toBe(true);
+        fs.writeFileSync(file, "echo changed\n");
+        expect(await check()).toBe(false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");
     const binDir = path.join(tmp, "bin");
