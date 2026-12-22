@@ -498,7 +498,9 @@ async function serveAuthorizedSessionHistory(
     snapshot: historySnapshot,
   });
   let streamStopped = false;
-  let streamQueue = Promise.resolve();
+  const pendingStreamWork: Array<() => Promise<void>> = [];
+  let streamQueue: Promise<void> | undefined;
+  let overflowRefresh = false;
   let pendingRefresh: (() => Promise<void>) | undefined;
   const streamResources: {
     heartbeat?: ReturnType<typeof setInterval>;
@@ -602,25 +604,36 @@ async function serveAuthorizedSessionHistory(
     return true;
   }
   const queueStreamWork = (work: () => Promise<void>) => {
-    streamQueue = streamQueue
-      .then(() => (isStreamClosed() ? undefined : work()))
-      .catch((error: unknown) => {
-        // Surface the underlying error so operators can distinguish transient
-        // infrastructure failures (for example a `getRuntimeConfig()` read error
-        // inside the reauth path) from deliberate revocation, then fail closed.
+    pendingStreamWork.push(work);
+    streamQueue ??= Promise.resolve().then(async () => {
+      try {
+        while (!isStreamClosed() && pendingStreamWork.length) {
+          await pendingStreamWork.shift()?.();
+        }
+      } catch (error) {
         log.warn("session history SSE stream work failed; closing stream", { error });
         closeStream();
-      });
+      } finally {
+        pendingStreamWork.length = 0;
+        streamQueue = undefined;
+      }
+    });
   };
 
+  const streamQueueIsFull = () => pendingStreamWork.length >= 32;
   const queueStreamRefresh = () => {
-    if (pendingRefresh) {
+    if (overflowRefresh || (pendingRefresh && !streamQueueIsFull())) {
       return;
+    }
+    if (streamQueueIsFull()) {
+      pendingStreamWork.length = 0;
+      overflowRefresh = true;
     }
     const refresh = async () => {
       await publishStream(() => {
         // Updates after this read starts need one trailing refresh.
         if (pendingRefresh === refresh) {
+          overflowRefresh = false;
           pendingRefresh = undefined;
         }
       });
@@ -643,6 +656,9 @@ async function serveAuthorizedSessionHistory(
   });
 
   streamResources.heartbeat = setInterval(() => {
+    if (streamQueueIsFull()) {
+      return;
+    }
     queueStreamWork(() => publishStream(() => res.write(": keepalive\n\n")));
   }, 15_000);
 
@@ -685,6 +701,10 @@ async function serveAuthorizedSessionHistory(
     if (updateTarget?.sessionKey !== historyTarget.sessionKey || !updateMatchesStore) {
       // Legacy notifications and unfamiliar aliases can invalidate canonical history,
       // but their carried payload does not establish physical or lifecycle ownership.
+      queueStreamRefresh();
+      return;
+    }
+    if (overflowRefresh || streamQueueIsFull()) {
       queueStreamRefresh();
       return;
     }

@@ -11,6 +11,7 @@ import type { SessionActorStorageWrites } from "../config/sessions/session-actor
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -454,6 +455,41 @@ describe("session history HTTP endpoints", () => {
       await stream.expectTexts(["first message", "during startup"]);
       await appendText(storePath, "after startup");
       await stream.expectTexts(["during startup", "after startup"]);
+    });
+  });
+
+  test("coalesces a backlog while an inline history update is being prepared", async () => {
+    const { storePath } = await seedSession({ text: "initial history" });
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    using _ = vi
+      .spyOn(sessionHistoryState.SessionHistorySseState.prototype, "prepareInlineMessage")
+      .mockImplementationOnce(async function (
+        this: sessionHistoryState.SessionHistorySseState,
+        update,
+      ) {
+        entered.resolve();
+        await release.promise;
+        return await this.prepareInlineMessage(update);
+      });
+
+    await withGatewayHistoryStream(async (stream) => {
+      await stream.expectTexts(["initial history"]);
+      const texts = Array.from({ length: 40 }, (_value, index) => `queued history ${index}`);
+      try {
+        await appendText(storePath, "held history message");
+        await entered.promise;
+        for (const text of texts) {
+          await appendText(storePath, text);
+        }
+      } finally {
+        release.resolve();
+      }
+
+      await stream.expectMessage("held history message", 2);
+      await stream.expectTexts(["initial history", "held history message", ...texts]);
+      await appendText(storePath, "live after recovery");
+      await stream.expectMessage("live after recovery", 43);
     });
   });
 
