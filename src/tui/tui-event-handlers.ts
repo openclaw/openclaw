@@ -60,6 +60,7 @@ type EventHandlerContext = Omit<
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
   forgetLocalBtwRunId?: (runId: string) => void;
+  pauseMessageQueue?: () => void;
 };
 
 export function createEventHandlers(context: EventHandlerContext) {
@@ -388,6 +389,7 @@ export function createEventHandlers(context: EventHandlerContext) {
       runCoordinator.collectTrackedSessionRunIds();
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
     if (!preserveRuns) {
+      context.pauseMessageQueue?.();
       state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
       reduceTuiSessionProjection(state, {
         type: "sessionReset",

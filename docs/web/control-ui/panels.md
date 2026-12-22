@@ -214,7 +214,7 @@ the window. Links in Settings open in your default browser.
 
 ### Download a file
 
-Click **Download file** beside the pencil and pointer icons. Mac tabs show a Save
+Open **Browser actions** and choose **Download file**. Mac tabs show a Save
 dialog. Agent tabs use their browser profile's session; browser nodes have a 10 MiB
 limit per file.
 

@@ -610,6 +610,7 @@ async function runSetupWizardOnce(
   const modelAuth = await completeSetupModelAuth({
     config: nextConfig,
     baseConfig: preModelAuthConfig,
+    sourceConfig: currentSetupSnapshot.sourceConfig,
     stagedCandidate: stagedModelAuth,
     opts,
     prompter,
@@ -772,7 +773,9 @@ async function runSetupWizardOnce(
     runtime,
   });
   await acknowledgeMigrationPromotion?.();
-  if (finalizeResult.launchedTui) {
+  if (finalizeResult.requestedServiceFailed) {
+    runtime.exit(1);
+  } else if (finalizeResult.launchedTui) {
     runtime.exit(0);
   }
 }

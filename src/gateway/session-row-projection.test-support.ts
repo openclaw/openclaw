@@ -481,6 +481,7 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    isConfirmedAbsent: () => false,
     exactSharingTarget(config, query) {
       return !disposed && config === cfg
         ? (projection.sharingTarget(query) ?? undefined)
