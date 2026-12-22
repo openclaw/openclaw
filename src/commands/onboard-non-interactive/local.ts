@@ -600,7 +600,7 @@ export async function finishNonInteractiveLocalSetup(
           hints: !opts.installDaemon
             ? [
                 "Non-interactive local setup only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`.",
-                `Fix: start \`${formatCliCommand("openclaw gateway run")}\`, or re-run the same command with \`--install-daemon\` or \`--skip-health\` added, leaving out any \`--reset\`, \`--reset-scope\`, \`--team\`, or \`--skip-daemon\`.`,
+                `Fix: run \`${formatCliCommand("openclaw gateway run")}\` or retry your command with \`--install-daemon\` or \`--skip-health\`. Omit \`--reset\`, \`--reset-scope\`, \`--team\`, \`--skip-daemon\`, and \`--no-install-daemon\`.`,
                 process.platform === "win32"
                   ? "Native Windows managed gateway install tries Scheduled Tasks first and falls back to a per-user Startup-folder login item when task creation is denied."
                   : undefined,
