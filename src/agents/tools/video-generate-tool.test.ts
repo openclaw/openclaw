@@ -565,7 +565,7 @@ describe("createVideoGenerateTool", () => {
   });
 
   it.each(["qa-primary/primary-v1", "primary-v1"])(
-    "tries %s before attributing detached fallback delivery to the successful provider",
+    "attributes fallback delivery and retries %s when explicitly requested",
     verifyFallbackDelivery,
   );
 
@@ -688,7 +688,22 @@ describe("createVideoGenerateTool", () => {
       model: "fallback-v1",
       status: "succeeded",
     });
-    expect(primary.generateVideo).toHaveBeenCalledOnce();
+    expect((await executeVideo(tool)).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-fallback",
+    });
+    vi.mocked(primary.generateVideo).mockResolvedValueOnce({
+      model: "primary-v1-normalized",
+      videos: [videoAsset("video", "primary.mp4")],
+    });
+    const retry = await executeVideo(tool, { model: primaryRef });
+    expect(retry.details).toMatchObject({ status: "started" });
+    await settlement.wait(2);
+    expect((await executeVideo(tool, { model: primaryRef })).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-primary",
+    });
+    expect(primary.generateVideo).toHaveBeenCalledTimes(2);
     expect(fallback.generateVideo).toHaveBeenCalledOnce();
   }
 

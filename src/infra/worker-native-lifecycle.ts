@@ -149,7 +149,7 @@ async function retireNativeResourceBroker(source: NativeSource): Promise<boolean
     await brokerLifetime.closing;
   }
   if (
-    source.hasActiveWorkers ||
+    [...(source.runtime?.handles.values() ?? [])].some((worker) => worker.ownsNativeResource) ||
     brokerLifetime.retainedUntilProcessExit ||
     brokerLifetime.host?.hasOpenNativeResourceClaims
   ) {

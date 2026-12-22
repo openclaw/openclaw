@@ -28,6 +28,7 @@ import { withPluginMetadataSnapshotScope } from "./current-plugin-metadata-snaps
 import { isCachedPluginRegistryLoad, isPluginRegistryLoadInFlight } from "./loader-cache.js";
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
 import {
+  bindBorrowedCachedRegistryView,
   loadOpenClawPluginsCore,
   loadOpenClawPluginsSteps,
   type InternalPluginLoadOverrides,
@@ -213,7 +214,8 @@ export async function loadOpenClawPluginsAsync(
   if (!canShareAsyncPluginLoad(options)) {
     return runPluginLoadStepsAsync(steps);
   }
-  const { cacheState, cacheKey, onlyPluginIds } = resolvePluginLoadCacheContext(options);
+  const cacheContext = resolvePluginLoadCacheContext(options);
+  const { cacheState, cacheKey, onlyPluginIds } = cacheContext;
   let pending = pendingCachedLoads.get(cacheState);
   if (!pending) {
     pending = new Map();
@@ -224,13 +226,13 @@ export async function loadOpenClawPluginsAsync(
     if (!joined.strict) {
       const registry = await joined.promise;
       maybeThrowOnPluginLoadError(registry, options.throwOnLoadError);
-      return registry;
+      return bindBorrowedCachedRegistryView(registry, options, cacheContext);
     }
     if (strict) {
-      return joined.promise;
+      return bindBorrowedCachedRegistryView(await joined.promise, options, cacheContext);
     }
     try {
-      return await joined.promise;
+      return bindBorrowedCachedRegistryView(await joined.promise, options, cacheContext);
     } catch {
       if (pending.get(cacheKey) === joined) {
         pending.delete(cacheKey);

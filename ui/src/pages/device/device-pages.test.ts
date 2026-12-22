@@ -1,13 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { createComponent } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type {
   NativeDeviceSettingsCapability,
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { i18n } from "../../i18n/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -176,10 +177,7 @@ function expectCookieWrite(
 }
 
 beforeEach(() => i18n.setLocale("en"));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("displays desktop worker failures without unsupported controls", async () => {
   const snapshot = createTauriDeviceSettingsSnapshot("windows");

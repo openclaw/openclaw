@@ -14,6 +14,7 @@ import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   beginReplyMessageInjectionTarget,
@@ -1142,6 +1143,41 @@ it.each([
     expect(claimPendingUserInputAnswer).toHaveBeenCalledTimes(mismatch ? 1 : 0);
   },
 );
+
+it("keeps saved user steering with its turn and leaves out unsaved and host input", async () => {
+  const operation = messageOperation(
+    vi.fn(async () => {}),
+    {
+      toolAuthorityFingerprint: "owner",
+    },
+  );
+  const saved = { role: "user" as const, content: "Attach the signed copy", timestamp: 1 };
+  const rows: (typeof saved)[] = [];
+  const steer = async (isInboundUserMessage: boolean, read: () => typeof saved | undefined) => {
+    const attempt = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "input",
+      {
+        isInboundUserMessage,
+        toolAuthorityFingerprint: "owner",
+        userTurnTranscriptRecorder: {
+          ...createUserTurnTranscriptRecorder({
+            input: { text: "input" },
+            target: createTestUserTurnTranscriptTarget(),
+          }),
+          getPersistedMessage: read,
+        },
+      },
+    );
+    await expect(attempt.acceptance).resolves.toBe(true);
+    await attempt.outcome;
+  };
+  await steer(true, () => rows[0]);
+  await steer(false, () => ({ ...saved, content: "Host note" }));
+  expect(readCommittedSteeredInputs(operation)).toEqual([]);
+  rows.push(saved);
+  expect(readCommittedSteeredInputs(operation)).toEqual([saved]);
+});
 
 it.each(["callback", "queue-fulfilled", "queue-rejected"] as const)(
   "reports acceptance through %s and composes the caller callback",

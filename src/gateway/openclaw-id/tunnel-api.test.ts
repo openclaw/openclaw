@@ -17,6 +17,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   linkedClaw,
@@ -100,13 +101,7 @@ describe("OpenClaw ID tunnel API", () => {
     const member = formatIrohEndpointKey(randomBytes(32));
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "acct-viewer",
-          role: "viewer",
-          peer_keys: [member],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("acct-viewer", "viewer", [member], null)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -152,13 +147,9 @@ describe("OpenClaw ID tunnel API", () => {
     expect(
       (
         await call(claw.w1, "POST", "statements", {
-          statement: await claw.sign({
-            op: "add",
-            account_id: "bob",
-            role: "operator",
-            peer_keys: [mail.peerKey],
-            invite_id: invite.inviteId,
-          }),
+          statement: await claw.sign(
+            memberAddition("bob", "operator", [mail.peerKey], invite.inviteId),
+          ),
         })
       ).status,
     ).toBe(200);
@@ -291,13 +282,7 @@ describe("OpenClaw ID tunnel API", () => {
     const peer = formatIrohEndpointKey(randomBytes(32));
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "acct-guest",
-          role: "unconfigured-role",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("acct-guest", "unconfigured-role", [peer], null)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });

@@ -336,13 +336,20 @@ export async function upgradeStateDirectory(params: {
       if (convergenceNeeded || heartbeatMigration) {
         try {
           dataMigrations = await measureStateUpgradeStep("automation-plan", async () => {
-            const [{ withArtifactPreservingStateReads }, { planDoctorStartupMigrations }] =
-              await Promise.all([
-                import("./artifact-preserving-state-reads.js"),
-                import("../commands/doctor-startup-migrations.js"),
-              ]);
-            return withArtifactPreservingStateReads(() =>
-              planDoctorStartupMigrations({ cfg: config, env }),
+            const [
+              { withArtifactPreservingStateReads },
+              { withSqliteSnapshotReuse },
+              { planDoctorStartupMigrations },
+            ] = await Promise.all([
+              import("./artifact-preserving-state-reads.js"),
+              import("../infra/sqlite-snapshot-reuse.js"),
+              import("../commands/doctor-startup-migrations.js"),
+            ]);
+            // A WAL database on a cross-VM mount is copied to be read; planning shares one copy.
+            return withSqliteSnapshotReuse(() =>
+              withArtifactPreservingStateReads(() =>
+                planDoctorStartupMigrations({ cfg: config, env }),
+              ),
             );
           });
         } catch (error) {
