@@ -24,11 +24,16 @@ export type InternalSessionTranscriptUpdate = {
   messageSeq?: number;
   runId?: string;
   assistantItemIds?: readonly string[];
+  modelPromptProjectionOnly?: true;
 };
 
 export type SessionTranscriptUpdate = Omit<
   InternalSessionTranscriptUpdate,
-  "sessionFile" | "lifecycleRevision" | "target" | "assistantItemIds"
+  | "sessionFile"
+  | "lifecycleRevision"
+  | "target"
+  | "assistantItemIds"
+  | "modelPromptProjectionOnly"
 > & {
   target: Omit<SessionTranscriptUpdateTarget, "storePath">;
 };
@@ -172,6 +177,7 @@ function normalizeSessionTranscriptUpdate(
     ...(messageSeq !== undefined ? { messageSeq } : {}),
     ...(runId ? { runId } : {}),
     ...(update.assistantItemIds ? { assistantItemIds: update.assistantItemIds } : {}),
+    ...(update.modelPromptProjectionOnly ? { modelPromptProjectionOnly: true } : {}),
   };
 }
 
