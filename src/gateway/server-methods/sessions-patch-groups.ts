@@ -8,14 +8,20 @@ export function resolveSessionPatchLifecycleTargets(targets: readonly PreparedPa
     kind: targets.every((target) => isReadMarkerOnly(target.fullPatch))
       ? ("read-marker" as const)
       : undefined,
-    targets: targets.map((target) =>
-      captureSessionTarget({
-        storeScope: target.storePath,
-        sessionKey: target.canonicalKey,
-        aliases: target.lifecycleIdentities,
-        incarnation: target.initialEntry?.sessionId,
-        agentId: target.targetAgentId,
-      }),
+    byPatch: new Map(
+      targets.map(
+        (target) =>
+          [
+            target,
+            captureSessionTarget({
+              storeScope: target.storePath,
+              sessionKey: target.canonicalKey,
+              aliases: target.lifecycleIdentities,
+              incarnation: target.initialEntry?.sessionId,
+              agentId: target.targetAgentId,
+            }),
+          ] as const,
+      ),
     ),
   };
 }

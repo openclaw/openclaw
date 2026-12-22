@@ -3,8 +3,9 @@ import {
   listenLoopback,
   closeHttpServer,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
@@ -69,7 +70,7 @@ async function upload(profileId: string, imageBase64 = "fixture") {
 }
 
 function holdRead(imageStage: boolean) {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const hold = async () => {
     entered.resolve();
@@ -86,11 +87,7 @@ function holdRead(imageStage: boolean) {
   return {
     release: release.resolve,
     wait: (response: Promise<Response>) =>
-      awaitGateBeforeSettlement(
-        entered.promise,
-        response,
-        "Read finished before authority barrier",
-      ),
+      entered.waitBefore(response, "Read finished before authority barrier"),
   };
 }
 

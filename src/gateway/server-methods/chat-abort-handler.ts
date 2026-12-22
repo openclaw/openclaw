@@ -186,6 +186,7 @@ export async function handleChatAbortRequestWithLifecycle(
         keepQueued: lifecycle.keepQueued,
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
+        markPhase: lifecycle.markPhase,
       },
       prepareAbortSession,
     );
@@ -623,6 +624,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   assertCurrent();
   const selectedEntry = await runSessionEntry(active.input);
+  lifecycle.markPhase?.("stopSettlement");
   const { aborted, descendants, failure } = await exactRun.stopExactClientRun({
     ops,
     cfg: abortCfg,
@@ -641,6 +643,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const descendantError = descendantAbortError(descendants, "Parent run");
   const errors: unknown[] = failure ? [failure.error] : [];
   if (aborted) {
+    lifecycle.markPhase?.("terminalPersistence");
     try {
       await waitForChatAbortAcknowledgment(
         waitForChatAbortTerminalPersistence(active).catch((error: unknown) => {

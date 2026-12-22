@@ -1,4 +1,4 @@
-import { markToolExecutionRefused } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { textResult } from "./tools/tool-results.js";
@@ -68,22 +68,38 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
   return availabilityBindings.get(tool)?.runPolicyDenied === true;
 }
 
+export type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
+
+export type HeldAgentToolCall = {
+  toolCallId: string;
+  params: unknown;
+  signal?: AbortSignal;
+  onUpdate?: Parameters<AnyAgentTool["execute"]>[3];
+  refuse: (message?: string, details?: Record<string, unknown>) => GatedToolResult;
+};
+
 export function gateAgentToolExecution<T extends AnyAgentTool>(
   tool: T,
   message: string,
   details?: Record<string, unknown>,
   cause?: "participation",
+  hold?: (call: HeldAgentToolCall) => Promise<GatedToolResult>,
 ): T {
-  const execute: T["execute"] = async () =>
-    markToolExecutionRefused(textResult(message, { ...details, gated: true }), {
+  const refuse = (reason = message, extra?: Record<string, unknown>) =>
+    markToolExecutionRefused(textResult(reason, { ...details, ...extra, gated: true }), {
       kind: "gated",
-      reason: message,
+      reason,
     });
+  const execute: T["execute"] = hold
+    ? async (toolCallId, params, signal, onUpdate) =>
+        await hold({ toolCallId, params, signal, onUpdate, refuse })
+    : async () => refuse();
   markToolExecutionRefused(execute, {
     kind: "gated",
     reason: message,
     pureGate: true,
     ...(cause ? { cause } : {}),
+    ...(hold ? { held: () => refuse() } : {}),
   });
   return markAgentToolExecutionUnavailable(
     copyAgentToolAvailability(tool, {
@@ -94,6 +110,19 @@ export function gateAgentToolExecution<T extends AnyAgentTool>(
       execute,
     }),
   );
+}
+
+export function isInertAgentToolGate(tool: Pick<AnyAgentTool, "execute">): boolean {
+  const refusal = readToolExecutionRefusal(tool.execute);
+  return refusal?.pureGate === true && refusal.held === undefined;
+}
+
+export async function executeAgentToolGate(
+  tool: Pick<AnyAgentTool, "execute">,
+  ...args: Parameters<AnyAgentTool["execute"]>
+): Promise<GatedToolResult> {
+  const held = readToolExecutionRefusal(tool.execute)?.held;
+  return held ? held() : await tool.execute(...args);
 }
 
 export function finalizeAgentToolAvailability<T extends ToolDefinition>(

@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
-import { isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import {
+  appendFailedCandidateAttempt,
+  throwFallbackFailureSummary,
+} from "../model-fallback-attempt.js";
+import type { FallbackAttempt } from "../model-fallback.types.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  appendFailoverErrorDetail,
+  appendProviderErrorDetail,
   ERROR_DETAILS_HINT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantRequestFailureCopy,
@@ -74,7 +82,10 @@ describe("renderAssistantRequestFailureCopy", () => {
       { errorCode: "incomplete_tool_call", errorMessage: "PRIVATE_PROVIDER_DETAIL" },
       "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
     ],
-    [{ errorMessage: '{"error":{"message":"database is locked PRIVATE_CANARY"}}' }, runFailure],
+    [
+      { errorMessage: '{"error":{"message":"database is locked PRIVATE_CANARY"}}' },
+      `${runFailure}\n\nError details: database is locked PRIVATE_CANARY`,
+    ],
   ])("renders safe live guidance for %j", (fields, expected) => {
     expect(live(fields)).toBe(expected);
   });
@@ -119,11 +130,16 @@ describe("renderAssistantRequestFailureCopy", () => {
   });
 
   it("keeps provider-owned 57014 errors out of storage cancellation handling", () => {
-    expectBoth("⚠️ The AI service needs a short break. Please try again in a few minutes.", {
-      errorCode: "57014",
-      errorType: "rate_limit_error",
-      errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
-    });
+    const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
+    expect(
+      copies(
+        makeAssistant({
+          errorCode: "57014",
+          errorType: "rate_limit_error",
+          errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
+        }),
+      ),
+    ).toEqual([`${copy}\n\nError details: Rate limit reached PRIVATE_PROVIDER_DETAIL`, copy]);
   });
 
   it.each([true, false])(
@@ -174,11 +190,13 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(copy.length).toBeLessThan(500);
   });
 
-  it("keeps malformed loading facts private", () => {
+  it("keeps malformed loading facts out of the copy", () => {
     const assistant = loading({
       errorBody: JSON.stringify({ requestedContextLength: Number.MAX_SAFE_INTEGER + 1 }),
     });
-    expect(formatUserFacingAssistantErrorText(assistant)).toBe(runFailure);
+    expect(formatUserFacingAssistantErrorText(assistant)).toBe(
+      `${runFailure}\n\nError details: PRIVATE_DETAIL`,
+    );
     expect(renderRecordedAssistantFailureCopy(assistant)).toBeUndefined();
   });
 
@@ -300,4 +318,265 @@ it("gives compacted-history recovery guidance for structured and terminal item c
     ).toBe(expected);
   }
   expect(renderRecordedAssistantFailureCopy({ errorMessage: expected })).toBe(expected);
+});
+
+it("appends the provider's reason to classified and generic failure copy", () => {
+  const cases = [
+    [
+      '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}',
+      "Upstream provider openai returned 429: Rate limit reached",
+    ],
+    [
+      '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+      "Overloaded",
+    ],
+    [
+      '402 {"error":{"message":"Your credit balance is too low."}}',
+      "Your credit balance is too low.",
+    ],
+    ["Provider stream ended without a reason", "Provider stream ended without a reason"],
+  ] as const;
+  for (const [raw, detail] of cases) {
+    const assistant = makeAssistant({ errorMessage: raw });
+    const live = formatUserFacingAssistantErrorText(assistant);
+    expect(live.endsWith(`\n\nError details: ${detail}`)).toBe(true);
+    expect(live.split(detail)).toHaveLength(2);
+  }
+  for (const raw of [
+    "connect ECONNREFUSED 10.0.0.5:11434",
+    '400 {"error":{"type":"invalid_request_error","message":"Bad tool schema"}}',
+    '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached: try again in 20s"}}',
+  ]) {
+    const text = formatUserFacingAssistantErrorText(makeAssistant({ errorMessage: raw }));
+    expect(text).not.toContain("Error details:");
+  }
+});
+
+it("reads the requested model's reason after fallbacks fail", () => {
+  const error = new FailoverError("All models failed (2)", {
+    reason: "server_error",
+    rawError: "fallback timed out",
+    requested: { provider: "openai", model: "gpt-5.4" },
+    attempts: [
+      {
+        provider: "openai",
+        model: "gpt-5.4",
+        reason: "server_error",
+        status: 502,
+        error: '502 {"error":{"message":"Upstream gateway failed"}}',
+        errorIsProviderDiagnostic: true,
+      },
+      { provider: "anthropic", model: "claude", reason: "timeout", error: "timed out" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("⚠️ Failed.", error)).toBe(
+    "⚠️ Failed.\n\nError details: Upstream gateway failed",
+  );
+});
+
+it("shows timeout diagnostics without inventing a duration for generic errors", () => {
+  const idle = formatUserFacingAssistantErrorText(
+    makeAssistant({ errorMessage: "LLM idle timeout (120s): no response from model" }),
+  );
+  expect(idle).toContain(
+    "Error details: Model response watchdog limit: 120s; elapsed time not reported; no response from model",
+  );
+  expect(appendProviderErrorDetail("Timed out.", "Request timed out.", "timeout")).toBe(
+    "Timed out.\n\nError details: Timeout stage and duration were not reported.",
+  );
+  expect(appendProviderErrorDetail("Failed.", "Connection error.", "timeout")).toBe("Failed.");
+});
+
+it("applies direct and group timeout-detail settings without losing safe shared facts", () => {
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    rawError: "LLM idle timeout (120s): no response from model",
+  });
+  expect(appendAudienceFailureDetail("Failed.", error, { ChatType: "direct" })).toContain("120s");
+  expect(appendAudienceFailureDetail("Failed.", error, { ChatType: "group" })).toBe("Failed.");
+  expect(
+    appendAudienceFailureDetail(
+      "Failed.",
+      error,
+      { ChatType: "group" },
+      {
+        messages: { providerErrorDetails: { group: true } },
+      },
+    ),
+  ).toContain("120s");
+  expect(
+    appendAudienceFailureDetail(
+      "Failed.",
+      error,
+      { ChatType: "direct" },
+      {
+        messages: { providerErrorDetails: { direct: false } },
+      },
+    ),
+  ).toBe("Failed.");
+});
+
+it("keeps known native timeout details in opted-in shared replies", () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.003829s; limit: 1200s; pending stage: saving conversation progress.";
+  expect(appendProviderErrorDetail("Failed.", detail, "timeout", undefined, true)).toBe(
+    "Failed.\n\nError details: " + detail,
+  );
+});
+
+it("does not share unstructured timeout diagnostics", () => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Timeout while reading Confidential Forecast",
+      "timeout",
+      undefined,
+      true,
+    ),
+  ).toBe("Failed.");
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    timeout: { timeoutPhase: "provider", retryCount: 6 },
+  });
+  expect(appendFailoverErrorDetail("Failed.", error, true)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
+  );
+});
+
+it.each([false, true])("does not disclose timeout payload echoes (shared=%s)", (shared) => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      '408 {"error":{"message":"Timeout while processing private project summary"}}',
+      "timeout",
+      undefined,
+      shared,
+    ),
+  ).toBe("Failed.");
+});
+
+it("keeps the aggregate provider diagnostic when the requested attempt has no diagnostic", () => {
+  const error = new FailoverError("All models failed", {
+    reason: "server_error",
+    rawError: '502 {"error":{"message":"Upstream unavailable"}}',
+    requested: { provider: "openai", model: "example" },
+    attempts: [
+      { provider: "openai", model: "example", reason: "unknown", error: "Local setup failure" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Upstream unavailable",
+  );
+});
+
+it("keeps the requested timeout stage and retries separate from fallback failures", () => {
+  const requested = { provider: "openai", model: "example" };
+  const fallback = { provider: "other", model: "example" };
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: requested,
+    error: new FailoverError("Request timed out.", {
+      ...requested,
+      reason: "timeout",
+      rawError: "Request timed out.",
+      timeout: { timeoutPhase: "provider", retryCount: 6 },
+    }),
+  });
+  const lastError = new FailoverError("Unavailable", { ...fallback, reason: "server_error" });
+  appendFailedCandidateAttempt({ attempts, candidate: fallback, error: lastError });
+  let error: unknown;
+  try {
+    throwFallbackFailureSummary({
+      attempts,
+      lastError,
+      label: "models",
+      formatAttempt: (attempt) => attempt.error,
+      candidates: [
+        { ...requested, routeOrigin: "requested", routeResolution: "resolved" },
+        { ...fallback, routeOrigin: "configured-fallback", routeResolution: "resolved" },
+      ],
+    });
+  } catch (failure) {
+    error = failure;
+  }
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
+  );
+});
+
+it("strips account identifiers from the provider's reason", () => {
+  const live = (message: string) =>
+    formatUserFacingAssistantErrorText(
+      makeAssistant({ errorMessage: `429 ${JSON.stringify({ error: { message } })}` }),
+    ).split("\n\nError details: ")[1];
+  expect(
+    live(
+      "Rate limit reached for gpt-6.3-astra in organization org-Xy12AbCdEf on tokens per min (TPM): Limit 2000000, Used 1998500, Requested 4200. Please try again in 30ms.",
+    ),
+  ).toBe(
+    "Rate limit reached for gpt-6.3-astra in organization [id] on tokens per min (TPM): Limit 2000000, Used 1998500, Requested 4200. Please try again in 30ms.",
+  );
+  expect(live("Quota exceeded for proj_Ab12Cd34Ef. Contact owner@example.com.")).toBe(
+    "Quota exceeded for [id]. Contact [email].",
+  );
+});
+
+it("strips IPv6, bracketed hosts, host ports and single-segment private paths", () => {
+  for (const identifier of [
+    "::1",
+    "::1.",
+    "2001:db8::",
+    "2001:db8::1",
+    "fe80::1%eth0",
+    "::ffff:192.0.2.1",
+    "[::1]:8080",
+    "[2001:db8::1]:443",
+    "[private-host]:8080",
+    "localhost:11434",
+    "api.example.com:443",
+    "C:\\secret",
+    "C:/secret",
+    "C:\\Users\\private\\key.txt",
+    "\\\\server\\share\\secret",
+    "~/secret",
+    "~\\secret",
+    "/secret",
+  ]) {
+    const raw = JSON.stringify({ error: { message: "Upstream failed at " + identifier } });
+    for (const shared of [false, true]) {
+      const text = appendProviderErrorDetail("Failed.", raw, "server_error", undefined, shared);
+      expect(text).toContain("Error details: Upstream failed at");
+      expect(text).not.toContain(identifier);
+    }
+  }
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Upstream failed at 2001:db8:abcd:1234:5678:9abc:def0:1234: unavailable",
+      "server_error",
+    ),
+  ).toBe("Failed.\n\nError details: Upstream failed at [ip]: unavailable");
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Upstream returned 429: Rate limit reached",
+      "server_error",
+    ),
+  ).toContain("429: Rate limit reached");
+  expect(
+    appendProviderErrorDetail("Failed.", "Overloaded. Retry after 12:30", "server_error"),
+  ).toBe("Failed.\n\nError details: Overloaded. Retry after 12:30");
+});
+
+it("preserves provider details in shared formatting when direct delivery opts out", () => {
+  const message = makeAssistant({
+    errorMessage: '502 {"error":{"message":"Upstream refused this request"}}',
+  });
+  expect(formatUserFacingAssistantErrorText(message)).toContain("Error details:");
+  expect(
+    formatUserFacingAssistantErrorText(message, {
+      cfg: { messages: { providerErrorDetails: { direct: false } } },
+    }),
+  ).toBe(formatUserFacingAssistantErrorText(message));
 });

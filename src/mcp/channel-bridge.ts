@@ -196,17 +196,45 @@ export class OpenClawChannelBridge {
     includeLastMessage?: boolean;
   }): Promise<ConversationDescriptor[]> {
     await this.waitUntilReady();
-    const response: SessionListResult = await this.requestGateway("sessions.list", {
-      limit: params?.limit ?? 50,
+    const requestedChannel = normalizeOptionalLowercaseString(params?.channel);
+    const targetLimit = params?.limit ?? 50;
+    const options = {
+      limit: targetLimit,
       search: params?.search,
       includeDerivedTitles: params?.includeDerivedTitles ?? true,
       includeLastMessage: params?.includeLastMessage ?? true,
-    });
-    const requestedChannel = normalizeOptionalLowercaseString(params?.channel);
-    return (response.sessions ?? [])
-      .map(toConversation)
-      .filter((conversation): conversation is ConversationDescriptor => Boolean(conversation))
-      .filter((conversation) => !requestedChannel || conversation.channel === requestedChannel);
+    };
+    const conversations = new Map<string, ConversationDescriptor>();
+    let offset = 0;
+    while (conversations.size < targetLimit) {
+      const { sessions, hasMore, nextOffset } = await this.requestGateway<SessionListResult>(
+        "sessions.list",
+        offset ? { ...options, limit: Math.max(targetLimit, 50), offset } : options,
+      );
+      if (!sessions?.length) {
+        break;
+      }
+      for (const row of sessions) {
+        const conversation = toConversation(row);
+        if (!conversation || (requestedChannel && conversation.channel !== requestedChannel)) {
+          continue;
+        }
+        conversations.set(conversation.sessionKey, conversation);
+        if (conversations.size === targetLimit) {
+          break;
+        }
+      }
+      if (
+        !hasMore ||
+        typeof nextOffset !== "number" ||
+        !Number.isSafeInteger(nextOffset) ||
+        nextOffset <= offset
+      ) {
+        break;
+      }
+      offset = nextOffset;
+    }
+    return [...conversations.values()];
   }
 
   async getConversation(sessionKey: string): Promise<ConversationDescriptor | null> {
@@ -383,7 +411,8 @@ export class OpenClawChannelBridge {
 
   private async handleHelloOk(): Promise<void> {
     try {
-      await this.requestGateway("sessions.subscribe", {});
+      // events_poll forwards every message, including custom-role bodies the roster omits by default.
+      await this.requestGateway("sessions.subscribe", { includeMessageBodies: true });
       this.ready = true;
       this.readiness.resolve();
     } catch (error) {

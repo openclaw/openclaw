@@ -16,11 +16,6 @@ vi.mock("../../../agents/embedded-agent.js", async (importOriginal) => ({
   runEmbeddedAgent: runEmbeddedAgentMock,
 }));
 
-vi.mock("../../../memory/memory-artifact-provenance.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../memory/memory-artifact-provenance.js")>()),
-  recordMemoryArtifactWriteProvenance: vi.fn().mockResolvedValue(undefined),
-}));
-
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 beforeEach(() => {

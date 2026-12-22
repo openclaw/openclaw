@@ -1457,6 +1457,52 @@ describe("capability cli", () => {
     },
   );
 
+  it("reports video duration and resolution normalization", async () => {
+    const normalization = {
+      durationSeconds: {
+        requested: 12,
+        applied: 10,
+        supportedValues: [2, 3, 4, 5, 6, 7, 8, 9, 10],
+      },
+      resolution: { requested: "1080P", applied: "720p" },
+    };
+    mocks.generateVideo.mockResolvedValue({
+      provider: "fal",
+      model: "fal-ai/wan/v2.2-a14b/text-to-video",
+      attempts: [],
+      normalization,
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(
+      ...cliOptions({
+        model: "fal/fal-ai/wan/v2.2-a14b/text-to-video",
+        duration: 12,
+        resolution: "1080P",
+      }),
+    );
+
+    expect(firstJsonOutput()?.normalization).toEqual(normalization);
+  });
+
+  it.each([
+    ["google/gemini-omni-1.2-flash", "4k", "4K"],
+    ["fal/fal-ai/wan/v2.2-a14b/text-to-video", "580p", "580P"],
+    ["fal/fal-ai/custom/text-to-video", "Portrait-HD", "Portrait-HD"],
+  ])("passes %s resolution %s through to the runtime", async (model, resolution, expected) => {
+    mocks.generateVideo.mockResolvedValue({
+      provider: "google",
+      model: "gemini-omni-1.2-flash",
+      attempts: [],
+      ignoredOverrides: [],
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(...cliOptions({ model, resolution }));
+
+    expect(firstVideoGenerationCall()?.resolution).toBe(expected);
+  });
+
   it("fails video generate when a provider returns an undeliverable asset", async () => {
     mocks.generateVideo.mockResolvedValue({
       provider: "vydra",
@@ -1745,7 +1791,7 @@ describe("capability cli", () => {
         }
         await writeFile(...args);
       });
-      const requested = `${fixture.outputBase}.mp3`;
+      const requested = fixture.outputBase;
       const running = scope.track(() =>
         convertTts("--gateway", "--voice", "alloy", "--output", requested),
       );
@@ -1776,6 +1822,73 @@ describe("capability cli", () => {
       await scope.drain();
     },
   );
+
+  it("refuses to overwrite existing files when TTS output rewrites an explicit extension", async () => {
+    const fixture = await outputFixture(".wav", "existing-speech");
+    const sourcePath = path.join(tempDirs.make("tts-source-"), "source.wav");
+    const wav = Buffer.alloc(64);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(56, 4);
+    wav.write("WAVEfmt ", 8, "ascii");
+    await fs.writeFile(sourcePath, wav);
+
+    const primeGatewayTts = () =>
+      mocks.callGateway.mockResolvedValueOnce({
+        audioPath: sourcePath,
+        provider: "google",
+        outputFormat: "wav",
+        voiceCompatible: false,
+      });
+
+    primeGatewayTts();
+    const requestedMp3 = `${fixture.outputBase}.mp3`;
+    await expect(convertTts("--gateway", "--output", requestedMp3)).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains("Refusing to overwrite existing file at derived output path");
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    await expectOutputFile(fixture, "existing-speech");
+
+    vi.clearAllMocks();
+    primeGatewayTts();
+    const freshMp3 = path.join(fixture.dir, "fresh.mp3");
+    const freshWav = path.join(fixture.dir, "fresh.wav");
+    await convertTts("--gateway", "--output", freshMp3);
+    expect(await fs.readFile(freshWav)).toEqual(wav);
+
+    vi.clearAllMocks();
+    primeGatewayTts();
+    await convertTts("--gateway", "--output", fixture.outputPath);
+    expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
+  });
+
+  it("uses the selected agent's configured embedding width only with its memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    mocks.createEmbeddingProvider.mockClear();
+    await runCapability(
+      "embedding",
+      "create",
+      "--model",
+      "openai/text-embedding-3-small",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
 
   registerEmbeddingCapabilityCliTests({
     embedBatch: mocks.embedBatch,

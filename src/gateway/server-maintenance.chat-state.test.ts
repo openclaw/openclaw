@@ -7,6 +7,7 @@ import {
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { retireSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createChatAbortMarker } from "./server-chat-state.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
 import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
@@ -48,10 +49,7 @@ function seedStaleRunBuffers(deps: MaintenanceTimerDeps, runId: string, aborted 
 }
 
 describe("gateway chat-state maintenance", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each(["progress", "aborted", "recent"] as const)(
     "sweeps abandoned records while retaining recent activity (%s)",

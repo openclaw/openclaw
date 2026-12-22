@@ -8,12 +8,10 @@ read_when:
 title: "Tavily"
 ---
 
-[Tavily](https://tavily.com) is a search API designed for AI applications. OpenClaw exposes it in two ways:
+[Tavily](https://tavily.com) is a search API for AI applications. OpenClaw uses it in two ways:
 
 - as the `web_search` provider for the generic search tool
 - as explicit plugin tools: `tavily_search` and `tavily_extract`
-
-Tavily returns structured results optimized for LLM consumption, with configurable search depth, topic filtering, domain filters, AI-generated answer summaries, and content extraction from URLs (including JavaScript-rendered pages).
 
 | Property  | Value                                                                                         |
 | --------- | --------------------------------------------------------------------------------------------- |
@@ -87,37 +85,20 @@ Use this when you want Tavily-specific search controls instead of generic `web_s
 | `include_domains` | string array | (none)                                 | Only include results from these domains.      |
 | `exclude_domains` | string array | (none)                                 | Exclude results from these domains.           |
 
-For publication metadata, use `topic: "news"`. When Tavily supplies a
-`published_date`, OpenClaw returns it as `published`; GMT news timestamps are
-converted to ISO 8601. Missing dates, relative ages, and arbitrary text stay
-absent. A `time_range` filter is not evidence of a publication date, and returned
-dates still need source verification for freshness-sensitive workflows.
-
-Search depth tradeoff:
-
-| Depth      | Speed  | Relevance | Best for                             |
-| ---------- | ------ | --------- | ------------------------------------ |
-| `basic`    | Faster | High      | General-purpose queries (default).   |
-| `advanced` | Slower | Highest   | Precision research and fact-finding. |
+For publication dates, use `topic: "news"`. Results include `published` only when Tavily
+supplies a date. `time_range` does not prove a publication date.
 
 ### `tavily_extract`
 
-Use this to extract clean content from one or more URLs. Handles JavaScript-rendered pages and supports query-focused chunking for targeted extraction.
+Use this to extract clean content from one or more URLs, including JavaScript-rendered pages.
 
-| Parameter           | Type         | Constraints / default         | Description                                                 |
-| ------------------- | ------------ | ----------------------------- | ----------------------------------------------------------- |
-| `urls`              | string array | required, 1-20                | URLs to extract content from.                               |
-| `query`             | string       | (optional)                    | Rerank extracted chunks by relevance to this query.         |
-| `extract_depth`     | enum         | `basic` (default), `advanced` | Use `advanced` for JS-heavy pages, SPAs, or dynamic tables. |
-| `chunks_per_source` | integer      | 1-5; **requires `query`**     | Chunks returned per URL. Errors if set without `query`.     |
-| `include_images`    | boolean      | default `false`               | Include image URLs in results.                              |
-
-Extract depth tradeoff:
-
-| Depth      | When to use                                |
-| ---------- | ------------------------------------------ |
-| `basic`    | Simple pages. Try this first.              |
-| `advanced` | JS-rendered SPAs, dynamic content, tables. |
+| Parameter           | Type         | Constraints / default         | Description                                                             |
+| ------------------- | ------------ | ----------------------------- | ----------------------------------------------------------------------- |
+| `urls`              | string array | required, 1-20                | URLs to extract content from.                                           |
+| `query`             | string       | (optional)                    | Rerank extracted chunks by relevance to this query.                     |
+| `extract_depth`     | enum         | `basic` (default), `advanced` | Try `basic` first. Use `advanced` for JS-heavy pages or dynamic tables. |
+| `chunks_per_source` | integer      | 1-5; **requires `query`**     | Chunks returned per URL. Errors if set without `query`.                 |
+| `include_images`    | boolean      | default `false`               | Include image URLs in results.                                          |
 
 <Tip>
 Batch larger URL lists into multiple `tavily_extract` calls (max 20 per request). Use `query` plus `chunks_per_source` to get only relevant content instead of full pages.
@@ -137,11 +118,9 @@ The generic `web_search` tool with Tavily as provider supports `query` and `coun
 
 ## Advanced configuration
 
-Tavily `web_search` and `tavily_search` use `tools.web.search.cacheTtlMinutes`
-for OpenClaw's local result cache (default: 15 minutes). Set it to `0` to bypass
-cache reads and writes. A shorter TTL limits reuse of existing entries; a
-longer TTL does not extend their original expiry. This setting does not control
-the separate `tavily_extract` cache.
+`tools.web.search.cacheTtlMinutes` (default: 15) controls the local result cache for
+`web_search` and `tavily_search`. Set it to `0` to turn the cache off. It does not
+affect `tavily_extract`.
 
 <AccordionGroup>
   <Accordion title="API key resolution order">
@@ -155,12 +134,10 @@ the separate `tavily_extract` cache.
   </Accordion>
 
   <Accordion title="Custom base URL">
-    Override `plugins.entries.tavily.config.webSearch.baseUrl`, or set `TAVILY_BASE_URL`, if you front Tavily through a proxy. Config takes priority over the env var. The default is `https://api.tavily.com`. A non-default `baseUrl` is honored as typed, including a private, internal or loopback host, and requests are permitted to that host only. Cloud-metadata destinations are always refused, as is a hostname whose DNS answer is a loopback, link-local or cloud-metadata address; with an HTTP(S) proxy in the environment, the proxy resolves the hostname.
-    An invalid custom URL fails before sending a request; it does not fall back to hosted Tavily.
-  </Accordion>
+    To use a proxy in front of Tavily, set `plugins.entries.tavily.config.webSearch.baseUrl` or `TAVILY_BASE_URL`. Config takes priority. A private, internal, or loopback host is allowed when you enter it directly. Cloud-metadata addresses are always refused, and so are hostnames that resolve to a loopback, link-local, or cloud-metadata address.
 
-  <Accordion title="`chunks_per_source` requires `query`">
-    `tavily_extract` rejects calls that pass `chunks_per_source` without a `query`. Tavily ranks chunks by query relevance, so the parameter is meaningless without one.
+    An invalid URL fails; it does not fall back to hosted Tavily.
+
   </Accordion>
 </AccordionGroup>
 

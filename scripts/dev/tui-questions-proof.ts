@@ -16,6 +16,7 @@ import {
   waitFor,
   type PtyRun,
 } from "../../src/tui/tui-pty-test-support.js";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const self = fileURLToPath(import.meta.url);
@@ -122,10 +123,7 @@ async function stopChild(child: ChildProcessWithoutNullStreams) {
 
 async function freePort() {
   const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   assert(address && typeof address !== "string");
   await new Promise<void>((resolve, reject) => {

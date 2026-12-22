@@ -1,13 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import * as writerQueue from "../shared/store-writer-queue.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint, createEnteredGate } from "./entered-gate.test-support.js";
 import * as workspaceBootstrap from "./workspace-bootstrap-publish.js";
 import { holdWorkspacePreparationSnapshot } from "./workspace-preparation-queue.test-support.js";
 import { runWorkspacePreparation } from "./workspace-preparation.js";
@@ -60,10 +57,8 @@ export function registerWorkspacePreparationTests({
             ),
           ),
         );
-        const discovering = createDeferred();
-        const releaseDiscovery = createDeferred();
-        const working = createDeferred();
-        const releaseWork = createDeferred();
+        const discoveryGate = createEnteredGate();
+        const workGate = createEnteredGate();
         const failure = new Error("Discovery failed");
         let firstCapture = true;
         using _ = vi
@@ -71,8 +66,7 @@ export function registerWorkspacePreparationTests({
           .mockImplementation(async (dir) => {
             if (firstCapture) {
               firstCapture = false;
-              discovering.resolve();
-              await releaseDiscovery.promise;
+              await discoveryGate.hold();
               if (kind === "failed-discovery") {
                 throw failure;
               }
@@ -81,23 +75,22 @@ export function registerWorkspacePreparationTests({
           });
         const order: string[] = [];
         const first = runWorkspacePreparation(tempDir, async () => {
-          working.resolve();
-          await releaseWork.promise;
+          await workGate.hold();
           order.push("first");
         });
         void first.catch(() => {});
         let follower: Promise<void> | undefined;
         try {
-          await withinTest(discovering.promise, signal);
+          await withinTest(discoveryGate.entered, signal);
           follower = runWorkspacePreparation(followerDir, async () => {
             order.push("follower");
           });
           await Promise.resolve();
-          releaseDiscovery.resolve();
+          discoveryGate.release();
           if (kind === "failed-discovery") {
             await expect(first).rejects.toBe(failure);
           } else {
-            await withinTest(working.promise, signal);
+            await withinTest(workGate.entered, signal);
           }
           await withinTest(
             runWorkspacePreparation(independent, async () => {
@@ -105,7 +98,7 @@ export function registerWorkspacePreparationTests({
             }),
             signal,
           );
-          releaseWork.resolve();
+          workGate.release();
           if (kind !== "failed-discovery") {
             await withinTest(first, signal);
           }
@@ -114,8 +107,8 @@ export function registerWorkspacePreparationTests({
             kind === "failed-discovery" ? ["follower"] : ["first", "follower"],
           );
         } finally {
-          releaseDiscovery.resolve();
-          releaseWork.resolve();
+          discoveryGate.release();
+          workGate.release();
           await Promise.allSettled([first, follower]);
         }
       },
@@ -323,7 +316,7 @@ export function registerWorkspacePreparationTests({
         await using held = holdSnapshot([dir, followerDir]);
         const first = held.run(() => ensureAgentWorkspace({ dir }));
         await held.ready(first, signal);
-        const enqueued = createDeferred();
+        const enqueued = createTestCheckpoint();
         const enqueue = writerQueue.runQueuedStoreWrite;
         using _ = vi.spyOn(writerQueue, "runQueuedStoreWrite").mockImplementation((input) => {
           const pending = enqueue(input);
@@ -336,14 +329,7 @@ export function registerWorkspacePreparationTests({
         const follower = held.run(() =>
           ensureAgentWorkspace({ dir: followerDir, purpose: "Forbidden replacement write" }),
         );
-        await withinTest(
-          awaitGateBeforeSettlement(
-            enqueued.promise,
-            follower,
-            "Workspace follower was not queued",
-          ),
-          signal,
-        );
+        await enqueued.waitBefore(follower, "Workspace follower was not queued", signal);
         held.expectQueued();
         if (replacement === "alias") {
           await fs.unlink(alias);

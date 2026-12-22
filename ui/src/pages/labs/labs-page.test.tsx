@@ -111,7 +111,7 @@ async function expectPatch(
   feature: string,
 ) {
   await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
-  expect(runtimeConfig.patch).toHaveBeenCalledWith({ raw, note: `labs: update ${feature}` });
+  expect(runtimeConfig.patch.mock.calls[0]?.[0]).toEqual({ raw, note: `labs: update ${feature}` });
 }
 
 const experimental = (values: Record<string, unknown>) => ({
@@ -171,6 +171,7 @@ describe("LabsPage", () => {
       hostEnabled(false),
     ],
     ["Speech bubbles", "chatBubbles", true, {}, experimental({ chatBubbles: true })],
+    ["Audio recordings", "audioRecordings", true, {}, experimental({ audioRecordings: true })],
     [
       "Desktop on the computer running OpenClaw",
       "hostDesktop",

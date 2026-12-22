@@ -991,7 +991,7 @@ describe("printDaemonStatus", () => {
     expect(logs).not.toContain("not a warm-up delay");
   });
   it("does not recommend reinstalling an overridden launcher for a reachable newer Gateway", () => {
-    printDaemonStatus({
+    const status = {
       cli: { version: "2026.11.1" },
       gateway: { ...gateway, version: "2026.11.2" },
       service: {
@@ -1000,10 +1000,21 @@ describe("printDaemonStatus", () => {
           managedOverrides: { launcher: "command" },
         },
       },
-    });
-    expect(output(runtime.error)).toContain("running Gateway is version 2026.11.2");
-    expect(output(runtime.error)).not.toContain("or reinstall the Gateway service");
-    expect(output(runtime.error)).toContain("CLI matching the running Gateway");
+    } satisfies StatusFixture;
+    for (const [platform, lookupCommand] of [
+      ["linux", "which openclaw"],
+      ["win32", "where.exe openclaw"],
+    ] as const) {
+      runtime.error.mockClear();
+      withMockedPlatform(platform, () => printDaemonStatus(status));
+      const errors = output(runtime.error);
+      expect(errors).toContain("running Gateway is version 2026.11.2");
+      expect(errors).not.toContain("or reinstall the Gateway service");
+      expect(errors).toContain("CLI matching the running Gateway");
+      expect(errors).toContain(
+        `Check \`openclaw --version\`, \`${lookupCommand}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
+      );
+    }
   });
   it("does not warn about the service install when it matches the CLI version", () => {
     printDaemonStatus({

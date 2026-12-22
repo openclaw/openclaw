@@ -26,7 +26,7 @@ type NodeWorkerContainerExpectedOwner = {
   launchId: string;
 };
 
-const DEFAULT_NODE_WORKER_CONTAINER_IMAGE = "node:24.22.1-slim";
+const DEFAULT_NODE_WORKER_CONTAINER_IMAGE = "node:24.24.0-slim";
 const CONTAINER_REVALIDATION_TIMEOUT_MS = 30_000;
 
 const HOST_LABEL = "openclaw.node-worker.host";

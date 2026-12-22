@@ -44,8 +44,10 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolvePatchedSessionModelRef } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
@@ -53,6 +55,7 @@ import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.
 export function createSessionAccessProgramValidation(params: {
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   entry: SessionEntry;
+  accessContext?: "model-change";
   validateModelSelection?: () => ErrorShape | undefined;
 }): () => ErrorShape | undefined {
   return () => {
@@ -61,7 +64,11 @@ export function createSessionAccessProgramValidation(params: {
       return modelError;
     }
     try {
-      assertOperatorAccessProgramAllowed(params.operatorAuthority, params.entry.cyberAccessProgram);
+      assertOperatorAccessProgramAllowed(
+        params.operatorAuthority,
+        params.entry.cyberAccessProgram,
+        params.accessContext,
+      );
       return undefined;
     } catch (error) {
       return errorShape(ErrorCodes.FORBIDDEN, formatErrorMessage(error));
@@ -110,10 +117,12 @@ export function persistSessionPatchModelSelection(params: {
 }
 
 export function refreshSessionPatchQueuedSelection(params: {
+  operatorPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
   cfg: OpenClawConfig;
   entry: SessionEntry;
+  directClient?: boolean;
   patch: SessionsPatchParams;
-  sessionKey: string;
+  target: SessionTarget;
   agentId: string;
   catalog?: ModelCatalogEntry[];
 }): void {
@@ -122,15 +131,17 @@ export function refreshSessionPatchQueuedSelection(params: {
   if (!thinkingChanged && params.patch.cyberAccessProgram === undefined) {
     return;
   }
-  const { cfg, entry, sessionKey, agentId } = params;
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  const { cfg, entry, target, agentId, operatorPolicy } = params;
+  const { sessionKey } = target;
+  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey, operatorPolicy);
   if (!model) {
     return;
   }
   refreshQueuedFollowupSession({
-    key: sessionKey,
+    target,
     ...(modelSelectionChanged
       ? {
+          explicitModelSelection: params.directClient,
           nextProvider: model.provider,
           nextModel: model.model,
           nextRouteResolution: entry.modelOverrideRouteResolution,
@@ -484,6 +495,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     agentId: params.agentId,
     context: params.placement.context,
     entry: params.entry,
+    previousEntry: params.expectedEntry,
     key: params.patch.key,
     sessionKey: params.placement.sessionKey,
     patch: params.patch,

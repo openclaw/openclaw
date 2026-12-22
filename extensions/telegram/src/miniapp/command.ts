@@ -1,9 +1,9 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi, PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
+import { issueTelegramMiniAppUrl, type TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
-import { resolveTelegramMiniAppUrls, TELEGRAM_MINIAPP_URL_ERROR } from "./url.js";
+import { TELEGRAM_MINIAPP_URL_ERROR } from "./url.js";
 
 export function registerTelegramMiniAppCommand(
   api: OpenClawPluginApi,
@@ -72,24 +72,4 @@ function isTelegramDirectCommand(ctx: PluginCommandContext): boolean {
     return false;
   }
   return /^telegram:\d+$/.test(from) || sessionKey.includes(":telegram:direct:");
-}
-
-export async function issueTelegramMiniAppUrl(params: {
-  cfg: OpenClawConfig;
-  issue: TelegramMiniAppLaunchTickets["issue"];
-  accountId: string;
-  userId: string;
-  portalId?: string;
-}): Promise<string | undefined> {
-  const { cfg, issue, accountId, userId, portalId } = params;
-  const urls = await resolveTelegramMiniAppUrls({ cfg }).catch(() => undefined);
-  if (!urls) {
-    return undefined;
-  }
-  const pageUrl = new URL(portalId === undefined ? "" : "portal", urls.pageUrl);
-  pageUrl.searchParams.set("accountId", accountId);
-  pageUrl.hash = new URLSearchParams({
-    launchTicket: issue({ accountId, userId, portalId }),
-  }).toString();
-  return pageUrl.toString();
 }

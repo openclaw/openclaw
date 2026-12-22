@@ -99,7 +99,7 @@ export function sessionScope(store: TestStore, agentId = "main") {
 }
 
 export const runStoreDoctor = (store: TestStore, mode: DoctorSessionSqliteMode) =>
-  runDoctorSessionSqlite({ env: store.env, store: store.storePath, mode });
+  runDoctorSessionSqlite({ env: store.env, store: store.storePath, mode, integrityCheck: "quick" });
 
 export async function retireRecovery(
   store: Pick<TestStore, "env">,
@@ -121,7 +121,7 @@ export async function seedRetainedSource(
 ) {
   const fixture = await seedDeferredPluginSessionSource(state, layout, pluginId);
   const { cfg, scope, storePath } = fixture;
-  const options = { cfg, env: state.env, allAgents: true };
+  const options = { cfg, env: state.env, allAgents: true, integrityCheck: "quick" as const };
   const receiptParams = (target: DoctorSessionSqliteTargetReport) => ({
     cfg,
     env: state.env,

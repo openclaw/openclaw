@@ -4,6 +4,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { registerPreparedModelRuntimeClose } from "../agents/prepared-model-runtime.lifecycle.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -212,8 +213,7 @@ describe("Gateway startup lifetime", () => {
         });
       const clearSecretsSpy = vi.spyOn(secretsModule, "clearSecretsRuntimeSnapshotState");
       const database = new DatabaseSync(":memory:");
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const gate = createEnteredGate();
       const disposalError = new Error("synthetic early SDK disposal failure");
       let sdkHost: LegacyPluginSdkResourceHost | undefined;
       let startupError: unknown;
@@ -226,8 +226,7 @@ describe("Gateway startup lifetime", () => {
           inspection.register("startup-provider", {
             id: "native",
             dispose: async () => {
-              entered.resolve();
-              await resume.promise;
+              await gate.hold();
               database.close();
               if (disposalFails) {
                 throw disposalError;
@@ -245,12 +244,12 @@ describe("Gateway startup lifetime", () => {
         });
       const outcome = createGatewayKernel().catch((error: unknown) => error);
       try {
-        await entered.promise;
+        await gate.entered;
         expect(database.isOpen).toBe(true);
         expect(metadataOwners).toHaveLength(1);
         expect(released).not.toHaveBeenCalled();
         expect(clearSecretsSpy).not.toHaveBeenCalled();
-        resume.resolve();
+        gate.release();
         const failure = await outcome;
         expect(startupError).toBeInstanceOf(Error);
         if (disposalFails) {
@@ -265,7 +264,7 @@ describe("Gateway startup lifetime", () => {
         expect(clearSecretsSpy).toHaveBeenCalledOnce();
         expect(released).toHaveBeenCalledOnce();
       } finally {
-        resume.resolve();
+        gate.release();
         await outcome;
         bootstrapSpy.mockRestore();
         metadataSpy.mockRestore();

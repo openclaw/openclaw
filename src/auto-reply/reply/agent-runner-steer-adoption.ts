@@ -7,6 +7,7 @@ import {
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import type {
@@ -34,6 +35,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -51,7 +53,7 @@ import {
 } from "./queue.js";
 import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
-import { isFollowupRunAborted } from "./queue/types.js";
+import { isFollowupRunAborted, type QueuedSteeringContext } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -139,6 +141,7 @@ export async function runActiveReplySteer(
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
+  const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   const activeReplyOperation = params.providedReplyOperation;
   const activeReplyKey = activeReplyOperation?.key;
   const activeController = activeReplyOperation
@@ -222,10 +225,7 @@ export async function runActiveReplySteer(
       ...(error ? { error: error.slice(0, 512) } : {}),
       ...(supersededPlanFollowup ? { superseded: "plan-followup" } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
-      channel:
-        followupRun.originatingChannel ??
-        followupRun.run.messageProvider ??
-        params.sessionCtx.Provider,
+      channel: inputChannel ?? params.sessionCtx.Provider,
       sessionKey: sessionKey ?? followupRun.run.sessionKey,
       runId: params.opts?.runId,
       activeRunId,
@@ -270,7 +270,7 @@ export async function runActiveReplySteer(
     assertReadCurrent();
     if (
       isInboundUserMessage &&
-      (followupRun.originatingChannel ?? followupRun.run.messageProvider) === "discord" &&
+      inputChannel === "discord" &&
       params.sessionCtx.ChatType === "channel" &&
       resolveCommandTurnContext(params.sessionCtx).kind === "normal" &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== false &&
@@ -369,6 +369,15 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
     }
+    if (
+      isInboundUserMessage &&
+      injectionTarget.runId &&
+      getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel)
+    ) {
+      return await fallback("input_visibility_mismatch", injectionTarget.runId);
+    }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
     const isCurrentFallback = () =>
       !automaticFallbackRoute ||
@@ -389,15 +398,19 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
-    const context = followupRun.currentInboundContext;
+    const context =
+      followupRun.currentInboundContext ??
+      (followupRun.refreshQueuedMessage ? { text: "" } : undefined);
+    const steeringContext: QueuedSteeringContext | undefined =
+      context && (followupRun.refreshQueuedMessage || followupRun.pendingGroupHistory?.active)
+        ? {
+            ...context,
+            refreshQueuedMessage: followupRun.refreshQueuedMessage,
+            consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+          }
+        : context;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
-      currentInboundContext:
-        followupRun.pendingGroupHistory?.active && context
-          ? {
-              ...context,
-              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
-            }
-          : context,
+      currentInboundContext: steeringContext,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(
@@ -413,6 +426,7 @@ export async function runActiveReplySteer(
         }),
       ),
       steeringMode: "all",
+      steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,

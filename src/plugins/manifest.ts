@@ -51,6 +51,10 @@ export function isCoreReservedPluginId(id: string): boolean {
   return CORE_RESERVED_PLUGIN_IDS.has(normalizePluginPolicyId(id));
 }
 
+function normalizeCatalogEntry(value: unknown) {
+  return value === undefined ? undefined : (normalizeOptionalString(value) ?? "");
+}
+
 function parsePluginKind(raw: unknown): PluginKind | PluginKind[] | undefined {
   const values = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
   const kinds: PluginKind[] = [];
@@ -457,11 +461,8 @@ export function loadPluginManifest(
     providers,
     providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
-    providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
-    capabilityCatalogEntry:
-      raw.capabilityCatalogEntry === undefined
-        ? undefined
-        : (normalizeOptionalString(raw.capabilityCatalogEntry) ?? ""),
+    providerCatalogEntry: normalizeCatalogEntry(raw.providerCatalogEntry),
+    capabilityCatalogEntry: normalizeCatalogEntry(raw.capabilityCatalogEntry),
     modelSupport: modelProviderNormalizers.normalizeManifestModelSupport(raw.modelSupport),
     modelCatalog,
     modelPricing: modelProviderNormalizers.normalizeManifestModelPricing(raw.modelPricing, {
@@ -510,6 +511,7 @@ export function loadPluginManifest(
   }
   const uiCapabilities = validatePluginUiCapabilities(raw.uiCapabilities);
   const recommendedPrompts = validatePluginRecommendedPrompts(raw.recommendedPrompts);
+  const recipes = capabilityNormalizers.validatePluginManifestRecipes(raw.recipes);
   const controlUiResult = loadPluginControlUiDeclaration({
     rootDir,
     controlUi: raw.controlUi,
@@ -537,7 +539,7 @@ export function loadPluginManifest(
 
   return cacheResult({
     ok: true,
-    ...(!uiCapabilities.ok || !recommendedPrompts.ok
+    ...(!uiCapabilities.ok || !recommendedPrompts.ok || !recipes.ok
       ? {
           warnings: [
             ...(!uiCapabilities.ok
@@ -546,6 +548,7 @@ export function loadPluginManifest(
             ...(!recommendedPrompts.ok
               ? [`ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`]
               : []),
+            ...(!recipes.ok ? [`ignoring invalid plugin manifest recipes: ${recipes.error}`] : []),
           ],
         }
       : {}),
@@ -559,6 +562,7 @@ export function loadPluginManifest(
       ...(recommendedPrompts.ok && recommendedPrompts.recommendedPrompts !== undefined
         ? { recommendedPrompts: recommendedPrompts.recommendedPrompts }
         : {}),
+      ...(recipes.ok && recipes.recipes !== undefined ? { recipes: recipes.recipes } : {}),
       themes: themesResult.themes,
       mcpServers: capabilityNormalizers.normalizeManifestMcpServers(raw.mcpServers),
       skills: normalizeTrimmedStringList(raw.skills),

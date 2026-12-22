@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -8,6 +12,8 @@ import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
 const agentWaitMock = vi.hoisted(() => vi.fn());
+const runtimeConfig = vi.hoisted(() => ({ current: {} as OpenClawConfig }));
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const requesterDeliveryGeneration = chatRef({
   agentId: "main",
   storePath: "/test/agents/main/sessions/sessions.json",
@@ -16,6 +22,11 @@ const requesterDeliveryGeneration = chatRef({
 
 vi.mock("../../gateway/call.js", () => ({
   callGateway: (opts: unknown) => callGatewayMock(opts),
+}));
+
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  getRuntimeConfig: () => runtimeConfig.current,
 }));
 
 function deliveredReceipt(runId: string) {
@@ -161,6 +172,59 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       const sendParams = requireGatewayCall("send").params as Record<string, unknown>;
       expect(sendParams).toMatchObject(expected);
       expect(sendParams).not.toHaveProperty("sessionKey");
+    },
+  );
+
+  it.each([
+    { name: "withholds a file the room denies to read", deny: ["read"] },
+    { name: "sends a file the room allows to read", deny: [] },
+  ])(
+    "reads same-session reply media under the requester's room policy: $name",
+    async ({ deny }) => {
+      const workspace = tempDirs.make("a2a-reply-media-workspace-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("a2a-reply-media-state-"));
+      await fs.writeFile(path.join(workspace, "plans.txt"), "room plans");
+      runtimeConfig.current = {
+        tools: { allow: ["read"] },
+        agents: { entries: { main: { workspace } } },
+        channels: { requestchat: { groups: { ops: { tools: { deny } } } } },
+      } as OpenClawConfig;
+      const sessionKey = "agent:main:discord:channel:target-room";
+
+      await runFlow({
+        ...deliveryTarget(sessionKey),
+        requesterChannel: "discord",
+        requester: {
+          agentId: "main",
+          sessionKey,
+          requesterOrigin: {
+            sessionKey: "agent:main:main",
+            messageProvider: "requestchat",
+            chatType: "group",
+            groupId: "ops",
+            senderId: "member",
+          },
+        },
+        reply: visibleReply(`Here are the plans.\nMEDIA:${path.join(workspace, "plans.txt")}`),
+      });
+      vi.unstubAllEnvs();
+
+      const sendParams = requireGatewayCall("send").params as {
+        message: string;
+        mediaUrls?: string[];
+      };
+      if (deny.length) {
+        expect(sendParams.message).toBe(
+          "Here are the plans.\n⚠️ plans.txt: Delivery failed. Try sending this file again.",
+        );
+        expect(sendParams.mediaUrls).toBeUndefined();
+      } else {
+        expect(sendParams.message).toBe("Here are the plans.");
+        expect(sendParams.mediaUrls).toHaveLength(1);
+        await expect(fs.readFile(sendParams.mediaUrls?.[0] ?? "", "utf8")).resolves.toBe(
+          "room plans",
+        );
+      }
     },
   );
 

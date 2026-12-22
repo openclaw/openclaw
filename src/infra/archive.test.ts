@@ -260,7 +260,6 @@ describe("archive utils", () => {
     const inputDir = path.join(workDir, "input");
     const absolute = kind === "absolute";
     const outsideFile = path.join(absolute ? inputDir : workDir, "outside.txt");
-    await fs.mkdir(inputDir, { recursive: true });
     await fs.writeFile(outsideFile, absolute ? "owned" : "pwnd");
     await tar.c({ cwd: inputDir, file: archivePath, preservePaths: absolute }, [
       absolute ? outsideFile : "../outside.txt",

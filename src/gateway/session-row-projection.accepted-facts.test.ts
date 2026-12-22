@@ -4,6 +4,7 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
+import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
 import {
   clearSubagentRunsReadCacheForTest,
   getSubagentSessionListReadSnapshotIdentity,
@@ -726,6 +727,44 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
     { acpMeta: acp },
   );
 });
+
+it.each(["present", "absent"] as const)(
+  "keeps accepted ACP metadata (%s) when removing a label requires a fallback title",
+  async (state) => {
+    const acpMeta =
+      state === "present" ? acpProjectionMeta("accepted-backend", "accepted-1") : null;
+    await withAcceptedSuffix(
+      async ({ projection, scope, query, entry, suffix, resume }) => {
+        await resume();
+        const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+
+        // Evict the published rows so only the projection knows this session's ACP state.
+        await readAcpSessionMetaForEntries({
+          entries: Array.from({ length: 128 }, (_, index) => ({
+            agentId: scope.agentId,
+            sessionKey: `agent:main:other-${index}`,
+            entry: undefined,
+          })),
+        });
+        replaceSessionEntrySync(scope, { ...entry, label: undefined, titleFallbackReady: true });
+        await projection.ensureMaterialized();
+
+        expect(projection.describe(query)?.retainedDatabaseFacts).toMatchObject({
+          acpMeta,
+          fallbackTitle: null,
+          entry: expect.objectContaining({ sessionId: entry.sessionId, titleFallbackReady: true }),
+        });
+        expect(sharedFactReads(reads)).toHaveLength(0);
+
+        sessionChanges.emit({ ...scope, storePath: suffix.storeTarget.storePath, scope: "acp" });
+        await projection.ensureMaterialized();
+        expect(sharedFactReads(reads)).toHaveLength(1);
+        expect(projection.describe(query)?.retainedDatabaseFacts?.acpMeta).toEqual(acpMeta);
+      },
+      { acpMeta },
+    );
+  },
+);
 
 it("discards invalidated presentation facts after custody release", async () => {
   await withAcceptedSuffix(async ({ projection, scope, query, entry, reads, resume }) => {

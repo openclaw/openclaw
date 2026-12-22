@@ -243,13 +243,19 @@ extension OpenClawChatViewModel {
         applyDeferredExternalStateIfReady()
     }
 
-    func restoreEditorAttachments(_ editorAttachments: [OpenClawChatEditorAttachment]?) {
+    func restoreEditorAttachments(
+        _ editorAttachments: [OpenClawChatEditorAttachment]?,
+        incomplete: Bool = false)
+    {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
-            guard let data = Data(base64Encoded: attachment.data),
-                  data.count <= Self.maxAttachmentBytes,
-                  let contentType = UTType(mimeType: attachment.mimeType)
-            else { return nil }
+            guard let contentType = UTType(mimeType: attachment.mimeType) else { return nil }
             let isImage = contentType.conforms(to: .image)
+            let isDocument = attachment.mimeType.hasPrefix("application/") || attachment.mimeType.hasPrefix("text/")
+            let limit = isDocument ? GatewayAttachmentLimits.legacyClientFallback.maxBytes : Self.maxAttachmentBytes
+            guard attachment.data.utf8.count <= ((limit + 2) / 3) * 4,
+                  let data = Data(base64Encoded: attachment.data),
+                  data.count <= limit
+            else { return nil }
             let fileExtension = contentType.preferredFilenameExtension ?? (isImage ? "img" : "bin")
             return OpenClawPendingAttachment(
                 url: nil,
@@ -258,6 +264,9 @@ extension OpenClawChatViewModel {
                 mimeType: attachment.mimeType,
                 preview: isImage ? OpenClawPlatformImage(data: data) : nil)
         }
+        guard incomplete || self.attachments.count < (editorAttachments?.count ?? 0) else { return }
+        self.composerNoticesBySession[self.visibleComposerKey] = String(
+            localized: "An attachment could not be loaded. Review the message and reattach the file before sending.")
     }
 
     /// What the composer shows: everything except what a send took at its tap.
@@ -283,10 +292,19 @@ extension OpenClawChatViewModel {
     /// True while replacing this model could move an attachment across chats.
     /// An attachment saved in its session's durable draft belongs to that draft instead.
     public var isAttachmentOwnerPinned: Bool {
+        self.hasUnsettledAttachments ||
+            (!self.attachments.isEmpty && self.composerDraftStorage.key != self.composerDraftKey)
+    }
+
+    private var hasUnsettledAttachments: Bool {
         attachmentOwnerIsActive() ||
             isSendingAttachmentDraft ||
             attachmentStagingCount > 0 ||
-            attachments.contains { composerDraftAttachmentPositions[$0.id] == nil }
+            attachments.contains { composerDraftStorage.positions[$0.id] == nil }
+    }
+
+    public var canCarryNewChatDraft: Bool {
+        self.isNewChatDraft && !self.hasUnsettledAttachments
     }
 
     func canCreateSessionForImmediateSwitch() -> Bool {

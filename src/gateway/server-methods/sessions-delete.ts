@@ -51,10 +51,12 @@ import {
   emitGatewaySessionEndPluginHook,
   emitSessionUnboundLifecycleEvent,
 } from "../session-reset-service.js";
+import { expectedSessionMutationTargetError } from "../session-sharing-authorization.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/session-placement-lifecycle.js";
 import { emitSessionsChanged } from "./session-change-event.js";
+import { removeDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import {
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
@@ -72,7 +74,7 @@ class SessionDeletionError extends Error {
 
 type DeleteGatewaySessionOptions = Pick<
   GatewayRequestHandlerOptions,
-  "client" | "context" | "sessionMutationAuthorization"
+  "client" | "context" | "sessionMutationAuthorization" | "expectedSessionMutationTarget"
 > & {
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
@@ -106,6 +108,7 @@ async function deleteGatewaySessionInScope(
     client,
     context,
     sessionMutationAuthorization,
+    expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
     onDeleted,
   }: DeleteGatewaySessionOptions,
@@ -209,6 +212,24 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    if (expectedSessionMutationTarget) {
+      const targetError = expectedSessionMutationTargetError(
+        expectedSessionMutationTarget,
+        initialDeleteEntry
+          ? {
+              agentId: target.agentId,
+              canonicalKey: target.canonicalKey,
+              storePath,
+              readSource: durableSource,
+              entry: initialDeleteEntry,
+            }
+          : null,
+        "sessions.delete",
+      );
+      if (targetError) {
+        return { ok: false, error: targetError };
+      }
+    }
     if (purge && !initialDeleteEntry) {
       assertExternalCurrent();
       const result: SessionsDeleteResult = {
@@ -576,6 +597,10 @@ async function deleteGatewaySessionInScope(
               const deletedSessionKey = target.canonicalKey ?? key;
               await handleSessionStateSessionDeleted(deletedSessionKey, requestedAgentId);
               await failChatDeliveries({ agentId: target.agentId, sessionKey: deletedSessionKey });
+              // The unqualified global shortcut still belongs to the default agent.
+              if (!isSelectedNonDefaultGlobal) {
+                await removeDeletedSessionShortcuts(context, deletedSessionKey);
+              }
               if (p.archivedOnly === true && !incognito && !purge) {
                 publishDeletion(result);
               }

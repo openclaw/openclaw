@@ -90,7 +90,10 @@ import {
   stripGatewayServiceMarkerEnv,
   withUpdateEnv,
 } from "./update-command-service-env.js";
-import { captureUpdateFinalizationDoctorOutput } from "./update-finalization-output.js";
+import {
+  captureUpdateFinalizationDoctorOutput,
+  markUpdateFinalizationDoctorOutputRelayed,
+} from "./update-finalization-output.js";
 
 export async function withPrePluginUpdateDoctorEnv<T>(run: () => Promise<T>): Promise<T> {
   return await withUpdateEnv(
@@ -500,6 +503,9 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
     if (doctorStep) {
       sectionTiming.annotate(doctorStep);
       doctorStep.deferredInspectionCheckIds = doctorResult?.deferredInspectionCheckIds ?? null;
+      if (doctorResult?.configChanges?.length) {
+        doctorStep.configChanges = doctorResult.configChanges;
+      }
       params.onDoctorStep?.(doctorStep);
     }
     if (databaseReceipt) {
@@ -510,9 +516,11 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
     }
     if (typeof result?.stdout === "string" && result.stdout.trim()) {
       defaultRuntime[params.json ? "error" : "log"](result.stdout.trimEnd());
+      markUpdateFinalizationDoctorOutputRelayed("stdout");
     }
     if (typeof result?.stderr === "string" && result.stderr.trim()) {
       defaultRuntime.error(result.stderr.trimEnd());
+      markUpdateFinalizationDoctorOutputRelayed("stderr");
     }
   } catch (error) {
     failure = {

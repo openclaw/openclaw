@@ -10,6 +10,7 @@ import {
   getGatewayRestartDrainSignal,
   getGatewayShutdownCleanupSignal,
 } from "../process/gateway-work-admission.js";
+import { isIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { readSessionFallbackModel } from "../status/session-fallback-model.js";
@@ -76,6 +77,9 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
       agentId: params.storeAgentId ?? params.agentId,
     }),
   );
+  if (options.path && isIncognitoOpenClawAgentSqlitePath(options.path, options)) {
+    return undefined;
+  }
   const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
     (execution) => ok(execution),
     (error: unknown) => err<never, unknown>(error),

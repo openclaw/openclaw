@@ -19,7 +19,7 @@ it("releases rebuilt MCP tool sets while their run stays open", async () => {
   const rebuilt: WeakRef<object>[] = [];
   try {
     for (let rebuild = 0; rebuild < 3; rebuild += 1) {
-      const { tools } = await resolveMcpLoopbackScopedTools({
+      const refs = await resolveMcpLoopbackScopedTools({
         cfg,
         admittedRunContext,
         context: {
@@ -27,9 +27,11 @@ it("releases rebuilt MCP tool sets while their run stays open", async () => {
           senderIsOwner: true,
           runId: admittedRunContext.operationalRunInstance.runId,
         },
+      }).then(({ tools }) => {
+        expect(tools.map((tool) => tool.name)).toContain("computer");
+        return tools.map((tool) => new WeakRef(tool));
       });
-      expect(tools.map((tool) => tool.name)).toContain("computer");
-      rebuilt.push(...tools.map((tool) => new WeakRef(tool)));
+      rebuilt.push(...refs);
     }
     expect(runCloseHandlers()).toBe(handlers);
     await expectCollected(...rebuilt);

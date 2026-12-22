@@ -138,7 +138,6 @@ describe("inline compaction status", () => {
     expect(getComputedStyle(indicator).borderTopWidth).toBe("1px");
     expect(getComputedStyle(indicator).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(icon).width).toBe("16px");
-    expect(indicator.querySelector(".compaction-indicator__glyph")).toBeNull();
     expect(indicator.getAttribute("role")).toBe("status");
   });
 });

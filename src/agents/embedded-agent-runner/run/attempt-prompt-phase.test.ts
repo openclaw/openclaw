@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -17,6 +20,7 @@ import {
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -27,6 +31,7 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { buildUsageWithNoCost } from "../../stream-message-shared.js";
 import {
   createToolResultPromptProjectionState,
   retainEmbeddedSessionPromptState,
@@ -35,7 +40,11 @@ import {
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
-import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
+import type {
+  PromptPreflightCall,
+  PromptSubmissionCall,
+} from "./attempt-prompt-phase.test-support.js";
+import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
@@ -79,6 +88,39 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it("installs automatic request-boundary compaction on an enabled user turn", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+    input.attempt.trigger = "user";
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
+    );
+  });
+
+  it.each([
+    { enabled: false, trigger: "user", operation: "attempt" },
+    { enabled: true, trigger: "memory", operation: "attempt" },
+    { enabled: true, trigger: "user", operation: "settled-tool-finalization" },
+  ] as const)(
+    "omits automatic compaction for $trigger with enabled=$enabled and operation=$operation",
+    async ({ enabled, trigger, operation }) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      input.prepared.sessionRuntime.agentSession.compactionEnabled = enabled;
+      input.attempt.trigger = trigger;
+      input.attempt.operation = operation;
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(mocks.submitPrompt.mock.calls[0]?.[0]).not.toHaveProperty("compactBeforeRequest");
+    },
+  );
+
   it.each(["", "Required engine instructions. 中文。"])(
     "reuses assembly pressure through foreground preparation (%s)",
     async (systemPromptAddition) => {
@@ -202,6 +244,30 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     },
   );
 
+  it("keeps the selected import runtime and writes measured usage to the transcript", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    const manager = guardSessionManager(SessionManager.inMemory());
+    input.prepared.sessionRuntime.sessionManager = manager;
+    Object.assign(input.preparedStreamRuntime.stream, { subscription: { assistantTexts: [] } });
+    const work = new MemoryScribeWork(["daily-notes"]);
+    input.attempt.completionCheck = { unfinishedPlan: false, memoryScribe: work };
+    input.attempt.agentHarnessRuntimeOverride = "openclaw";
+    const run = vi.spyOn(work, "runSelected").mockResolvedValue({
+      text: "Scribe status: done",
+      usage: { input: 30, output: 5 },
+      transcriptUsage: buildUsageWithNoCost({ input: 30, output: 5 }),
+      modelIterations: 1,
+    });
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ agentHarnessRuntimeOverride: "openclaw" }),
+    );
+    expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+      role: "assistant",
+      usage: { totalTokens: 35 },
+    });
+  });
+
   it("submits an unchanged turn without a registered policy gate", async () => {
     const fixture = createFixture();
     const manager = guardSessionManager(SessionManager.inMemory());
@@ -215,6 +281,35 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(mocks.submitPrompt).toHaveBeenCalledTimes(1);
     expect(write).not.toHaveBeenCalled();
     expect(manager.buildSessionContext().messages).toEqual([]);
+  });
+
+  it("releases the hook history after the final preflight and before submitting the prompt", async () => {
+    const fixture = createFixture();
+    const history = [{ role: "user", content: "previous turn", timestamp: 1 }];
+    const context = { ...mocks.preparePromptContext(), hookMessagesForCurrentPrompt: history };
+    const projectionCounts: number[] = [];
+    mocks.preparePromptContext.mockClear().mockReturnValue(context);
+    mocks.preparePromptPreflight.mockImplementationOnce(async (call: PromptPreflightCall) => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+      return call.state;
+    });
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.beforeAgentRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messages: history }),
+      expect.anything(),
+    );
+    expect(mocks.preparePromptPreflight).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hookMessagesForCurrentPrompt: history }),
+    );
+    expect(mocks.preparePromptContext).toHaveBeenCalledOnce();
+    expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+    expect(projectionCounts).toEqual([1, 0]);
+    expect(history).toHaveLength(1);
   });
 
   it("reuses the attempt during context assembly", async () => {
@@ -318,6 +413,64 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     );
   });
 
+  it.each([true, false])(
+    "retains only the latest foreground overflow facts (system hook: %s)",
+    async (hooked) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const state = createEmbeddedRunContextRecoveryState();
+      const accounting = state.beginAttempt(undefined);
+      input.attempt.onCompactionRequestBudget = accounting.onCompactionRequestBudget;
+      input.attempt.authProfileId = "one";
+      if (hooked) {
+        const assemble = expectDefined(
+          mocks.preparePromptAssembly.getMockImplementation(),
+          "prompt assembly",
+        );
+        mocks.preparePromptAssembly.mockImplementationOnce(async (...args) => ({
+          ...(await assemble(...args)),
+          hasSystemPromptHook: true as const,
+        }));
+      }
+      mocks.submitPrompt.mockImplementationOnce(async (call: PromptSubmissionCall) => {
+        expect(state.readOverflowSystemPrompt?.(input.attempt.model, "one")).toBe(
+          hooked ? "system" : undefined,
+        );
+        const pressure = expectDefined(call.prepareRequestTokenPressure, "foreground pressure");
+        pressure({ messages: [], systemPrompt: "After refresh" }, testModel);
+        const budget = state.compactionRequestBudget;
+        expect(budget).toBeDefined();
+        pressure({ messages: [], systemPrompt: "Nested checkpoint" });
+        expect(state.compactionRequestBudget).toBe(budget);
+      });
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      const read = state.readOverflowSystemPrompt;
+      expect(read?.(testModel, "one")).toBe(hooked ? "After refresh" : undefined);
+      expect(read?.(testModel, "two")).toBeUndefined();
+      expect(read?.({ ...testModel, id: "fallback" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, provider: "other" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, baseUrl: "https://other.invalid" }, "one")).toBeUndefined();
+      expect(
+        read?.(
+          {
+            ...testModel,
+            api: testModel.api === "openai-responses" ? "openai-completions" : "openai-responses",
+          },
+          "one",
+        ),
+      ).toBeUndefined();
+
+      accounting.close();
+      const controller = new AbortController();
+      const next = state.beginAttempt(controller.signal);
+      accounting.onCompactionRequestBudget(undefined, read);
+      controller.abort();
+      next.onCompactionRequestBudget(undefined, read);
+      expect(state.readOverflowSystemPrompt).toBeUndefined();
+    },
+  );
+
   it("withholds prompt hooks and submission after its owner retires during context lookup", async () => {
     const fixture = createFixture();
     const admission = prepareSystemAgentRunAdmission({}, "prompt-owner", "main", "prompt-session");
@@ -420,6 +573,29 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     ]);
   });
 
+  it("withholds llm_input and model submission when the notice handoff fails", async () => {
+    const { input, promptState } = createFixture();
+    const { observeEmbeddedAttemptPrompt } = await vi.importActual<
+      typeof import("./attempt-prompt-support.js")
+    >("./attempt-prompt-support.js");
+    mocks.observePrompt.mockImplementationOnce(observeEmbeddedAttemptPrompt);
+    const reader = vi.fn();
+    input.prepared.sessionRuntime.agentSession.hookRunner = createHookRunner(
+      createMockPluginRegistry([{ hookName: "llm_input", handler: reader }]),
+    );
+    const failure = new Error("Notice inbox is busy");
+    await withScheduledNoticePrompt(
+      input.attempt.runId,
+      () => Promise.reject(failure),
+      () => runEmbeddedAttemptPromptPhase(input, promptState),
+    );
+    expect(mocks.handlePromptError).toHaveBeenCalledWith(
+      expect.objectContaining({ error: failure }),
+    );
+    expect(reader).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).not.toHaveBeenCalled();
+  });
+
   it("honors a tool-policy failure published during prompt assembly", async () => {
     const fixture = createFixture();
     const failure = new Error("explicit tool allowlist is empty");
@@ -436,6 +612,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(fixture.readState().promptError).toBe(failure);
     expect(fixture.readState().promptErrorSource).toBe("precheck");
     expect(mocks.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.beforeAgentRun).not.toHaveBeenCalled();
   });
 
   it("reads yield state after submission fails and publishes abort state before recovery", async () => {

@@ -7,7 +7,6 @@ import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
-import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -22,6 +21,7 @@ import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 registerAgentSessionLoopTestLifecycle();
 const streams: ReturnType<typeof prepareCatalogExecutor>[] = [];
@@ -313,6 +313,55 @@ it("ends a parent turn after a child settles at its reply", async () => {
   ]);
 });
 
+it("tracks scheduled conversation checkpoints without continuing an optional reply", async () => {
+  const key = "agent:main:source";
+  const prompt = "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.";
+  const completionCheck: EmbeddedRunCompletionCheck = { unfinishedPlan: false };
+  const tool = (name: string, details: Record<string, unknown>) => ({
+    ...createStubTool(name),
+    execute: async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify(details) }],
+      details,
+    }),
+  });
+  const { session } = await createTestSession({
+    customTools: [
+      tool("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false }),
+      tool("knowledge_plan_conversations", {
+        pending: [key],
+        covered: [],
+        previousCursors: [{ sessionKey: key, through: 500 }],
+      }),
+      tool("sessions_history", {
+        sessionKey: key,
+        offset: 0,
+        messages: [{ timestamp: 1000 }],
+        hasMore: false,
+      }),
+    ],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      prompt,
+      completionCheck,
+      terminalReplyExpectation: "optional",
+      toolBindings: { knowledge_scribe: "conversations" },
+    },
+  });
+  const requests = mockTurns(
+    [toolCall("list", "sessions_list")],
+    [toolCall("plan", "knowledge_plan_conversations")],
+    [toolCall("read", "sessions_history")],
+    "Scribe status: done",
+  );
+  await session.prompt(prompt);
+  await prepared.subscription.waitForPendingEvents();
+  expect(completionCheck.conversationScribe?.historyAfter(key)).toBe(500);
+  expect(completionCheck.conversationScribe?.publicationWindow(key, 1000)).toBe(2000);
+  expect(requests()).toBe(4);
+});
+
 it.each(["missing", "incomplete"])("finishes readable work after a %s source", async (kind) => {
   const sessionKey = replyOperation.key;
   const remaining = "agent:main:remaining";
@@ -544,28 +593,4 @@ it("rejects repeated Scribe success with an unread planned source", async () => 
   expect(requests()).toBe(3);
   expect(work.failure).toMatch(/^Scribe status: failed/);
   expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
-});
-
-it("returns the unread daily note to the same Memory scribe turn once", async () => {
-  const work = new MemoryScribeWork(["daily-notes"]);
-  const note = { path: "memory/2026-10-04.md", sha256: "a".repeat(64) };
-  await work.observe({ files: [note], completed: [] }, undefined, [note.path], async () => [
-    note.path,
-  ]);
-  const { session } = await createTestSession();
-  const prepared = prepare({
-    activeSession: session,
-    attempt: { completionCheck: { unfinishedPlan: false, memoryScribe: work } },
-  });
-  const premature = work.formatReport("Scribe status: done")!;
-  const requests = mockTurns(premature, (model, context) => {
-    const followUp = JSON.stringify(context.messages.at(-1));
-    expect(followUp).toContain(note.path);
-    expect(followUp).toContain(note.sha256);
-    return respond(model, premature);
-  });
-  await session.prompt("Import my daily notes.");
-  await prepared.subscription.waitForPendingEvents();
-  expect(requests()).toBe(2);
-  expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });

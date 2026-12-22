@@ -20,7 +20,7 @@ type SdkOptions = Omit<RuntimeOptions, "arch"> & {
   homeDir?: string;
 };
 
-export function splitAndroidGradleArgs(argv: string[]) {
+function splitAndroidGradleArgs(argv: string[]) {
   const separator = argv.indexOf("--");
   if (separator === -1) {
     return { gradleArgs: argv, postArgs: [] };

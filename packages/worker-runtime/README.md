@@ -39,7 +39,7 @@ For a new plugin worker, start with the public
 [worker task admission guide](https://docs.openclaw.ai/plugins/sdk-overview/infrastructure#worker-task-admission)
 and [cleanup contracts](https://docs.openclaw.ai/plugins/sdk-runtime/config-and-utilities).
 Use this README when changing the scheduler, task protocol, or host adapter. The
-[agent runtime architecture](https://docs.openclaw.ai/agent-runtime-architecture#compute-workers)
+[agent runtime architecture](https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md#compute-workers)
 describes how application callers share capacity and retain mutation authority.
 
 ## Run the contributor example

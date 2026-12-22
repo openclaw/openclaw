@@ -76,6 +76,25 @@ struct ChatActivityTests {
     }
 
     #if os(iOS)
+    @MainActor @Test func `child change suspends direct wait link until roster refreshes`() async {
+        let parent = OpenClawChatSessionEntry(key: "parent", hasActiveSubagentRun: true)
+        let child = OpenClawChatSessionEntry(
+            key: "child", parentSessionKey: parent.key, status: "running", subagentRunState: "active")
+        let model = OpenClawChatViewModel(sessionKey: parent.key, transport: TestChatTransport(
+            historyResponses: [], listChildSessionsHook: { _ in .init(rows: [child], isComplete: true) }))
+        model.sessions = [parent]
+        let initial = model.activityChildrenRequest
+        await model.loadActivityChildren(initial)
+        #expect(model.transcriptSubagentWait?.child?.key == child.key)
+        model.observeActivityChildChange(.init(sessionKey: "other", parentSessionKey: parent.key, reason: "create"))
+        #expect(model.activityChildren.rows[child.key] != nil)
+        #expect(model.transcriptSubagentWait == ChatSubagentWait(child: nil))
+        await model.loadActivityChildren(initial)
+        #expect(model.transcriptSubagentWait == ChatSubagentWait(child: nil))
+        await model.loadActivityChildren(model.activityChildrenRequest)
+        #expect(model.transcriptSubagentWait?.child?.key == child.key)
+    }
+
     @Test func goalSheetOnlyShowsProgressForABudget() throws {
         func goal(budget: Double?, used: Double = 12000) -> OpenClawChatSessionGoal {
             OpenClawChatSessionGoal(

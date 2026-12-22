@@ -247,7 +247,6 @@ process.stdout.write(JSON.stringify(output));
     if (refusal) {
       assert.ok(result.stderr.includes(refusal), label + ": wrong refusal: " + result.stderr);
     }
-    return label;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

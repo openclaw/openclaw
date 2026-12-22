@@ -154,6 +154,7 @@ export function prepareEmbeddedRunTerminal(input: {
     cyberAccessProgram: attempt.cyberAccessProgram,
     cyberAccessProgramRepair: attempt.cyberAccessProgramRepair,
     cyberAccessProgramFallback: attempt.cyberAccessProgramFallback,
+    ultrafastFallback: attempt.ultrafastFallback,
     providerRefusal: providerRefusal
       ? {
           ...providerRefusal,
@@ -204,7 +205,15 @@ export function prepareEmbeddedRunTerminal(input: {
       ? extractAssistantVisibleText(answerAssistant, (_text, final) => (final ? rawText : ""))
       : sanitizeAssistantVisibleStreamText(rawText);
   }
-  const finalAssistantVisibleText = parseReplyDirectives(preparedTerminalReply.text).text;
+  const answer = parseReplyDirectives(preparedTerminalReply.text);
+  const finalAssistantVisibleText = answer.text;
+  const answeredBeforeCommandTimeout =
+    runParams.oneShotCliRun === true &&
+    timedOutDuringToolExecution &&
+    timeoutFinal &&
+    terminalAssistant?.stopReason === "stop" &&
+    attempt.currentAttemptAssistant?.stopReason === "stop" &&
+    Boolean(answer.text.trim() || answer.mediaUrls?.length);
   if (preparedTerminalReply.terminalReply.disposition === "visible") {
     preparedTerminalReply.terminalReply = sanitizeAgentRunTerminalReply(finalAssistantVisibleText);
   }
@@ -264,7 +273,8 @@ export function prepareEmbeddedRunTerminal(input: {
     runId: runParams.runId,
     runAborted:
       isEmbeddedRunTerminalInterrupted(input.terminalState.outcome) &&
-      !(timedOutDuringPrompt && timeoutFinal),
+      !(timedOutDuringPrompt && timeoutFinal) &&
+      !answeredBeforeCommandTimeout,
     runStopReason: input.terminalState.outcome.stopReason,
     deferAssistantTimeoutError:
       timedOutDuringPrompt && (!hasMessagingToolDeliveryEvidence(attempt) || timeoutFinal),
@@ -412,6 +422,7 @@ export function prepareEmbeddedRunTerminal(input: {
     payloadsWithToolMedia,
     payloadsForVisibleCompletion,
     timedOutDuringPrompt,
+    answeredBeforeCommandTimeout,
     recoveredFinalAssistantPayloadsAfterPromptTimeout,
     hasSuccessfulFinalAssistantAfterPromptTimeout,
     hasPartialAssistantTextAfterPromptTimeout,

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createCronRegressionState as createCronServiceState,
   createDefaultIsolatedRunner,
@@ -7,15 +7,31 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { FailoverError } from "../../agents/failover/error.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalText,
+  refuseMissingCronPinnedAccount,
+} from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
+import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
+import { buildScheduledExecutionContext } from "../execution-context.js";
+import { CronOperatorSourceError } from "../operator-source-error.js";
+import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
+import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
-import { cronScriptFailureMetadata } from "../script-failure.js";
+import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
+import { prAutoFixFailureCode } from "../session-pr-auto-fix.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
+import { scriptFailure } from "../trigger-script-result.js";
 import type { CronJobExecutionResult, CronStoredJob } from "../types.js";
+import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
@@ -26,6 +42,7 @@ import {
 import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
+import { executeJobCore } from "./timer-execution.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { applyJobResult, applyOutcomeToAuthoritativeJob } from "./timer-outcomes.js";
 import { isRunnableJob } from "./timer-runnable.js";
@@ -38,6 +55,327 @@ const meaningfulResult = {
   summary: "First report ready.",
   atMs: startedAt + 10,
 };
+
+const legacyParentUnavailable =
+  "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.";
+const currentParentUnavailable =
+  "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.";
+const triggerError = (message: string) =>
+  `cron trigger evaluation failed (internal_error): ${message}`;
+
+it("keeps a command trigger's consecutive failure count when paused-parent wording changes", async () => {
+  const parentSessionKey = "agent:main:dashboard:removed";
+  const runCommandJob = vi.fn();
+  const { storePath } = timerRegressionFixtures.makeStorePath();
+  let now = startedAt;
+  let legacy = true;
+  const {
+    state,
+    job: fixtureJob,
+    apply,
+    deferredNotifications,
+  } = outcomeFixture(
+    startedAt,
+    {
+      payload: { kind: "command", argv: ["never-executed"] },
+      schedule: { kind: "every", everyMs: 5 * 60_000, anchorMs: startedAt },
+      trigger: { script: "return { fire: false }" },
+      sourceConversation: { sessionKey: parentSessionKey, sessionId: "removed" },
+      delivery: { mode: "none" },
+      failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+    },
+    {
+      storePath,
+      nowMs: () => now,
+      runCommandJob,
+      admitScheduledOccurrence: async ({ job }) => ({
+        pause: { reason: "removed", parentSessionKey },
+        release() {},
+        async mint(run) {
+          return {
+            result: buildScheduledExecutionContext(job, {
+              trigger: "cron",
+              occurrence: { runId: run.runId, executionRevision: "" },
+              agentId: run.agentId,
+              runSessionKey: run.runSessionKey,
+              agentMainSessionKey: "agent:main:main",
+              agentSandboxMode: "off",
+              parentRow: { missing: true },
+            }),
+            bind() {},
+            current: () => undefined,
+            release() {},
+          };
+        },
+      }),
+      evaluateCronTrigger: async ({ job, occurrence }) => {
+        const run = {
+          cfg: {},
+          agentId: "main",
+          runId: "trigger-run",
+          runSessionKey: "agent:main:cron:trigger-run",
+        };
+        try {
+          prepareCronRunAdmission({
+            ...run,
+            jobId: job.id,
+            sessionKey: run.runSessionKey,
+            deliveryAttemptFence: null,
+            scheduledExecution: await occurrence.mint(run),
+          });
+        } catch (error) {
+          // Replay the pre-upgrade error at the trigger catch boundary; no script runs.
+          const failure = legacy ? new Error(legacyParentUnavailable) : error;
+          return scriptFailure(
+            formatErrorMessageWithCode(failure),
+            prAutoFixFailureCode({ job }, failure),
+          );
+        }
+        throw new Error("The fixture must not run the trigger script");
+      },
+    },
+  );
+  const fail = async (at: number, expected: string) => {
+    now = at + 1;
+    const outcome = await executeJobCore(state, fixtureJob, undefined, { migrationPending: false });
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: triggerError(expected),
+      failureNotificationDetail: {
+        kind: "script-failure",
+        source: "trigger",
+        code: "internal_error",
+      },
+    });
+    apply({ ...outcome, startedAt: at, endedAt: now });
+    expect(fixtureJob.enabled).toBe(true);
+    expect(fixtureJob.state.lastError).toBe(triggerError(expected));
+  };
+
+  await fail(startedAt, legacyParentUnavailable);
+  const incident = fixtureJob.state.failureAlertIncident?.signature;
+  expect(incident).toMatch(
+    new RegExp(`^[a-f0-9]{64}~${sha256Hex(triggerError(legacyParentUnavailable))}@0$`),
+  );
+  await fail(fixtureJob.state.nextRunAtMs!, legacyParentUnavailable);
+  legacy = false;
+  await fail(fixtureJob.state.nextRunAtMs!, currentParentUnavailable);
+  expect.soft(fixtureJob.state.failureAlertIncident?.signature).toBe(incident);
+  expect(fixtureJob.state.lastFailureAlertAtMs).toBe(startedAt + 1);
+  const alerts = () => deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+  expect(alerts()).toHaveLength(1);
+
+  await fail(startedAt + 24 * 60 * 60_000, currentParentUnavailable);
+  expect(alerts()).toHaveLength(2);
+  expect(alerts().at(-1)?.payload.text).toContain("failed 4 times in a row");
+  expect(runCommandJob).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "no script detail", detail: {} },
+  { name: "payload detail", detail: cronScriptFailureMetadata("payload", "internal_error") },
+  { name: "different trigger code", detail: cronScriptFailureMetadata("trigger", "invalid_input") },
+  {
+    name: "extra diagnostic text",
+    detail: cronScriptFailureMetadata("trigger", "internal_error"),
+    suffix: " | Different underlying error",
+  },
+  {
+    name: "independent provider reason",
+    detail: {
+      ...cronScriptFailureMetadata("trigger", "internal_error"),
+      errorClassification: { kind: "reason", reason: "billing" } as const,
+    },
+    reason: "billing",
+  },
+])(
+  "keeps $name distinct from the legacy parent-unavailable streak",
+  ({ detail, suffix, reason }) => {
+    const { job, apply } = outcomeFixture(startedAt);
+    apply({
+      status: "error",
+      error: triggerError(legacyParentUnavailable),
+      ...cronScriptFailureMetadata("trigger", "internal_error"),
+    });
+    const error = triggerError(currentParentUnavailable) + (suffix ?? "");
+    apply({ status: "error", error, ...detail });
+    expect(job.state.lastError).toBe(error);
+    expect(job.state.lastErrorReason).toBe(reason);
+    expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+      `${sha256Hex(reason ?? error)}@1`,
+    );
+  },
+);
+
+const wrappedRefusalCases = [
+  {
+    cause: "github-not-linked",
+    action: "inspect this PR",
+    legacy:
+      "I did not inspect this PR. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  },
+  {
+    cause: "creator-read-shared-audience",
+    action: "search your sessions",
+    legacy:
+      "I did not search your sessions. Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
+  },
+] as const;
+describe.each(["trigger", "payload"] as const)("wrapped %s refusals", (source) => {
+  it.each(wrappedRefusalCases)(
+    "uses the shared legacy hash input for $cause",
+    ({ cause, action, legacy }) => {
+      const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+        delivery: { mode: "none" },
+        failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+      });
+      const details = cronScriptFailureMetadata(source, "internal_error");
+      const wrapped = (text: string) => formatCronScriptFailure(source, "internal_error", text);
+      const diagnostic = " | Synthetic delivery detail";
+      const current = operatorRefusalText(cause, action);
+      apply({ status: "error", error: wrapped(legacy + diagnostic), ...details });
+      const signature = job.state.failureAlertIncident?.signature;
+      apply({ status: "error", error: wrapped(current + diagnostic), ...details });
+      expect(job.state.failureAlertIncident?.signature).toBe(signature);
+      expect(job.state.lastError).toBe(wrapped(current + diagnostic));
+      const alerts = () => deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+      expect(alerts()).toHaveLength(1);
+
+      // A new route can alert immediately without restarting the failure count.
+      job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098681" };
+      apply({ status: "error", error: wrapped(current + diagnostic), ...details });
+      expect(alerts()).toHaveLength(2);
+      expect(alerts().at(-1)?.payload.text).toContain("failed 3 times in a row");
+
+      apply({ status: "error", error: wrapped(current + " | Changed diagnostic"), ...details });
+      expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+        `${sha256Hex(wrapped(legacy + " | Changed diagnostic"))}@3`,
+      );
+      apply({
+        status: "error",
+        error: wrapped(operatorRefusalText(cause, "check this item")),
+        ...details,
+      });
+      expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+        `${sha256Hex(wrapped(legacy.replace(action, "check this item")))}@4`,
+      );
+    },
+  );
+});
+
+it.each(["trigger", "payload"] as const)(
+  "keeps the legacy hash for a source refusal inside a typed %s failure",
+  (source) => {
+    const { job, apply } = outcomeFixture(startedAt);
+    const legacy = new CronOperatorSourceError(
+      new Error(
+        "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+      ),
+    ).message;
+    const current = new CronOperatorSourceError(new OperatorRefusalError("sign-in-ended")).message;
+    const details = cronScriptFailureMetadata(source, "internal_error");
+    const diagnostic = " | Synthetic detail";
+    const legacyError = formatCronScriptFailure(source, "internal_error", legacy + diagnostic);
+    const currentError = formatCronScriptFailure(source, "internal_error", current + diagnostic);
+    apply({ status: "error", error: legacyError, ...details });
+    const signature = job.state.failureAlertIncident?.signature;
+    apply({ status: "error", error: currentError, ...details });
+    expect(job.state.failureAlertIncident?.signature).toBe(signature);
+    expect(job.state.lastError).toBe(currentError);
+  },
+);
+
+const sandboxRefusal = operatorRefusalText(
+  "automation-script-source-unsupported",
+  "authorize this script",
+);
+
+it("keeps the same refusal in trigger and payload failures as distinct incidents and streaks", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    failureAlert: { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" },
+  });
+  const fail = (source: "trigger" | "payload") =>
+    apply({
+      status: "error",
+      error: formatCronScriptFailure(source, "internal_error", sandboxRefusal),
+      ...cronScriptFailureMetadata(source, "internal_error"),
+    });
+  fail("trigger");
+  fail("trigger");
+  const before = job.state.failureAlertIncident?.signature;
+  fail("payload");
+  const [notified, streak] = (job.state.failureAlertIncident?.signature ?? "").split("~");
+  const legacy = sandboxRefusal.replace(/^OpenClaw did not /u, "I did not ");
+  expect(notified).not.toBe(before?.split("~")[0]);
+  expect(streak).toBe(
+    `${sha256Hex(formatCronScriptFailure("payload", "internal_error", legacy))}@2`,
+  );
+  const alerts = deferredNotifications.filter((entry) => entry.kind === "failure-alert");
+  expect(alerts).toHaveLength(2);
+  expect(alerts.at(-1)?.payload.text).not.toContain("times in a row");
+});
+
+it.each([
+  {
+    name: "unrecognized message",
+    error: triggerError("OpenClaw did not authorize this script. Provider unavailable."),
+  },
+  { name: "extra indentation", error: triggerError(" " + sandboxRefusal) },
+  {
+    name: "payload wrapper under trigger detail",
+    error: `cron script payload failed (internal_error): ${sandboxRefusal}`,
+  },
+  { name: "missing type", error: triggerError(sandboxRefusal), metadata: {} },
+  {
+    name: "trigger wrapper under payload detail",
+    error: triggerError(sandboxRefusal),
+    metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "payload detail for the trigger-only paused-parent alias",
+    error: formatCronScriptFailure("payload", "internal_error", currentParentUnavailable),
+    metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "payload with unrelated refusal lookalike",
+    error: formatCronScriptFailure(
+      "payload",
+      "internal_error",
+      "OpenClaw did not authorize this script. Provider unavailable.",
+    ),
+    metadata: cronScriptFailureMetadata("payload", "internal_error"),
+  },
+  {
+    name: "operator-source recovery envelope with an unrelated cause",
+    error: new CronOperatorSourceError(
+      new Error("OpenClaw did not start this request. Provider unavailable."),
+    ).message,
+    metadata: { errorClassification: { kind: "permanent" } as const },
+  },
+  {
+    name: "unrelated leading text before a real operator-source envelope",
+    error: "Provider failed. " + new CronOperatorSourceError(new Error(sandboxRefusal)).message,
+    metadata: { errorClassification: { kind: "permanent" } as const },
+  },
+  {
+    name: "different trigger code",
+    error: triggerError(sandboxRefusal),
+    metadata: cronScriptFailureMetadata("trigger", "invalid_input"),
+  },
+  { name: "independent reason", error: triggerError(sandboxRefusal), reason: "billing" as const },
+])("does not alias a wrapped refusal with $name", ({ error, metadata, reason }) => {
+  const { job, apply } = outcomeFixture(startedAt);
+  apply({
+    status: "error",
+    error,
+    ...(metadata ?? cronScriptFailureMetadata("trigger", "internal_error")),
+    ...(reason ? { errorClassification: { kind: "reason", reason } } : {}),
+  });
+  expect(job.state.lastError).toBe(error);
+  expect(job.state.failureAlertIncident?.signature?.split("~")[1]).toBe(
+    `${sha256Hex(reason ?? error)}@0`,
+  );
+});
 
 it("retains the last meaningful result across quiet checks and execution failures", () => {
   const { job, apply } = outcomeFixture(startedAt);
@@ -614,6 +952,34 @@ it.each([
   expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
 });
 
+it.each([true, false])("schedules a skipped one-shot with a saved provider reset: %s", (saved) => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+  });
+  const resetAt = startedAt + 15 * 60_000;
+  const attempt = {
+    provider: "example",
+    model: "chat",
+    reason: "rate_limit" as const,
+    code: MODEL_FALLBACK_SKIPPED_CODE,
+    error: "Provider is in cooldown (rate_limit)",
+    ...(saved ? { rateLimitResetAt: resetAt } : {}),
+  };
+  const error = new FailoverError(attempt.error, {
+    ...attempt,
+    attempts: [attempt],
+    soonestCooldownExpiry: resetAt,
+  });
+  apply({
+    status: "error",
+    error: error.message,
+    errorClassification: { kind: "reason", reason: error.reason },
+    rateLimitResetAt: resolveCronRateLimitResetAt(error),
+  });
+  expect(job.state.nextRunAtMs).toBe(saved ? resetAt : startedAt + 30_010);
+  expect(job.state.consecutiveErrors).toBe(1);
+});
+
 it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
   const resetAt = startedAt + 45_000;
   const { job, apply } = outcomeFixture(startedAt, {
@@ -777,7 +1143,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     { state: { consecutiveErrors: 8 }, failureAlert: { after: 10, cooldownMs: 0 } },
     { enqueueSessionEvent, sendCronFailureAlert, log },
   );
-  apply({ status: "error", error: "ninth failure", diagnostics: structuredClone(diagnostics) });
+  apply({ status: "error", error: "exec failed", diagnostics: structuredClone(diagnostics) });
   expect(job.enabled).toBe(true);
   expect(job.state.consecutiveErrors).toBe(9);
   expect(job.state.autoDisabled).toBeUndefined();
@@ -788,7 +1154,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     {
       jobId: job.id,
       jobName: job.name,
-      error: "ninth failure",
+      error: "exec failed",
       diagnosticsSummary: "exec stderr tail",
     },
     "cron: job run returned error status",
@@ -796,7 +1162,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
 
   apply({
     status: "error",
-    error: "tenth failure",
+    error: "exec failed",
     startedAt: startedAt + 60_000,
     endedAt: startedAt + 60_010,
   });
@@ -807,10 +1173,59 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
-    'Automation "outcome" failed 10 times in a row',
+    'Automation "outcome" failed 2 times in a row',
   );
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
+
+it.each([
+  { order: "after", after: 1, owner: undefined },
+  { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
+  { order: "before", after: 1, owner: undefined },
+  { order: "after", after: 2, owner: undefined },
+])(
+  "alerts an operator refusal $order an unrelated error as its own cause and streak (after $after)",
+  ({ order, after, owner }) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      failureAlert: { after, cooldownMs: 0 },
+      ...(owner ? { owner } : {}),
+    });
+    const refusal = normalizeCronRunErrorText(
+      refuseMissingCronPinnedAccount(new Error('Auth profile "openai:work" was not found.')),
+    );
+    const catalogError = "Selected account catalog changed";
+    const [first, second] = order === "after" ? [catalogError, refusal] : [refusal, catalogError];
+    const fail = (error: string, index: number) =>
+      apply({
+        status: "error",
+        error,
+        provider: "openai",
+        errorClassification: { kind: "reason", reason: "unknown" },
+        startedAt: startedAt + index * 60_000,
+        endedAt: startedAt + index * 60_000 + 10,
+      });
+    fail(first, 0);
+    fail(second, 1);
+    expect(job.state.consecutiveErrors).toBe(2);
+    const texts = deferredNotifications.map((notification) =>
+      notification.kind === "failure-alert" ? notification.payload.text : notification.kind,
+    );
+    expect(texts).toHaveLength(3 - after);
+    for (const text of texts) {
+      expect(text).not.toContain("in a row");
+    }
+    const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
+    expect(refusalText).toContain("Its pinned inference account no longer exists.");
+    expect(refusalText).not.toContain("Cause: unknown");
+
+    job.state.lastFailureAlertAtMs = startedAt - 25 * 60 * 60_000;
+    fail(second, 2);
+    const reminder = deferredNotifications.at(-1);
+    expect(reminder?.kind === "failure-alert" && reminder.payload.text).toContain(
+      "failed 2 times in a row",
+    );
+  },
+);
 
 it("replaces the retained end when a manual failure schedules a retry", () => {
   const { job, apply } = outcomeFixture(startedAt, {
@@ -1137,3 +1552,78 @@ it("tells an unrouted one-shot's agent session that its run ended without an acc
     "This one-time run has ended; sign in, then run it again.",
   );
 });
+
+it.each(["at", "every"] as const)(
+  "preserves restart retry identity on plain pause/resume and demotes on edits (%s)",
+  (kind) => {
+    const scheduleSpec =
+      kind === "at"
+        ? { kind: "at" as const, at: new Date(startedAt).toISOString() }
+        : { kind: "every" as const, everyMs: 60_000, anchorMs: startedAt };
+    const { job: base, apply } = outcomeFixture(startedAt, {
+      schedule: scheduleSpec,
+      payload: { kind: "agentTurn", message: "original" },
+    });
+    apply({ ...restartFailure(), sessionId: "sess-a", startedAt, endedAt: startedAt + 1 });
+    const atMs = base.state.nextRunAtMs!;
+    expect(base.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+
+    const { job: mainJob, apply: applyMain } = outcomeFixture(startedAt, {
+      schedule: scheduleSpec,
+      sessionTarget: "session:agent:main:main",
+      payload: { kind: "agentTurn", message: "ping" },
+    });
+    applyMain({ ...restartFailure(), sessionId: "sess-main", startedAt, endedAt: startedAt + 1 });
+    expect(mainJob.state.restartRetryConsumed).toBe(true);
+
+    const mutate = (
+      from: CronStoredJob,
+      patch: Partial<CronStoredJob>,
+      now: number,
+      schedulingInputsRequested = true,
+    ) => {
+      const nextJob = { ...structuredClone(from), ...patch };
+      finalizeUpdatedJob({
+        job: from,
+        nextJob,
+        now,
+        schedulingInputsRequested,
+        scheduleChanged: false,
+      });
+      return nextJob;
+    };
+
+    const paused = mutate(base, { enabled: false }, startedAt + 1_000);
+    if (kind === "at") {
+      expect(paused.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+      const resumed = mutate(paused, { enabled: true }, startedAt + 2_000);
+      expect(resumed.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+      expect(resumed.state.nextRunAtMs).toBe(atMs);
+    } else {
+      expect(paused.state.restartRetryConsumed).toBeUndefined();
+      const later = startedAt + 10 * 60_000;
+      const resumed = mutate(paused, { enabled: true }, later);
+      expect(resumed.state.restartRetryConsumed).toBeUndefined();
+      expect(resumed.state.nextRunAtMs).toBeGreaterThan(later);
+    }
+
+    const updatedPayload = { kind: "agentTurn" as const, message: "updated" };
+    expect(
+      typeof mutate(base, { enabled: false, payload: updatedPayload }, startedAt + 1_000).state
+        .restartRetryConsumed,
+    ).not.toBe("object");
+    expect(
+      typeof mutate(paused, { enabled: true, payload: updatedPayload }, startedAt + 2_000).state
+        .restartRetryConsumed,
+    ).not.toBe("object");
+
+    const running = {
+      ...structuredClone(base),
+      state: { ...base.state, runningAtMs: startedAt + 500 },
+    };
+    expect(
+      mutate(running, { payload: updatedPayload }, startedAt + 600, false).state
+        .restartRetryConsumed,
+    ).toBe(true);
+  },
+);

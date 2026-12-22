@@ -20,20 +20,16 @@ where to run the Gateway see
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash
     ```
 
-    The installer starts guided onboarding for you, so there is no separate
-    onboarding command to run. If you answered no to Quick start's background
-    question, press **Ctrl+C** to stop the foreground Gateway, install the
-    background service, and wait for it to be ready:
+    The installer starts guided onboarding. If you said no to running the Gateway in the
+    background, press **Ctrl+C** to stop it, then install the background service:
 
     ```bash
     openclaw gateway install
     openclaw gateway start
     ```
 
-    Prefer the classic step-by-step wizard and a service install in one
-    command? Run `openclaw onboard --install-daemon` instead of the
-    commands above. That flag selects the classic flow, so you do not see the
-    guided **Quick start** and **Custom setup** choice.
+    For the classic step-by-step wizard with a service install, run
+    `openclaw onboard --install-daemon` instead.
 
     From source (contributors/dev):
 
@@ -46,123 +42,100 @@ where to run the Gateway see
     openclaw onboard
     ```
 
-    No global install yet? Run `pnpm openclaw onboard` instead. If Control UI assets are
-    missing, onboarding tries to build them itself, falling back to `pnpm ui:build`.
+    No global install yet? Run `pnpm openclaw onboard` instead.
 
   </Accordion>
 
 <a id="i-am-stuck" />
 
   <Accordion title="I am stuck, fastest way to get unstuck">
-    Use a local AI agent that can **see your machine**. Most "I'm stuck" cases are
-    **local config or environment issues** a remote helper cannot inspect.
-    For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/).
-
-    - **Claude Code**: [https://www.anthropic.com/claude-code/](https://www.anthropic.com/claude-code/)
-    - **OpenAI Codex**: [https://openai.com/codex/](https://openai.com/codex/)
-
-    Give the agent the full source checkout via the hackable (git) install so it can read
-    code + docs and reason about the exact version you run:
+    Use a local AI agent that can **see your machine**, such as
+    [Claude Code](https://www.anthropic.com/claude-code/) or
+    [OpenAI Codex](https://openai.com/codex/). Most problems are local config or environment
+    issues. For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/).
+    Give the agent the source code, so it can check the exact version you run:
 
     ```bash
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method git
     ```
 
-    Ask the agent to plan and supervise the fix step-by-step, then execute only the
-    necessary commands - smaller diffs are easier to audit.
+    Ask it to plan the fix first and run only the commands it needs.
 
-    Share these outputs when asking for support, or in a GitHub issue for a reproducible bug. Review diagnostics for secrets and personal information before posting:
+    Include these outputs when you ask for support or file a bug. Remove secrets and personal information first:
 
     | Command | Shows |
     | --- | --- |
-    | `openclaw status` | Gateway/agent health + basic config snapshot |
-    | `openclaw status --all` | Full read-only diagnosis, pasteable |
-    | `openclaw models status` | Provider auth + model availability |
-    | `openclaw doctor` | Validates and repairs common config/state issues |
-    | `openclaw logs --follow` | Live log tail |
-    | `openclaw gateway status --deep` | Deep gateway/config/plugin health check |
+    | `openclaw status` | Gateway and agent health, plus basic config |
+    | `openclaw status --all` | Full read-only report |
+    | `openclaw models status` | Provider auth and model availability |
+    | `openclaw doctor` | Finds and repairs common config and state issues |
+    | `openclaw logs --follow` | Live log |
+    | `openclaw gateway status --deep` | Gateway, config, and plugin health |
     | `openclaw health --verbose` | Detailed health report |
 
-    Found a real bug or fix? File an issue or send a PR:
-    [Issues](https://github.com/openclaw/openclaw/issues) /
-    [Pull requests](https://github.com/openclaw/openclaw/pulls).
-
-    Quick debug loop: [First 60 seconds if something is broken](/help/faq#first-60-seconds-if-something-is-broken).
-    Install docs: [Install](/install), [Installer flags](/install/installer), [Updating](/install/updating).
+    See also [First 60 seconds if something is broken](/help/faq#first-60-seconds-if-something-is-broken).
 
   </Accordion>
 
   <Accordion title="How do I open the dashboard after onboarding?">
-    Onboarding opens your browser to a clean (non-tokenized) dashboard URL right after
-    setup and prints the link in the summary. Keep that tab open; if it did not launch,
-    copy/paste the printed URL on the same machine.
+    Onboarding opens the dashboard in your browser and prints the link. If it did not open,
+    copy the link into a browser on the same machine, or run `openclaw dashboard`.
   </Accordion>
 
   <Accordion title="How do I authenticate the dashboard on localhost vs remote?">
     **Localhost (same machine):**
 
     - Open `http://127.0.0.1:18789/`.
-    - If it asks for shared-secret auth, paste the configured token or password into Control UI settings.
-    - Token source: `gateway.auth.token` (or `OPENCLAW_GATEWAY_TOKEN`).
-    - Password source: `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`).
-    - No shared secret configured yet? Run `openclaw doctor --generate-gateway-token` (or `openclaw doctor --fix --generate-gateway-token`).
-    - Windows PowerShell says running scripts is disabled? The bare command selected npm's `openclaw.ps1` shim. Use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy) instead of changing the execution policy.
+    - If it asks for a token or password, paste the value of `gateway.auth.token` (or `OPENCLAW_GATEWAY_TOKEN`) or `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`).
+    - No token yet? Run `openclaw doctor --generate-gateway-token`.
+    - If PowerShell says running scripts is disabled, use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy).
 
     **Not on localhost:**
 
-    - **Tailscale Serve** (recommended): keep bind loopback, run `openclaw gateway --tailscale serve`, open `https://<magicdns>/`. With `gateway.auth.allowTailscale: true`, identity headers satisfy Control UI/WebSocket auth (no pasted shared secret, assumes a trusted gateway host); HTTP APIs still need shared-secret auth unless you deliberately use private-ingress `none` or trusted-proxy HTTP auth.
-      Concurrent bad-auth Serve attempts from the same client are serialized before the failed-auth limiter records them, so a second bad retry can already show `retry later`.
-    - **Identity-aware reverse proxy**: keep the Gateway behind a trusted proxy, set `gateway.auth.mode: "trusted-proxy"`, open the proxy URL. Same-host loopback proxies need explicit `gateway.auth.trustedProxy.allowLoopback: true`.
-    - **SSH tunnel**: `ssh -N -L 18789:127.0.0.1:18789 user@gateway-host`, then open `http://127.0.0.1:18789/`. Shared-secret auth still applies over the tunnel; paste the configured token or password if prompted.
+    - **Tailscale Serve** (recommended): keep bind loopback, run `openclaw gateway --tailscale serve`, and open `https://<magicdns>/`. With `gateway.auth.allowTailscale: true`, Tailscale signs you in to the Control UI; use this only if you trust everything that runs on the Gateway host. HTTP APIs still need the token or password.
+    - **Identity-aware reverse proxy**: set `gateway.auth.mode: "trusted-proxy"` and open the proxy URL. A proxy on the same host also needs `gateway.auth.trustedProxy.allowLoopback: true`.
+    - **SSH tunnel**: `ssh -N -L 18789:127.0.0.1:18789 user@gateway-host`, then open `http://127.0.0.1:18789/`. You still need the token or password.
 
-    See [Dashboard](/web/dashboard) and [Web surfaces](/web) for bind modes and auth details.
+    See [Dashboard](/web/dashboard) and [Web surfaces](/web).
 
   </Accordion>
+  <a id="heartbeat-keeps-skipping-what-do-the-skip-reasons-mean" />
 
-  <Accordion title="Heartbeat keeps skipping. What do the skip reasons mean?">
-    | Skip reason | Meaning |
-    | --- | --- |
-    | `quiet-hours` | Outside the configured active-hours window |
-    | `empty-heartbeat-file` | Heartbeat monitor scratch exists but only has blank, comment, header, fence, or empty-checklist markup |
-    | `alerts-disabled` | All heartbeat visibility is off (`showOk`, `showAlerts`, and `useIndicator` all disabled) |
+  <Accordion title="Heartbeat checks stopped or keep skipping. What should I check?">
+    Periodic checks are [automation jobs](/automation/cron-jobs). Check that the job is
+    enabled and look at its recent runs:
 
-    Older heartbeat `tasks:` blocks migrate to independently scheduled cron jobs with `openclaw doctor --fix`.
+    ```bash
+    openclaw automations list --all
+    openclaw automations runs <job-id> --limit 20
+    ```
 
-    Docs: [Heartbeat](/gateway/heartbeat), [Automation](/automation).
+    If you upgraded from a version with `heartbeat` settings or `HEARTBEAT.md`, run
+    `openclaw doctor --fix` to convert them. See [Heartbeat migration](/gateway/heartbeat).
 
   </Accordion>
 
   <Accordion title="Why are there two exec approval configs for chat approvals?">
-    They control different layers:
+    They do different things:
 
-    - `approvals.exec` - forwards approval prompts to chat destinations.
-    - `channels.<channel>.execApprovals` - makes that channel a native approval client for exec approvals.
+    - `approvals.exec` forwards approval prompts to other chats.
+    - `channels.<channel>.execApprovals` lets people approve from native buttons in that channel.
 
-    The host exec policy is still the real approval gate; chat config only controls where
-    prompts appear and how people answer them.
+    Neither decides whether a command needs approval; the host exec policy does. You rarely
+    need both. If the chat supports commands, `/approve` works there without either one.
 
-    You rarely need both:
-
-    - If the chat already supports commands and replies, same-chat `/approve` works through the shared path.
-    - For supported native clients, set `channels.<channel>.execApprovals.enabled: "auto"` or `true` and configure approvers or the channel's supported owner identity. Discord and Slack require explicit enablement; Telegram treats unset as `"auto"`.
-    - When native approval cards/buttons are available, that UI is primary; only mention a manual `/approve` command if the tool result says chat approvals are unavailable.
-    - Use `approvals.exec` only when prompts must also reach other chats or explicit ops rooms.
-    - Use `channels.<channel>.execApprovals.target: "channel"` or `"both"` only when you want approval prompts posted back into the originating room/topic.
-    - Plugin approvals are separate: same-chat `/approve` by default, optional `approvals.plugin` forwarding, and only some native channels keep native handling for those too.
-
-    Short version: forwarding is for routing, native client config is for richer channel-specific UX.
-    See [Exec Approvals](/tools/exec-approvals).
+    Discord and Slack need `execApprovals` turned on. Telegram uses it automatically when
+    approvers are configured. See [Exec Approvals](/tools/exec-approvals).
 
   </Accordion>
 
   <Accordion title="What runtime do I need?">
-    Node **24.22.1+** or **26.12.1+** is the primary and default runtime (Node 26 recommended); see
-    [Node.js](/install/node) for the maintained requirement. `pnpm` is the repo package manager.
-    Bun 1.4.4+ builds with WAL-reset-safe `node:sqlite` can run the CLI, Gateway, and managed node host as an explicit opt-in.
+    Node **24.16.0+** on 24.x or **26.1.0+**. Node 26 is recommended, and 24.24.0+ or 26.15.1+
+    for security fixes. See [Node.js](/install/node). [Bun](/install/bun) 1.4.4+ is optional.
   </Accordion>
 
   <Accordion title="Does it run on Raspberry Pi?">
-    Yes, but check RAM first: Pi 5 and Pi 4 (2 GB+) are the sweet spot; Pi 3B+ (1 GB) works but is slow; Pi Zero 2 W (512 MB) is not recommended.
+    Yes. A Pi 5 or a Pi 4 with 2 GB or more works best.
 
     | Model | RAM | Fit |
     | --- | --- | --- |
@@ -173,14 +146,11 @@ where to run the Gateway see
     | Pi 3B+ | 1 GB | Slow |
     | Pi Zero 2 W | 512 MB | Not recommended |
 
-    Absolute minimum: 1 GB RAM, 1 core, 500 MB free disk, 64-bit OS. Since the Pi only runs
-    the Gateway (models call out to cloud APIs), even a modest Pi handles the load.
+    You need at least 1 GB RAM, 1 core, 500 MB of free disk, and a 64-bit OS. The models run
+    in the cloud, so the Pi only runs the Gateway. You can pair your laptop or phone as a
+    [node](/nodes) for screen, camera, or command execution.
 
-    A small Pi/VPS can also host just the Gateway while you pair **nodes** on your
-    laptop/phone for local screen/camera or command execution. A paired Mac can
-    also present hosted widgets in its native panel. See [Nodes](/nodes).
-
-    Full setup walkthrough: [Raspberry Pi](/install/raspberry-pi).
+    See [Raspberry Pi](/install/raspberry-pi).
 
   </Accordion>
 
@@ -188,23 +158,18 @@ where to run the Gateway see
     - Use a **64-bit** OS; do not use 32-bit Raspberry Pi OS.
     - Add swap on 2 GB or smaller boards.
     - Prefer a **USB SSD** over an SD card for performance and longevity.
-    - Prefer the hackable (git) install so you can see logs and update fast.
-    - Start without channels/skills, add them one by one.
-    - Weird binary failures ("exec format error") are usually a missing ARM64 build for an optional skill tool.
+    - Start without channels and skills, then add them one by one.
+    - "exec format error" usually means a skill's tool has no ARM64 build.
 
-    Full guide: [Raspberry Pi](/install/raspberry-pi). Also see [Linux](/platforms/linux).
+    Full guide: [Raspberry Pi](/install/raspberry-pi).
 
   </Accordion>
 
   <Accordion title="It is stuck on wake up my friend / onboarding will not hatch. What now?">
-    That screen depends on the Gateway being reachable and authenticated. On a fresh
-    single-agent setup, the TUI opens **🦞 Welcome to OpenClaw** without sending a message.
-    When the welcome isn't available, the TUI can still send "Wake up, my friend!"
-    to start the first chat. If
-    you skipped model/auth setup, onboarding shows a "Model auth missing" note and opens the
-    TUI without sending anything — add a provider by running `openclaw onboard` again.
-    That is the one command for changing the model provider or its authentication.
-    If you see the wake-up line with **no reply** and tokens stay at 0, the agent never ran.
+    If you skipped model setup, onboarding shows a "Model auth missing" note. Run
+    `openclaw onboard` again to add a provider.
+
+    If you see "Wake up, my friend!" with **no reply** and tokens stay at 0, the agent never ran.
 
     1. Restart the Gateway:
 
@@ -226,8 +191,8 @@ where to run the Gateway see
     openclaw doctor
     ```
 
-    If the Gateway is remote, confirm the tunnel/Tailscale connection is up and the UI
-    points at the right Gateway. See [Remote access](/gateway/remote).
+    If the Gateway is remote, check that the tunnel or Tailscale connection is up and that
+    the UI points at the right Gateway. See [Remote access](/gateway/remote).
 
   </Accordion>
 
@@ -239,62 +204,46 @@ where to run the Gateway see
     3. Copy your workspace (default: `~/.openclaw/workspace`).
     4. Run `openclaw doctor` and restart the Gateway service.
 
-    This preserves config, auth profiles, WhatsApp creds, sessions, and memory - it keeps
-    your bot exactly the same, as long as you copy **both** locations. In remote mode, the
-    gateway host owns the session store and workspace.
+    This keeps your config, auth, WhatsApp login, sessions, and memory, as long as you copy
+    **both** locations. In remote mode, copy them from the Gateway host.
 
-    **Important:** if you only commit/push your workspace to GitHub, you back up
-    **memory + bootstrap files**, but not session history or auth. Those live under
-    `~/.openclaw/` (for example `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`).
+    A workspace pushed to GitHub backs up only memory and instruction files. Sessions and
+    auth live under `~/.openclaw/`.
 
-    Related: [Migrating](/install/migrating), [Where things live on disk](/help/faq#where-things-live-on-disk),
-    [Agent workspace](/concepts/agent-workspace), [Doctor](/gateway/doctor),
-    [Remote mode](/gateway/remote).
+    See [Migrating](/install/migrating).
 
   </Accordion>
 
   <Accordion title="Where do I see what is new in the latest version?">
-    Check the GitHub changelog:
-    [https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md](https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md)
-
-    Newest entries are at the top. If the top section is **Unreleased**, the next dated
-    section is the latest shipped version. Entries group under **Highlights**, **Changes**,
-    and **Fixes** (plus docs/other sections when needed).
+    See the [release notes](/releases).
 
   </Accordion>
 
   <Accordion title="Cannot access docs.openclaw.ai (SSL error)">
-    Some Comcast/Xfinity connections incorrectly block `docs.openclaw.ai` via Xfinity
-    Advanced Security. Disable it or allowlist `docs.openclaw.ai`, then retry. Help us
-    get it unblocked: [https://spa.xfinity.com/check_url_status](https://spa.xfinity.com/check_url_status).
+    Some Comcast/Xfinity connections block `docs.openclaw.ai` through Xfinity Advanced
+    Security. Turn it off or allow `docs.openclaw.ai`, then retry. You can report the block at
+    [https://spa.xfinity.com/check_url_status](https://spa.xfinity.com/check_url_status).
 
-    Still blocked? Docs are mirrored on GitHub:
+    The docs are also on GitHub:
     [https://github.com/openclaw/openclaw/tree/main/docs](https://github.com/openclaw/openclaw/tree/main/docs)
 
   </Accordion>
 
   <Accordion title="Difference between stable and beta">
-    **Stable** and **beta** are **npm dist-tags**, not separate code lines:
+    They are npm dist-tags:
 
-    - `latest` = stable
-    - `beta` = early build for testing (falls back to `latest` when beta is missing or older than the current stable release)
+    - `latest` is stable.
+    - `beta` is an early build for testing. If there is no newer beta, you get `latest`.
 
-    A stable release usually lands on **beta** first, then an explicit promotion step
-    moves that same version to `latest` without changing the version number. Maintainers
-    can also publish straight to `latest`. That is why beta and stable can point at the
-    **same version** after promotion.
-
-    See what changed: [CHANGELOG.md](https://github.com/openclaw/openclaw/blob/main/CHANGELOG.md).
-
-    For install one-liners and the difference between beta and dev, see the next accordion.
+    A version often ships as beta first and becomes stable later with the same version number.
+    See [Development channels](/install/development-channels).
 
   </Accordion>
 
   <Accordion title="How do I install the beta version and what is the difference between beta and dev?">
-    **Beta** is the npm dist-tag `beta` (may match `latest` after promotion).
-    **Dev** is the moving head of `main` (git); when published to npm it uses dist-tag `dev`.
+    **Beta** is the npm dist-tag `beta`. **Dev** is the latest commit on `main`, installed from git.
 
-    One-liners (macOS/Linux):
+    macOS and Linux, beta then dev:
 
     ```bash
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --beta
@@ -304,52 +253,31 @@ where to run the Gateway see
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method git
     ```
 
-    Windows installer (PowerShell): `iwr -useb https://openclaw.ai/install.ps1 | iex`
-
-    More detail: [Development channels](/install/development-channels) and [Installer flags](/install/installer).
+    See [Development channels](/install/development-channels) and [Installer flags](/install/installer) for Windows and other options.
 
   </Accordion>
 
   <Accordion title="How do I try the latest bits?">
-    Two options:
-
-    1. **Dev channel (existing install):**
+    Switch an existing install to the dev channel. This installs from a git checkout of `main`:
 
     ```bash
     openclaw update --channel dev
     ```
 
-    This switches to a git checkout of `main`, rebases on upstream, builds, and installs
-    the CLI from that checkout.
-
-    2. **Hackable (git) install (fresh machine):**
+    On a new machine:
 
     ```bash
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method git
     ```
 
-    Prefer a manual clone:
-
-    ```bash
-    git clone https://github.com/openclaw/openclaw.git
-    cd openclaw
-    pnpm install
-    pnpm build
-    ```
-
-    Docs: [Update](/cli/update), [Development channels](/install/development-channels), [Install](/install).
-
   </Accordion>
 
   <Accordion title="How long does install and onboarding usually take?">
-    Rough guide:
-
     - **Install:** 2-5 minutes.
-    - **QuickStart onboarding:** a few minutes (loopback gateway, auto token, default workspace).
-    - **Advanced/full onboarding:** longer when provider sign-in, channel pairing, daemon install, network downloads, or skills need extra setup.
+    - **Quick start:** a few minutes.
+    - **Custom or classic setup:** longer if you sign in to providers, pair channels, or add skills.
 
-    The wizard shows this timeline up front. Skip optional steps and return later with
-    `openclaw configure`.
+    You can skip optional steps and run `openclaw configure` later.
 
     Hanging? See [I am stuck](#i-am-stuck) above.
 
@@ -360,42 +288,26 @@ where to run the Gateway see
 
     ```bash
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --verbose
-    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --beta --verbose
-    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method git --verbose
     ```
 
-    `install.ps1` has no dedicated verbose switch; wrap it in `Set-PSDebug -Trace 1` /
-    `-Trace 0` instead. Full flag reference: [Installer flags](/install/installer).
+    `install.ps1` has no verbose switch. Run `Set-PSDebug -Trace 1` before it and
+    `Set-PSDebug -Trace 0` after it. See [Installer flags](/install/installer).
 
   </Accordion>
 
   <Accordion title="Windows install says git not found or openclaw not recognized">
-    Two common Windows issues:
+    **git not found (`npm error spawn git`):** install **Git for Windows**, make sure `git` is
+    on `PATH`, reopen PowerShell, and rerun the installer.
 
-    **1) npm error spawn git / git not found**
+    **openclaw is not recognized:** run `npm config get prefix` and add that directory to your
+    user `PATH` (usually `%AppData%\npm`). Then reopen PowerShell.
 
-    - Install **Git for Windows**, make sure `git` is on PATH.
-    - Close and reopen PowerShell, then re-run the installer.
-
-    **2) openclaw is not recognized after install**
-
-    - Your npm global bin folder is not on PATH.
-    - Check it: `npm config get prefix`.
-    - Add that directory to your user PATH (no `\bin` suffix needed; on most systems it is `%AppData%\npm`).
-    - Close and reopen PowerShell.
-
-    Prefer a desktop app? Use **Windows Hub**. Terminal-only setup: the PowerShell
-    installer and WSL2 Gateway paths are both supported. Docs: [Windows](/platforms/windows).
+    For a desktop app, use **Windows Hub**. See [Windows](/platforms/windows).
 
   </Accordion>
 
   <Accordion title="Windows exec output shows garbled Chinese text - what should I do?">
-    Usually a console code page mismatch on native Windows shells.
-
-    Symptoms: `system.run`/`exec` output renders Chinese as mojibake; the same command
-    looks fine in another terminal profile.
-
-    Workaround in PowerShell:
+    The console uses the wrong code page. In PowerShell:
 
     ```powershell
     chcp 65001
@@ -410,155 +322,92 @@ where to run the Gateway see
     openclaw gateway restart
     ```
 
-    Still reproducing this on latest OpenClaw? Track/report it: [Issue #30640](https://github.com/openclaw/openclaw/issues/30640).
+    If it still happens on the latest version, report it on [Issue #30640](https://github.com/openclaw/openclaw/issues/30640).
 
   </Accordion>
 
   <Accordion title="The docs did not answer my question - how do I get a better answer?">
-    Use the hackable (git) install so you have the full source and docs locally, then ask
-    your bot (or Claude/Codex) **from that folder** so it can read the repo and answer precisely.
+    Install from git and ask your agent, Claude Code, or Codex **from that folder**. It can then
+    read the source and docs for your version:
 
     ```bash
     curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method git
     ```
 
-    More detail: [Install](/install) and [Installer flags](/install/installer).
-
   </Accordion>
 
   <Accordion title="How do I install OpenClaw on Linux?">
-    - Linux quick path + service install: [Linux](/platforms/linux).
-    - Full walkthrough: [Getting Started](/start/getting-started).
-    - Installer + updates: [Install & updates](/install/updating).
+    See [Linux](/platforms/linux) for the install and service steps.
 
   </Accordion>
 
   <Accordion title="How do I install OpenClaw on a VPS?">
-    Any Linux VPS works. Install on the server, then reach the Gateway over SSH/Tailscale.
-
-    Guides: [exe.dev](/install/exe-dev), [Hetzner](/install/hetzner), [Fly.io](/install/fly).
-    Remote access: [Gateway remote](/gateway/remote).
+    Any Linux VPS works. Install on the server, then reach the Gateway over SSH or Tailscale.
+    See [VPS hosting](/vps) and [Remote access](/gateway/remote).
 
   </Accordion>
 
   <Accordion title="Where are the cloud/VPS install guides?">
-    Hosting hub with common providers:
+    See [VPS hosting](/vps), [Fly.io](/install/fly), [Hetzner](/install/hetzner), and
+    [exe.dev](/install/exe-dev).
 
-    - [VPS hosting](/vps) (all providers in one place)
-    - [Fly.io](/install/fly)
-    - [Hetzner](/install/hetzner)
-    - [exe.dev](/install/exe-dev)
-
-    In the cloud, the **Gateway runs on the server** and you access it from your laptop/phone
-    via the Control UI (or Tailscale/SSH). Your state + workspace live on the server, so
-    treat the host as the source of truth and back it up.
-
-    Pair **nodes** (Mac/iOS/Android/headless) to that cloud Gateway for local
-    screen/camera or command execution on your laptop while the Gateway stays in
-    the cloud.
-
-    Hub: [Platforms](/platforms). Remote access: [Gateway remote](/gateway/remote).
-    Nodes: [Nodes](/nodes), [Nodes CLI](/cli/nodes).
+    Your state and workspace live on the server, so back it up. Pair your own devices as
+    [nodes](/nodes) for local screen, camera, or command execution.
 
   </Accordion>
 
   <Accordion title="Can I ask OpenClaw to update itself?">
-    Possible, not recommended. The update flow can restart the Gateway (dropping the
-    active session), may need a clean git checkout, and can prompt for confirmation.
-    Safer to run updates from a shell as the operator.
+    Possible, not recommended. The update can restart the Gateway, which ends the session, and
+    it can ask for confirmation. Run it from a shell instead:
 
     ```bash
     openclaw update
     openclaw update status
-    openclaw update --channel beta
-    openclaw update --tag 2026.9.3
-    openclaw update --no-restart
     ```
 
-    `--channel` accepts `stable`, `extended-stable`, `beta`, or `dev`. `--tag`
-    accepts an npm dist-tag or an exact version.
-
-    Automating from an agent:
+    To choose a version, use `--channel stable|extended-stable|beta|dev` or
+    `--tag <dist-tag or version>`. For unattended updates:
 
     ```bash
     openclaw update --yes --no-restart
     openclaw gateway restart
     ```
 
-    Docs: [Update](/cli/update), [Updating](/install/updating).
+    See [Update](/cli/update).
 
   </Accordion>
 
   <Accordion title="What does onboarding actually do?">
-    `openclaw onboard` is the recommended setup path. On a fresh local install it
-    offers two lanes after a one-line pointer to the [security guide](/gateway/security):
+    On a fresh local install, `openclaw onboard` offers two paths:
 
-    - **Quick start** detects the AI access you already have, waits for you to
-      choose a connection, verifies that one choice with a real completion,
-      prepares the agent workspace, offers to keep the Gateway running in the
-      background, and opens the browser dashboard. It uses the default agent
-      name `main` and full access, and skips memory import and app
-      recommendations. Choose **Skip for now** in the picker to prepare the
-      local baseline and exit without starting the Gateway or AI chat.
-    - **Custom setup** runs the same guided flow with the telemetry choice,
-      agent name, access mode, and optional setup prompts kept as questions.
+    - **Quick start** finds the AI access you already have and asks which one to use. It tests
+      it, sets up the workspace, offers to run the Gateway in the background, and opens the
+      dashboard. The agent gets full access.
+    - **Custom setup** also asks about telemetry, the agent name, access mode, and optional setup.
 
-    Both lanes require an explicit provider choice before any live completion,
-    provider installation, model selection, or credential write.
-
-    The classic step-by-step wizard is still available. Run
-    `openclaw onboard --classic` for its Workspace, Model/Auth, Gateway,
-    Channels, Web search, Skills, Daemon, and Health check steps. The step list
-    is in [Onboarding (CLI)](/start/wizard#what-classic-onboarding-configures).
-
-    Quick start is not offered for configured installs, remote Gateway chat
-    setup, non-interactive runs, or runs with `--skip-ui` or `--tui`.
-    Full breakdown: [Onboarding (CLI)](/start/wizard).
+    `openclaw onboard --classic` runs the older step-by-step wizard. See
+    [Onboarding](/start/onboarding#cli-onboarding).
 
   </Accordion>
 
   <Accordion title="Do I need a Claude or OpenAI subscription to run this?">
-    No. Run OpenClaw with **API keys** (Anthropic/OpenAI/others) or **local-only models**
-    so your data stays on your device. Subscriptions (Claude Pro/Max, ChatGPT/Codex) are
-    optional ways to authenticate those providers.
+    No. You can use **API keys** or **local models**. A Claude or ChatGPT subscription is an
+    optional way to sign in to those providers. Qwen Cloud, MiniMax, and Z.AI (GLM) also have
+    coding plans that work with OpenClaw.
 
-    For Anthropic: an **API key** gives standard pay-as-you-go billing; **Claude CLI**
-    reuses an existing Claude Code login on the same host. Anthropic currently treats
-    Claude CLI's non-interactive `claude -p` path as Agent SDK/programmatic usage that
-    still draws from your subscription's plan limits - check current Anthropic billing
-    docs before relying on subscription behavior. For long-lived gateway hosts and shared
-    automation, an Anthropic API key is the more predictable choice.
+    For a shared or always-on Gateway, an API key is more predictable.
 
-    OpenAI Codex OAuth (ChatGPT/Codex subscription) is fully supported for agent models.
-    OpenClaw also supports hosted subscription-style options including **Qwen Cloud
-    Coding Plan**, **MiniMax Coding Plan**, and **Z.AI / GLM Coding Plan**.
-
-    Docs: [Anthropic](/providers/anthropic), [OpenAI](/providers/openai),
-    [Qwen Cloud](/providers/qwen), [MiniMax](/providers/minimax), [Z.AI (GLM)](/providers/zai),
-    [Local models](/gateway/local-models), [Models](/concepts/models).
+    See [Model providers](/concepts/model-providers) and [Local models](/gateway/local-models).
 
   </Accordion>
+  <a id="do-you-support-claude-subscription-auth-claude-pro-or-max" />
 
   <Accordion title="Can I use Claude Max subscription without an API key?">
-    Yes. OpenClaw supports Claude CLI reuse for Pro/Max/Team/Enterprise plans. Anthropic
-    currently treats the `claude -p` path OpenClaw uses as subscription-plan usage subject
-    to your plan's limits, not a separate free allowance - see
-    [Anthropic](/providers/anthropic) for the current billing detail and links to
-    Anthropic's own support articles. For the most predictable server-side setup, use an
-    Anthropic API key instead.
-  </Accordion>
+    Yes. OpenClaw can use the Claude Code login on the Gateway host. It works with Pro, Max,
+    Team, and Enterprise plans, and usage counts toward your plan's limits.
 
-  <Accordion title="Do you support Claude subscription auth (Claude Pro or Max)?">
-    Yes, via Claude CLI reuse. Anthropic's billing treatment of `claude -p`/Agent SDK usage
-    has changed over time; see [Anthropic](/providers/anthropic) for the current state and
-    dated links to Anthropic's support articles before relying on specific billing
-    behavior.
-
-    Anthropic setup-token auth is also still a supported token path, but OpenClaw prefers
-    Claude CLI reuse and `claude -p` when available. For production or multi-user
-    workloads, an Anthropic API key remains the safer, more predictable choice. Other
-    subscription-style hosted options: [OpenAI](/providers/openai), [Qwen Cloud](/providers/qwen),
-    [MiniMax](/providers/minimax), [Z.AI (GLM)](/providers/zai).
+    Anthropic has changed how it bills this use, so check [Anthropic](/providers/anthropic)
+    first. For production or multi-user use, an Anthropic API key is the safer choice.
 
   </Accordion>
 

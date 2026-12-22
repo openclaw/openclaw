@@ -12,10 +12,170 @@ import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { MarkdownImageSpan as MarkdownImageMatch } from "../../packages/markdown-core/src/image-spans.js";
 import { findCodeRegions } from "../shared/text/code-ranges.js";
-import { parseInlineDirectives } from "../utils/directive-tags-batch.js";
+import type { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
+
+type MediaDirectiveMode = boolean | "redact-plain" | "redact-all";
+
+function mediaDirectiveLine(
+  line: string,
+  offset: number,
+  region: ReturnType<typeof findCodeRegions>[number] | undefined,
+  mode: MediaDirectiveMode,
+): string | undefined {
+  if (mode === "redact-plain" || mode === "redact-all") {
+    if (/^\s*MEDIA:/i.test(line)) {
+      return line;
+    }
+    if (mode === "redact-plain") {
+      return undefined;
+    }
+  }
+  const trimmed = line.trim();
+  const start = offset + line.length - line.trimStart().length;
+  if (region && region.start <= start && start < region.end) {
+    if (region.block || region.start !== start || region.end !== start + trimmed.length) {
+      return undefined;
+    }
+    const width = trimmed.search(/[^`]/u);
+    const content = trimmed.slice(width, -width).trim();
+    return /^MEDIA:/i.test(content) ? content : undefined;
+  }
+  return unwrapMediaDirective(line);
+}
+
+function unwrapMediaDirective(line: string): string | undefined {
+  const trimmed = line.trim();
+  if (/^MEDIA:/i.test(trimmed)) {
+    return line;
+  }
+  const marker = /^(\*{1,2}|_{1,2})MEDIA:/i.exec(trimmed)?.[1];
+  if (!marker) {
+    return undefined;
+  }
+  if (!trimmed.endsWith(marker)) {
+    return undefined;
+  }
+  const inner = trimmed.slice(marker.length, -marker.length);
+  if (/\s$/.test(inner) || inner.endsWith(marker.charAt(0))) {
+    return undefined;
+  }
+  const closesEarly = marker.startsWith("_")
+    ? (marker === "__" ? /__(?![_\p{L}\p{N}])/u : /_(?![_\p{L}\p{N}])/u).test(inner)
+    : inner.includes(marker);
+  return closesEarly ? undefined : inner;
+}
+
+function isEscapedBacktickRun(text: string, end: number) {
+  let start = end - 1;
+  while (text[start - 1] === "`") {
+    start--;
+  }
+  let before = start;
+  while (text[before - 1] === "\\") {
+    before--;
+  }
+  return (start - before) % 2 === 1;
+}
+
+function findMediaCodeRegions(text: string, filenameTicks?: Set<number>) {
+  const embedded = new Set<number>();
+  const ambiguous = new Set<number>();
+  const filenameEnds = new Set<number>();
+  for (const { 0: line, index } of text.matchAll(/[^\r\n]+/g)) {
+    if (!line.includes("`")) {
+      continue;
+    }
+    const directive = unwrapMediaDirective(line);
+    const payload = directive && MEDIA_TOKEN_RE.exec(directive)?.[1];
+    if (!payload) {
+      continue;
+    }
+    const base = index + line.indexOf(payload);
+    parseMediaReferences(payload, (filename, start, quoted) => {
+      for (const tick of filename.matchAll(/`+/g)) {
+        const offset = base + start + tick.index;
+        const width = tick[0].length;
+        filenameTicks?.add(offset);
+        if (!quoted && /[\s([{]/.test(filename.charAt(tick.index - 1))) {
+          ambiguous.add(offset);
+          if (!/\S/.test(filename.charAt(tick.index + width)) && !HAS_FILE_EXT.test(filename)) {
+            continue;
+          }
+        } else {
+          embedded.add(offset);
+        }
+        filenameEnds.add(offset + width - 1);
+      }
+    });
+  }
+  if (!embedded.size && !ambiguous.size) {
+    return findCodeRegions(text);
+  }
+  const regions = findCodeRegions(text, {
+    ignoreInlineCode: (start, end) =>
+      embedded.has(start) ||
+      (ambiguous.has(start) && (filenameEnds.has(end - 1) || isEscapedBacktickRun(text, end))),
+  });
+  if (!regions.some((region) => !region.block && ambiguous.has(region.start))) {
+    return regions;
+  }
+  const literal = findCodeRegions(text, {
+    ignoreInlineCode: (start) => embedded.has(start) || ambiguous.has(start),
+  });
+  return resolveFilenameCodeSpans(text, regions, literal, filenameEnds);
+}
+
+function resolveFilenameCodeSpans(
+  text: string,
+  original: ReturnType<typeof findCodeRegions>,
+  literal: ReturnType<typeof findCodeRegions>,
+  filenameEnds: ReadonlySet<number>,
+) {
+  const result: typeof original = [];
+  let i = 0;
+  let j = 0;
+  while (i < original.length || j < literal.length) {
+    const first = i;
+    const second = j;
+    let protectsMedia = false;
+    let end = Math.min(original[i]?.start ?? Infinity, literal[j]?.start ?? Infinity) + 1;
+    while (true) {
+      const left = original[i];
+      const right = literal[j];
+      if (left && left.start < end) {
+        end = Math.max(end, left.end);
+        i++;
+      } else if (right && right.start < end) {
+        protectsMedia ||= text
+          .slice(right.start, right.end)
+          .split(/\r\n?|\n/)
+          .some(
+            (line, index) =>
+              index > 0 &&
+              (unwrapMediaDirective(line) ||
+                /^\s*`+\s*MEDIA:|!\[|\]\(\s*<?(?:file:|sandbox:\/)/i.test(line)),
+          );
+        end = Math.max(end, right.end);
+        j++;
+      } else {
+        break;
+      }
+    }
+    const closesInProse =
+      !protectsMedia &&
+      original[i - 1]?.end === end &&
+      literal[j - 1]?.end !== end &&
+      !filenameEnds.has(end - 1);
+    const spans = closesInProse ? original.slice(first, i) : literal.slice(second, j);
+    for (const span of spans) {
+      result.push(span);
+    }
+  }
+  return result;
+}
 
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
   /^(?:https?:\/\/|data:(?:image|audio|video)\/|file:|~|\/|[a-z]:[\\/])/iu;
@@ -278,6 +438,74 @@ function unwrapQuoted(value: string): string | undefined {
   return trimmed.slice(1, -1).trim();
 }
 
+function parseMediaReferences(
+  payload: string,
+  onReference?: (filename: string, start: number, quoted: boolean) => void,
+) {
+  const quotedList = readQuotedMediaReferenceList(payload);
+  const stripped = unwrapQuoted(payload);
+  const unwrapped = quotedList ? undefined : stripped;
+  const payloadValue = unwrapped ?? payload;
+  const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
+  const media: string[] = [];
+  let rejected = 0;
+  let cursor = 0;
+  const invalidParts: string[] = [];
+  for (const part of parts) {
+    const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
+    const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
+    if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
+      media.push(candidate);
+    } else if (beginsIndependentMediaSource(candidate) || looksLikeLocalFilePath(candidate)) {
+      rejected++;
+    } else {
+      if (!/\s/.test(part) || !hasTraversalOrUnsupportedHomeDirPrefix(candidate)) {
+        invalidParts.push(part);
+      }
+      continue;
+    }
+    if (onReference) {
+      const start = payload.indexOf(part, cursor);
+      cursor = start + part.length;
+      onReference(
+        candidate,
+        start + part.indexOf(candidate),
+        unwrapped !== undefined || quotedPart !== undefined,
+      );
+    }
+  }
+
+  const trimmedPayload = (stripped ?? payload).trim();
+  const looksLikeLocalPath =
+    looksLikeLocalFilePath(trimmedPayload) || FILE_URL_PREFIX_RE.test(trimmedPayload);
+  if (
+    quotedList === null &&
+    !unwrapped &&
+    media.length === 1 &&
+    invalidParts.length > 0 &&
+    !parts.slice(1).some(beginsIndependentMediaSource) &&
+    /\s/.test(payloadValue) &&
+    looksLikeLocalPath
+  ) {
+    const fallback = cleanCandidate(payloadValue);
+    if (isValidMedia(fallback, { allowSpaces: true })) {
+      media[0] = fallback;
+      onReference?.(fallback, payload.indexOf(fallback), false);
+      invalidParts.length = 0;
+    }
+  }
+
+  if (quotedList === null && media.length === 0) {
+    const fallback = unwrapped ?? cleanCandidate(payloadValue);
+    if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
+      media.push(fallback);
+      onReference?.(fallback, payload.indexOf(fallback), unwrapped !== undefined);
+      invalidParts.length = 0;
+    }
+  }
+  return { media, rejected, invalidParts, looksLikeLocalPath };
+}
+
 function cleanLineText(
   text: string,
   verbatim: readonly (readonly [number, number])[] = [],
@@ -340,149 +568,99 @@ function removeMarkdownImageSpans(line: string, matches: MarkdownImageMatch[]): 
   return pieces.join("");
 }
 
-export function splitMediaOutput(
-  raw: string,
-  options: {
-    extractAudioDirectives?: boolean;
-    extractMediaDirectives?: boolean;
-    preserveTrailingWhitespace?: boolean;
-    onAudioDirective?: () => void;
-  } = {},
-  inlineExtraction?: {
-    scan: (text: string) => InlineMediaMatch[];
-    allowlist?: readonly string[];
-  },
-): {
-  text: string;
-  mediaUrls?: string[];
-  rejectedMediaCount?: number;
-  audioAsVoice?: boolean;
-  segments?: ParsedMediaOutputSegment[];
-} {
-  const trimmedRaw = options.preserveTrailingWhitespace ? raw : raw.trimEnd();
-  if (!trimmedRaw.trim()) {
-    return { text: options.preserveTrailingWhitespace ? trimmedRaw : "" };
-  }
+export function createInlineMediaExtractor(
+  scan: (text: string) => InlineMediaMatch[],
+  options: { markdownImageAllowlist?: readonly string[]; preserveTrailingWhitespace?: boolean },
+) {
+  const { preserveTrailingWhitespace } = options;
   const markdownImageAllowlist =
-    inlineExtraction?.allowlist === undefined
+    options.markdownImageAllowlist === undefined
       ? undefined
       : new Map(
-          inlineExtraction.allowlist.map((source) => [normalizeMediaSource(source.trim()), source]),
+          options.markdownImageAllowlist.map((source) => [
+            normalizeMediaSource(source.trim()),
+            source,
+          ]),
         );
-  const extractInlineMedia = inlineExtraction !== undefined;
-  const extractMediaDirectives = options.extractMediaDirectives !== false;
-  const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
-  const mayContainInlineMedia =
-    extractInlineMedia && (trimmedRaw.includes("![") || /file:|sandbox:\//i.test(trimmedRaw));
-  const mayContainAudioTag = trimmedRaw.includes("[[");
-  if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
-    return { text: trimmedRaw };
-  }
+  const filenameTicks = new Set<number>();
+  return {
+    filenameTicks,
+    scan(trimmedRaw: string, lines: string[], regions: ReturnType<typeof findCodeRegions>) {
+      let regionIndex = 0;
+      const markdown = !filenameTicks.size
+        ? trimmedRaw
+        : trimmedRaw.replace(/`+/g, (marker, offset: number) => {
+            if (!filenameTicks.has(offset)) {
+              return marker;
+            }
+            let region = regions[regionIndex];
+            while (region && region.end <= offset) {
+              region = regions[++regionIndex];
+            }
+            return region && region.start <= offset ? marker : "x".repeat(marker.length);
+          });
+      const inlineMedia = lines.some(
+        (line) =>
+          line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
+          (line.includes("![") || /file:|sandbox:\//i.test(line)),
+      )
+        ? scan(markdown)
+        : [];
+      let inlineMediaIndex = 0;
 
-  const media: string[] = [];
-  let rejectedMediaCount = 0;
-  let foundMediaToken = false;
-  const segments: ParsedMediaOutputSegment[] = [];
-  let lastTextSegment: Extract<ParsedMediaOutputSegment, { type: "text" }> | undefined;
-  let lineSeparator = "";
-  let lastTextSeparator = "";
-
-  const pushTextSegment = (text: string) => {
-    const last = segments[segments.length - 1];
-    if (last?.type === "text") {
-      last.text = `${last.text}${lastTextSeparator}${text.trim() ? text : ""}`;
-      lastTextSeparator = lineSeparator;
-    } else if (!text.trim()) {
-      if (last?.type === "media" && lastTextSegment && !/[\r\n]$/.test(lastTextSegment.text)) {
-        lastTextSegment.text += lastTextSeparator;
-      }
-    } else {
-      lastTextSegment = { type: "text", text };
-      lastTextSeparator = lineSeparator;
-      segments.push(lastTextSegment);
-    }
-  };
-
-  const codeBlocks = findCodeRegions(trimmedRaw).filter((region) => region.block);
-
-  const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
-  const keptLines: string[] = [];
-  let keptSeparator = "";
-  const keepLine = (text: string) => {
-    keptLines.push(keptSeparator, text);
-    keptSeparator = lineSeparator;
-  };
-  const inlineMedia =
-    mayContainInlineMedia &&
-    lines.some(
-      (line) =>
-        line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        (line.includes("![") || /file:|sandbox:\//i.test(line)),
-    )
-      ? inlineExtraction.scan(trimmedRaw)
-      : [];
-  let inlineMediaIndex = 0;
-
-  let lineOffset = 0;
-  let codeBlockIndex = 0;
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
-    let line = expectDefined(lines[lineIndex], "media output line");
-    lineSeparator = lines[lineIndex + 1] ?? "";
-    let lineEnd = lineOffset + line.length;
-    const isMediaDirective = extractMediaDirectives && /^\s*MEDIA:/i.test(line);
-    const lineMedia: InlineMediaMatch[] = [];
-    for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
-      const match = expectDefined(inlineMedia[inlineMediaIndex], "Markdown image span");
-      if (match.start >= lineEnd) {
-        break;
-      }
-      if (
-        !isMediaDirective &&
-        match.start >= lineOffset &&
-        match.end > lineEnd &&
-        match.end - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE
-      ) {
-        let endIndex = lineIndex;
-        let endOffset = lineEnd;
-        while (endOffset < match.end && endIndex + 2 < lines.length) {
-          endOffset += (lines[endIndex + 1]?.length ?? 0) + (lines[endIndex + 2]?.length ?? 0);
-          endIndex += 2;
+      return (sourceLine: string, lineOffset: number, sourceIndex: number) => {
+        if (inlineMediaIndex >= inlineMedia.length) {
+          return undefined;
         }
-        if (endOffset - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH) {
-          lineIndex = endIndex;
-          lineEnd = endOffset;
-          line = trimmedRaw.slice(lineOffset, lineEnd);
-          lineSeparator = lines[lineIndex + 1] ?? "";
+        let line = sourceLine;
+        let lineIndex = sourceIndex;
+        let lineEnd = lineOffset + line.length;
+        const lineMedia: InlineMediaMatch[] = [];
+        for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
+          const match = expectDefined(inlineMedia[inlineMediaIndex], "Markdown image span");
+          if (match.start >= lineEnd) {
+            break;
+          }
+          if (
+            match.start >= lineOffset &&
+            match.end > lineEnd &&
+            match.end - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
+            lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE
+          ) {
+            let endIndex = lineIndex;
+            let endOffset = lineEnd;
+            while (endOffset < match.end && endIndex + 2 < lines.length) {
+              endOffset += (lines[endIndex + 1]?.length ?? 0) + (lines[endIndex + 2]?.length ?? 0);
+              endIndex += 2;
+            }
+            if (endOffset - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH) {
+              lineIndex = endIndex;
+              lineEnd = endOffset;
+              line = trimmedRaw.slice(lineOffset, lineEnd);
+            }
+          }
+          if (
+            line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
+            lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE &&
+            match.start >= lineOffset &&
+            match.end <= lineEnd
+          ) {
+            lineMedia.push({
+              ...match,
+              start: match.start - lineOffset,
+              end: match.end - lineOffset,
+            });
+          }
         }
-      }
-      if (
-        line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        lineMedia.length < MAX_MARKDOWN_IMAGE_MATCHES_PER_LINE &&
-        match.start >= lineOffset &&
-        match.end <= lineEnd
-      ) {
-        lineMedia.push({
-          ...match,
-          start: match.start - lineOffset,
-          end: match.end - lineOffset,
-        });
-      }
-    }
-    let codeBlock = codeBlocks[codeBlockIndex];
-    while (codeBlock && lineOffset >= codeBlock.end) {
-      codeBlockIndex += 1;
-      codeBlock = codeBlocks[codeBlockIndex];
-    }
-    if ((codeBlock && lineEnd > codeBlock.start) || (!isMediaDirective && lineMedia.length === 0)) {
-      keepLine(line);
-      pushTextSegment(line);
-      lineOffset += line.length + lineSeparator.length;
-      continue;
-    }
-
-    if (!isMediaDirective) {
-      const preserveTrailingWhitespace = options.preserveTrailingWhitespace;
+        return lineMedia.length ? { line, lineIndex, lineMedia } : undefined;
+      };
+    },
+    extractLine(
+      line: string,
+      lineMedia: InlineMediaMatch[],
+      pushTextSegment: (text: string) => void,
+      pushMediaSegment: (url: string) => void,
+    ) {
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
       const extractedMedia: MarkdownImageMatch[] = [];
@@ -515,8 +693,7 @@ export function splitMediaOutput(
           const mediaTarget = mediaMatch.fileLink
             ? mediaMatch.destination
             : (selectedTarget ?? target);
-          media.push(mediaTarget);
-          segments.push({ type: "media", url: mediaTarget });
+          pushMediaSegment(mediaTarget);
         } else {
           const original = line.slice(mediaMatch.start, mediaMatch.end);
           if (mediaMatch.keep) {
@@ -532,23 +709,127 @@ export function splitMediaOutput(
       }
 
       if (extractedMedia.length === 0) {
+        return undefined;
+      }
+      const after = line.slice(cursor);
+      segmentPieces.push(after);
+      visiblePieces.push(after);
+      const trailingText = preserveTrailingWhitespace
+        ? segmentPieces.join("")
+        : cleanLineText(segmentPieces.join(""), segmentVerbatim);
+      if (trailingText.trim()) {
+        pushTextSegment(trailingText);
+      }
+      return preserveTrailingWhitespace
+        ? removeMarkdownImageSpans(line, extractedMedia)
+        : cleanLineText(visiblePieces.join(""), visibleVerbatim);
+    },
+  };
+}
+
+export function splitMediaOutput(
+  raw: string,
+  options: {
+    extractAudioDirectives: false | typeof parseInlineDirectives;
+    extractMediaDirectives?: MediaDirectiveMode;
+    preserveTrailingWhitespace?: boolean;
+    onAudioDirective?: () => void;
+  },
+  inlineExtraction?: ReturnType<typeof createInlineMediaExtractor>,
+): {
+  text: string;
+  mediaUrls?: string[];
+  rejectedMediaCount?: number;
+  audioAsVoice?: boolean;
+  segments?: ParsedMediaOutputSegment[];
+} {
+  const trimmedRaw = options.preserveTrailingWhitespace ? raw : raw.trimEnd();
+  if (!trimmedRaw.trim()) {
+    return { text: options.preserveTrailingWhitespace ? trimmedRaw : "" };
+  }
+  const extractInlineMedia = inlineExtraction !== undefined;
+  const extractMediaDirectives = options.extractMediaDirectives ?? true;
+  const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
+  const mayContainInlineMedia =
+    extractInlineMedia && (trimmedRaw.includes("![") || /file:|sandbox:\//i.test(trimmedRaw));
+  const mayContainAudioTag = trimmedRaw.includes("[[");
+  if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
+    return { text: trimmedRaw };
+  }
+
+  const media: string[] = [];
+  let rejectedMediaCount = 0;
+  let foundMediaToken = false;
+  const segments: ParsedMediaOutputSegment[] = [];
+  const pushMediaSegment = (url: string) => {
+    media.push(url);
+    segments.push({ type: "media", url });
+  };
+  let lastTextSegment: Extract<ParsedMediaOutputSegment, { type: "text" }> | undefined;
+  let lineSeparator = "";
+  let lastTextSeparator = "";
+
+  const pushTextSegment = (text: string) => {
+    const last = segments[segments.length - 1];
+    if (last?.type === "text") {
+      last.text = `${last.text}${lastTextSeparator}${text.trim() ? text : ""}`;
+      lastTextSeparator = lineSeparator;
+    } else if (!text.trim()) {
+      if (last?.type === "media" && lastTextSegment && !/[\r\n]$/.test(lastTextSegment.text)) {
+        lastTextSegment.text += lastTextSeparator;
+      }
+    } else {
+      lastTextSegment = { type: "text", text };
+      lastTextSeparator = lineSeparator;
+      segments.push(lastTextSegment);
+    }
+  };
+
+  const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
+  const codeRegions =
+    extractMediaDirectives !== "redact-plain" && mayContainMediaToken && trimmedRaw.includes("`")
+      ? findMediaCodeRegions(trimmedRaw, inlineExtraction?.filenameTicks)
+      : findCodeRegions(trimmedRaw);
+  const keptLines: string[] = [];
+  let keptSeparator = "";
+  const keepLine = (text: string) => {
+    keptLines.push(keptSeparator, text);
+    keptSeparator = lineSeparator;
+  };
+  const readInline = mayContainInlineMedia
+    ? inlineExtraction.scan(trimmedRaw, lines, codeRegions)
+    : undefined;
+
+  let lineOffset = 0;
+  let regionIndex = 0;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
+    let line = expectDefined(lines[lineIndex], "media output line");
+    lineSeparator = lines[lineIndex + 1] ?? "";
+    const lineEnd = lineOffset + line.length;
+    let region = codeRegions[regionIndex];
+    while (region && lineOffset >= region.end) {
+      region = codeRegions[++regionIndex];
+    }
+    const directive = extractMediaDirectives
+      ? mediaDirectiveLine(line, lineOffset, region, extractMediaDirectives)
+      : undefined;
+    if (!directive) {
+      const inline = readInline?.(line, lineOffset, lineIndex);
+      if (inline) {
+        lineIndex = inline.lineIndex;
+        line = inline.line;
+        lineSeparator = lines[lineIndex + 1] ?? "";
+      }
+      const cleanedLine =
+        inline && !(region?.block && lineOffset + line.length > region.start)
+          ? inlineExtraction?.extractLine(line, inline.lineMedia, pushTextSegment, pushMediaSegment)
+          : undefined;
+      if (cleanedLine === undefined) {
         keepLine(line);
         pushTextSegment(line);
       } else {
         foundMediaToken = true;
-        const after = line.slice(cursor);
-        segmentPieces.push(after);
-        visiblePieces.push(after);
-        const trailingText = preserveTrailingWhitespace
-          ? segmentPieces.join("")
-          : cleanLineText(segmentPieces.join(""), segmentVerbatim);
-        if (trailingText.trim()) {
-          pushTextSegment(trailingText);
-        }
-        const cleanedLine = preserveTrailingWhitespace
-          ? removeMarkdownImageSpans(line, extractedMedia)
-          : cleanLineText(visiblePieces.join(""), visibleVerbatim);
-        if (preserveTrailingWhitespace || cleanedLine) {
+        if (options.preserveTrailingWhitespace || cleanedLine) {
           keepLine(cleanedLine);
         }
       }
@@ -556,7 +837,7 @@ export function splitMediaOutput(
       continue;
     }
 
-    const match = MEDIA_TOKEN_RE.exec(line);
+    const match = region?.block && lineEnd > region.start ? null : MEDIA_TOKEN_RE.exec(directive);
     if (!match) {
       keepLine(line);
       pushTextSegment(line);
@@ -565,62 +846,16 @@ export function splitMediaOutput(
     }
 
     const payload = expectDefined(match[1], "parse regex capture 1");
-    const quotedList = readQuotedMediaReferenceList(payload);
-    const stripped = unwrapQuoted(payload);
-    const unwrapped = quotedList ? undefined : stripped;
-    const payloadValue = unwrapped ?? payload;
-    const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
-    const mediaStartIndex = media.length;
-    const rejectedBefore = rejectedMediaCount;
-    const invalidParts: string[] = [];
-    for (const part of parts) {
-      const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
-      const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
-      if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
-        media.push(candidate);
-      } else if (beginsIndependentMediaSource(candidate) || looksLikeLocalFilePath(candidate)) {
-        rejectedMediaCount += 1;
-        foundMediaToken = true;
-      } else if (!/\s/.test(part) || !hasTraversalOrUnsupportedHomeDirPrefix(candidate)) {
-        invalidParts.push(part);
-      }
-    }
-
-    const trimmedPayload = (stripped ?? payload).trim();
-    const looksLikeLocalPath =
-      looksLikeLocalFilePath(trimmedPayload) || FILE_URL_PREFIX_RE.test(trimmedPayload);
-    if (
-      quotedList === null &&
-      !unwrapped &&
-      media.length - mediaStartIndex === 1 &&
-      invalidParts.length > 0 &&
-      !parts.slice(1).some(beginsIndependentMediaSource) &&
-      /\s/.test(payloadValue) &&
-      looksLikeLocalPath
-    ) {
-      const fallback = cleanCandidate(payloadValue);
-      if (isValidMedia(fallback, { allowSpaces: true })) {
-        media.splice(mediaStartIndex, media.length - mediaStartIndex, fallback);
-        invalidParts.length = 0;
-      }
-    }
-
-    if (quotedList === null && media.length === mediaStartIndex) {
-      const fallback = unwrapped ?? cleanCandidate(payloadValue);
-      if (isValidMedia(fallback, { allowSpaces: true, allowBareFilename: true })) {
-        media.push(fallback);
-        invalidParts.length = 0;
-      }
-    }
-
+    const references = parseMediaReferences(payload);
+    rejectedMediaCount += references.rejected;
     let cleanedLine: string;
-    if (media.length > mediaStartIndex) {
+    if (references.media.length > 0) {
       foundMediaToken = true;
-      for (const url of media.slice(mediaStartIndex)) {
-        segments.push({ type: "media", url });
+      for (const url of references.media) {
+        pushMediaSegment(url);
       }
-      cleanedLine = cleanLineText(invalidParts.join(" "));
-    } else if (looksLikeLocalPath || rejectedMediaCount > rejectedBefore) {
+      cleanedLine = cleanLineText(references.invalidParts.join(" "));
+    } else if (references.looksLikeLocalPath || references.rejected > 0) {
       foundMediaToken = true;
       cleanedLine = "";
     } else {
@@ -637,7 +872,7 @@ export function splitMediaOutput(
   const audioTagResult =
     options.extractAudioDirectives === false
       ? { text: visibleText, audioAsVoice: false }
-      : parseInlineDirectives(visibleText, {
+      : options.extractAudioDirectives(visibleText, {
           stripReplyTags: false,
           preserveTrailingWhitespace: options.preserveTrailingWhitespace,
           onAudioDirective: options.onAudioDirective,
