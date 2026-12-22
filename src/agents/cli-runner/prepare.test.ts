@@ -139,6 +139,7 @@ import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import { prepareCliHistoryBoundary } from "./history-boundary.js";
+import { createLoopbackRuntime } from "./prepare-loopback.test-support.js";
 import {
   createCliMcpTool,
   createJsonlStdinBackendConfig,
@@ -230,14 +231,6 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
 
 const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
   "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
-function createLoopbackRuntime() {
-  return {
-    port: 31783,
-    ownerToken: "loopback-owner-token",
-    nonOwnerToken: "loopback-non-owner-token",
-  };
-}
 
 function createBundledMessageToolConfig(): OpenClawConfig {
   setCliRunnerPrepareTestDeps({
@@ -1535,6 +1528,7 @@ describe("prepareCliRunContext", () => {
           sourceTool: "sessions_send",
         },
       }),
+      expect.any(Object),
     );
   });
 

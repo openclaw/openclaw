@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
-import { getRuntimeConfig } from "../../config/config.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -23,6 +22,7 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
@@ -30,6 +30,7 @@ import type {
   CliBackendPromptContext,
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
   isSubagentSessionKey,
@@ -135,6 +136,7 @@ import { buildCliMcpGrantContext } from "./mcp-grant-context.js";
 import { resolveCliModelCapabilities } from "./model-capabilities.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
+import { resolveCliPrepareInput } from "./prepare-input.js";
 import * as mcp from "./prepare-mcp.js";
 import { runWithCliPreparationSource } from "./prepare-source.js";
 import {
@@ -192,24 +194,7 @@ export async function prepareCliRunContext(
 async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
-  let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
-  if (params.sessionManager) {
-    // Caller-owned memory is authoritative even when empty. Correlation and native
-    // bindings survive; borrowed durable paths, writers, and turn leases do not.
-    params = {
-      ...params,
-      sessionFile: `in-memory:${params.sessionManager.getSessionId()}`,
-      sessionTarget: undefined,
-      storePath: undefined,
-      expectedLifecycleRevision: undefined,
-      expectedWriterRunId: undefined,
-      userTurnTranscriptRecorder: undefined,
-      persistAssistantTranscript: undefined,
-      prepareAssistantTranscriptMessage: undefined,
-      contextEngineLogicalTurnLease: undefined,
-      onContextEngineTurnCandidate: undefined,
-    };
-  }
+  let params = resolveCliPrepareInput(inputParams);
   const runConfig = params.config!;
   const sessionOwner = normalizeAgentId(
     parseAgentSessionKey(params.sessionKey)?.agentId ||
@@ -577,6 +562,7 @@ async function prepareCliRunContextWithinReadFence(
     },
   );
   const promptBuildHookRunner = skipsTurnPreparation ? undefined : getGlobalHookRunner();
+  const projectMemoryBudget = projectMemoryBudgetForRun(getAgentRunContext(params.runId));
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
     try {
@@ -586,6 +572,7 @@ async function prepareCliRunContextWithinReadFence(
         messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
         hookCtx: promptBuildHookContext,
         hookRunner: promptBuildHookRunner,
+        projectMemoryBudget,
       });
     } catch (error) {
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
@@ -1415,6 +1402,7 @@ async function prepareCliRunContextWithinReadFence(
       admitted: historyParams,
       toolAuthorityFingerprint,
       hookCtx: promptBuildHookContext,
+      projectMemoryBudget,
       messages: async () =>
         (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
       activeToolNames: promptTools.map((tool) => tool.name),

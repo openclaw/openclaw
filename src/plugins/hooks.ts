@@ -37,7 +37,7 @@ import {
   HookIsolationError,
 } from "./hook-isolation.js";
 import { createPluginSystemContextLimiter, mergeAgentTurnPrepare } from "./hook-prompt-context.js";
-import type { GlobalHookRunnerRegistry, HookRunnerRegistry } from "./hook-registry.types.js";
+import type { GlobalHookRunnerRegistry } from "./hook-registry.types.js";
 import { acceptPluginReplyPayload, toPluginReplyPayload } from "./hook-reply-payload.js";
 import type {
   BeforeAgentFinalizeResultWithRetryCandidates,
@@ -50,8 +50,13 @@ import type {
   VoidHookContextProjection,
   VoidHookRunOptions,
 } from "./hook-runner-types.js";
+import {
+  DEFAULT_VOID_HOOK_TIMEOUT_MS_BY_HOOK,
+  DEFAULT_MODIFYING_HOOK_TIMEOUT_MS_BY_HOOK,
+  getHooksForName,
+  getHooksForNameAndPlugin,
+} from "./hook-selection.js";
 import { withHookTimeout } from "./hook-timeout.js";
-import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
 import type {
   PluginHookAgentContext,
   PluginHookBeforeDispatchContext,
@@ -80,29 +85,18 @@ import type {
 } from "./hook-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  KNOWLEDGE_INDEX_REGISTRATION_ID,
+  PROJECT_MEMORY_BUDGET_MS,
+  ProjectMemoryBudget,
+} from "./project-memory-budget.js";
+import {
   type PluginSubagentRequesterContext,
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
 import { projectSessionEndTranscriptContext } from "./session-end-transcript.js";
-import {
-  createPluginToolMatcherScope,
-  pluginToolMatcherCoversTool,
-  type PluginToolMatcherScope,
-} from "./tool-hook-matcher.js";
+export { getToolHookMatcherScope } from "./hook-selection.js";
 
 export type { VoidHookRunOptions } from "./hook-runner-types.js";
-
-const DEFAULT_VOID_HOOK_TIMEOUT_MS_BY_HOOK: Partial<Record<PluginHookName, number>> =
-  Object.fromEntries(
-    Object.entries(PLUGIN_HOOK_METADATA).map(([name, metadata]) => [name, metadata.voidTimeoutMs]),
-  );
-const DEFAULT_MODIFYING_HOOK_TIMEOUT_MS_BY_HOOK: Partial<Record<PluginHookName, number>> =
-  Object.fromEntries(
-    Object.entries(PLUGIN_HOOK_METADATA).map(([name, metadata]) => [
-      name,
-      metadata.modifyingTimeoutMs,
-    ]),
-  );
 
 type ClaimingHookName = {
   [K in PluginHookName]: [HookResult<K>] extends [never]
@@ -134,36 +128,6 @@ type PluginTargetedInboundClaimOutcome =
 type SyncHookName = "tool_result_persist" | "before_message_write";
 type SyncHookMessage = PluginHookToolResultPersistEvent["message"];
 type SyncMessageHookStepResult = { message?: SyncHookMessage; block?: true };
-
-/** Get hooks for a specific hook name, sorted by priority (higher first). */
-function getHooksForName<K extends PluginHookName>(
-  registry: HookRunnerRegistry,
-  hookName: K,
-  ctx?: unknown,
-  toolName?: string,
-): PluginHookRegistration<K>[] {
-  return (registry.typedHooks as PluginHookRegistration<K>[])
-    .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
-    .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))
-    .toSorted((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
-}
-
-export function getToolHookMatcherScope(
-  registry: HookRunnerRegistry,
-  hookName: "before_tool_call" | "after_tool_call",
-): PluginToolMatcherScope | undefined {
-  return createPluginToolMatcherScope(
-    getHooksForName(registry, hookName).map((registration) => registration.matcher),
-  );
-}
-
-function getHooksForNameAndPlugin<K extends PluginHookName>(
-  registry: HookRunnerRegistry,
-  hookName: K,
-  pluginId: string,
-): PluginHookRegistration<K>[] {
-  return getHooksForName(registry, hookName).filter((hook) => hook.pluginId === pluginId);
-}
 
 export function createHookRunner(
   registry: GlobalHookRunnerRegistry,
@@ -573,27 +537,45 @@ export function createHookRunner(
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
           const invocation = hookName === "before_prompt_build" ? { active: true } : undefined;
-          const handlerContext = invocation
-            ? {
-                ...ctx,
-                hookInvocation: Object.freeze({
-                  assertActive() {
-                    if (!invocation.active) {
-                      throw new Error("prompt hook invocation is no longer active");
-                    }
-                  },
-                }),
-              }
-            : ctx;
+          const handlerContext = (cacheOnly = false) =>
+            invocation
+              ? {
+                  ...ctx,
+                  hookInvocation: Object.freeze({
+                    ...(cacheOnly ? { cacheOnly } : {}),
+                    assertActive() {
+                      if (!invocation.active) {
+                        throw new Error("prompt hook invocation is no longer active");
+                      }
+                    },
+                  }),
+                }
+              : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
-                handlerEvent,
-                handlerContext,
-              ),
-            );
-            outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            const invoke = (cacheOnly = false) =>
+              selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
+                  handlerEvent,
+                  handlerContext(cacheOnly),
+                ),
+              );
+            outcome =
+              policy.projectMemoryBudget && current.pluginId === "knowledge"
+                ? await policy.projectMemoryBudget.run(async (remainingMs) => {
+                    if (!remainingMs) {
+                      if (current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID) {
+                        return await withHookTimeout(invoke(true), 1);
+                      }
+                      throw new Error(`timed out after ${PROJECT_MEMORY_BUDGET_MS}ms`);
+                    }
+                    const timeoutMs = Math.min(
+                      remainingMs,
+                      clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                    );
+                    return await withHookTimeout(invoke(), timeoutMs);
+                  })
+                : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             // Expiry closes this handler even while its work or a later handler continues.
             if (invocation) {
@@ -737,10 +719,12 @@ export function createHookRunner(
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
+    projectMemoryBudget = new ProjectMemoryBudget(),
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
       includeRegistration: (registration) => registration.requiresToolAuthority !== true,
+      projectMemoryBudget,
     });
   }
 
@@ -752,6 +736,7 @@ export function createHookRunner(
       toolAuthorityFingerprint: string;
       activeToolNames: readonly string[];
       assertHostActive: () => void;
+      projectMemoryBudget?: ProjectMemoryBudget;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     const sourceFingerprint = params.toolAuthorityFingerprint.trim();
@@ -794,6 +779,7 @@ export function createHookRunner(
           mergeResults: mergeAgentTurnPrepare,
           includeRegistration: (registration) => registration.requiresToolAuthority === true,
           assertHandlerBoundaryActive: assertActive,
+          projectMemoryBudget: params.projectMemoryBudget ?? new ProjectMemoryBudget(),
         },
       );
       if (!result) {

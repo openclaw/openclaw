@@ -10,6 +10,7 @@ import {
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import { buildInterSessionPromptContext } from "../../../sessions/input-provenance.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
@@ -94,6 +95,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   runtimeModel?: string;
   systemPromptText: string;
   runAbortSignal?: AbortSignal;
+  projectMemoryBudget?: ProjectMemoryBudget;
   hasBaselineTools: () => boolean;
   applyPromptBuildToolsAllow: (
     toolsAllow: string[] | undefined,
@@ -103,6 +105,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 }) {
   const { attempt } = input;
+  const projectMemoryBudget = input.projectMemoryBudget ?? new ProjectMemoryBudget();
   // Capture runtime ownership before hook/steering awaits; explicit scopes stay pinned.
   const readConfig = createRuntimeConfigReader(attempt.config ?? getRuntimeConfig());
   const attemptAbortSignal = attempt.abortSignal;
@@ -164,6 +167,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         messages: promptBuildMessages,
         hookCtx,
         hookRunner: input.hookRunner,
+        projectMemoryBudget,
         refreshContinuation: attempt.pluginRuntimeRefreshUserPrompt !== undefined,
       });
 
@@ -256,6 +260,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
             toolAuthorityFingerprint: attempt.toolAuthorityFingerprint,
             activeToolNames: callableToolNames,
             assertHostActive,
+            projectMemoryBudget,
           },
         );
   const promptBeforeResolvedToolFinalization = effectivePrompt;
