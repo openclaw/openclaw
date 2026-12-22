@@ -11,7 +11,10 @@ import { connectShellIdle } from "./app-shell-idle.runtime.ts";
 import { patchSettings } from "./settings.ts";
 
 const warmChatMenus = vi.hoisted(() => vi.fn(async (_openClawId: boolean) => {}));
-vi.mock("../pages/chat/chat-menu-warmup.ts", () => ({ warmChatMenus }));
+vi.mock("../pages/chat/chat-menu-warmup.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../pages/chat/chat-menu-warmup.ts")>()),
+  warmChatMenus,
+}));
 
 vi.mock("./control-ui-favicon-status.runtime.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./control-ui-favicon-status.runtime.ts")>()),
