@@ -3027,6 +3027,7 @@
                       "providers/qianfan",
                       "providers/qwen",
                       "providers/radius",
+                      "providers/stencil",
                       "providers/stepfun",
                       "providers/synthetic",
                       "providers/telnyx",
