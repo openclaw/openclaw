@@ -131,7 +131,7 @@ describeLive("Kimi Code K3 reasoning live", () => {
   );
 
   it.each(["k3.2-flash", "kimi-for-coding"] as const)(
-    "%s keeps thinking on for OpenAI-compatible simple completions",
+    "%s replies to capped OpenAI-compatible simple completions",
     async (modelId) => {
       const registered = await registerSingleProviderPlugin(plugin);
       const model = {
@@ -159,7 +159,7 @@ describeLive("Kimi Code K3 reasoning live", () => {
               ),
             ],
           },
-          { apiKey: process.env.KIMI_API_KEY?.trim() ?? "", maxTokens: 16_000 },
+          { apiKey: process.env.KIMI_API_KEY?.trim() ?? "", maxTokens: 64 },
         ),
       );
       expect(countContentChars(message, "thinking")).toBeGreaterThan(0);

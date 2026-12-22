@@ -334,6 +334,27 @@ describe("kimi tool-call markup wrapper", () => {
   );
 
   it.each([
+    ["kimi-for-coding", undefined, "max_tokens", 64, 16000],
+    ["kimi-for-coding", undefined, "max_completion_tokens", 64, 16000],
+    ["k3.2-flash", undefined, "max_completion_tokens", 32000, 32000],
+    ["kimi-for-coding", "off", "max_tokens", 64, 64],
+    ["k3", "enabled", "max_tokens", 64, 64],
+  ] as const)(
+    "reserves reply tokens for OpenAI-compatible %s with explicit %s in %s",
+    (modelId, thinking, field, requested, expected) => {
+      expectPayload(
+        { modelId, api: "openai-completions", extraParams: { thinking } },
+        {
+          [field]: expected,
+          thinking: { type: thinking === "off" ? "disabled" : "enabled" },
+          ...(thinking === "off" ? {} : { reasoning_effort: "high" }),
+        },
+        { [field]: requested },
+      );
+    },
+  );
+
+  it.each([
     ["k3.1-pro", "off", "high"],
     ["k3.2-flash", "off", "high"],
     ["kimi-for-coding", "off", undefined],
