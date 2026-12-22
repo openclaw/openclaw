@@ -104,6 +104,10 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   const diagnostic = rateLimited
     ? buildRateLimitedHealthDiagnostic(directRateLimit ? params.error : undefined)
     : buildCredentialsRequiredHealthDiagnostic();
+  if (!rateLimited && explicitAuth) {
+    diagnostic.error.message +=
+      "\nFix: pass --token or --password, or remove --url to use the configured target.";
+  }
   if (params.json) {
     writeRuntimeJson(params.runtime, diagnostic);
   } else {

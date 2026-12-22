@@ -117,9 +117,9 @@ describe("healthCommand", () => {
     probeGatewayStatusMock.mockReset();
   });
 
-  async function diagnose(url: string) {
-    const { emitReachableGatewayAuthDiagnostic } = await import("./health.js");
-    return emitReachableGatewayAuthDiagnostic({ url, error: new Error(), config: {}, runtime });
+  async function diagnose(url: string, json = false) {
+    const { emitReachableGatewayAuthDiagnostic: emit } = await import("./health.js");
+    return emit({ url, json, error: new Error(url), config: {}, runtime });
   }
   it("ignores a blank URL on explicit auth errors", async () => {
     rpc.isGatewayExplicitAuthRequiredError.mockReturnValueOnce(true);
@@ -127,13 +127,25 @@ describe("healthCommand", () => {
     expect(probeGatewayStatusMock).not.toHaveBeenCalled();
   });
 
-  const errors = [rpc.isGatewayCredentialsRequiredError, rpc.isGatewayExplicitAuthRequiredError];
-  it.each(errors)("probes the trimmed health URL on auth error %#", async (matches) => {
-    const url = "ws://127.0.0.1:19084";
-    matches.mockReturnValueOnce(true);
-    probeGatewayStatusMock.mockResolvedValueOnce({ ok: false });
-    await diagnose(` ${url} `);
+  it.each(["ordinary", "explicit", "explicit JSON"])("keeps %s auth guidance", async (mode) => {
+    const url = "ws://user:fixture@127.0.0.1:19084/?token=fixture";
+    const explicit = mode !== "ordinary";
+    rpc.isGatewayExplicitAuthRequiredError.mockReturnValueOnce(explicit);
+    rpc.isGatewayCredentialsRequiredError.mockReturnValue(!explicit);
+    probeGatewayStatusMock.mockResolvedValueOnce({ gatewayReached: true });
+    await diagnose(` ${url} `, mode === "explicit JSON");
     expect(probeGatewayStatusMock.mock.calls[0]?.[0]).toMatchObject({ urlOverride: url });
+    const hint = "\nFix: pass --token or --password, or remove --url to use the configured target.";
+    const message = GATEWAY_HEALTH_CREDENTIALS_REQUIRED_MESSAGE + (explicit ? hint : "");
+    if (mode === "explicit JSON") {
+      expect(JSON.parse(requireFirstRuntimeLog())).toEqual({
+        ok: false,
+        error: { type: "gateway_credentials_required", message },
+        gateway: { reachable: true },
+      });
+    } else {
+      expect(textOutput()).toBe(`${GATEWAY_HEALTH_REACHABLE_LINE}\n${message}`);
+    }
   });
 
   it("preserves plugin health in JSON while surfacing configured failures and unavailable warnings", async () => {
