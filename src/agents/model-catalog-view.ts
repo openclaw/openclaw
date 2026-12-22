@@ -217,7 +217,7 @@ export function prepareModelCatalogView(params: {
   const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, params.agentId);
   const catalog = [...params.snapshot.entries];
   if (
-    (params.view === "configured" || params.view === "default") &&
+    (params.view === "configured" || params.view === "default" || params.view === "all") &&
     params.snapshot.staticEntries?.length
   ) {
     const policy = createModelVisibilityPolicy({
@@ -231,15 +231,13 @@ export function prepareModelCatalogView(params: {
     });
     const keyOf = createModelCatalogIdentityKeyResolver();
     const seen = new Set(catalog.map(keyOf));
-    const retainedKey = params.retainedModel
-      ? keyOf({
-          provider: params.retainedModel.provider,
-          id: params.retainedModel.model,
-        })
+    const retained = params.retainedModel;
+    const retainedKey = retained
+      ? keyOf({ provider: retained.provider, id: retained.model })
       : undefined;
     // Accepted account discovery replaces fallback membership for its provider.
     let discovered: Set<string> | undefined;
-    if (params.view === "default" && params.snapshot.acceptedDiscoveryOrigins) {
+    if (params.view !== "configured" && params.snapshot.acceptedDiscoveryOrigins) {
       for (const { provider } of params.snapshot.acceptedDiscoveryOrigins) {
         (discovered ??= new Set<string>()).add(normalizeProviderId(provider));
       }
@@ -252,7 +250,8 @@ export function prepareModelCatalogView(params: {
           ? explicit
           : explicit ||
             (!discovered?.has(normalizeProviderId(entry.provider)) &&
-              policy.allows({ provider: entry.provider, model: entry.id }));
+              (params.view === "all" ||
+                policy.allows({ provider: entry.provider, model: entry.id })));
       if (!seen.has(key) && include) {
         seen.add(key);
         catalog.push(entry);

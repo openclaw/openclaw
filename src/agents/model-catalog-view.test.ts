@@ -157,7 +157,14 @@ describe("prepared model catalog view", () => {
       };
       expect(choices({ view: "configured" })).toEqual(["live", "pinned"]);
       expect(choices({ view: "default" })).toEqual(["live", "pinned"]);
+      expect(choices({ view: "all" })).toEqual(
+        provider === "CUSTOM" ? ["live", "pinned"] : ["live", "retired", "pinned"],
+      );
       const retainedModel = { provider: "custom", model: "retired" };
+      expect(choices({ view: "all", cfg: {} })).toEqual(
+        provider === "CUSTOM" ? ["live"] : ["live", "retired", "pinned"],
+      );
+      expect(choices({ view: "all", retainedModel })).toEqual(["live", "retired", "pinned"]);
       expect(choices({ view: "configured", retainedModel })).toEqual(["live", "retired", "pinned"]);
       expect(choices({ view: "default", cfg: {} })).toEqual(
         provider === "CUSTOM" ? ["live"] : ["live", "retired", "pinned"],
