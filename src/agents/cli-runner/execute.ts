@@ -13,6 +13,7 @@ import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -116,21 +117,28 @@ export async function executePreparedCliRun(
   const { params, executionTarget, backendResolved } = context;
   if (context.memoryScribe?.sources) {
     const hookContext = buildCliToolHookContext(context);
-    const { text, usage } = await context.memoryScribe.runSelected({
-      tools: (context.memoryImportTools ?? []).map((tool) =>
-        rewrapToolWithBeforeToolCallHook(tool, hookContext),
-      ),
-      instructions: params.userTurnTranscriptRecorder?.message?.content,
-      provider: params.provider,
-      model: context.modelId,
-      agentId: params.agentId,
-      config: params.config,
-      authProfileId: context.effectiveAuthProfileId,
-      operatorAuthority: readRunOperatorAuthority(params),
-      abortSignal: params.abortSignal,
-      assertCurrent: params.assertCurrent,
+    const deadline = buildTimeoutAbortSignal({
       timeoutMs: params.timeoutMs,
+      signal: params.abortSignal,
+      logTimeout: false,
     });
+    const { text, usage } = await context.memoryScribe
+      .runSelected({
+        tools: (context.memoryImportTools ?? []).map((tool) =>
+          rewrapToolWithBeforeToolCallHook(tool, hookContext),
+        ),
+        instructions: params.userTurnTranscriptRecorder?.message?.content,
+        provider: params.provider,
+        model: context.modelId,
+        agentId: params.agentId,
+        config: params.config,
+        authProfileId: context.effectiveAuthProfileId,
+        operatorAuthority: readRunOperatorAuthority(params),
+        abortSignal: deadline.signal,
+        assertCurrent: params.assertCurrent,
+        timeoutMs: params.timeoutMs,
+      })
+      .finally(deadline.cleanup);
     return { text, usage, diagnosticUsage: usage };
   }
   const { backend } = context.preparedBackend;

@@ -224,6 +224,51 @@ it("applies CLI import policy before reading a note or requesting extraction", a
   expect(await checkpoints.lookup(key)).toBeUndefined();
 });
 
+it("shares the CLI deadline across note extractions", async () => {
+  const { f, workspace } = await openImport("");
+  const { context } = await createExecution({ timeoutMs: 60_000 });
+  onTestFinished(closePluginTestAdmissions);
+  const sources = ["daily-notes"] as const;
+  const work = new MemoryScribeWork(sources);
+  Object.assign(f.context.toolBindings, {
+    knowledge_scribe: { kind: "memory", sources },
+    knowledge_memory_import_progress: work.observe,
+  });
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  for (const day of ["01", "02", "03"]) {
+    await writeFile(path.join(workspace, "memory", `2026-03-${day}.md`), "Routine update.");
+  }
+  const read = wrapReadSourceCapture(
+    createReadTool(workspace),
+    workspace,
+    (readPage) => work.observe({ completed: [], readPage }),
+    { sources },
+  );
+  context.workspaceDir = workspace;
+  context.memoryScribe = work;
+  context.memoryImportTools = [read, ...f.registeredTools()];
+  const complete = vi
+    .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")
+    .mockImplementation(async ({ abortSignal }) => {
+      vi.advanceTimersByTime(45_000);
+      abortSignal?.throwIfAborted();
+      return {
+        text: '{"items":[],"noDurableFacts":"Routine."}',
+        provider: "test",
+        model: "scribe",
+        owner: { kind: "cli", id: "test-cli" },
+      };
+    });
+  onTestFinished(() => complete.mockRestore());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await expect(executePreparedCliRun(context)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(complete).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(["", "  \n"])("checks off a blank note without asking the model (%j)", async (text) => {
   const { f, workspace, work, checkpoints, key, file } = await openImport(text);
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
