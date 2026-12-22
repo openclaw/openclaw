@@ -1569,6 +1569,7 @@
     "native.android.c8ca81a0679305e2": "ไม่สามารถอัปเดตระดับการคิดได้",
     "native.android.c8ce41ec6f4c1521": "แชทได้เท่านั้น โมเดลนี้ไม่สามารถใช้เครื่องมือได้",
     "native.android.c8e0cc413546fde9": "เชื่อมต่อ Gateway เพื่อตรวจสอบประวัติการทำงานอัตโนมัติ",
+    "native.android.c901715df2373ee2": "เอเจนต์ย่อย · $shortId",
     "native.android.c9229e26ace7ca9f native.apple.86e14f1e6467b478": "ชื่อกลุ่ม",
     "native.android.c928a3add8860be2 native.apple.12167481812fdb9f": "แพลตฟอร์ม",
     "native.android.c934c5d436a8e269": "เริ่มแชท แล้วการสนทนา OpenClaw ที่ใช้งานอยู่ของคุณจะปรากฏที่นี่",
