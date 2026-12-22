@@ -430,7 +430,6 @@ export function createGatewayReloadHandlers(
           nextConfig,
           {
             prepareRuntimeConfig: publication?.prepareRestartRuntimeConfig,
-            allowUnavailablePluginInstances: true,
           },
         );
         settleRecoveryRestart(restartTransaction, surface);

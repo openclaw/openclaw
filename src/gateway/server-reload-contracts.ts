@@ -59,7 +59,6 @@ export type GatewayRestartTransactionResult = {
 
 export type GatewayRestartRequestOptions = {
   prepareRuntimeConfig?: () => Promise<OpenClawConfig>;
-  allowUnavailablePluginInstances?: boolean;
 };
 
 class GatewayHotReloadCancelledError extends Error {

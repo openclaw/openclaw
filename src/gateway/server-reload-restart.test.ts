@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import * as restartModule from "../infra/restart.js";
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import {
   resetGatewayWorkAdmission,
@@ -348,39 +349,26 @@ describe("gateway restart readiness preflight", () => {
     },
   );
 
-  it("emits a recovery restart when prepareRuntimeConfig hits a quiesced plugin instance", async () => {
-    const quiesced = new PluginInstance("firecrawl");
-    quiesced.quiesce();
-    const assertRestartReady = vi.fn<() => Promise<void> | void>();
-    const coordinator = createCoordinator({ assertRestartReady });
-    const { logReload, requestRecoveryRestart } = coordinator;
-
-    const prepareRuntimeConfig = vi.fn(async () => quiesced.run(() => ({}) as OpenClawConfig));
-    expect(coordinator.request(prepareRuntimeConfig).status).toBe("accepted");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(requestRecoveryRestart).not.toHaveBeenCalled();
-    expect(logReload.warn).toHaveBeenCalledWith(
-      expect.stringContaining("gateway restart preflight failed: PluginInstanceUnavailableError"),
-    );
-
-    const wrappedPrepare = vi.fn(async () => {
-      try {
-        return quiesced.run(() => ({}) as OpenClawConfig);
-      } catch (err) {
-        throw new Error("secrets preflight failed", { cause: err });
-      }
+  it("prepares recovery config outside a plugin invocation scope", async () => {
+    const instance = new PluginInstance("firecrawl");
+    const coordinator = createCoordinator();
+    const { requestRecoveryRestart } = coordinator;
+    const prepareRuntimeConfig = vi.fn(async () => {
+      expect(pluginInstanceInvocation.getStore()).toBeUndefined();
+      return {} as OpenClawConfig;
     });
-    expect(
-      coordinator.request(wrappedPrepare, { allowUnavailablePluginInstances: true }).status,
-    ).toBe("accepted");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(assertRestartReady).toHaveBeenCalledTimes(2);
-    expect(requestRecoveryRestart).toHaveBeenCalledOnce();
-    expect(logReload.warn).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "gateway restart preflight skipped unavailable plugin instance during recovery",
-      ),
-    );
+
+    try {
+      await instance.run(async () => {
+        expect(pluginInstanceInvocation.getStore()).toBeDefined();
+        expect(coordinator.request(prepareRuntimeConfig).status).toBe("accepted");
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareRuntimeConfig).toHaveBeenCalledOnce();
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+    } finally {
+      await instance.dispose();
+    }
   });
 
   it("still refuses recovery restart on database readiness or non-plugin preflight failures", async () => {
@@ -394,9 +382,7 @@ describe("gateway restart readiness preflight", () => {
     const brokenSecretPrepare = vi.fn(async () => {
       throw new Error("missing required secret RESTART_TOKEN");
     });
-    expect(
-      coordinator.request(brokenSecretPrepare, { allowUnavailablePluginInstances: true }).status,
-    ).toBe("accepted");
+    expect(coordinator.request(brokenSecretPrepare).status).toBe("accepted");
     await vi.advanceTimersByTimeAsync(0);
     expect(requestRecoveryRestart).not.toHaveBeenCalled();
     expect(brokenSecretPrepare).not.toHaveBeenCalled();
@@ -404,9 +390,7 @@ describe("gateway restart readiness preflight", () => {
       "gateway restart preflight failed: Error: state schema is noncanonical",
     );
 
-    expect(
-      coordinator.request(brokenSecretPrepare, { allowUnavailablePluginInstances: true }).status,
-    ).toBe("accepted");
+    expect(coordinator.request(brokenSecretPrepare).status).toBe("accepted");
     await vi.advanceTimersByTimeAsync(0);
     expect(brokenSecretPrepare).toHaveBeenCalledOnce();
     expect(requestRecoveryRestart).not.toHaveBeenCalled();

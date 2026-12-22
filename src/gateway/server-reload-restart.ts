@@ -8,7 +8,7 @@ import {
   type RestartDeferralHandle,
   setGatewayRestartPolicy,
 } from "../infra/restart.js";
-import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
+import { runOutsidePluginInvocationScope } from "../plugins/plugin-instance-scope.js";
 import type { GatewayReloadPlan } from "./config-reload.js";
 import type { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import type {
@@ -17,28 +17,6 @@ import type {
   GatewayRestartTransactionResult,
   GatewayRestartTransactionState,
 } from "./server-reload-contracts.js";
-
-function hasPluginInstanceUnavailableError(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  const stack: unknown[] = [error];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current || seen.has(current)) {
-      continue;
-    }
-    seen.add(current);
-    if (current instanceof PluginInstanceUnavailableError) {
-      return true;
-    }
-    if (current instanceof AggregateError) {
-      stack.push(...current.errors);
-    }
-    if (current instanceof Error && "cause" in current) {
-      stack.push(current.cause);
-    }
-  }
-  return false;
-}
 
 type GatewayRestartOperation = {
   kind: "lifecycle" | "request";
@@ -192,19 +170,9 @@ class GatewayRestartTransaction {
         await params.assertRestartReady?.(nextConfig);
         let preparedConfig = nextConfig;
         if (options?.prepareRuntimeConfig) {
-          try {
-            preparedConfig = await options.prepareRuntimeConfig();
-          } catch (err) {
-            if (
-              !options.allowUnavailablePluginInstances ||
-              !hasPluginInstanceUnavailableError(err)
-            ) {
-              throw err;
-            }
-            params.logReload.warn(
-              `gateway restart preflight skipped unavailable plugin instance during recovery: ${String(err)}`,
-            );
-          }
+          preparedConfig = await runOutsidePluginInvocationScope(() =>
+            options.prepareRuntimeConfig!(),
+          );
         }
         if (!this.isCurrentRequest(operation)) {
           return false;
