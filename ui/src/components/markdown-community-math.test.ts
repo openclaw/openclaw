@@ -194,6 +194,19 @@ describe("LaTeX", () => {
     expect(formula?.querySelector(".katex")).toBeTruthy();
   });
 
+  it("keeps link-like notation in a bracketed label inside its original link", () => {
+    const source = String.raw`[See \[f[x](t)\] derivation](https://example.com/reference)`;
+    for (const html of [
+      toSanitizedMarkdownHtml(source),
+      toStreamingMarkdownParts(source).join(""),
+    ]) {
+      const links = htmlFragment(html).querySelectorAll("a");
+      expect([...links].map((link) => [link.pathname, link.textContent])).toEqual([
+        ["/reference", "See [f[x](t)] derivation"],
+      ]);
+    }
+  });
+
   it("keeps math inside its link label and preserves separate dollar-prefixed labels", () => {
     const fragment = renderMath(
       String.raw`[$HOME{](https://example.com/home) and [$PATH](https://example.com/path) and [\((-\infty, 0]\text{step ](done)}\)](https://example.com/math)`,

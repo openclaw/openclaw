@@ -114,7 +114,7 @@ function parseDisplayMath(state: StateBlock, startLine: number, endLine: number,
 function parseInlineMath(state: StateInline, silent: boolean): boolean {
   const source = state.src.slice(state.pos, state.posMax);
   const closer = displayMathCloser(source) ?? (source.startsWith("\\(") ? "\\)" : null);
-  if (!closer || (closer === "\\]" && state.linkLevel > 0)) {
+  if (!closer) {
     return false;
   }
   let ranges = inlineRanges.get(state);
@@ -176,6 +176,10 @@ function parseInlineMath(state: StateInline, silent: boolean): boolean {
   }
   state.pos += close + 2;
   if (silent) {
+    return true;
+  }
+  if (closer === "\\]" && state.linkLevel > 0) {
+    state.pending += `[${state.md.utils.unescapeAll(latex)}]`;
     return true;
   }
   const token = state.push("math_inline", "span", 0);
