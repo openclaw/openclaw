@@ -20,6 +20,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../../test-helpers/property-descriptor.ts";
 import { createActiveSessionPlacement } from "../../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { MAX_CACHED_CHAT_SESSIONS } from "../session-cache.ts";
 import { ChatDetailsDesktopComposition } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 
@@ -588,8 +589,10 @@ it("keeps undo scoped across sessions and retries only outstanding changes in bo
   expect(view.getByRole("button", { name: /Resume/ })).toBeDefined();
   await click(/Pause all/);
   expect(view.queryByRole("alert")).toBeNull();
-  view.update({ sessionKey: "agent:main:other" });
-  await advance();
+  for (let index = 0; index <= MAX_CACHED_CHAT_SESSIONS; index++) {
+    view.update({ sessionKey: `agent:main:other-${index}` });
+    await advance();
+  }
   expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
   view.update({ sessionKey: view.initial.sessionKey });
   await advance();

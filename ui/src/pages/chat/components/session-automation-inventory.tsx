@@ -15,12 +15,55 @@ import { canCallGatewayMethod, canPresentGatewayMethod } from "../../../lib/gate
 import { createGatewayRetryOwner } from "../../../lib/gateway-retry.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key.ts";
-import { getOrCreateSessionCacheValue } from "../session-cache.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
 
 type BatchAction = "pause" | "resume";
 type PauseReceipt = { configRevision: string; updatedAtMs: number };
-const pausedBySession = new Map<string, Map<string, PauseReceipt>>();
+const pauseHistory = new WeakMap<
+  ReturnType<typeof gatewayPresentationScope>,
+  Map<string, Map<string, PauseReceipt>>
+>();
+
+function sessionPauses(scope: ReturnType<typeof gatewayPresentationScope>, key: string) {
+  const sessions = pauseHistory.get(scope) ?? new Map<string, Map<string, PauseReceipt>>();
+  pauseHistory.set(scope, sessions);
+  const jobs = () => sessions.get(key);
+  const forget = (id: string) => {
+    const group = jobs();
+    if (group?.delete(id) && group.size === 0) {
+      sessions.delete(key);
+    }
+  };
+  return {
+    jobs,
+    forget,
+    clear: () => sessions.delete(key),
+    remember(id: string, paused: PauseReceipt) {
+      const group = jobs() ?? new Map<string, PauseReceipt>();
+      group.set(id, paused);
+      sessions.set(key, group);
+    },
+    reconcile(rows: readonly CronCompactJob[]) {
+      const group = jobs();
+      if (!group) {
+        return;
+      }
+      const missing = new Set(group.keys());
+      for (const job of rows) {
+        if (
+          !job.enabled &&
+          !job.autoDisabled &&
+          group.get(job.id)?.updatedAtMs === job.updatedAtMs
+        ) {
+          missing.delete(job.id);
+        }
+      }
+      for (const id of missing) {
+        forget(id);
+      }
+    },
+  };
+}
 
 export class AutomationReadError extends Error {
   constructor(
@@ -57,7 +100,7 @@ export function createSessionAutomationInventory(
   }>();
   let readAccess = false;
   const readOnlyJobs = new Map<string, number>();
-  let pausedTogether = new Map<string, PauseReceipt>();
+  let pausedTogether: ReturnType<typeof sessionPauses> | undefined;
   let pendingAction: BatchAction | undefined;
   let failedAction: BatchAction | undefined;
   let interrupted = false;
@@ -124,22 +167,17 @@ export function createSessionAutomationInventory(
       canCallGatewayMethod(source?.snapshot, "cron.list", "operator.read", {
         requireAdvertisement: false,
       });
-    const nextPresentationScope = source ? gatewayPresentationScope(source).key : 0;
+    const nextScope = source && gatewayPresentationScope(source);
+    const nextPresentationScope = nextScope?.key ?? 0;
     const retain =
       sameSession && nextPresentationScope !== 0 && nextPresentationScope === presentationScope;
     pausedTogether =
-      next.cronSessionFilter && nextPresentationScope
-        ? getOrCreateSessionCacheValue(
-            pausedBySession,
-            JSON.stringify([
-              nextPresentationScope,
-              source?.snapshot.selfUser?.id,
-              identity.agentId,
-              identity.sessionKey,
-            ]),
-            () => new Map<string, PauseReceipt>(),
+      next.cronSessionFilter && nextScope
+        ? sessionPauses(
+            nextScope,
+            JSON.stringify([source?.snapshot.selfUser?.id, identity.agentId, identity.sessionKey]),
           )
-        : new Map();
+        : undefined;
     failedAction = retain ? (pendingAction ?? failedAction) : undefined;
     pendingAction = undefined;
     refreshRequired = Boolean(failedAction);
@@ -197,17 +235,10 @@ export function createSessionAutomationInventory(
     }
     const failed = current.cronJobsError !== null;
     dirty ||= !visible() || failed;
-    if (!failed) {
-      if (pausedTogether.size) {
-        const jobs = sessionJobs();
-        if (jobs) {
-          const paused = new Set(jobs.filter(isPausedTogether).map((job) => job.id));
-          for (const id of pausedTogether.keys()) {
-            if (!paused.has(id)) {
-              pausedTogether.delete(id);
-            }
-          }
-        }
+    if (!failed && !current.cronLoading && !current.cronJobsLoadingMore && loaded()) {
+      const rows = sessionJobs();
+      if (rows) {
+        pausedTogether?.reconcile(rows);
       }
       if (failedAction && !hasTargets(failedAction)) {
         failedAction = undefined;
@@ -241,20 +272,12 @@ export function createSessionAutomationInventory(
       : undefined;
   }
 
-  function isPausedTogether(job: CronCompactJob) {
-    return (
-      !job.enabled &&
-      !job.autoDisabled &&
-      pausedTogether.get(job.id)?.updatedAtMs === job.updatedAtMs
-    );
-  }
-
   function hasTargets(action: BatchAction) {
     if (!loaded() || !cron.client || !cron.cronSessionFilter) {
       return false;
     }
     if (action === "resume") {
-      return pausedTogether.size > 0;
+      return Boolean(pausedTogether?.jobs()?.size);
     }
     return (
       sessionJobs()?.some(
@@ -273,6 +296,7 @@ export function createSessionAutomationInventory(
       !source ||
       !client ||
       !cronSessionFilter ||
+      !pausedTogether ||
       !canChange(action) ||
       !current.canRefresh?.() ||
       current.cronLoading ||
@@ -313,7 +337,7 @@ export function createSessionAutomationInventory(
           break;
         }
         if (resume) {
-          const paused = batch.get(job.id);
+          const paused = batch.jobs()?.get(job.id);
           if (!paused) {
             continue;
           }
@@ -326,7 +350,7 @@ export function createSessionAutomationInventory(
             !canExecuteCronJob(source, job) ||
             job.reauthorizationRequired
           ) {
-            batch.delete(job.id);
+            batch.forget(job.id);
             continue;
           }
         } else {
@@ -343,9 +367,9 @@ export function createSessionAutomationInventory(
           if (saved.id !== job.id || saved.enabled !== resume) {
             failed = true;
           } else if (resume) {
-            batch.delete(job.id);
-          } else if (saved.configRevision) {
-            batch.set(job.id, {
+            batch.forget(job.id);
+          } else if (saved.configRevision && !interrupted) {
+            batch.remember(job.id, {
               configRevision: saved.configRevision,
               updatedAtMs: saved.updatedAtMs,
             });
@@ -429,7 +453,7 @@ export function createSessionAutomationInventory(
                 }
                 interrupted = Boolean(pendingAction);
                 if (reason === "archive" || reason === "delete" || reason === "reset") {
-                  pausedTogether.clear();
+                  pausedTogether?.clear();
                 }
                 readOnlyJobs.clear();
               } else if (event.event === "config.changed") {
