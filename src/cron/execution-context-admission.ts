@@ -198,7 +198,7 @@ export async function admitScheduledOccurrence(
       if (typeof live === "string") {
         pause = { reason: live, parentSessionKey };
       }
-      if (typeof live !== "string" && !pause && ownRunSession && parent.entry) {
+      if (typeof live !== "string" && ownRunSession && parent.entry) {
         const entry = parent.entry;
         childParent = {
           ...(live.workspaceDir || live.cwd || live.worktree
