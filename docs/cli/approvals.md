@@ -66,6 +66,12 @@ openclaw approvals resolve <id> deny --reason "Not expected during maintenance"
 
 ### Disable new permanent approvals
 
+<Note>
+This setting is available from `2026.12.18-beta.1`. Stable releases through `2026.12.17` accept
+`allowAlways: false` but drop it, so new permanent approvals stay available. On those releases,
+`openclaw approvals get --json` shows what the host actually offers.
+</Note>
+
 Set `allowAlways` to `false` in `defaults` or in one agent's entry. Existing grants and allowlists stay. Update both the Gateway and the node first; with an older Gateway, the node can reject even **Allow once**.
 
 This example uses `jq` to change the Gateway default. Review the file before you apply it.

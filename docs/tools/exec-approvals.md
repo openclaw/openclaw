@@ -158,6 +158,12 @@ mix them with `mode` in one exec object: config writes are rejected. In a deploy
 
 ### Permanent exec grants (`allowAlways`)
 
+<Note>
+`allowAlways` is available from `2026.12.18-beta.1`. Stable releases through `2026.12.17` accept the setting in
+`openclaw approvals set` but drop it, so the host still offers **Allow always**. On those releases, confirm the
+effective choices with `openclaw approvals get --json` instead of assuming the setting took effect.
+</Note>
+
 Set `allowAlways: false` in the approvals document to offer only **Allow once** and **Deny**:
 
 ```json
