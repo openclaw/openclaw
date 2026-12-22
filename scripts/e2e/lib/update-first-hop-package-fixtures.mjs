@@ -319,7 +319,8 @@ function packTransformedFixture(candidateTarball, outputTarball, transform) {
     const before = packageMembers(packageRoot);
     const details = transform(packageRoot, sourceVersion);
     const after = packageMembers(packageRoot);
-    execFileSync("tar", ["-czf", output, "-C", root, "package"], {
+    const compression = process.platform === "linux" ? ["-I", "gzip -1"] : ["-z"];
+    execFileSync("tar", [...compression, "-cf", output, "-C", root, "package"], {
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
     return {
