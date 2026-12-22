@@ -398,7 +398,7 @@ function resolveConfiguredOpenRouterCompatFreeRef(
 }
 
 /** Resolve OpenRouter compatibility aliases such as openrouter:auto/free. */
-function resolveConfiguredOpenRouterCompatAlias(params: ParseModelRefParams): ModelRef | null {
+export function resolveOpenRouterCompatAlias(params: ParseModelRefParams): ModelRef | null {
   const normalized = normalizeLowercaseStringOrEmpty(params.raw);
   if (normalized === "openrouter:auto") {
     return normalizeModelRef("openrouter", "auto", params);
@@ -423,7 +423,7 @@ function parseModelRefWithCompatAlias(
         raw: `${params.defaultProvider}/${params.raw}`,
       });
   return (
-    resolveConfiguredOpenRouterCompatAlias(params) ??
+    resolveOpenRouterCompatAlias(params) ??
     exactConfiguredProviderRef ??
     exactDefaultProviderRef ??
     parseModelRef(params.raw, params.defaultProvider, params)
@@ -714,7 +714,7 @@ export function resolveConfiguredModelRef(
       const needsOpenRouterCompatManifestPlugins =
         normalizedTrimmed === "openrouter:auto" ||
         normalizedTrimmed === OPENROUTER_COMPAT_FREE_ALIAS;
-      const openrouterCompatRef = resolveConfiguredOpenRouterCompatAlias({
+      const openrouterCompatRef = resolveOpenRouterCompatAlias({
         ...params,
         raw: trimmed,
         manifestPlugins: needsOpenRouterCompatManifestPlugins
