@@ -23,6 +23,7 @@ import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 
 type ChromeCdpDiagnosticCode =
   | "ssrf_blocked"
+  | "dns_resolution_failed"
   | "http_unreachable"
   | "http_status_failed"
   | "invalid_json"
@@ -217,6 +218,9 @@ function classifyChromeVersionError(error: unknown) {
   if (error instanceof BrowserCdpEndpointBlockedError) {
     return { code: "ssrf_blocked", message } as const;
   }
+  if (isCdpDnsResolutionError(error)) {
+    return { code: "dns_resolution_failed", message } as const;
+  }
   if (/^HTTP \d+/.test(message)) {
     return { code: "http_status_failed", message } as const;
   }
@@ -228,6 +232,16 @@ function classifyChromeVersionError(error: unknown) {
     return { code: "invalid_json", message } as const;
   }
   return { code: "http_unreachable", message } as const;
+}
+
+function isCdpDnsResolutionError(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]).some((candidate) => {
+    const code = extractErrorCode(candidate);
+    return code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "ESERVFAIL";
+  });
 }
 
 export function formatChromeCdpDiagnostic(diagnostic: ChromeCdpDiagnostic): string {
@@ -301,7 +315,10 @@ export async function diagnoseChromeCdp(
     configuredPin = await assertCdpEndpointAllowed(cdpUrl, ssrfPolicy);
   } catch (err) {
     signal?.throwIfAborted();
-    return failure("ssrf_blocked", safeChromeCdpErrorMessage(err));
+    return failure(
+      isCdpDnsResolutionError(err) ? "dns_resolution_failed" : "ssrf_blocked",
+      safeChromeCdpErrorMessage(err),
+    );
   }
   signal?.throwIfAborted();
   const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(cdpUrl, ssrfPolicy);
