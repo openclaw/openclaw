@@ -197,7 +197,7 @@ enum ManagedNodeGatewayMigration {
         onboardingSeen: Bool,
         installPolicy: String?,
         gatewayUpdateChannel: String? = nil,
-        retainedCLI: GatewayLaunchAgentManager.InstalledServiceCLI? = nil,
+        retainedCLI: @autoclosure () throws -> GatewayLaunchAgentManager.InstalledServiceCLI? = nil,
         allowNamedServiceRetry: Bool = false,
         coreRepairVerifiedCLI: GatewayLaunchAgentManager.InstalledServiceCLI? = nil) async throws -> Candidate?
     {
@@ -212,6 +212,7 @@ enum ManagedNodeGatewayMigration {
             hasService: hasService,
             allowNamedServiceRetry: allowNamedServiceRetry)
         else { return nil }
+        let retainedCLI = try retainedCLI()
         guard var captured = try await self.capture(profile: profile, retainedCLI: retainedCLI) else { return nil }
         if hasService, profile.isActive {
             guard let retainedCLI, captured.matchesRetainedCLI(retainedCLI) else { return nil }

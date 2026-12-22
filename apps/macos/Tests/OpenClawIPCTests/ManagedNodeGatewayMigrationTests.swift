@@ -1466,6 +1466,21 @@ extension AppStateIsolationTests {
         }
     }
 
+    @Test func `Attach Only skips retained command validation during migration admission`() async throws {
+        try await self.withNodeMigrationFixture { fixture in
+            try fixture.writeService()
+            try Data().write(to: fixture.disableMarker)
+            func staleResume() throws -> GatewayLaunchAgentManager.InstalledServiceCLI? {
+                throw GatewayHostingError(message: "The Gateway runtime or entrypoint changed before dispatch; retry.")
+            }
+            #expect(try await ManagedNodeGatewayMigration.candidate(
+                onboardingSeen: true,
+                installPolicy: "exact",
+                retainedCLI: staleResume(),
+                allowNamedServiceRetry: true) == nil)
+        }
+    }
+
     @Test(arguments: ["same-entry", "service-index", "different-package"])
     func `explicit named rollback Retry reaches real candidate admission`(_ layout: String) async throws {
         try await self.withNodeMigrationFixture { fixture in
