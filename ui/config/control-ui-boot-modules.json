@@ -596,6 +596,7 @@
   "ui/src/components/sidebar-projection-memo.ts",
   "ui/src/components/sidebar-rename-order.ts",
   "ui/src/components/sidebar-renderer-loader.tsx",
+  "ui/src/components/sidebar-session-sort.ts",
   "ui/src/components/sidebar-session-window.tsx",
   "ui/src/components/sidebar-snapshot-capture.ts",
   "ui/src/components/sidebar-snapshot-data.ts",

@@ -1660,7 +1660,6 @@ const startupEnglish = {
       multiAgent: "Multi-agent",
       agentSessions: "Sessions for {agent}",
       groups: "Groups",
-      coding: "Coding",
       catalogViewOptions: "View options",
       reorderItem: "Reorder {item}",
       moveUp: "Move up",
