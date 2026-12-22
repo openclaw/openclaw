@@ -17,10 +17,9 @@ import { asFiniteNumberInRange } from "openclaw/plugin-sdk/string-coerce-runtime
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
 
 const OAUTH_BASE_URL = "https://auth.stencil.so/oauth";
-// Public client id. Stencil must issue it with the device grant before this
-// sign-in works; until then device_authorization returns unauthorized_client.
+// Public client id Stencil issued for OpenClaw, limited to the scopes below.
 const CLIENT_ID = "openclaw";
-const SCOPE = "openid profile email offline_access inference";
+const SCOPE = "openid profile offline_access inference";
 const REQUEST_TIMEOUT_MS = 30_000;
 
 class StencilOAuthError extends Error {

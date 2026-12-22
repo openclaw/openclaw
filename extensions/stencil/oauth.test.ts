@@ -78,7 +78,7 @@ it("opens the prefilled approval page, polls, and honors slow_down", async () =>
   });
   expect(openUrl).toHaveBeenCalledWith("https://auth.stencil.so/device?user_code=ABCD-EFGH");
   expect(deviceCode).toHaveBeenCalledWith(expect.objectContaining({ code: "ABCD-EFGH" }));
-  expect(formAt(0).scope).toBe("openid profile email offline_access inference");
+  expect(formAt(0).scope).toBe("openid profile offline_access inference");
   expect(formAt(1)).toMatchObject({
     grant_type: "urn:ietf:params:oauth:grant-type:device_code",
     device_code: "device-secret",
