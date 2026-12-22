@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -525,8 +527,14 @@ async function runGuidedOnboardingFlow(
         ),
       );
       applyProgress.stop();
-      if (applied.lines.length > 0) {
-        await prompter.note(applied.lines.join("\n"), t("wizard.guided.localSetupTitle"));
+      // Only the duplicate service failure belongs to the redacted error path.
+      const gateway = applied.gateway;
+      const notes =
+        opts.skipUi && gateway.status === "failed"
+          ? applied.lines.filter((line) => line !== `Gateway service: ${gateway.error}`)
+          : applied.lines;
+      if (notes.length > 0) {
+        await prompter.note(notes.join("\n"), t("wizard.guided.localSetupTitle"));
       }
       if (!applied.workspaceReady) {
         failureTitle = t("wizard.guided.workspaceSetupFailed");
@@ -534,7 +542,6 @@ async function runGuidedOnboardingFlow(
           "The agent workspace could not be prepared. Retry onboarding to finish setup.",
         );
       }
-      const gateway = applied.gateway;
       if (gateway.status === "failed") {
         failureTitle = t("wizard.guided.gatewaySetupFailed");
         throw new Error(gateway.error);
@@ -565,7 +572,10 @@ async function runGuidedOnboardingFlow(
         );
       }
       if (opts.skipUi) {
-        throw error;
+        const retryCommand = await formatUserCliCommand("onboard --skip-ui");
+        throwExpectedCliError(
+          `${formatErrorMessage(error)}\nAfter resolving the error, run \`${retryCommand}\` with your other setup options. Omit --reset and --reset-scope to resume setup.`,
+        );
       }
       await prompter.note(
         t("wizard.guided.applyFailedFallback", {
