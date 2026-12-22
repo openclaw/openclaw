@@ -114,6 +114,11 @@ and stops the Gateway. In this mode:
 - `openclaw update` is refused. The supervisor must stop the Gateway, replace
   OpenClaw, and start it again.
 
+Deployment plugins can replace the displayed supervisor instructions with
+[manifest-backed supervisor guidance](/plugins/manifest/supervisor-guidance).
+This changes copy only; without exactly one valid provider for the action, OpenClaw
+keeps its built-in instructions.
+
 `OPENCLAW_SERVICE_REPAIR_POLICY=external` is separate: it only tells Doctor not to
 repair the service. Set both if you need both.
 

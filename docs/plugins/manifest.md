@@ -163,6 +163,7 @@ Native manifests are parsed as JSON5, so comments, trailing commas, and unquoted
 - [`uiCapabilities`](/plugins/manifest/surfaces#ui-capabilities)
 - <a id="controlui-reference"></a>[`controlUi`](/plugins/manifest/surfaces#controlui-reference)
 - [`themes`](/plugins/manifest/surfaces#themes)
+- [`supervisorGuidance`](/plugins/manifest/supervisor-guidance)
 - <a id="dashboard-reference"></a>[`dashboard`](/plugins/manifest/surfaces#dashboard-reference)
 - <a id="catalog-reference"></a>[`catalog`](/plugins/manifest/surfaces#catalog-reference)
 - <a id="clicommands-reference"></a>[`cliCommands`](/plugins/manifest/surfaces#clicommands-reference)
@@ -235,6 +236,7 @@ Only `id` and `configSchema` are required.
 | `uiCapabilities`                     | `string[]`                   | UI contribution kinds shown without activation. Omitted means unspecified; `[]` declares none. See [UI capabilities](/plugins/manifest/surfaces#ui-capabilities).                                                   |
 | `dashboard`                          | `object`                     | Dashboard widget data bindings and action verbs. See [dashboard reference](/plugins/manifest/surfaces#dashboard-reference).                                                                                         |
 | `mcpServers`                         | `Record<string, object>`     | Static MCP servers available while the plugin is enabled. Operator `mcp.servers` entries with the same name override or disable them. See [MCP server reference](/plugins/manifest/surfaces#mcp-server-reference).  |
+| `supervisorGuidance`                 | `object`                     | Display-only external-supervisor instructions. Exactly one enabled plugin may provide valid guidance. See [Supervisor guidance](/plugins/manifest/supervisor-guidance).                                             |
 | `themes`                             | `object[]`                   | Static themes for the shared settings and agent theme catalog. See [Themes](/plugins/manifest/surfaces#themes).                                                                                                     |
 | `contracts`                          | `object`                     | Static capability and tool ownership.                                                                                                                                                                               |
 | `transcriptSources`                  | `Record<string, object>`     | Names and auto-start requirements for `contracts.transcriptSourceProviders` ids. See [Transcript sources reference](/plugins/manifest/surfaces#transcript-sources-reference).                                       |

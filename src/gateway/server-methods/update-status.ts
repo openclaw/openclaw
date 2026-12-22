@@ -32,6 +32,7 @@ import {
   refreshGatewayUpdateStatus,
 } from "../../infra/update-status-schedule.js";
 import { getUpdateAvailable, getUpdateSchedule } from "../../infra/update-status-state.js";
+import { resolveExternalSupervisorGuidance } from "../../plugins/supervisor-guidance-runtime.js";
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
@@ -156,6 +157,9 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           : undefined
         : getUpdateSchedule();
       mark("response");
+      const externalSupervisorGuidance = params.includeSupervisorGuidance
+        ? await resolveExternalSupervisorGuidance("update", { config: currentConfig })
+        : undefined;
       const result: UpdateStatusResult = {
         sentinel,
         ...(activeRun ? { activeRun: toPublicUpdateRun(activeRun) } : {}),
@@ -163,6 +167,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         updateAvailable: getUpdateAvailable(),
         ...(effectiveChannel ? { effectiveChannel } : {}),
         ...(schedule ? { schedule: projectUpdateSchedule(schedule, client?.connect.caps) } : {}),
+        ...(externalSupervisorGuidance ? { externalSupervisorGuidance } : {}),
       };
       respond(true, result);
     } finally {

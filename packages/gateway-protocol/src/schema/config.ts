@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
-import { UpdateRunRecordSchema } from "./update-runs.js";
+import { ExternalSupervisorGuidanceSchema, UpdateRunRecordSchema } from "./update-runs.js";
 
 const ConfigSchemaLookupPathString = Type.String({
   minLength: 1,
@@ -48,6 +48,7 @@ export const ConfigSchemaLookupParamsSchema = closedObject({
 });
 
 export const UpdateStatusParamsSchema = closedObject({
+  includeSupervisorGuidance: Type.Optional(Type.Boolean()),
   refreshCheckout: Type.Optional(Type.Boolean()),
 });
 
@@ -248,6 +249,7 @@ export const UpdateStatusResultSchema = closedObject({
   lastRun: Type.Optional(UpdateRunRecordSchema),
   effectiveChannel: Type.Optional(stringLiteralUnion(["stable", "extended-stable", "beta", "dev"])),
   schedule: Type.Optional(UpdateScheduleStateSchema),
+  externalSupervisorGuidance: Type.Optional(ExternalSupervisorGuidanceSchema),
 });
 
 export const UpdateHoldParamsSchema = closedObject({});
@@ -258,6 +260,7 @@ export const UpdateHoldResultSchema = closedObject({
 });
 
 export const UpdateRunParamsSchema = closedObject({
+  includeSupervisorGuidance: Type.Optional(Type.Boolean()),
   acceptCapabilities: Type.Optional(Type.Boolean()),
   checkout: Type.Optional(
     Type.Union([

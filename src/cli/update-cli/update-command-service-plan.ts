@@ -178,6 +178,7 @@ export function assertGatewayServiceManagementAllowedForUpdate(
       "manage the gateway service during update",
       env,
       undefined,
+      undefined,
       inspectedUpdateUserUnit(inspection),
     );
   } catch (err) {

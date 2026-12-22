@@ -27,6 +27,7 @@ import {
   getUpdateGitRevisions,
   isUpdateActionable,
 } from "../../app/update-schedule-projection.ts";
+import { ExternalSupervisorGuidance } from "../../components/external-supervisor-guidance.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -601,6 +602,15 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 {text}
               </p>
               <RecordedUpdateDetails output={recorded ? state.banner.details : undefined} />
+              <Show
+                when={
+                  recorded &&
+                  state.banner.reason === "external-supervisor-update-required" &&
+                  props.update.externalSupervisorGuidance
+                }
+              >
+                {(guidance) => <ExternalSupervisorGuidance guidance={guidance()} />}
+              </Show>
               <div class="updates-actions">
                 <CheckButton label={t("updates.page.checkStatus")} />
                 <Show when={props.update.diagnosableUpdateFailureId}>

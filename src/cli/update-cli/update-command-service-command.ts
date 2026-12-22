@@ -326,6 +326,7 @@ export async function runUpdatedInstallGatewayCommand(
       "manage the gateway service during update",
       requestedEnv,
       undefined,
+      undefined,
       user
         ? { unitName: user.unitName, savedUnit: user.command.environment?.OPENCLAW_SYSTEMD_UNIT }
         : undefined,

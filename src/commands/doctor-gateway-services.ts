@@ -81,8 +81,8 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import * as auditUi from "./doctor-service-audit.js";
 import {
   confirmDoctorServiceRepair,
-  formatServiceRepairDeferredNote,
   hasOperatorDisabledGateway,
+  resolveServiceRepairDeferredNote,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   shouldManageGatewayService,
@@ -469,7 +469,7 @@ export async function maybeRepairGatewayServiceConfig(
   }
 
   if (serviceRepairDeferred) {
-    note(formatServiceRepairDeferredNote(), "Gateway service config");
+    note(await resolveServiceRepairDeferredNote({ config: cfg }), "Gateway service config");
     return cfg;
   }
 
@@ -702,7 +702,7 @@ export async function maybeScanExtraGatewayServices(
           ? "The service may keep running. Remove"
           : "Remove";
     if (isServiceRepairDeferred(policy)) {
-      note(formatServiceRepairDeferredNote(policy), "Legacy gateway cleanup skipped");
+      note(await resolveServiceRepairDeferredNote(), "Legacy gateway cleanup skipped");
     } else if (
       await confirmDoctorServiceRepair(
         prompter,

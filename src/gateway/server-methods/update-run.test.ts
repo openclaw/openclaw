@@ -795,3 +795,43 @@ it.each([
     await expectPolicyAccepted(payload, requester, source === "api" ? "api" : "chat", sessionKey);
   }
 });
+
+it("returns literal package guidance through current external update admission without preparing or persisting a run", async () => {
+  vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
+  const root = path.join(home.home, "deployment-plugin");
+  await fs.mkdir(root);
+  const command = "deployctl update '<gateway>' && deployctl restart";
+  await fs.writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "deployment",
+      version: "1.0.0",
+      openclaw: { extensions: ["./index.js"] },
+    }),
+  );
+  await fs.writeFile(path.join(root, "index.js"), "throw new Error('runtime must not execute');");
+  await fs.writeFile(
+    path.join(root, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "deployment",
+      configSchema: { type: "object" },
+      supervisorGuidance: { version: 1, name: "Deployment host", actions: { update: command } },
+    }),
+  );
+  const runtimeConfig: OpenClawConfig = {
+    plugins: { allow: ["deployment"], load: { paths: [root] } },
+  };
+  const context = { getRuntimeConfig: () => runtimeConfig, broadcast: vi.fn() };
+  const legacy = await invoke({}, null, context);
+  expect(legacy.payload).not.toHaveProperty("externalSupervisorGuidance");
+  const { payload, broadcast } = await invoke({ includeSupervisorGuidance: true }, null, context);
+  expect(payload).toMatchObject({
+    runId: null,
+    ok: false,
+    code: "external-supervisor-update-required",
+    externalSupervisorGuidance: { version: 1, action: "update", name: "Deployment host", command },
+  });
+  expect(prepareUpdate).not.toHaveBeenCalled();
+  expect(broadcast).not.toHaveBeenCalled();
+  expect(await listUpdateRunsAsync()).toEqual([]);
+});
