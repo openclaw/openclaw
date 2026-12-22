@@ -19,16 +19,8 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-agents-zai-coding live shard against the selected candidate with real providers.
     timeoutMs: 900000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-agents-zai-coding
-      - --shard
-      - native-live-src-agents-zai-coding
-      - --env
-      - ZAI_CODING_LIVE_TEST=1
-      - --artifact-base
-      - ${outputDir}
+      env:
+        ZAI_CODING_LIVE_TEST: "1"

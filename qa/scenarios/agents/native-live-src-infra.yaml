@@ -22,18 +22,9 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-infra live shard against the selected candidate with real providers.
     timeoutMs: 2700000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-infra
-      - --shard
-      - native-live-src-infra
-      - --env
-      - OPENCLAW_LIVE_APNS_REACHABILITY=1
-      - --env
-      - OPENCLAW_LIVE_SESSION_EVENT_WAKE=1
-      - --artifact-base
-      - ${outputDir}
+      env:
+        OPENCLAW_LIVE_APNS_REACHABILITY: "1"
+        OPENCLAW_LIVE_SESSION_EVENT_WAKE: "1"

@@ -24,7 +24,3 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    summary: Runs the published-upgrade-survivor Docker lane against the selected candidate.
-    args:
-      - --lane
-      - published-upgrade-survivor

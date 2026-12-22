@@ -21,15 +21,9 @@ scenario:
     timeoutMs: 4500000
     config:
       liveRunner: runtime
-    args:
-      - --scenario
-      - repo-e2e-ui-overflow
-      - --package-script
-      - test:ui:e2e
-      - --arg=--shard=5/5
-      - --env
-      - OPENCLAW_FRV_UI_E2E_OVERFLOW=1
-      - --provider-mode
-      - mock-openai
-      - --artifact-base
-      - ${outputDir}
+      packageScript: test:ui:e2e
+      providerMode: mock-openai
+      args:
+        - "--shard=5/5"
+      env:
+        OPENCLAW_FRV_UI_E2E_OVERFLOW: "1"

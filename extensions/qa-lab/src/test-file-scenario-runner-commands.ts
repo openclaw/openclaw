@@ -10,6 +10,7 @@ import { resolveNativeVitestReportPath } from "./test-file-scenario-vitest-repor
 export type QaScenarioCommandStep = {
   args: string[];
   command: string;
+  env?: Record<string, string>;
 };
 
 export function buildQaScenarioCommandSteps(
@@ -31,6 +32,10 @@ export function buildQaScenarioCommandSteps(
       {
         command: resolveQaScriptRuntimeExecutable(),
         args: ["--import", "tsx", execution.path, ...args],
+        env: {
+          OPENCLAW_QA_SCENARIO_ID: scenario.id,
+          OPENCLAW_QA_SCENARIO_OUTPUT_DIR: scenarioOutputDir,
+        },
       },
     ];
   }

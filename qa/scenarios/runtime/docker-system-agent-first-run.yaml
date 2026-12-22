@@ -28,6 +28,3 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs supporting packaged-CLI evidence for the inference gate, activation module, planner, and typed operations; it does not claim an interactive onboarding or OpenClaw agent/tool/approval flow.
-    args:
-      - --lane
-      - system-agent-first-run

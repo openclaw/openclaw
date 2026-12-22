@@ -22,18 +22,9 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-gateway-backends live shard against the selected candidate with real providers.
     timeoutMs: 3600000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-gateway-backends
-      - --shard
-      - native-live-src-gateway-backends
-      - --env
-      - OPENCLAW_LIVE_CODEX_HARNESS=1
-      - --env
-      - OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key
-      - --artifact-base
-      - ${outputDir}
+      env:
+        OPENCLAW_LIVE_CODEX_HARNESS: "1"
+        OPENCLAW_LIVE_CODEX_HARNESS_AUTH: api-key

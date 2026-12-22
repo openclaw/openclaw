@@ -20,18 +20,10 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-gateway-profiles live shard against the selected candidate with real providers.
     timeoutMs: 1800000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-gateway-profiles-opencode-go-minimax-qwen
-      - --shard
-      - native-live-src-gateway-profiles
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/minimax-m2.5,opencode-go/minimax-m2.7,opencode-go/qwen3.5-plus,opencode-go/qwen3.6-plus
-      - --artifact-base
-      - ${outputDir}
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: opencode-go
+        OPENCLAW_LIVE_GATEWAY_MODELS: opencode-go/minimax-m2.5,opencode-go/minimax-m2.7,opencode-go/qwen3.5-plus,opencode-go/qwen3.6-plus

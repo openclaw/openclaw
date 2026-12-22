@@ -101,17 +101,15 @@ type QaDockerBatchResult = {
 };
 
 export function dockerE2eLaneName(scenario: QaSeedScenarioWithSource) {
-  const args = scenario.execution.kind === "script" ? scenario.execution.args : undefined;
+  const { execution } = scenario;
   if (
-    scenario.execution.kind !== "script" ||
-    scenario.execution.path !== QA_DOCKER_E2E_LANE_SCRIPT ||
-    args?.length !== 2 ||
-    args[0] !== "--lane"
+    execution.kind !== "script" ||
+    execution.path !== QA_DOCKER_E2E_LANE_SCRIPT ||
+    execution.args?.length
   ) {
     return undefined;
   }
-  const laneName = args[1]?.trim();
-  return laneName || undefined;
+  return execution.dockerLane ?? scenario.id.replace(/^docker-/u, "");
 }
 
 export function isDockerE2eScenario(

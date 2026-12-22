@@ -25,18 +25,10 @@ scenario:
     timeoutMs: 1500000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - live-cache
-      - --script
-      - scripts/e2e/live-cache-proofs.sh
-      - --env
-      - OPENCLAW_LIVE_CACHE_TEST=1
-      - --env
-      - OPENCLAW_LIVE_TEST=1
-      - --require-any
-      - OPENAI_API_KEY
-      - --require-any
-      - ANTHROPIC_API_KEY
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/e2e/live-cache-proofs.sh
+      env:
+        OPENCLAW_LIVE_CACHE_TEST: "1"
+        OPENCLAW_LIVE_TEST: "1"
+      requiredCredentials:
+        - OPENAI_API_KEY
+        - ANTHROPIC_API_KEY

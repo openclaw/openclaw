@@ -19,16 +19,8 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-extensions-media-music-minimax live shard against the selected candidate with real providers.
     timeoutMs: 1800000
     config:
       liveRunner: media
-    args:
-      - --scenario
-      - native-live-extensions-media-music-minimax
-      - --shard
-      - native-live-extensions-media-music-minimax
-      - --env
-      - OPENCLAW_LIVE_MUSIC_GENERATION_PROVIDERS=minimax
-      - --artifact-base
-      - ${outputDir}
+      env:
+        OPENCLAW_LIVE_MUSIC_GENERATION_PROVIDERS: minimax

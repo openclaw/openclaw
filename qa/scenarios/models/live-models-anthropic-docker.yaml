@@ -17,24 +17,14 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-models-docker.sh against the selected candidate with real providers.
     timeoutMs: 2100000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-models-anthropic-docker
-      - --script
-      - scripts/test-live-models-docker.sh
-      - --env
-      - OPENCLAW_LIVE_PROVIDERS=anthropic
-      - --env
-      - OPENCLAW_LIVE_MODELS=modern
-      - --env
-      - OPENCLAW_LIVE_MAX_MODELS=6
-      - --env
-      - OPENCLAW_LIVE_MODEL_TIMEOUT_MS=45000
-      - --require-any
-      - ANTHROPIC_OAUTH_TOKEN,ANTHROPIC_API_KEY,ANTHROPIC_API_KEY_OLD,ANTHROPIC_API_TOKEN
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-models-docker.sh
+      env:
+        OPENCLAW_LIVE_PROVIDERS: anthropic
+        OPENCLAW_LIVE_MODELS: modern
+        OPENCLAW_LIVE_MAX_MODELS: "6"
+        OPENCLAW_LIVE_MODEL_TIMEOUT_MS: "45000"
+      requiredCredentials:
+        - ANTHROPIC_OAUTH_TOKEN,ANTHROPIC_API_KEY,ANTHROPIC_API_KEY_OLD,ANTHROPIC_API_TOKEN

@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { readQaScenarioPack } from "../../extensions/qa-lab/test-api.js";
 import { createLiveSuitePlan } from "../../scripts/plan-live-suites.mts";
 import { selectFrozenCodexLiveSuites } from "../../scripts/resolve-frozen-codex-live-suite.mjs";
-import { parseLiveSuiteOptions } from "../e2e/qa-lab/runtime/live-suite.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { liveSuiteOptions } from "./live-suite-options.test-support.ts";
 
@@ -164,10 +164,25 @@ describe("live suite plan", () => {
       ).toBe("opencode-go/glm-5.3");
     }
     expect(
-      parseLiveSuiteOptions(["--scenario", "a", "--shard", "b", "--artifact-base", "/tmp/live"], {
-        OPENCLAW_QA_LIVE_SOURCE_ROOT: "/candidate",
-      }).sourceRoot,
+      liveSuiteOptions("native-live-test", { OPENCLAW_QA_LIVE_SOURCE_ROOT: "/candidate" })
+        .sourceRoot,
     ).toBe("/candidate");
+  });
+
+  it("reads the settings of every live suite in the catalog", () => {
+    const suites = readQaScenarioPack().scenarios.filter(
+      ({ execution }) =>
+        execution.kind === "script" && execution.path === "test/e2e/qa-lab/runtime/live-suite.ts",
+    );
+    expect(suites.length).toBeGreaterThan(70);
+    for (const { id } of suites) {
+      const { packageScript, script, shard } = liveSuiteOptions(id);
+      expect([packageScript, script, shard].filter(Boolean), id).toHaveLength(1);
+    }
+    expect(liveSuiteOptions("native-live-src-agents").shard).toBe("native-live-src-agents");
+    expect(liveSuiteOptions("native-live-src-gateway-profiles-openai").shard).toBe(
+      "native-live-src-gateway-profiles",
+    );
   });
 
   it.each([
@@ -248,34 +263,24 @@ printf '%s\\n' "$*" >> "$CALLS"
     (allowed, id, status, outcome) => {
       const root = tempDirs.make("live-suite-omission-");
       writeFileSync(path.join(root, "package.json"), "{}");
-      const { packageScript = "" } = liveSuiteOptions(id);
+      const evidence = path.join(root, "evidence");
       const result = spawnSync(
         "node",
-        [
-          "--import",
-          "tsx",
-          "test/e2e/qa-lab/runtime/live-suite.ts",
-          "--scenario",
-          id,
-          "--package-script",
-          packageScript,
-          "--artifact-base",
-          path.join(root, "evidence"),
-        ],
+        ["--import", "tsx", "test/e2e/qa-lab/runtime/live-suite.ts"],
         {
           encoding: "utf8",
           env: {
             ...process.env,
             OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: allowed,
             OPENCLAW_QA_LIVE_SOURCE_ROOT: root,
+            OPENCLAW_QA_SCENARIO_ID: id,
+            OPENCLAW_QA_SCENARIO_OUTPUT_DIR: evidence,
           },
         },
       );
       expect(result.status, result.stderr).toBe(status);
-      const evidence = JSON.parse(
-        readFileSync(path.join(root, "evidence/qa-evidence.json"), "utf8"),
-      );
-      expect(evidence.entries[0].result.status).toBe(outcome);
+      const summary = JSON.parse(readFileSync(path.join(evidence, "qa-evidence.json"), "utf8"));
+      expect(summary.entries[0].result.status).toBe(outcome);
     },
   );
 });

@@ -22,13 +22,7 @@ scenario:
     timeoutMs: 4500000
     config:
       liveRunner: gateway
-    args:
-      - --scenario
-      - repo-e2e-gateway-2
-      - --package-script
-      - test:e2e:gateway
-      - --arg=--shard=2/4
-      - --provider-mode
-      - mock-openai
-      - --artifact-base
-      - ${outputDir}
+      packageScript: test:e2e:gateway
+      providerMode: mock-openai
+      args:
+        - "--shard=2/4"

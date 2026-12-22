@@ -20,7 +20,3 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    summary: Runs the live-models Docker lane against the selected candidate.
-    args:
-      - --lane
-      - live-models

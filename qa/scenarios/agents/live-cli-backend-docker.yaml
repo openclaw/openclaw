@@ -17,22 +17,12 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-cli-backend-docker.sh against the selected candidate with real providers.
     timeoutMs: 2700000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-cli-backend-docker
-      - --script
-      - scripts/test-live-cli-backend-docker.sh
-      - --env
-      - OPENCLAW_LIVE_CLI_BACKEND_MODEL=claude-cli/claude-sonnet-4-6
-      - --env
-      - OPENCLAW_LIVE_CLI_BACKEND_DEBUG=1
-      - --env
-      - OPENCLAW_CLI_BACKEND_LOG_OUTPUT=1
-      - --env
-      - OPENCLAW_TEST_CONSOLE=1
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-cli-backend-docker.sh
+      env:
+        OPENCLAW_LIVE_CLI_BACKEND_MODEL: claude-cli/claude-sonnet-4-6
+        OPENCLAW_LIVE_CLI_BACKEND_DEBUG: "1"
+        OPENCLAW_CLI_BACKEND_LOG_OUTPUT: "1"
+        OPENCLAW_TEST_CONSOLE: "1"

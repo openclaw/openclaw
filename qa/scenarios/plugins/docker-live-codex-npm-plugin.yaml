@@ -21,7 +21,3 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    summary: Runs the live-codex-npm-plugin Docker lane against the selected candidate.
-    args:
-      - --lane
-      - live-codex-npm-plugin

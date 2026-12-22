@@ -20,18 +20,10 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-gateway-profiles live shard against the selected candidate with real providers.
     timeoutMs: 1800000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-gateway-profiles-deepseek
-      - --shard
-      - native-live-src-gateway-profiles
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=deepseek
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MODELS=deepseek/deepseek-v4-flash,deepseek/deepseek-v4-pro
-      - --artifact-base
-      - ${outputDir}
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: deepseek
+        OPENCLAW_LIVE_GATEWAY_MODELS: deepseek/deepseek-v4-flash,deepseek/deepseek-v4-pro

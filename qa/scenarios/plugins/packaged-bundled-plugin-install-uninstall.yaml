@@ -31,6 +31,4 @@ scenario:
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the packaged bundled-plugin Docker sweep and asserts install, runtime load, and uninstall evidence for each selected plugin.
     timeoutMs: 7200000
-    args:
-      - --lane
-      - bundled-plugin-install-uninstall
+    dockerLane: bundled-plugin-install-uninstall

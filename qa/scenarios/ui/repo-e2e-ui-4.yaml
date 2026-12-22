@@ -21,13 +21,7 @@ scenario:
     timeoutMs: 4500000
     config:
       liveRunner: runtime
-    args:
-      - --scenario
-      - repo-e2e-ui-4
-      - --package-script
-      - test:ui:e2e
-      - --arg=--shard=4/4
-      - --provider-mode
-      - mock-openai
-      - --artifact-base
-      - ${outputDir}
+      packageScript: test:ui:e2e
+      providerMode: mock-openai
+      args:
+        - "--shard=4/4"

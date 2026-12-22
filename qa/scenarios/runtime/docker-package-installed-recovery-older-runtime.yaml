@@ -22,7 +22,3 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    summary: Runs the package-installed-recovery-older-runtime Docker lane against the selected candidate.
-    args:
-      - --lane
-      - package-installed-recovery-older-runtime

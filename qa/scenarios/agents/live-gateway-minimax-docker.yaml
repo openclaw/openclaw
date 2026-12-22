@@ -17,24 +17,13 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-gateway-models-docker.sh against the selected candidate with real providers.
     timeoutMs: 2100000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-gateway-minimax-docker
-      - --script
-      - scripts/test-live-gateway-models-docker.sh
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=minimax,minimax-portal
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MODELS=minimax/MiniMax-M3,minimax-portal/MiniMax-M3
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=90000
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=180000
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-gateway-models-docker.sh
+      env:
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: minimax,minimax-portal
+        OPENCLAW_LIVE_GATEWAY_MODELS: minimax/MiniMax-M3,minimax-portal/MiniMax-M3
+        OPENCLAW_LIVE_GATEWAY_MAX_MODELS: "2"
+        OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS: "90000"
+        OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS: "180000"

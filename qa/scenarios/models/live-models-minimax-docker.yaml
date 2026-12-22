@@ -17,24 +17,14 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-models-docker.sh against the selected candidate with real providers.
     timeoutMs: 2100000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-models-minimax-docker
-      - --script
-      - scripts/test-live-models-docker.sh
-      - --env
-      - OPENCLAW_LIVE_PROVIDERS=minimax
-      - --env
-      - OPENCLAW_LIVE_MODELS=minimax/MiniMax-M3,minimax-portal/MiniMax-M3
-      - --env
-      - OPENCLAW_LIVE_MAX_MODELS=2
-      - --env
-      - OPENCLAW_LIVE_MODEL_TIMEOUT_MS=45000
-      - --require-any
-      - MINIMAX_API_KEY
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-models-docker.sh
+      env:
+        OPENCLAW_LIVE_PROVIDERS: minimax
+        OPENCLAW_LIVE_MODELS: minimax/MiniMax-M3,minimax-portal/MiniMax-M3
+        OPENCLAW_LIVE_MAX_MODELS: "2"
+        OPENCLAW_LIVE_MODEL_TIMEOUT_MS: "45000"
+      requiredCredentials:
+        - MINIMAX_API_KEY

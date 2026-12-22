@@ -24,16 +24,8 @@ scenario:
     timeoutMs: 2700000
     config:
       liveRunner: openshell
-    args:
-      - --scenario
-      - openshell-e2e
-      - --script
-      - scripts/e2e/openshell-e2e.sh
-      - --provider-mode
-      - mock-openai
-      - --env
-      - OPENCLAW_E2E_WORKERS=1
-      - --env
-      - OPENCLAW_VITEST_MAX_WORKERS=1
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/e2e/openshell-e2e.sh
+      providerMode: mock-openai
+      env:
+        OPENCLAW_E2E_WORKERS: "1"
+        OPENCLAW_VITEST_MAX_WORKERS: "1"

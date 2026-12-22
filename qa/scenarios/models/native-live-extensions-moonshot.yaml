@@ -19,14 +19,6 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-extensions-moonshot live shard against the selected candidate with real providers.
     timeoutMs: 1800000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-extensions-moonshot
-      - --shard
-      - native-live-extensions-moonshot
-      - --artifact-base
-      - ${outputDir}

@@ -165,7 +165,7 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
         command: step.command,
         args: step.args,
         cwd: params.repoRoot,
-        env: params.env,
+        env: { ...params.env, ...step.env },
         ...(params.scenario.execution.kind === "script" && params.onCommandOutput
           ? { onOutput: params.onCommandOutput }
           : {}),

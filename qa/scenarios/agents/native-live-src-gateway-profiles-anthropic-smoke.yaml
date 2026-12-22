@@ -20,24 +20,13 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-gateway-profiles live shard against the selected candidate with real providers.
     timeoutMs: 2700000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-gateway-profiles-anthropic-smoke
-      - --shard
-      - native-live-src-gateway-profiles
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS=300000
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=anthropic
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MODELS=anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_SMOKE=1
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2
-      - --artifact-base
-      - ${outputDir}
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS: "300000"
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: anthropic
+        OPENCLAW_LIVE_GATEWAY_MODELS: anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5
+        OPENCLAW_LIVE_GATEWAY_SMOKE: "1"
+        OPENCLAW_LIVE_GATEWAY_MAX_MODELS: "2"

@@ -24,16 +24,8 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-extensions-a-k live shard against the selected candidate with real providers.
     timeoutMs: 1800000
     config:
       liveRunner: media
-    args:
-      - --scenario
-      - native-live-extensions-a-k
-      - --shard
-      - native-live-extensions-a-k
-      - --env
-      - OPENCLAW_LIVE_ANTHROPIC_COMPACTION=1
-      - --artifact-base
-      - ${outputDir}
+      env:
+        OPENCLAW_LIVE_ANTHROPIC_COMPACTION: "1"

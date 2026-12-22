@@ -17,14 +17,7 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-subagent-announce-docker.sh against the selected candidate with real providers.
     timeoutMs: 1200000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-subagent-announce-docker
-      - --script
-      - scripts/test-live-subagent-announce-docker.sh
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-subagent-announce-docker.sh

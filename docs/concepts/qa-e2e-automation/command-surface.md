@@ -126,21 +126,19 @@ pnpm openclaw qa run \
   --output-dir .artifacts/qa-e2e/smoke-ci-profile-dispatch
 ```
 
-Docker scenarios normally pack the current checkout. The release workflow uses
-its prepared candidate instead. It stops if the package or plugin registry does
-not match its recorded digest and never repacks the candidate.
+Docker scenarios pack the current checkout, except in release workflows, which
+use the prepared candidate and stop if its package or plugin registry digest
+differs. A Docker scenario runs the lane named by `execution.dockerLane`, or its
+id without the `docker-` prefix.
 
-Live provider suites, the Gateway and Control UI end-to-end shards, and the
-OpenShell suite are scenarios too. Run one by its id:
-
-```bash
-pnpm openclaw qa suite --scenario repo-e2e-agent-plugin-gateway
-```
-
-Live provider scenarios call real providers, so they cost money. Export the
-provider keys first. A scenario that declares required credentials fails when
-they are missing. `openshell-e2e` needs Linux, Docker, and the OpenShell CLI; it
-starts its own gateway and removes it afterwards.
+Live provider, Gateway and Control UI end-to-end, and OpenShell suites are
+scenarios too, for example
+`pnpm openclaw qa suite --scenario repo-e2e-agent-plugin-gateway`. Their
+`execution.config` sets `liveRunner` and one of `shard` (default: the scenario
+id), `script` or `packageScript`, plus optional `env`, `args`,
+`requiredCredentials` and `providerMode`. Live provider scenarios call paid
+providers and fail without their credentials. `openshell-e2e` needs Linux,
+Docker and the OpenShell CLI.
 
 Use `smoke-ci` for repeatable profile proof with mock model providers and
 Crabline local provider servers. Use `release` for Stable/LTS proof against

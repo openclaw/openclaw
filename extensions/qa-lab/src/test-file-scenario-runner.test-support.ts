@@ -87,7 +87,7 @@ export function makeDockerE2eScenario(id: string, lane: string): QaSeedScenarioW
   return {
     ...makeTestFileScenario("script", file),
     id,
-    execution: { kind: "script", path: file, args: ["--lane", lane] },
+    execution: { kind: "script", path: file, dockerLane: lane },
   };
 }
 

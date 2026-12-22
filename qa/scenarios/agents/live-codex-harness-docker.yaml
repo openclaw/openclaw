@@ -17,22 +17,12 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-codex-harness-docker.sh against the selected candidate with real providers.
     timeoutMs: 2100000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-codex-harness-docker
-      - --script
-      - scripts/test-live-codex-harness-docker.sh
-      - --env
-      - OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key
-      - --env
-      - OPENCLAW_LIVE_CODEX_HARNESS_DEBUG=1
-      - --env
-      - OPENCLAW_CLI_BACKEND_LOG_OUTPUT=1
-      - --env
-      - OPENCLAW_TEST_CONSOLE=1
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-codex-harness-docker.sh
+      env:
+        OPENCLAW_LIVE_CODEX_HARNESS_AUTH: api-key
+        OPENCLAW_LIVE_CODEX_HARNESS_DEBUG: "1"
+        OPENCLAW_CLI_BACKEND_LOG_OUTPUT: "1"
+        OPENCLAW_TEST_CONSOLE: "1"

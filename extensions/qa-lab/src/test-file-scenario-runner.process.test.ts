@@ -65,12 +65,12 @@ it("streams native output before settlement while bounding retained output", asy
   });
 });
 
-it("dispatches explicit checkout and external artifact roots to a real script", async () => {
+it("gives a real script its checkout, scenario id and artifact roots", async () => {
   const { root, scenario, options } = await scriptFixture(
     "roots.mjs",
     `import fs from 'node:fs/promises';
 await fs.mkdir(process.argv[3], {recursive:true});
-await fs.writeFile(process.argv[4], JSON.stringify({repo:process.argv[2], cwd:process.cwd(), out:process.argv[3]}));
+await fs.writeFile(process.argv[4], JSON.stringify({repo:process.argv[2], cwd:process.cwd(), out:process.argv[3], id:process.env.OPENCLAW_QA_SCENARIO_ID, envOut:process.env.OPENCLAW_QA_SCENARIO_OUTPUT_DIR}));
 await fs.writeFile(process.argv[3] + '/qa-evidence.json', ${JSON.stringify(JSON.stringify(buildScriptProducerEvidence({ status: "pass" })))});`,
   );
   if (scenario.execution.kind !== "script") {
@@ -82,6 +82,7 @@ await fs.writeFile(process.argv[3] + '/qa-evidence.json', ${JSON.stringify(JSON.
   expect(roots).toMatchObject({ repo: options.repoRoot, cwd: options.repoRoot });
   expect(roots.out.startsWith(options.outputDir + path.sep)).toBe(true);
   expect(path.basename(roots.out)).toBe(scenario.id);
+  expect(roots).toMatchObject({ id: scenario.id, envOut: roots.out });
   expect(result.results[0]?.status).toBe("pass");
 });
 

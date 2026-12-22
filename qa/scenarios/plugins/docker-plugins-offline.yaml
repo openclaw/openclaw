@@ -23,7 +23,3 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    summary: Runs the plugins-offline Docker lane against the selected candidate.
-    args:
-      - --lane
-      - plugins-offline

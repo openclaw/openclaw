@@ -20,14 +20,7 @@ scenario:
     summary: Runs the agent plugin Gateway suite with a mocked provider.
     timeoutMs: 4500000
     config:
-      frozenOmittable: true
       liveRunner: runtime
-    args:
-      - --scenario
-      - repo-e2e-agent-plugin-gateway
-      - --package-script
-      - test:e2e:agent-plugin-gateway
-      - --provider-mode
-      - mock-openai
-      - --artifact-base
-      - ${outputDir}
+      packageScript: test:e2e:agent-plugin-gateway
+      providerMode: mock-openai
+      frozenOmittable: true

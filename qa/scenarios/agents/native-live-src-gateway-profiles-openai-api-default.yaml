@@ -20,26 +20,14 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-gateway-profiles live shard against the selected candidate with real providers.
     timeoutMs: 3600000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-gateway-profiles-openai-api-default
-      - --shard
-      - native-live-src-gateway-profiles
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_OPENAI_API_DEFAULT=1
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_THINKING=off
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_PROVIDERS=openai
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MAX_MODELS=1
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=180000
-      - --env
-      - OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=600000
-      - --artifact-base
-      - ${outputDir}
+      shard: native-live-src-gateway-profiles
+      env:
+        OPENCLAW_LIVE_GATEWAY_OPENAI_API_DEFAULT: "1"
+        OPENCLAW_LIVE_GATEWAY_THINKING: off
+        OPENCLAW_LIVE_GATEWAY_PROVIDERS: openai
+        OPENCLAW_LIVE_GATEWAY_MAX_MODELS: "1"
+        OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS: "180000"
+        OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS: "600000"

@@ -26,20 +26,10 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-src-agents live shard against the selected candidate with real providers.
     timeoutMs: 3600000
     config:
       liveRunner: native
-    args:
-      - --scenario
-      - native-live-src-agents
-      - --shard
-      - native-live-src-agents
-      - --env
-      - OPENCLAW_LIVE_RETAINED_CHILD=1
-      - --env
-      - OPENCLAW_LIVE_OPENAI_COMPACTION=1
-      - --env
-      - OPENCLAW_LIVE_OPENAI_COMPACTION_FULL=0
-      - --artifact-base
-      - ${outputDir}
+      env:
+        OPENCLAW_LIVE_RETAINED_CHILD: "1"
+        OPENCLAW_LIVE_OPENAI_COMPACTION: "1"
+        OPENCLAW_LIVE_OPENAI_COMPACTION_FULL: "0"

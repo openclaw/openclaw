@@ -17,14 +17,7 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs test-live-acp-bind-docker.sh against the selected candidate with real providers.
     timeoutMs: 2700000
     config:
       liveRunner: docker
-    args:
-      - --scenario
-      - live-acp-bind-docker
-      - --script
-      - scripts/test-live-acp-bind-docker.sh
-      - --artifact-base
-      - ${outputDir}
+      script: scripts/test-live-acp-bind-docker.sh

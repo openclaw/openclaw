@@ -22,7 +22,3 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    summary: Runs the npm-onboard-discord-candidate-channel-agent Docker lane against the selected candidate.
-    args:
-      - --lane
-      - npm-onboard-discord-candidate-channel-agent

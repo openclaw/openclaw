@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { dockerLaneName, readQaScenarioById } from "../../../../extensions/qa-lab/test-api.js";
 
-const [flag, lane] = process.argv.slice(2);
-if (flag !== "--lane" || !lane) {
-  console.error(
-    "Usage: node --import tsx test/e2e/qa-lab/runtime/docker-e2e-lane.ts --lane <name>",
-  );
+const scenarioId = process.env.OPENCLAW_QA_SCENARIO_ID;
+const lane = scenarioId ? dockerLaneName(readQaScenarioById(scenarioId)) : undefined;
+if (!lane) {
+  console.error("QA Lab runs this script for a Docker lane scenario (OPENCLAW_QA_SCENARIO_ID)");
   process.exit(1);
 }
 

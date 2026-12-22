@@ -119,17 +119,20 @@ afterEach(async () => {
   await harness.cleanup();
 });
 
-it("only batches the canonical Docker lane argument shape", () => {
+it("names a Docker lane by dockerLane or the scenario id without its docker- prefix", () => {
   const scenario = makeDockerE2eScenario("docker-lane", "gateway-network");
   if (scenario.execution.kind !== "script") {
     throw new Error("expected script scenario");
   }
+  const { dockerLane: _lane, ...unnamed } = scenario.execution;
   expect(dockerE2eLaneName(scenario)).toBe("gateway-network");
   expect(
-    dockerE2eLaneName({
-      ...scenario,
-      execution: { ...scenario.execution, args: ["--lane", "gateway-network", "--extra"] },
-    }),
+    ["docker-gateway-network", "gateway-network"].map((id) =>
+      dockerE2eLaneName({ ...scenario, id, execution: unnamed }),
+    ),
+  ).toEqual(["gateway-network", "gateway-network"]);
+  expect(
+    dockerE2eLaneName({ ...scenario, execution: { ...scenario.execution, args: ["--extra"] } }),
   ).toBeUndefined();
 });
 
@@ -604,7 +607,7 @@ describe("qa test file scenario runner", () => {
         id.endsWith("docker") ? "test/e2e/qa-lab/runtime/docker-e2e-lane.ts" : `scripts/${id}.ts`,
         {
           timeoutMs,
-          ...(id.endsWith("docker") ? { args: ["--lane", "gateway-network"] } : {}),
+          ...(id.endsWith("docker") ? { args: [], dockerLane: "gateway-network" } : {}),
         },
       ),
     );

@@ -19,18 +19,10 @@ scenario:
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/live-suite.ts
-    summary: Runs the native-live-extensions-media-video live shard against the selected candidate with real providers.
     timeoutMs: 3000000
     config:
       liveRunner: media
-    args:
-      - --scenario
-      - native-live-extensions-media-video-c
-      - --shard
-      - native-live-extensions-media-video
-      - --env
-      - OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS=novita,openrouter,xai,zai
-      - --env
-      - OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS=600000
-      - --artifact-base
-      - ${outputDir}
+      shard: native-live-extensions-media-video
+      env:
+        OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS: novita,openrouter,xai,zai
+        OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS: "600000"

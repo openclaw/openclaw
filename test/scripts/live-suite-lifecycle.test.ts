@@ -6,6 +6,29 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+function runSuiteWithScript(root: string, scenarioId: string, script: string) {
+  const runner = path.join(root, "run-live-suite.mts");
+  writeFileSync(
+    runner,
+    `import { readQaScenarioById } from ${JSON.stringify(path.resolve("extensions/qa-lab/test-api.ts"))};
+import { resolveLiveSuiteOptions, runLiveSuite } from ${JSON.stringify(path.resolve("test/e2e/qa-lab/runtime/live-suite.ts"))};
+const scenario = readQaScenarioById(${JSON.stringify(scenarioId)});
+const options = { ...resolveLiveSuiteOptions(scenario), packageScript: undefined, requiredCredentials: [], shard: undefined };
+process.exitCode = await runLiveSuite(
+  { ...options, artifactBase: ${JSON.stringify(path.join(root, "evidence"))}, script: ${JSON.stringify(script)} },
+  scenario,
+);
+`,
+  );
+  return runQaScenarioCommandLifecycle({
+    command: process.execPath,
+    args: ["--import", "tsx", runner],
+    cwd: process.cwd(),
+    env: process.env,
+    timeoutMs: 25_000,
+  });
+}
+
 it.skipIf(process.platform === "win32")(
   "lets a timed-out live script finish its own cleanup",
   async () => {
@@ -30,23 +53,7 @@ sleep 60 &
 wait $!
 `,
     );
-    const result = await runQaScenarioCommandLifecycle({
-      command: process.execPath,
-      args: [
-        "--import",
-        "tsx",
-        "test/e2e/qa-lab/runtime/live-suite.ts",
-        "--scenario",
-        "live-cache",
-        "--script",
-        script,
-        "--artifact-base",
-        path.join(root, "evidence"),
-      ],
-      cwd: process.cwd(),
-      env: process.env,
-      timeoutMs: 25_000,
-    });
+    const result = await runSuiteWithScript(root, "live-cache", script);
     expect(existsSync(started), result.stderr).toBe(true);
     expect(result.exitCode).toBe(1);
     expect(result.failureMessage).toContain("timed out");
@@ -66,23 +73,7 @@ it.skipIf(process.platform === "win32")(
     const script = path.join(root, "record-suite.sh");
     writeFileSync(script, `printf %s "$OPENCLAW_LIVE_SUITE_ID" > "${received}"\n`);
     const suite = "native-live-src-gateway-profiles-openai";
-    const result = await runQaScenarioCommandLifecycle({
-      command: process.execPath,
-      args: [
-        "--import",
-        "tsx",
-        "test/e2e/qa-lab/runtime/live-suite.ts",
-        "--scenario",
-        suite,
-        "--script",
-        script,
-        "--artifact-base",
-        path.join(root, "evidence"),
-      ],
-      cwd: process.cwd(),
-      env: process.env,
-      timeoutMs: 25_000,
-    });
+    const result = await runSuiteWithScript(root, suite, script);
     expect(result.exitCode, result.stderr).toBe(0);
     expect(readFileSync(received, "utf8")).toBe(suite);
   },

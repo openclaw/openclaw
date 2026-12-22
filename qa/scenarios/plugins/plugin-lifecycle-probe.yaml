@@ -35,6 +35,4 @@ scenario:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
     summary: Runs the packaged plugin lifecycle matrix in a clean Docker runtime and asserts each emitted lifecycle phase.
-    args:
-      - --lane
-      - plugin-lifecycle-matrix
+    dockerLane: plugin-lifecycle-matrix
