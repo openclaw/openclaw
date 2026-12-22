@@ -7,7 +7,6 @@ import { createApplicationContextProvider } from "../../test-helpers/application
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { activeHistory } from "./chat-history.inflight.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
@@ -103,30 +102,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       expect(container.querySelector(".chat-working-indicator--subagents")).toBeNull();
     });
   });
-});
-
-it("replaces a mounted roster timer when the confirmed start arrives", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const { state, pane, context } = createRefreshChatPane();
-  const container = createApplicationContextProvider(context);
-  const show = async (elapsed: string) => {
-    pane.render();
-    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-    await waitForSolid(() =>
-      expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
-        elapsed,
-      ),
-    );
-  };
-  state.sessionKey = "main";
-  state.chatMessages = [{ role: "user", content: "Check the build", timestamp: 24_000 }];
-  state.sessionsResult = sessionsResult([
-    { ...activeHistory("live").sessionInfo!, startedAt: 25_000 },
-  ]);
-  await show("1m 15s");
-  state.chatRunId = "live";
-  state.chatRunClock = { sessionKey: "main", runId: "live", startedAt: 95_000 };
-  await show("5s");
 });
 
 describe("composer run status", () => {

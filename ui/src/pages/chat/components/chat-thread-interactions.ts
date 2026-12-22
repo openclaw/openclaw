@@ -43,7 +43,6 @@ import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-pre
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type {
   ChatContextHandoff,
-  ChatRunClock,
   CompactionStatus,
   RunOutputUsage,
 } from "../tool-stream-contract.ts";
@@ -175,7 +174,6 @@ export type ChatThreadProps = Omit<
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
     stream: string | null;
     streamStartedAt: number | null;
-    workingClock?: ChatRunClock | null;
     runId?: string | null;
     runUsageById?: ReadonlyMap<string, RunOutputUsage>;
     queue: ChatQueueItem[];

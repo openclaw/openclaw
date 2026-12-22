@@ -52,11 +52,7 @@ import {
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
-import {
-  admitChatSubmission,
-  publishChatSessionProjectionMessages,
-  setActiveChatRun,
-} from "./history-merge.ts";
+import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -249,7 +245,7 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   if (result.trackRunId && targetIsCurrent()) {
-    setActiveChatRun(host, result.trackRunId);
+    host.chatRunId = result.trackRunId;
     host.chatStream = "";
   }
 

@@ -664,11 +664,6 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
-  it.each([-1, 0, 110_000])("ignores an out-of-range working start of %i", (streamStartedAt) => {
-    vi.spyOn(Date, "now").mockReturnValue(100_000);
-    expect(readingIndicator({ stream: "", streamStartedAt })?.startedAt).toBe(100_000);
-  });
-
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {
@@ -764,16 +759,10 @@ describe("buildCachedChatItems working spark", () => {
     const admitted = indicatorFor();
     expect(admitted.startedAt).toBe(60_000);
     expect(admitted.runId).toBeUndefined();
-    vi.setSystemTime(60_500);
-    const runId = "second-run";
-    const second = { runId, stream: "", streamStartedAt: 60_500 };
-    const row = { key: admitted.key, runId };
-    expect(indicatorFor(second)).toMatchObject({ ...row, startedAt: 60_500 });
-    const streamSegments = [{ runId, text: "Checking", ts: 60_000 }];
-    expect(indicatorFor({ ...second, streamSegments })).toMatchObject({
-      ...row,
-      startedAt: 60_000,
-    });
+    vi.setSystemTime(2_885_000);
+    expect(
+      indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 2_880_000 }),
+    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 2_880_000 });
   });
 
   it("yields to the initial-load skeleton on an empty thread", () => {

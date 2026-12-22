@@ -4,12 +4,11 @@ import type { AutomationProjection } from "./chat-automation-projection-loader.t
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import type { ChatInputPlacementProps } from "./chat-thread-inputs.ts";
-import type { ChatContextHandoff, ChatRunClock, CompactionStatus } from "./tool-stream-contract.ts";
+import type { ChatContextHandoff, CompactionStatus } from "./tool-stream-contract.ts";
 
 export type BuildChatItemsProps = ChatInputPlacementProps &
   ChatThreadDisplayProps & {
     paneId: string;
-    workingClock?: ChatRunClock | null;
     sessionKey: string;
     archiveNotice?: Extract<ChatItem, { kind: "notice" }>;
     compactionStatus?: CompactionStatus | null;

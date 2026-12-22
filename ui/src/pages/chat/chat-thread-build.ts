@@ -17,10 +17,7 @@ import {
   trimAccumulatedStreamPrefix,
 } from "../../lib/chat/chat-types.ts";
 import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
-import {
-  readChatThreadMessageIdentity,
-  userTurnRunId,
-} from "../../lib/chat/history-message-identity.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
@@ -104,15 +101,10 @@ import {
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
-import { lastUserMessageIndex, persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
-
-function commentaryOwner(messages: unknown[]) {
-  const user = messages[lastUserMessageIndex(messages)];
-  return persistedSteerTargetRunId(user) ?? userTurnRunId(user);
-}
 
 export function buildChatItems(
   props: BuildChatItemsProps,
@@ -138,7 +130,7 @@ export function buildChatItems(
     progress = resolveWorkingProgress(
       props.sessionKey,
       props.runId ?? null,
-      props.workingClock ?? props.streamStartedAt,
+      props.streamStartedAt,
       queuedSends,
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
@@ -148,9 +140,7 @@ export function buildChatItems(
   };
   const activeCommentaryRunId =
     mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
-      ? normalizeOptionalString(
-          resolveProgress().runId ?? (props.stream && commentaryOwner(props.messages)),
-        )
+      ? normalizeOptionalString(resolveProgress().runId)
       : undefined;
   const history = facts?.history ?? displayChatHistory(props);
   if (facts) {

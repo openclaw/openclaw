@@ -141,7 +141,6 @@ export function projectChatTranscript(
     reasoning,
     showReasoning,
     streamStartedAt: props.streamStartedAt,
-    workingClock: props.workingClock,
     queue: props.queue,
     initialTurnId: props.initialTurnId,
     pendingInputs: props.pendingInputs,

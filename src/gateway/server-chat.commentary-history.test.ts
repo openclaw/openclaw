@@ -32,7 +32,7 @@ function renderedItems(state: TestState, showActivity = true) {
     toolMessages: state.chatToolMessages,
     streamSegments: state.chatStreamSegments,
     stream: state.chatStream,
-    streamStartedAt: state.chatRunClock?.startedAt ?? null,
+    streamStartedAt: state.chatStreamStartedAt,
     showToolCalls: showActivity,
     persistCommentary: showActivity,
   });

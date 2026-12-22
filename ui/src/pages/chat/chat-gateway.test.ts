@@ -11,7 +11,7 @@ import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
-import { createState, runClock } from "./chat-gateway.test-support.ts";
+import { createState } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { createState as createInFlightState } from "./chat-history.inflight.test-support.ts";
@@ -37,7 +37,10 @@ import {
   readChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
-import { visibleAssistantStreamParts } from "./stream-reconciliation.ts";
+import {
+  visibleAssistantStreamParts,
+  visibleCurrentAssistantStreamTail,
+} from "./stream-reconciliation.ts";
 import {
   authoritativeHistoryAppliedForRun,
   reconcileAuthoritativeTerminalHistory,
@@ -78,7 +81,7 @@ function renderedMessageTexts(state: ChatState, paneId: string) {
     toolMessages: [],
     streamSegments: state.chatStreamSegments ?? [],
     stream: state.chatStream,
-    streamStartedAt: state.chatRunClock?.startedAt ?? null,
+    streamStartedAt: state.chatStreamStartedAt,
     showToolCalls: true,
   }).flatMap((item) =>
     item.kind === "group"
@@ -90,7 +93,7 @@ function renderedMessageTexts(state: ChatState, paneId: string) {
 }
 
 function expectSettled(state: ChatState) {
-  expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatRunClock: null });
+  expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatStreamStartedAt: null });
 }
 
 function expectTranscript(state: ChatState, ...rows: Array<[string, string]>) {
@@ -261,7 +264,7 @@ it.each([false, true])(
         toolMessages: state.chatToolMessages,
         streamSegments: state.chatStreamSegments,
         stream: state.chatStream,
-        streamStartedAt: state.chatRunClock?.startedAt ?? null,
+        streamStartedAt: state.chatStreamStartedAt,
         showToolCalls: false,
       }).flatMap((item) =>
         item.kind === "stream"
@@ -498,12 +501,7 @@ type SessionTestState = ChatState & {
 function runningSession(chatStream: string, overrides: Partial<ChatState> = {}): SessionTestState {
   const runId = overrides.chatRunId ?? "run-1";
   return {
-    ...createState({
-      chatRunId: runId,
-      chatStream,
-      chatRunClock: runClock(runId, 100),
-      ...overrides,
-    }),
+    ...createState({ chatRunId: runId, chatStream, chatStreamStartedAt: 100, ...overrides }),
     knownAgentRunIds: new Set([runId]),
     sessionsResult: sessionListResult(0, [
       {
@@ -528,7 +526,7 @@ function createLiveToolHistoryState(
   const state = createInFlightState({ messages, thinkingLevel: "low" });
   state.chatMessages = [messages[0]];
   state.chatRunId = "run-1";
-  state.chatRunClock = { ...runClock("run-1", 100), sessionKey: state.sessionKey };
+  state.chatStreamStartedAt = 100;
   vi.stubGlobal("window", globalThis);
   onTestFinished(() => {
     vi.unstubAllGlobals();
@@ -630,11 +628,7 @@ const steer = (text: string, key: string, timestamp: number) =>
   userText(text, { idempotencyKey: `${key}:user`, steerTargetRunId: "run-1" }, timestamp);
 
 function createActiveStreamingState() {
-  return createState({
-    chatRunId: "run-user",
-    chatStream: "Working...",
-    chatRunClock: runClock("run-user", 123),
-  });
+  return createState({ chatRunId: "run-user", chatStream: "Working...", chatStreamStartedAt: 123 });
 }
 
 describe("handleChatGatewayEvent", () => {
@@ -647,17 +641,6 @@ describe("handleChatGatewayEvent", () => {
     } as ChatEventPayload);
     expect(state.chatMessages.length).toBe(before);
     expect(JSON.stringify(state.chatMessages)).not.toContain("leaked companion answer");
-  });
-
-  it("does not promote delta receipt time into a known run start", () => {
-    vi.setSystemTime(60_000);
-    const state = createState({
-      chatRunClock: runClock("previous", 1_000),
-    });
-    receive(state, "delta", { message: replyText("First") });
-    vi.setSystemTime(65_000);
-    receive(state, "delta", { message: replyText("First reply") });
-    expect(state.chatRunClock).toBeNull();
   });
 
   it("adopts startup status only for the queued local run before its ACK", () => {
@@ -836,7 +819,7 @@ describe("handleChatGatewayEvent", () => {
     const state = runningSession("Delivered answer", {
       sessionKey: "main",
       chatRunId: runId,
-      chatRunClock: runClock(runId, 123),
+      chatStreamStartedAt: 123,
       chatRunStartup: { state: "activity", runId },
     });
     state.chatStreamSegments = [{ text: "Retained commentary", ts: 122, toolCallId: "call-1" }];
@@ -907,7 +890,7 @@ describe("handleChatGatewayEvent", () => {
     const state = createState({
       chatRunId: "run-1",
       chatStream: "Draft",
-      chatRunClock: runClock("run-1", 2),
+      chatStreamStartedAt: 2,
       chatMessages: [
         userText("Ask", { idempotencyKey: "run-1:user" }, 1),
         {
@@ -928,7 +911,7 @@ describe("handleChatGatewayEvent", () => {
     const state = createState({
       chatRunId: "run-1",
       chatStream: "Before steer.",
-      chatRunClock: runClock("run-1", 2),
+      chatStreamStartedAt: 2,
       chatMessages: [
         userText("Ask", { idempotencyKey: "run-1:user" }, 1),
         steer("Steer", "steer-1", 3),
@@ -1007,7 +990,7 @@ describe("handleChatGatewayEvent", () => {
         sessionKey: "main",
       });
       expect(state.chatRunError?.summary ?? null).toBe(errorSummary);
-      expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatRunClock: null });
+      expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatStreamStartedAt: null });
 
       state.sessionsResult = staleSessionsResult;
       expect(reconcileChatRunAfterSessionStatePublication(state)).toBe(true);
@@ -1083,7 +1066,7 @@ describe("handleChatGatewayEvent", () => {
     expect(state).toMatchObject({
       chatRunId: "run-user",
       chatStream: "Working...",
-      chatRunClock: runClock("run-user", 123),
+      chatStreamStartedAt: 123,
     });
     expect(state.chatMessages).toEqual(message ? [message] : []);
   });
@@ -1093,7 +1076,7 @@ describe("handleChatGatewayEvent", () => {
     const state = createState({
       chatRunId: "run-1",
       chatStream: "After tool.",
-      chatRunClock: runClock("run-1", 100),
+      chatStreamStartedAt: 100,
       chatStreamSegments: [{ text: "First thought.", ts: 90, toolCallId: "call-1" }],
     });
     receive(state, "error", { errorMessage: "gateway disconnected", message: terminal });
@@ -1586,7 +1569,7 @@ describe("loadChatHistory retry handling", () => {
       expect(state).toMatchObject({
         chatRunId: "run-1",
         chatStream: stream,
-        chatRunClock: runClock("run-1", 100),
+        chatStreamStartedAt: 100,
       });
       expect(state.chatToolMessages).toEqual(remainingTools.map((index) => liveTools[index]));
       expect(state.toolStreamOrder).toEqual(
@@ -1594,9 +1577,7 @@ describe("loadChatHistory retry handling", () => {
           buildToolStreamIdentity("run-1", String(tools[index]?.toolCallId)),
         ),
       );
-      expect(visibleParts(state, true).find((part) => part.source === "current")?.text).toBe(
-        "Still answering.",
-      );
+      expect(visibleCurrentAssistantStreamTail(state, () => false)).toBe("Still answering.");
       expect(
         visibleParts(state).map(({ text, timestamp, toolCallId }) => ({
           text,
@@ -1631,7 +1612,7 @@ describe("loadChatHistory retry handling", () => {
     expect(state).toMatchObject({
       chatRunId: "run-1",
       chatStream: "Still answering.",
-      chatRunClock: runClock("run-1", 100),
+      chatStreamStartedAt: 100,
       chatToolMessages: [],
       toolStreamOrder: [],
     });
@@ -1642,13 +1623,12 @@ describe("loadChatHistory retry handling", () => {
   it("places materialized streamed text after a persisted user prompt with a later clock", async () => {
     const userTimestamp = 200;
     const streamTimestamp = 100;
-    vi.spyOn(Date, "now").mockReturnValue(streamTimestamp);
     const persistedUser = userText("first", { seq: 1 }, userTimestamp);
     const { state } = createHistorySnapshot([persistedUser], {
       chatMessages: [persistedUser],
       chatRunId: null,
       chatStream: "Partial answer before history catch-up.",
-      chatRunClock: runClock("previous", 50),
+      chatStreamStartedAt: streamTimestamp,
     });
     await loadChatHistory(state);
     expectTranscript(
@@ -1663,7 +1643,7 @@ describe("loadChatHistory retry handling", () => {
     ]);
     expect(requireRecord(state.chatMessages[1]).timestamp).toBe(streamTimestamp);
     expect(state.chatStream).toBeNull();
-    expect(state.chatRunClock).toBeNull();
+    expect(state.chatStreamStartedAt).toBeNull();
   });
 
   it("keeps live tool cards when history only replaces streamed text", async () => {
@@ -1679,7 +1659,7 @@ describe("loadChatHistory retry handling", () => {
     await loadChatHistory(state);
     expect(state.chatMessages).toEqual([persistedUser, historyAssistant]);
     expect(state.chatStream).toBeNull();
-    expect(state.chatRunClock?.startedAt).toBe(100);
+    expect(state.chatStreamStartedAt).toBeNull();
     expect(state.chatToolMessages).toEqual([liveToolMessage]);
     expect(state.chatStreamSegments).toMatchObject([
       { text: "First visible stream text.", runId: "run-1", persisted: true },

@@ -281,7 +281,6 @@ export function createChatViewFrame(
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,
-    workingClock: placementStartup ? null : props.workingClock,
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,

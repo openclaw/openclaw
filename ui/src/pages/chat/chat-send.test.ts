@@ -1101,6 +1101,7 @@ describe("handleSendChat", () => {
 
       const payload = findRequestPayload(host.request, "chat.send", "chat send payload");
       const runState = host as ChatHost & {
+        chatStreamStartedAt?: number | null;
         lastLocalTerminalReconcile?: unknown;
       };
       expect(runState.lastLocalTerminalReconcile).toMatchObject({
@@ -1116,7 +1117,7 @@ describe("handleSendChat", () => {
         expect(host.sessionsResult).toBe(archivedSessions);
       } else {
         expect(host).toMatchObject({ chatRunId: null, chatStream: null });
-        expect(runState.chatRunClock).toBeNull();
+        expect(runState.chatStreamStartedAt).toBeNull();
         expect(host.refreshSessionsAfterChat.size).toBe(0);
       }
     },
@@ -1826,9 +1827,6 @@ describe("handleSendChat", () => {
   ])(
     "preserves pre-ACK activity through $adoption adoption after $previousRunId",
     async ({ previousRunId, adoption }) => {
-      vi.spyOn(Date, "now").mockImplementation(() =>
-        Math.ceil(performance.timeOrigin + performance.now()),
-      );
       const acknowledgement = createDeferred<{ status: string; runId: string }>();
       const host = makeChatHost({
         requestHandlers: { "chat.send": () => acknowledgement.promise },
@@ -1867,7 +1865,6 @@ describe("handleSendChat", () => {
       const sending = handleSendChat(host);
       await waitForFast(() => expectRpc(host.request, "chat.send"));
       const payload = findRequestPayload(host.request, "chat.send", "pending send");
-      const submittedAt = host.chatQueue[0]?.createdAt;
       const runId = payload.idempotencyKey;
       if (typeof runId !== "string") {
         throw new Error("expected the admitted client run id");
@@ -1910,7 +1907,6 @@ describe("handleSendChat", () => {
         acknowledgement.resolve({ status: "started", runId });
         await sending;
         expect(host.chatRunId).toBe(runId);
-        expect(host.chatRunClock?.startedAt).toBe(submittedAt);
         assertIncomingActivity();
         expect(host.toolStreamById.size).toBe(1);
         expect(host.waitingApprovalStatuses?.size).toBe(1);

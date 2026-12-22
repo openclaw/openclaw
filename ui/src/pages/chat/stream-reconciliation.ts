@@ -10,6 +10,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import {
+  accumulatedStreamText,
   advanceAccumulatedStreamText,
   trimAccumulatedStreamPrefix,
 } from "../../lib/chat/chat-types.ts";
@@ -17,13 +18,12 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   lastUserMessageIndex,
-  ownedRunStart,
   streamCausalInsertIndex,
   streamCausalInterval,
   type StreamCausalBoundaryState,
 } from "./stream-causal-boundary.ts";
 import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
-import type { ToolStreamHost, ToolStreamState } from "./tool-stream-contract.ts";
+import type { ToolStreamState } from "./tool-stream-contract.ts";
 import {
   createSegmentToolRefReader,
   extractToolMessageRefs,
@@ -32,8 +32,10 @@ import {
 } from "./tool-stream-identity.ts";
 
 type StreamReconciliationState = StreamCausalBoundaryState &
-  ToolStreamState &
-  Pick<ToolStreamHost, "chatStream" | "chatRunClock">;
+  ToolStreamState & {
+    chatStream: string | null;
+    chatStreamStartedAt: number | null;
+  };
 
 export type ToolStreamReconciliationState = StreamReconciliationState;
 
@@ -144,12 +146,27 @@ export function visibleAssistantStreamParts(
         text: visible,
         replacementText: state.chatStream,
         source: "current",
-        timestamp: ownedRunStart(state) ?? Date.now(),
+        timestamp: state.chatStreamStartedAt ?? Date.now(),
         runId: state.chatRunId ?? undefined,
       });
     }
   }
   return parts;
+}
+
+export function visibleCurrentAssistantStreamTail(
+  state: StreamReconciliationState,
+  isHiddenStreamText: StreamVisibility,
+): string | null {
+  if (typeof state.chatStream !== "string") {
+    return null;
+  }
+  const segments = state.chatStreamSegments;
+  const previousText = accumulatedStreamText(segments);
+  return visibleAssistantStreamText(
+    trimAccumulatedStreamPrefix(state.chatStream, previousText),
+    isHiddenStreamText,
+  );
 }
 
 function hasAssistantStreamPartReplacement(

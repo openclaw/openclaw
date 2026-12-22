@@ -8,7 +8,7 @@ const RUN_FIELDS = [
   "chatRunId",
   "chatRunUsageById",
   "chatStream",
-  "chatRunClock",
+  "chatStreamStartedAt",
   "chatStreamSegments",
   "chatReasoning",
   "chatRunStartup",

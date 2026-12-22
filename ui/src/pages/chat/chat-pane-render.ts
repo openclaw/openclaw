@@ -52,7 +52,7 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
-import { isSubmitting } from "./chat-progress.ts";
+import { bindWorkingStart, isSubmitting } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -72,10 +72,8 @@ import {
   dismissChatRunError,
   hasAbortableSessionRun,
   hasDirectSessionRun,
-  rosterClock,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
-import { matchingRunClock } from "./stream-causal-boundary.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
@@ -207,16 +205,13 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       channelAvatar: selectedSession ?? undefined,
     };
     const sending = state.chatQueue.find(isSubmitting);
+    const row = selectedSession?.status === "running" && selectedSession.endedAt == null && selectedSession.activeRunIds?.length === 1 && selectedSession.startedAt ? selectedSession : null;
     const projectionRunId = resolveChatProjectionRunId({
       localRunId: state.chatRunId ?? sending?.sendRunId ?? sending?.pendingRunId,
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
-    });
-    const roster = rosterClock(state.sessionKey, selectedSession);
-    const runId = catalog ? null : (projectionRunId ?? roster?.runId ?? null);
-    const clock = matchingRunClock(state, runId);
-    const fallback = roster?.runId === runId ? roster : null;
-    const workingClock = clock && (!clock.provisional || !selectedSession) ? clock : fallback;
+    }) ?? row?.activeRunIds?.[0] ?? null;
+    const start = projectionRunId && !catalog ? bindWorkingStart(state, projectionRunId, undefined, row?.activeRunIds?.[0] === projectionRunId ? row.startedAt : undefined) : null;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -521,9 +516,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: workingClock?.startedAt ?? null,
-      workingClock,
-      runId,
+      streamStartedAt: start,
+      runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,

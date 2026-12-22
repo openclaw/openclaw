@@ -95,7 +95,7 @@ export async function executeChatGoalOperation(
       );
     }
     if (result.status === "started" && result.runId) {
-      adoptStartedChatRun(host, result.runId);
+      adoptStartedChatRun(host, result.runId, Date.now());
       operation.operations.recordStartedExecution(params.goalId, result.runId, targetIsCurrent);
     }
   }

@@ -9,9 +9,8 @@ import type {
   ChatStreamSegment,
 } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
-import { matchingRunClock, validRunStart } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
-import type { ChatRunClock, CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
+import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -61,6 +60,32 @@ const workingProgressBySession = new Map<
   string,
   WorkingProgress & { rowRunId: string | null; observed: boolean }
 >();
+const clocks = new Map<string, {runId: string; startedAt: number; provisional: boolean}>();
+
+function validRunStart(...values: unknown[]) {
+  const now = Date.now();
+  const times = values.filter((v): v is number => typeof v === "number" && v > 0 && v <= now);
+  return times.length ? Math.min(...times) : null;
+}
+
+export function bindWorkingStart(
+  host: { sessionKey: string; chatQueue?: readonly ChatQueueItem[] },
+  runId: string, start?: number, roster?: number | null,
+) {
+  const { sessionKey } = host;
+  const cached = clocks.get(sessionKey);
+  const prior = cached?.runId === runId ? cached : undefined;
+  const send = host.chatQueue?.find(item => (item.sendRunId ?? item.pendingRunId) === runId);
+  const owned = validRunStart(start, send?.createdAt, prior?.provisional ? null : prior?.startedAt);
+  const startedAt = owned ?? validRunStart(roster === undefined ? prior?.startedAt : roster);
+  if (startedAt) {
+    setSessionCacheValue(clocks, sessionKey, { runId, startedAt, provisional: !owned });
+  } else {
+    clocks.delete(sessionKey);
+  }
+  return startedAt;
+}
+
 const idleObservedAtBySession = new Map<string, number>();
 
 let anonymousWorkingProgressId = 0;
@@ -214,7 +239,7 @@ export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
 export function resolveWorkingProgress(
   sessionKey: string,
   runId: string | null,
-  streamStartedAt: number | ChatRunClock | null,
+  streamStartedAt: number | null,
   queue: ChatQueueItem[],
   streamSegments: Omit<ChatStreamSegment, "text">[],
   toolMessages: unknown[],
@@ -243,12 +268,12 @@ export function resolveWorkingProgress(
       sessionKey,
       id ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  const chatRunClock = typeof streamStartedAt === "number" ? null : streamStartedAt;
-  const clock = matchingRunClock({ sessionKey, chatRunClock }, id);
+  const clock = clocks.get(sessionKey);
+  const provisional = clock?.runId === id && clock.provisional && clock.startedAt === streamStartedAt;
   const previous = cached?.runId === id ? cached : undefined;
   const stream =
     runId || !id || placementTurnId === queued?.id ? validRunStart(streamStartedAt) : null;
-  const authoritativeStream = stream ?? (clock?.provisional ? null : clock?.startedAt);
+  const authoritativeStream = provisional ? null : stream;
   let start = validRunStart(previous?.observed ? null : previous?.startedAt, authoritativeStream);
   for (const item of visibleSends) {
     if (item.id === placementTurnId && authoritativeStream && !isQueuedSendInlineState(item)) {
@@ -272,7 +297,7 @@ export function resolveWorkingProgress(
   const progress = { key, runId: id, startedAt: start ?? observedAt };
   const entry = { ...progress, rowRunId, observed: !start };
   setSessionCacheValue(workingProgressBySession, sessionKey, entry);
-  return { key, runId: id, startedAt: start ?? clock?.startedAt ?? observedAt };
+  return { key, runId: id, startedAt: start ?? stream ?? observedAt };
 }
 
 export function isSubmitting(item: ChatQueueItem) {
@@ -285,6 +310,7 @@ export function clearWorkingProgress(sessionKey: string): void {
 }
 
 export function resetWorkingProgress(): void {
+  clocks.clear();
   workingProgressBySession.clear();
   idleObservedAtBySession.clear();
   anonymousWorkingProgressId = 0;

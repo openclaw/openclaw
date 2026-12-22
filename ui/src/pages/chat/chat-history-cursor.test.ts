@@ -214,7 +214,7 @@ describe("chat history cursor revalidation", () => {
         toolMessages: state.chatToolMessages,
         streamSegments: state.chatStreamSegments,
         stream: state.chatStream,
-        streamStartedAt: state.chatRunClock?.startedAt ?? null,
+        streamStartedAt: state.chatStreamStartedAt,
         showToolCalls: true,
       }).flatMap((item) =>
         item.kind === "group" && item.role === "user"

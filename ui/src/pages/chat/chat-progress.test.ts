@@ -42,42 +42,6 @@ describe("compaction savings", () => {
 });
 
 describe("resolveWorkingProgress", () => {
-  it.each([
-    null,
-    2_890_000,
-    2_880_000,
-    { sessionKey: SESSION, runId: "fresh", startedAt: 2_880_000 },
-  ])("does not backdate a fresh turn after idle (%j)", (start) => {
-    vi.useFakeTimers();
-    vi.setSystemTime(60_000);
-    clearWorkingProgress(SESSION);
-    const { key } = progress(null, null, [], [], []);
-    vi.setSystemTime(2_885_000);
-    expect(progress("fresh", start, [], [], [])).toMatchObject({
-      key,
-      startedAt: !start || start === 2_890_000 ? 2_885_000 : 2_880_000,
-    });
-    expect(progress("fresh", 2_880_000, [], [], []).startedAt).toBe(2_880_000);
-    expect(progress("fresh", null, [], [], []).startedAt).toBe(2_880_000);
-  });
-  it("retains an anonymous row only until a different owner is known", () => {
-    const old = progress("old", 100, [], [], []);
-    expect(progress(null, null, [], [], [])).toMatchObject({ key: old.key, runId: null });
-    expect(progress("fresh", 200, [], [], []).key).not.toBe(old.key);
-  });
-  it("uses the roster only until a matching activity or submission supplies a start", () => {
-    const roster = { sessionKey: SESSION, runId: "live", startedAt: 25_000, provisional: true };
-    const tool = { runId: "live", __openclawToolStreamReceivedAt: 100_000 };
-    const preamble = { runId: "live", ts: 100_000, toolCallId: "read" };
-    expect(progress("live", roster, [], [preamble], [tool]).startedAt).toBe(25_000);
-    expect(progress("live", roster, [], [{ runId: "live", ts: 95_000 }], []).startedAt).toBe(
-      95_000,
-    );
-    expect(
-      progress("next", { ...roster, runId: "next" }, [send("next", 96_000, "sending")], [], [])
-        .startedAt,
-    ).toBe(96_000);
-  });
   beforeEach(() => resetWorkingProgress());
   afterEach(() => {
     resetWorkingProgress();

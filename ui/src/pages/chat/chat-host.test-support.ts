@@ -290,7 +290,7 @@ export function makeChatHost(
     canRestoreComposer: () => true,
     chatVerboseLevel: null,
     chatComposerFallbackByScope: {},
-    chatRunClock: null,
+    chatStreamStartedAt: null,
     lastError: null,
     sidebarLayout: { columns: [] },
     basePath: "",

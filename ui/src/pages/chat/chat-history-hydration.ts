@@ -13,6 +13,7 @@ import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-erro
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
+import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
@@ -38,27 +39,43 @@ import {
   setChatHistoryRetrying,
   shouldRequestCompactOpening,
 } from "./chat-history-state.ts";
-import { readRunProjections } from "./chat-history-stream.ts";
+import {
+  materializeVisibleAssistantStreamMessages,
+  historyStreamVisibility,
+  readRunProjections,
+  applyHistoryRun,
+} from "./chat-history-stream.ts";
 import {
   applyChatPendingInputs,
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
 } from "./chat-pending-inputs.ts";
-import { clearWorkingProgress } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
+import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import {
   getChatSessionProjection,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   publishChatSessionProjection,
+  publishChatSessionProjectionMessages,
 } from "./history-merge.ts";
-import { rosterClock } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
-import { prunePersistedToolStreamMessages } from "./stream-segment-pruning.ts";
+import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
+import {
+  historyReplacedVisibleStream,
+  visibleAssistantStreamParts,
+  visibleCurrentAssistantStreamTail,
+} from "./stream-reconciliation.ts";
+import {
+  prunePersistedAssistantStreamSegments,
+  prunePersistedToolStreamMessages,
+  reconcileNativeToolPreambles,
+} from "./stream-segment-pruning.ts";
 import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
+import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 const rejectedCursors = new WeakMap<
@@ -69,12 +86,6 @@ const rejectedCursors = new WeakMap<
     projection: ReturnType<typeof getChatSessionProjection>;
   }
 >();
-
-function loadHistoryRecovery(withEvents = false) {
-  return withEvents
-    ? import("./chat-history-progress.ts")
-    : import("./chat-history-live-stream.ts");
-}
 
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
@@ -277,9 +288,14 @@ export async function hydrateChatHistory(
     ) {
       delete requests.sendTarget;
     }
-    const recovery = run && (await loadHistoryRecovery(run.events?.length !== 0));
-    const applyStream =
-      run && recovery ? await recovery.prepareHistoryStream(run, runResponse.messages) : undefined;
+    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
+    if (run) {
+      const { prepareHistoryStream } =
+        run.events?.length === 0
+          ? await import("./chat-history-live-stream.ts")
+          : await import("./chat-history-progress.ts");
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
+    }
     const {
       fillHeldHistoryGap,
       reconcileHistoryTail,
@@ -310,21 +326,6 @@ export async function hydrateChatHistory(
         return undefined;
       }
     }
-    const info = runResponse.sessionInfo;
-    const historyRun =
-      recovery ??
-      (info?.activeRunIds?.length ||
-      info?.lastRunId ||
-      state.chatRunId ||
-      state.chatStream ||
-      state.chatStreamSegments?.length ||
-      state.toolStreamOrder?.length ||
-      isHistoryCursor(response)
-        ? await loadHistoryRecovery()
-        : null);
-    if (!isCurrent()) {
-      return undefined;
-    }
     const nextSessionId = historySessionId(response);
     if (
       !nextSessionId ||
@@ -352,28 +353,13 @@ export async function hydrateChatHistory(
           sessionInfo: response.sessionInfo,
         }
       : null;
-    const { sessionInfo: row } = response;
-    const clock = state.chatRunClock;
-    if (!state.chatRunId && !run && row && !isSessionRunStateActive(row)) {
-      clearWorkingProgress(sessionKey);
-    }
-    if (clock) {
-      const active = state.chatRunId
-        ? state.chatRunId === clock.runId
-        : row?.activeRunIds?.includes(clock.runId);
-      const invalid =
-        clock.provisional && row && rosterClock(sessionKey, row)?.runId !== clock.runId;
-      if (!active || invalid || clock.sessionKey !== sessionKey) {
-        state.chatRunClock = null;
-      }
-    }
     const runProjectionsBeforeApply = readRuns();
     const applyRun = (
       currentRunProjections: typeof runProjectionsBeforeApply,
       resetStream: boolean,
       observedRunActivity?: boolean,
     ) =>
-      historyRun?.applyHistoryRun(
+      applyHistoryRun(
         state,
         runResponse,
         [previousRunProjections, runProjectionsBeforeApply, currentRunProjections],
@@ -393,6 +379,7 @@ export async function hydrateChatHistory(
       projection: ReturnType<typeof getChatSessionProjection>,
     ) => {
       if (sessionId) {
+        const row = response.sessionInfo;
         observeReconnectHistoryIdentity(
           state,
           sessionId,
@@ -555,15 +542,71 @@ export async function hydrateChatHistory(
     );
     const resetStream = !state.chatRunId || state.chatRunId === previousRunId;
     if (resetStream) {
-      if (historyRun) {
-        historyRun.reconcileHistoryStream(
+      const streamReconciliation = historyStreamVisibility(
+        state,
+        state.chatRunId ? true : undefined,
+      );
+      const pruneKeyed = () => {
+        for (const message of state.chatMessages) {
+          prunePersistedAssistantStreamSegments(state, message);
+        }
+      };
+      const publishStream = (
+        opts?: Parameters<typeof materializeVisibleAssistantStreamMessages>[2],
+      ) =>
+        publishChatSessionProjectionMessages(
           state,
-          retainsTranscriptIdentity,
-          Boolean(res.inFlightRun),
+          materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
         );
-      } else {
+      pruneKeyed();
+      if (retainsTranscriptIdentity && state.chatRunId) {
+        reconcileNativeToolPreambles(state, state.chatRunId);
+      }
+      const parts = visibleAssistantStreamParts(state, streamReconciliation);
+      const historyReplacedStream =
+        !res.inFlightRun &&
+        historyReplacedVisibleStream(state.chatMessages, parts, streamReconciliation);
+      const liveToolIds = state.toolStreamOrder ?? [];
+      if (
+        state.chatRunId &&
+        (parts.length > 0 ||
+          liveToolIds.some((id) => state.toolStreamById.get(id)?.runId === state.chatRunId)) &&
+        !isChatRunRecoveryStatus(state.chatRunStartup)
+      ) {
+        reconcileChatRunStartup(state, { state: "activity", runId: state.chatRunId });
+      }
+      const persistedToolStreamIds = persistedCurrentToolStreamIds(state.chatMessages, state);
+      const allToolsPersisted = liveToolIds.every((id) => persistedToolStreamIds.has(id));
+      const reconcileToolStream = () => {
+        if (allToolsPersisted) {
+          resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
+        } else {
+          prunePersistedToolStreamMessages(state, persistedToolStreamIds);
+        }
+      };
+      if (!parts.length || historyReplacedStream) {
+        if (state.chatRunId && historyReplacedStream) {
+          retainPersistedStreamPrefix(state);
+        }
+        reconcileToolStream();
+      } else if (!state.chatRunId) {
+        publishStream();
         resetToolStream(state);
+      } else if (persistedToolStreamIds.size) {
+        publishStream({
+          includeCurrent: false,
+          requirePersistedTool: !allToolsPersisted,
+          persistCommentary: true,
+        });
+        if (!visibleCurrentAssistantStreamTail(state, streamReconciliation.isHiddenStreamText)) {
+          state.chatStreamStartedAt = null;
+        }
+        pruneKeyed();
+        reconcileToolStream();
+      }
+      if (!state.chatRunId) {
         state.chatStream = null;
+        state.chatStreamStartedAt = null;
       }
     }
 

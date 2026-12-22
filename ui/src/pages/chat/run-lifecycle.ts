@@ -42,6 +42,7 @@ import {
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { bindWorkingStart } from "./chat-progress.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -54,7 +55,6 @@ import {
   setChatRunOwner,
 } from "./history-merge.ts";
 import { type ChatInputHistoryState, clearSubmittedChatInput } from "./input-history.ts";
-import { clearChatRunClock, validRunStart } from "./stream-causal-boundary.ts";
 import {
   materializeVisibleStreamState,
   type ToolStreamReconciliationState,
@@ -185,24 +185,10 @@ export function isChatBusy(host: { chatSending?: boolean; chatRunId?: string | n
   return Boolean(host.chatSending || host.chatRunId);
 }
 
-export function soleActiveRunId(row?: GatewaySessionRow | null) {
-  if (row?.status !== "running" || row.endedAt != null || row.hasActiveRun === false) {
-    return undefined;
-  }
-  return row.activeRunIds?.length === 1 ? row.activeRunIds[0] : undefined;
-}
-
-export function rosterClock(sessionKey: string, row?: GatewaySessionRow | null) {
-  const runId = soleActiveRunId(row);
-  const startedAt = validRunStart(row?.startedAt);
-  return runId && startedAt ? { sessionKey, runId, startedAt, provisional: true } : null;
-}
-
 export function adoptStartedChatRun(
   host: RunLifecycleHost & Parameters<typeof reduceChatSessionProjection>[0],
   runId: string,
-  startedAt?: number,
-  rowStart?: number | null,
+  startedAt: number,
 ): void {
   if (host.chatRunStatus?.runId === runId || host.lastLocalTerminalReconcile?.runId === runId) {
     return;
@@ -213,6 +199,7 @@ export function adoptStartedChatRun(
   }
   reduceChatSessionProjection(host, { type: "runDelta", runId });
   const adopted = host.chatRunId === runId;
+  const adoptedStream = adopted && typeof host.chatStream === "string";
   if (!adopted) {
     reconcileChatRunLifecycle(host, {
       clearToolStreamForRun: true,
@@ -225,10 +212,11 @@ export function adoptStartedChatRun(
       host.providerPolicyNotice = null;
     }
   }
-  setActiveChatRun(host, runId, startedAt, rowStart);
+  setActiveChatRun(host, runId);
   setChatRunOwner(host, runId);
-  if (!adopted || host.chatStream == null) {
+  if (!adoptedStream) {
     host.chatStream = "";
+    host.chatStreamStartedAt = bindWorkingStart(host, runId, startedAt);
   }
 }
 
@@ -587,7 +575,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
   }
   if (options.clearLocalRun) {
     host.chatStream = null;
-    clearChatRunClock(host, runId);
+    host.chatStreamStartedAt = null;
     if (!runId || host.chatReasoning?.runId === runId) {
       host.chatReasoning = null;
     }
@@ -724,7 +712,7 @@ function hasStreamingReply(
   return (
     host.chatMessages !== undefined &&
     Boolean(host.chatStream?.trim() || accumulatedStreamText(host.chatStreamSegments)) &&
-    host.chatRunClock !== undefined
+    host.chatStreamStartedAt !== undefined
   );
 }
 

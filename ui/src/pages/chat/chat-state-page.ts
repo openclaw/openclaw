@@ -222,7 +222,7 @@ export function createPageState(
     chatRunId: null,
     chatRunUsageById: new Map<string, RunOutputUsage>(),
     chatStream: null,
-    chatRunClock: null,
+    chatStreamStartedAt: null,
     chatRunStartup: null,
     chatRunError: null,
     agentsError: null,

@@ -60,7 +60,7 @@ describe("interrupted assistant replies", () => {
       chatQueue: [],
       chatRunId: "stopped-run",
       chatStream: "Partial reply",
-      chatRunClock: { sessionKey: "main", runId: "stopped-run", startedAt: 100 },
+      chatStreamStartedAt: 100,
       chatStreamSegments: [],
       chatToolMessages: [],
       toolStreamById: new Map(),

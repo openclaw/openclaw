@@ -46,7 +46,7 @@ it.each(["current-run", "other-run"])(
     const { state } = createSessionEventState({
       chatRunId: "current-run",
       chatStream: "CLI answer",
-      chatRunClock: { sessionKey: "agent:main:main", runId: "current-run", startedAt: 100 },
+      chatStreamStartedAt: 100,
     });
     const message = {
       role: "assistant",
@@ -70,7 +70,7 @@ it.each(["current-run", "other-run"])(
 
     expect(state.chatMessages).toEqual([message]);
     expect(state.chatStream).toBe(persistedRunId === "current-run" ? null : "CLI answer");
-    expect(state.chatRunClock?.startedAt).toBe(100);
+    expect(state.chatStreamStartedAt).toBe(persistedRunId === "current-run" ? null : 100);
     expect(state.chatRunId).toBe("current-run");
   },
 );
@@ -201,7 +201,7 @@ it.each([
   const { state } = createSessionEventState({
     chatRunId: null,
     chatStream: "Unowned stream remains untouched.",
-    chatRunClock: { sessionKey: "agent:main:main", runId: "previous", startedAt: 100 },
+    chatStreamStartedAt: 100,
   });
   emitGatewayEvent(state, "session.message", {
     sessionKey: state.sessionKey,
@@ -217,5 +217,5 @@ it.each([
   );
   expect(state.chatRunId).toBeNull();
   expect(state.chatStream).toBe("Unowned stream remains untouched.");
-  expect(state.chatRunClock?.startedAt).toBe(100);
+  expect(state.chatStreamStartedAt).toBe(100);
 });

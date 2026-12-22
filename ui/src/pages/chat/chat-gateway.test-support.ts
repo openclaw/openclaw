@@ -11,7 +11,7 @@ export function createState(overrides: Partial<ChatState> = {}): ChatState {
     chatRunId: null,
     chatSending: false,
     chatStream: null,
-    chatRunClock: null,
+    chatStreamStartedAt: null,
     chatStreamSegments: [],
     chatToolMessages: [],
     toolStreamById: new Map(),
@@ -28,9 +28,3 @@ export function createState(overrides: Partial<ChatState> = {}): ChatState {
     ...overrides,
   };
 }
-
-export const runClock = (runId: string, startedAt: number) => ({
-  sessionKey: "main",
-  runId,
-  startedAt,
-});

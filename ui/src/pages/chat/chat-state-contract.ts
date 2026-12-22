@@ -16,7 +16,6 @@ import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
 import type {
   ChatReasoning,
-  ToolStreamHost,
   ToolStreamState,
   ProviderPolicyNotice,
   RunOutputUsage,
@@ -73,7 +72,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   chatStream: string | null;
-  chatRunClock: ToolStreamHost["chatRunClock"];
+  chatStreamStartedAt: number | null;
   chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   lastError: string | null;

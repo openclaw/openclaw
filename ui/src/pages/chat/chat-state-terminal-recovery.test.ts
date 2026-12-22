@@ -368,7 +368,7 @@ describe("terminal reply recovery", () => {
       ...(kind === "background"
         ? {
             chatStream: "The foreground reply is still streaming.",
-            chatRunClock: { sessionKey: "agent:main:main", runId, startedAt: 123 },
+            chatStreamStartedAt: 123,
           }
         : kind === "live reply"
           ? { chatMessages: [prompt] }
@@ -396,7 +396,7 @@ describe("terminal reply recovery", () => {
     if (kind === "background") {
       expect(state.chatRunId).toBe(runId);
       expect(state.chatStream).toBe("The foreground reply is still streaming.");
-      expect(state.chatRunClock?.startedAt).toBe(123);
+      expect(state.chatStreamStartedAt).toBe(123);
     } else if (kind === "live reply") {
       expect(state.chatRunId).toBeNull();
       expect(renderedTranscript(state)).toEqual(

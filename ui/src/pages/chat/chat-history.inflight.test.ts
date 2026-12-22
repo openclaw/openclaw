@@ -28,7 +28,6 @@ import {
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
-import { resolveWorkingProgress } from "./chat-progress.ts";
 import {
   admitChatSubmission,
   readChatSessionProjectionScope,
@@ -731,48 +730,28 @@ it("does not resurrect delayed history after a newer intervening run completes",
   expect(state.chatRunId).toBeNull();
   response.resolve(history);
   await loading;
-  expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatRunClock: null });
+  expect(state).toMatchObject({ chatRunId: null, chatStream: null });
 });
 
-it("retains a roster clock through delta readoption until a timed snapshot arrives", async () => {
+it("keeps roster time through a delta until history invalidates or confirms it", async () => {
   const history = activeHistory("live");
   history.inFlightRun = undefined;
   history.sessionInfo!.startedAt = 25_000;
-  const { state, response } = delayed(history);
-  const loading = loadChatHistory(state);
-  assistant(state, "live", "Starting");
-  response.resolve(history);
-  await loading;
-  const recovered = state.chatRunClock;
-  expect(recovered).toMatchObject({ startedAt: 25_000, provisional: true });
-  state.chatRunId = null;
-  assistant(state, "live", "Checking");
-  expect(state.chatRunClock).toEqual(recovered);
-  delete history.sessionInfo!.startedAt;
-  await loadChatHistory(state);
-  expect(state.chatRunClock).toBeNull();
-  history.inFlightRun = { runId: "live", text: "", startedAt: 95_000 };
-  await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(95_000);
-});
-
-it("keeps a timed snapshot through overlap, tool persistence and untimed refresh", async () => {
-  const history = activeHistory("live");
-  history.sessionInfo!.activeRunIds = ["other", "live"];
-  history.inFlightRun!.startedAt = 90_000;
   const state = createState(history);
   await loadChatHistory(state);
   assistant(state, "live", "Checking");
-  const preamble = message("assistant", "Checking", { id: "p", seq: 1, runId: "live" });
-  publish(state, "live", { runId: "live", message: { ...preamble, stopReason: "toolUse" } });
-  expect(state.chatStream).toBeNull();
-  expect(state.chatRunClock?.startedAt).toBe(90_000);
-  delete history.inFlightRun!.startedAt;
+  expect(state.chatStreamStartedAt).toBe(25_000);
+  delete history.sessionInfo!.startedAt;
   await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(90_000);
+  expect(state.chatStreamStartedAt).toBeNull();
+  history.inFlightRun = { runId: "live", text: "", startedAt: 95_000 };
+  await loadChatHistory(state);
+  delete history.inFlightRun.startedAt;
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(95_000);
 });
 
-it("keeps a pending submission start after dequeue and a later snapshot", async () => {
+it("preserves submission time after dequeue and a later snapshot", async () => {
   const history = activeHistory("live");
   const state = createState(history);
   state.chatQueue = [{ id: "prompt", text: "Check", pendingRunId: "live", createdAt: 100 }];
@@ -780,38 +759,7 @@ it("keeps a pending submission start after dequeue and a later snapshot", async 
   state.chatQueue = [];
   history.inFlightRun!.startedAt = 300;
   await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(100);
-});
-
-it.each([
-  ["foreign", "live", false, null],
-  ["foreign", "live", false, "live"],
-  ["main", "other", false, "live"],
-  ["main", "live", true, "live"],
-] as const)(
-  "drops a stale %s/%s clock (provisional %s, local %s)",
-  async (sessionKey, runId, provisional, local) => {
-    const history = activeHistory("live");
-    history.inFlightRun = undefined;
-    history.sessionInfo!.activeRunIds = ["other", "live"];
-    const state = createState(history);
-    state.chatRunId = local;
-    state.chatRunClock = { sessionKey, runId, startedAt: 100, provisional };
-    const progress = () => resolveWorkingProgress(state.sessionKey, local, null, [], [], []);
-    const row = progress();
-    await loadChatHistory(state);
-    expect(state.chatRunClock).toBeNull();
-    expect(progress()).toEqual(row);
-  },
-);
-
-it("does not install a clock for a locally settled snapshot", async () => {
-  const history = activeHistory("done");
-  history.inFlightRun!.startedAt = 100;
-  const state = createState(history);
-  state.chatRunStatus = { runId: "done", sessionKey: "main", phase: "done", occurredAt: 200 };
-  await loadChatHistory(state);
-  expect(state).toMatchObject({ chatRunId: null, chatRunClock: null });
+  expect(state.chatStreamStartedAt).toBe(100);
 });
 
 it("retains newer live startup progress through delayed history", async () => {
@@ -881,7 +829,7 @@ describe("chat history run ownership recovery", () => {
     expect(state).toMatchObject({
       chatRunId: null,
       chatStream: null,
-      chatRunClock: null,
+      chatStreamStartedAt: null,
       chatRunStatus: null,
       chatMessage: "An unsent draft",
     });

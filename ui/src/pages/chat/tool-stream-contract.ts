@@ -95,13 +95,6 @@ export type WaitingApprovalStatus = {
   observedInSnapshot?: true;
 };
 
-export type ChatRunClock = {
-  sessionKey: string;
-  runId: string;
-  startedAt: number;
-  provisional?: boolean;
-};
-
 export type ToolStreamHost = {
   sessionKey: string;
   inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandDisclosurePolicy;
@@ -114,7 +107,7 @@ export type ToolStreamHost = {
   chatMessages?: unknown[];
   chatRunUsageById?: Map<string, RunOutputUsage>;
   chatStream: string | null;
-  chatRunClock: ChatRunClock | null;
+  chatStreamStartedAt: number | null;
   chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   chatStreamSegments: ChatStreamSegment[];

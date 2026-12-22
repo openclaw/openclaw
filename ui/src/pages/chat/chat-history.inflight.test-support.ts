@@ -8,7 +8,7 @@ import type { ChatEventPayload } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
-import { visibleAssistantStreamParts } from "./stream-reconciliation.ts";
+import { visibleCurrentAssistantStreamTail } from "./stream-reconciliation.ts";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 import type { handleAgentEvent } from "./tool-stream.ts";
 
@@ -68,9 +68,7 @@ export function delayed(history: ChatHistoryResult) {
   return { state, response, request };
 }
 export const tail = (state: TestState) =>
-  visibleAssistantStreamParts(state, { isHiddenStreamText: isHiddenAssistantStreamText }).find(
-    (part) => part.source === "current",
-  )?.text ?? null;
+  visibleCurrentAssistantStreamTail(state, isHiddenAssistantStreamText);
 export function buildStateItems(state: TestState, paneId = "steer-regression") {
   return buildChatItems({
     paneId,
@@ -80,7 +78,7 @@ export function buildStateItems(state: TestState, paneId = "steer-regression") {
     toolMessages: state.chatToolMessages,
     streamSegments: state.chatStreamSegments,
     stream: state.chatStream,
-    streamStartedAt: state.chatRunClock?.startedAt ?? null,
+    streamStartedAt: state.chatStreamStartedAt,
     showToolCalls: true,
   });
 }

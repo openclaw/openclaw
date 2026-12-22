@@ -72,7 +72,6 @@ export function createSessionRunTerminalReconciler(
       const next = {
         ...row,
         activeRunIds: remainingRunIds,
-        startedAt: row.endedAt == null ? undefined : row.startedAt,
         hasActiveRun: true,
         status: "running" as const,
       };

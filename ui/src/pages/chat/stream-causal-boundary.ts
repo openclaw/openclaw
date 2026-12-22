@@ -8,40 +8,18 @@ import { streamSegmentHasItemId, type ChatStreamSegment } from "../../lib/chat/c
 import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 
 export type StreamCausalBoundaryState = {
-  sessionKey?: string;
   chatMessages?: unknown[];
   chatRunId?: string | null;
   chatStreamSegments?: ChatStreamSegment[];
 };
 
-type StreamRolloverState = Pick<
-  import("./tool-stream-contract.ts").ToolStreamHost,
-  "sessionKey" | "chatRunId" | "chatStream" | "chatRunClock" | "chatStreamSegments"
->;
-
-export function validRunStart(...values: unknown[]) {
-  const now = Date.now();
-  const starts = values.filter((v): v is number => typeof v === "number" && v > 0 && v <= now);
-  return starts.length ? Math.min(...starts) : null;
-}
-
-export function matchingRunClock(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
-  const clock = state.chatRunClock;
-  const matches = clock && clock.sessionKey === state.sessionKey && clock.runId === runId;
-  return matches && validRunStart(clock.startedAt) ? clock : null;
-}
-
-export function ownedRunStart(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
-  const clock = matchingRunClock(state, runId);
-  return clock?.provisional ? null : (clock?.startedAt ?? null);
-}
-
-export function clearChatRunClock(host: Partial<StreamRolloverState>, runId?: string | null) {
-  const clock = host.chatRunClock;
-  if (!runId || clock?.sessionKey !== host.sessionKey || clock?.runId === runId) {
-    host.chatRunClock = null;
-  }
-}
+type StreamRolloverState = {
+  chatMessages?: unknown[];
+  chatRunId: string | null;
+  chatStream: string | null;
+  chatStreamStartedAt: number | null;
+  chatStreamSegments?: ChatStreamSegment[];
+};
 
 export function replaceChatStream(
   state: Pick<StreamRolloverState, "chatRunId" | "chatStream" | "chatStreamSegments">,
@@ -170,7 +148,7 @@ export function retainPersistedStreamPrefix(
       ...(host.chatStreamSegments ?? []),
       {
         text,
-        ts: ownedRunStart(host) ?? Date.now(),
+        ts: host.chatStreamStartedAt ?? Date.now(),
         runId: host.chatRunId,
         persisted: true,
       },
@@ -178,5 +156,6 @@ export function retainPersistedStreamPrefix(
   }
   if (text === host.chatStream) {
     host.chatStream = null;
+    host.chatStreamStartedAt = null;
   }
 }
