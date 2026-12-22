@@ -1,3 +1,4 @@
+import type { Faro } from "@grafana/faro-web-sdk";
 import { expect, it } from "vitest";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
@@ -184,6 +185,10 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const replies = pane.locator(".chat-bubble").getByText("pong", { exact: true });
         await replies.first().waitFor({ timeout: 60_000 });
+        // Gateway readiness does not wait for the optional tracing runtime to load.
+        await page.waitForFunction(() =>
+          Boolean((window as Window & { faro?: Faro }).faro?.api.getOTEL()),
+        );
 
         holdProbes = true;
         await page.evaluate(() => window.dispatchEvent(new Event("online")));

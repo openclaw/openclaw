@@ -18,6 +18,7 @@ import type { CapturedSessionEntryReadSource } from "../../config/sessions/sessi
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
@@ -175,6 +176,8 @@ export async function persistApprovedCliUserTurnTranscript(
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
     recorder.markBlocked();
   }
+  // A passing before_agent_run gate can defer the writer claim until this commit.
+  adoptCommittedTranscriptTurnWriter(params.sessionEntry, persisted?.sessionEntry);
   const replayPrompt = params.imagePrompt ?? params.prompt;
   if (
     recorder.hasPersisted() &&

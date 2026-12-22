@@ -309,6 +309,7 @@ export function createControlUiSessionPrRead(params: {
         query: { key: string; agentId: string };
         selected: EntryRow;
         sharing: object | undefined;
+        viewer: object;
         configRevision: ReturnType<typeof getRuntimeConfigSnapshotMetadata>;
         profileVersion: number;
         member: boolean;
@@ -353,10 +354,9 @@ export function createControlUiSessionPrRead(params: {
       const configRevision = getRuntimeConfigSnapshotMetadata();
       const profileVersion = readUserProfileVersion();
       const member = operatorRoleSubject(client.preparedSessionProfile).openclawIdMember;
-      if (
+      const viewer =
         capture &&
         sharing &&
-        capture.sharing === sharing &&
         capture.cfg === cfg &&
         capture.configRevision === configRevision &&
         capture.profileVersion === profileVersion &&
@@ -369,7 +369,9 @@ export function createControlUiSessionPrRead(params: {
         ) ||
           actorKind === "system" ||
           (actorProfile && client.preparedSessionProfile?.aliases.has(actorProfile)))
-      ) {
+          ? capture.viewer
+          : {};
+      if (capture?.viewer === viewer && capture.sharing === sharing) {
         capture.assertAgentAdmitted();
         return capture;
       }
@@ -413,6 +415,7 @@ export function createControlUiSessionPrRead(params: {
         query,
         selected,
         sharing,
+        viewer,
         configRevision,
         profileVersion,
         member,
@@ -566,7 +569,7 @@ export function createControlUiSessionPrRead(params: {
           };
         },
       );
-      let validated: NonNullable<ReturnType<typeof captureCurrent>> | undefined;
+      let validatedViewer: object | undefined;
       const result = target
         ? {
             ...target.target,
@@ -582,16 +585,6 @@ export function createControlUiSessionPrRead(params: {
               let refreshedRow: MaterializedRow | undefined;
               if (!current) {
                 throw new Error("Session pull-request target changed");
-              }
-              if (
-                current === validated &&
-                !original &&
-                !target.target.ownGitHubProfileId &&
-                current.selected.databaseFactsRevision === target.factsRevision &&
-                (current.selected.materialized?.row.repository ?? null) === target.repository &&
-                projection.readTaskPublicationRevision() === target.taskRevision
-              ) {
-                return;
               }
               if (
                 !original &&
@@ -617,8 +610,15 @@ export function createControlUiSessionPrRead(params: {
                 }
                 refreshedRow = row;
               }
-              target.target.assertCurrent?.();
-              validated = current;
+              if (
+                original ||
+                target.target.ownGitHubProfileId ||
+                current.viewer !== validatedViewer ||
+                projection.readTaskPublicationRevision() !== target.taskRevision
+              ) {
+                target.target.assertCurrent?.();
+                validatedViewer = current.viewer;
+              }
               if (!original) {
                 target.taskRevision = projection.readTaskPublicationRevision();
                 if (refreshedRow) {

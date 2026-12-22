@@ -313,6 +313,7 @@
     "!dist/extensions/amazon-bedrock/**",
     "!dist/extensions/amazon-bedrock-mantle/**",
     "!dist/extensions/abliteration/**",
+    "!dist/extensions/stencil/**",
     "!dist/extensions/anthropic-vertex/**",
     "!dist/extensions/node_modules/**",
     "!dist/extensions/*/node_modules/**",
@@ -2588,8 +2589,8 @@
     "@types/semver": "7.8.0",
     "@types/web-push": "3.6.4",
     "@types/ws": "8.18.2",
-    "@vitest/browser-playwright": "5.0.5",
-    "@vitest/coverage-v8": "5.0.5",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-v8": "5.1.2",
     "acpx": "0.26.0",
     "ajv": "8.20.0",
     "apache-arrow": "21.2.0",
@@ -2629,9 +2630,15 @@
     "typescript": "7.1.0-dev.20261028.1",
     "unrun": "0.3.1",
     "vite": "8.3.7",
-    "vitest": "5.0.5"
+    "vitest": "5.1.2"
   },
   "optionalDependencies": {
+    "@openclaw/beam-clean-darwin-arm64": "0.3.2",
+    "@openclaw/beam-clean-darwin-x64": "0.3.2",
+    "@openclaw/beam-clean-linux-arm64": "0.3.2",
+    "@openclaw/beam-clean-linux-x64": "0.3.2",
+    "@openclaw/beam-clean-win32-arm64": "0.3.2",
+    "@openclaw/beam-clean-win32-x64": "0.3.2",
     "sqlite-vec": "0.1.9"
   },
   "engines": {
