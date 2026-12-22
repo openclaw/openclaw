@@ -98,7 +98,10 @@ function readSelectionRefusal(
   return first.source ? undefined : "no-source";
 }
 
-/** People run before waiting results; after five in a row, the oldest other input gets a turn. */
+const resolveInputTurnKind = (input: SessionControllerInput) =>
+  input.taskTurnKind ?? (input.custody.enqueued ? "queued_followup" : "visible");
+
+/** People run before waiting results; after five in a row, the oldest input that can start goes. */
 function selectNextInTurnOrder(
   mailbox: SessionControllerMailbox,
   eligible: readonly SessionControllerInput[],
@@ -108,18 +111,18 @@ function selectNextInTurnOrder(
     input?.phase === "waiting" &&
     !input.injection &&
     !input.withdrawalHolds &&
+    !(mailbox.owner.followupBarrier && resolveInputTurnKind(input) === "queued_followup") &&
     (input.ready ||
       input.task ||
       (input.source && input.payload !== "unbound" && mailbox.dispatchEnabled && mailbox.dispatch));
   const head = eligible[0];
-  const other = eligible.find((input) => !input.fromPerson);
   let index = eligible.findIndex((input) => input.fromPerson);
   const person = eligible[index];
-  if (head?.phase !== "waiting" || !other || !person || !canStart(person)) {
+  if (head?.phase !== "waiting" || !person || !canStart(person)) {
     return head;
   }
-  if (mailbox.personStreak >= 5 && canStart(other)) {
-    return other;
+  if (mailbox.personStreak >= 5) {
+    return eligible.find(canStart);
   }
   // A collected turn still starts with the messages before this one that share its turn.
   const collectKey = (input?: SessionControllerInput) =>
@@ -175,7 +178,7 @@ function selectSessionControllerMailbox(
     return undefined;
   }
   const admission = evaluateTurnAdmission(owner, {
-    kind: first.taskTurnKind ?? (first.custody.enqueued ? "queued_followup" : "visible"),
+    kind: resolveInputTurnKind(first),
     sessionKey: owner.key,
     registeredEntry: sessionControllers.get(owner.id),
     selectedInput: first,

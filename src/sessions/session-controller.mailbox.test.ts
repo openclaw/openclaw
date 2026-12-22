@@ -14,7 +14,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { expectCollected, expectLiveObjects } from "../test-utils/retention.js";
 import { withSessionTurn } from "./session-controller.admission.js";
-import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
+import {
+  registerFollowupAdmissionBarrier,
+  registerReplyOperationSuccessorBarrier,
+} from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
@@ -327,10 +330,19 @@ describe("controller mailbox scheduling", () => {
       ]);
     });
 
-    function queueTask(order: string[], name: string) {
+    it("runs an earlier sixth message before a later input that keeps its place", async () => {
+      const people = [1, 2, 3, 4, 5, 6].map((index) => `person ${index}`);
+      expect(await runOrder([...people, "own followup"])).toEqual([...people, "own followup"]);
+    });
+
+    function queueTask(
+      order: string[],
+      name: string,
+      kind?: Parameters<typeof claimSessionControllerTask>[2],
+    ) {
       const input = reserveSource();
-      input.fromPerson = name === "person";
-      const claimed = claimSessionControllerTask(input, () => order.push(name));
+      input.fromPerson = name.startsWith("person");
+      const claimed = claimSessionControllerTask(input, () => order.push(name), kind);
       const done = claimed.then(async (claim) => {
         retireSessionControllerInput(input);
         await releaseClaim(claim);
@@ -349,6 +361,41 @@ describe("controller mailbox scheduling", () => {
       expect(order).toEqual(["result"]);
       release();
       await person.done;
+      expect(order).toEqual(["result", "person"]);
+    });
+
+    it("lets results behind a held one run while people keep writing", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const held = queueTask(order, "held result");
+      const release = holdSessionControllerSourceWithdrawal(held.input);
+      const behind = queueTask(order, "result behind");
+      const people = Array.from({ length: 7 }, (_, index) =>
+        queueTask(order, `person ${index + 1}`),
+      );
+      active.complete();
+      await Promise.all([behind.done, ...people.map((person) => person.done)]);
+      expect(order.indexOf("result behind")).toBe(5);
+      expect(order).not.toContain("held result");
+      release();
+      await held.done;
+      expect(order.at(-1)).toBe("held result");
+    });
+
+    it("runs the older result while a barrier keeps a person's follow-up waiting", async () => {
+      const active = activeOperation("running-turn");
+      const barrier = createDeferredCore();
+      registerFollowupAdmissionBarrier(active, barrier.promise);
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const person = queueTask(order, "person", "queued_followup");
+      active.complete();
+      try {
+        await vi.waitFor(() => expect(order).toEqual(["result"]));
+      } finally {
+        barrier.resolve(undefined);
+      }
+      await Promise.all([result.done, person.done]);
       expect(order).toEqual(["result", "person"]);
     });
 

@@ -26,7 +26,10 @@ them.
 
 When a turn ends, waiting messages from people run before background results, such as
 subagent and command output. They keep the order they were sent in. After five messages
-from people in a row, the oldest waiting result gets a turn.
+from people in a row, the oldest waiting entry that can start gets the next turn.
+
+A `/followup` message keeps its place in the queue, so a normal message you send later
+can run before it.
 
 Slack DMs default to `followup`, so a second message gets its own turn. Slack's
 [inbound debounce](/concepts/messages#inbound-debouncing) can still combine messages
