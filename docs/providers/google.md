@@ -323,6 +323,9 @@ Gemini Helium, and Gemma 4 use discrete levels. For saved `adaptive` or `auto`
 settings, OpenClaw selects the prior effective level for the model and API route
 at run time, without rewriting your configuration or saved sessions.
 
+Gemini 4 Hydrogen and Gemini Helium default to `high` on Google, Vertex, and Gemini CLI.
+Explicit thinking preferences take precedence. Neon and Carbon retain `medium`.
+
 Gemini 4 Argon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.
 

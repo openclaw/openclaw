@@ -119,6 +119,33 @@ describe("google provider policy public artifact", () => {
     },
   );
 
+  it.each([
+    { provider: "google", modelId: "gemini-4-hydrogen" },
+    { provider: "google-vertex", modelId: "gemini-4-hydrogen" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen" },
+    { provider: "google", modelId: "gemini-helium" },
+    { provider: "google-vertex", modelId: "gemini-helium" },
+    { provider: "google-gemini-cli", modelId: "gemini-helium" },
+    { provider: "google", modelId: "gemini-4-helium" },
+  ])("defaults $provider/$modelId to high thinking", (row) => {
+    const profile = resolveThinkingProfile({ ...row, reasoning: true });
+    expect(profile).toBeDefined();
+    expect(profile?.defaultLevel).toBe("high");
+  });
+
+  it.each([
+    { provider: "google", modelId: "gemini-4-neon" },
+    { provider: "google-vertex", modelId: "gemini-4-neon" },
+    { provider: "google", modelId: "gemini-4-carbon" },
+    { provider: "google", modelId: "gemini-4-hydrogen", thinkingLevelMap: { high: null } },
+    { provider: "google", modelId: "gemini-helium", thinkingLevelMap: { high: null } },
+    { provider: "openrouter", modelId: "gemini-4-hydrogen" },
+  ])("keeps the existing default for $provider/$modelId outside the High profile", (row) => {
+    const profile = resolveThinkingProfile({ ...row, reasoning: true });
+    expect(profile).toBeDefined();
+    expect(profile?.defaultLevel).toBeUndefined();
+  });
+
   it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {
     const row = buildGoogleStaticCatalogProvider().models.find(
       (model) => model.id === "gemini-helium",

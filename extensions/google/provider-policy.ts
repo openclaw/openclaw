@@ -166,6 +166,7 @@ export function resolveHeliumThinkingFloor(id: string, map?: LevelMap) {
 }
 
 export function resolveGoogleThinkingProfile({
+  provider,
   modelId,
   reasoning,
   thinkingLevelMap,
@@ -192,8 +193,18 @@ export function resolveGoogleThinkingProfile({
     ...(isLevelModel && map?.xhigh === "xhigh" ? [{ id: "xhigh" as const }] : []),
   ];
 
+  const catalogId = normalizeGoogleModelId(
+    stripGoogleProviderPrefix(normalizedModelId).replace(/^models\//u, ""),
+  );
+  const defaultHigh =
+    provider !== undefined &&
+    GOOGLE_MODEL_ID_PROVIDERS.has(provider) &&
+    reasoning === true &&
+    map?.high !== null &&
+    (catalogId === "gemini-4-hydrogen" || catalogId === "gemini-helium");
   return {
     levels,
+    ...(defaultHigh ? { defaultLevel: "high" as const } : {}),
     ...(isLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
