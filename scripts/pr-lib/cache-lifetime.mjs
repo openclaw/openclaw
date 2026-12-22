@@ -202,11 +202,11 @@ function localLease(anchor) {
 
 class CacheDeviceChanged extends Error {}
 
-function createDependencyLifetime(anchor, creatorPid) {
+function createDependencyLifetime(anchor, creatorPid, localCleanup) {
   try {
     return createLedgerLifetime(anchor, creatorPid);
   } catch (error) {
-    if (!(error instanceof CacheDeviceChanged)) {
+    if (!localCleanup || !(error instanceof CacheDeviceChanged)) {
       throw error;
     }
     assertAnchor(anchor);
@@ -518,7 +518,7 @@ function assertLedgerOwner(context) {
       rowMatches(owner, "cache_", { ...cacheIdentity, dev }) &&
       rowMatches(owner, "db_", { ...file, dev })
     ) {
-      throw new CacheDeviceChanged(mismatch);
+      throw new CacheDeviceChanged(`${mismatch}. See scripts/pr dependency-cache-recover.`);
     }
     throw new Error(mismatch);
   }
@@ -1823,7 +1823,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
     process.stdout.write(
-      createDependencyLifetime(claimCreatedAnchor(process.argv[3], creatorPid), creatorPid),
+      createDependencyLifetime(
+        claimCreatedAnchor(process.argv[3], creatorPid),
+        creatorPid,
+        process.argv[5] === "local-cleanup",
+      ),
     );
   } else if (process.argv[2] === "register-lifetime") {
     registerDependencyLifetime(claimCreatedAnchor(process.argv[3], Number(process.argv[4])));

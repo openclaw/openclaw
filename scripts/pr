@@ -1135,7 +1135,9 @@ pr_retire_created_anchor() {
 pr_start_dependency_lifetime() {
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   if [ -n "${OPENCLAW_PR_LIFETIME_FILE:-}" ]; then return; fi
-  OPENCLAW_PR_LIFETIME_FILE=$(node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" create-lifetime "$pr_bootstrap_anchor" "$$") || return 1
+  local cleanup=""
+  if [ "${1:-}" = "$pr_bootstrap_revision" ]; then cleanup=local-cleanup; fi
+  OPENCLAW_PR_LIFETIME_FILE=$(node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" create-lifetime "$pr_bootstrap_anchor" "$$" "$cleanup") || return 1
   export OPENCLAW_PR_LIFETIME_FILE
   if [ "$OPENCLAW_PR_LIFETIME_FILE" = "$pr_bootstrap_root/lifetime" ]; then
     export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
@@ -1522,7 +1524,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           exec 9< "$anchor_exec_dir"
           pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
           trap 'pr_retire_created_anchor "$anchor_exec_dir" || true' EXIT
-          pr_start_dependency_lifetime || exit 1
+          pr_start_dependency_lifetime "$anchor_commit" || exit 1
           pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0

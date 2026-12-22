@@ -648,8 +648,10 @@ the same volume remains mounted. Ordinary commands never repair this mismatch.
 If only the cache and database device numbers changed together, a new
 materialized wrapper can use matching installed dependencies without adopting
 the cache. The normal metadata lock and SQLite journal handling run before
-this decision. Its shared lifetime lock lives inside the temporary
-wrapper. A surviving child keeps the wrapper in place; after interruption,
+this decision. The bootstrap and supervisor must come from the same revision
+so both can clean up the shared lifetime lock inside the temporary wrapper.
+For a workflow pinned to an older revision, recover the cache first.
+A surviving child keeps the wrapper in place; after interruption,
 the shared cache collector does not own that temporary directory. If the
 installed versions differ, select a matching `OPENCLAW_PR_TOOLING_ROOT` or
 recover the cache before retrying.
