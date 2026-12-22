@@ -167,6 +167,10 @@ hook, the operator must run `openclaw update` and restart the node.
 `createSessionCatalogNodeHostBindings` passes its `hasActiveWork` option to each
 command it generates.
 
+Set `readsLocalAgentSessions: true` on a command that reads the machine's own agent
+databases. While that command is available, the node waits to update until the new
+release can read those databases.
+
 ## Bundled session catalog helpers
 
 The private `openclaw/plugin-sdk/session-catalog-runtime` has two helpers for bundled

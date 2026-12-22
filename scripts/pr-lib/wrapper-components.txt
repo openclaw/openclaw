@@ -855,6 +855,7 @@ src/config/sessions/session-entry-state-format.ts
 src/config/sessions/transcript-append-parent.ts
 src/config/sessions/session-entry-window.types.ts
 src/config/sessions/types.ts
+src/config/sessions/session-history-read-spans.ts
 src/config/sessions/session-history-worker-errors.ts
 src/acp/runtime/session-meta-worker-mutation.ts
 src/acp/runtime/session-control-owner.ts
@@ -880,6 +881,7 @@ src/config/sessions/session-pending-input-custody-error.ts
 src/config/sessions/session-pending-input-end-cause.types.ts
 src/config/sessions/session-pending-input-operations.types.ts
 src/config/sessions/session-predicate-columns.ts
+src/config/sessions/session-transcript-write-scope-match.ts
 src/config/sessions/session-transcript-writer-claim-error.ts
 src/config/sessions/session-source-authority.ts
 src/config/sessions/session-sqlite-target-paths.ts
@@ -893,6 +895,7 @@ src/config/sessions/session-store-target-runtime.ts
 src/config/sessions/supported-session-store.ts
 src/config/sessions/session-transcript-mutation-projection.ts
 src/config/sessions/session-transcript-projection-error.ts
+src/config/sessions/session-transcript-projection-unavailable.ts
 src/config/sessions/session-transcript-projection-facts-scope.ts
 src/config/sessions/session-transcript-projection-facts.ts
 src/config/sessions/session-transcript-projection-facts.types.ts
@@ -1277,6 +1280,7 @@ src/infra/non-fatal-cleanup.ts
 src/infra/npm-error.ts
 src/infra/npm-registry-spec.ts
 src/infra/openclaw-exec-env.ts
+src/infra/openclaw-path-lookup.ts
 src/infra/openclaw-process-census.ts
 src/infra/openclaw-root.fs.runtime.ts
 src/infra/openclaw-root.ts
@@ -2946,6 +2950,7 @@ src/boards/board-store.ts
 src/boards/board-website.ts
 src/boards/github-actions-capability.ts
 src/boards/session-actor-board-memory.ts
+src/chat/external-reply.ts
 src/chat/sender-identity.ts
 src/chat/sender-identity-normalization.ts
 src/chat/transcript-display-position.ts
