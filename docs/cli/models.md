@@ -91,7 +91,7 @@ Status without `--probe` makes no model calls, though it can resolve targeted co
 With `--check`, exit codes are:
 
 - `0`: no configured-route auth or runtime issue was found, and no selected credential is expiring. This does not prove that a model request will succeed.
-- `1`: a route has missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness.
+- `1`: no default model resolves, auth is missing or expired, a route is incompatible, a runtime is unavailable, or readiness is unknown.
 - `2`: a selected credential is expiring, with no condition that requires exit code `1`.
 
 Command failures, such as an unresolvable config secret, also exit nonzero; in JSON mode they can return an error instead of the status object, so check the exit code.
