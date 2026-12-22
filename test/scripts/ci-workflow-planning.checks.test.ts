@@ -2230,6 +2230,20 @@ describe("ci workflow guards", () => {
     }
   });
 
+  it("compares release candidate docs with their checkout ancestor when planning uses a merge tree", () => {
+    const workflow = readCiWorkflow();
+    const context = {
+      ...planningContext("workflow_dispatch"),
+      preflightOutputs: {
+        diff_base_revision: "a".repeat(40),
+        checkout_base_revision: "b".repeat(40),
+      },
+    };
+    expect(
+      evaluateWorkflowExpression(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA, context),
+    ).toBe("b".repeat(40));
+  });
+
   it("runs all baseline ratchets against the exact tested tree", () => {
     const workflow = readCiWorkflow();
     const checksFastJob = workflow.jobs["checks-fast-core"];

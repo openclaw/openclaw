@@ -56,12 +56,18 @@ const mirrorBestEffort = codexTranscriptMirrorRuntime.mirrorBestEffort;
 
 const publishTranscript = vi.hoisted(() => vi.fn());
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+    await importOriginal<typeof import("openclaw/plugin-sdk/codex-session-transcript-runtime")>();
   return {
     ...actual,
-    publishSessionTranscriptUpdateByIdentity: publishTranscript,
+    withCodexSessionTranscriptMirrorWrite: (
+      params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
+      run: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[1],
+    ) =>
+      actual.withCodexSessionTranscriptMirrorWrite(params, (transcript) =>
+        run({ ...transcript, publishCommittedUpdate: (update) => publishTranscript({ update }) }),
+      ),
   };
 });
 
@@ -423,6 +429,7 @@ describe("mirrorTranscript", () => {
 
     const result = await mirrorMessages(target, [assistantMessage]);
 
+    expect(publishTranscript).toHaveBeenCalledOnce();
     expect(result.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
     expect(await readMirrorRaw(target)).toContain('"role":"assistant"');
   });

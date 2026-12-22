@@ -3,7 +3,7 @@ import { parseModelRef } from "openclaw/plugin-sdk/provider-model-shared";
 import { expect, it } from "vitest";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildKimiCodingProvider, normalizeKimiCodingModelId } from "./provider-catalog.js";
-import { isKimiK3ModelId } from "./provider-policy-api.js";
+import { isKimiEffortModelId } from "./provider-policy-api.js";
 
 const catalog = manifest.modelCatalog.providers.kimi;
 
@@ -50,11 +50,13 @@ it("builds the bundled Kimi coding defaults", () => {
     ["k3-256k", "Kimi K3 (256k)", 262_144, 131_072],
     ["k3.1-pro", "Kimi K3.1 Pro", 1_048_576, 131_072],
     ["k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed", 1_048_576, 131_072],
-    ["kimi-for-coding", "Kimi Code", 262_144, 32_768],
+    ["k3.2-flash", "Kimi K3.2 Flash", 1_048_576, 131_072],
+    ["kimi-for-coding", "Kimi K2.8 Preview", 1_048_576, 32_768],
     ["kimi-for-coding-highspeed", "Kimi K2.7 Code HighSpeed", 262_144, 32_768],
   ]);
   expect(provider.models.every((m) => m.reasoning)).toBe(true);
   expect(provider.models.slice(2).map((model) => model.compat?.codeMode)).toEqual([
+    undefined,
     undefined,
     undefined,
     undefined,
@@ -92,8 +94,10 @@ it("uses the captured K3 default only for its exact row without mutating the man
   expect(manifest).toStrictEqual(originalManifest);
 });
 
-it("keeps the K3 policy for IDs without a Kimi Code row", () => {
-  expect(["kimi-k3", "k3[1m]"].filter((id) => !isKimiK3ModelId(id))).toEqual([]);
+it("keeps the effort policy for IDs without a Kimi Code row", () => {
+  expect(
+    ["kimi-k3", "k3[1m]", "kimi-code", "k2p5"].filter((id) => !isKimiEffortModelId(id)),
+  ).toEqual([]);
 });
 
 it.each([

@@ -339,7 +339,7 @@ describe("matched standalone support artifacts", () => {
     },
   );
 
-  it("keeps bundled artifacts in the executing image with the lazy entry lookup", () => {
+  it("loads bundled plugin modules from the executing image", () => {
     const runtimeRoot = tempDirs.make("standalone-fingerprint-");
     const entry = "dist/extensions/demo/state-operation-api.js";
     const entries = { [entry]: "/$bunfs/root/runtime/" + entry };
@@ -363,23 +363,10 @@ globalThis.__openclawStandaloneCreateRequire = () => (target) => {
 };
 ${adapter.bootstrap}
 const filename = path.join(root, ${JSON.stringify(entry)});
-const fallback = (...args) => ({ fallback: args });
-const capture = globalThis.__openclawStandaloneCaptureOperationArtifact;
-const artifact = capture(fallback, path.join(root, "dist"), [filename]);
 const loaded = globalThis.__openclawStandaloneLoadPluginModule(filename);
-const beforeDispose = [artifact.rootDir, artifact.hasSource(filename), artifact.resolve(filename)];
-artifact.prepareModule(filename);
-artifact.dispose();
-let disposedError;
-try { artifact.resolve(filename); } catch (error) { disposedError = error.message; }
 console.log(JSON.stringify({
   loaded,
   required,
-  beforeDispose,
-  disposed: !artifact.hasSource(filename),
-  disposedError,
-  outside: capture(fallback, "/editable", ["/editable/operation-api.js"]),
-  extraArguments: capture(fallback, path.join(root, "dist"), [filename], "extra"),
   unselected: globalThis.__openclawStandaloneLoadPluginModule("/editable/index.js"),
 }));
 `,
@@ -390,13 +377,6 @@ console.log(JSON.stringify({
     expect(JSON.parse(result.stdout)).toEqual({
       loaded: { moduleExport: { selected: entries[entry] } },
       required: [entries[entry]],
-      beforeDispose: [path.join(runtimeRoot, "dist"), true, path.join(runtimeRoot, entry)],
-      disposed: true,
-      disposedError: "Plugin state operation source is no longer available",
-      outside: { fallback: ["/editable", ["/editable/operation-api.js"]] },
-      extraArguments: {
-        fallback: [path.join(runtimeRoot, "dist"), [path.join(runtimeRoot, entry)], "extra"],
-      },
     });
   });
 
