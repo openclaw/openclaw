@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -47,6 +48,7 @@ async function createHarness(
   params: {
     sessions?: string[];
     pendingApprovals?: Array<{ id: string; request: { sessionKey: string; runId?: string } }>;
+    lookup?: Promise<unknown>;
     lookupErrors?: ReadonlyMap<unknown, Error>;
     allowedDecisions?: string[];
     requestPermission?: Mock;
@@ -66,6 +68,9 @@ async function createHarness(
         return params.pendingApprovals ?? [];
       }
       if (method === "exec.approval.get") {
+        if (params.lookup) {
+          return params.lookup;
+        }
         const error = params.lookupErrors?.get(requestParams?.id);
         if (error) {
           throw error;
@@ -310,16 +315,31 @@ it("does not retry a stored decision after prompt cleanup revokes its relay", as
   ]);
 });
 
-it("does not allow execution when the prompt is cancelled during client permission UI", async () => {
+it("denies once when approval details arrive after cancellation", async () => {
+  const lookup = createDeferredCore<unknown>();
+  const h = await createHarness({ lookup: lookup.promise });
+  await h.send(approval(h.runId));
+  await h.cleanup();
+  lookup.resolve({ host: "gateway" });
+  await setImmediate();
+  expect(h.requestPermission).not.toHaveBeenCalled();
+  expect(h.resolutions()).toEqual([
+    ["exec.approval.resolve", { id: "approval-1", decision: "deny" }],
+  ]);
+});
+
+it("cancels the editor request and denies once despite a late permission response", async () => {
   const permission = createDeferredCore<unknown>();
   const h = await createHarness({ requestPermission: vi.fn(() => permission.promise) });
+  const requests = vi.spyOn(h.connection, "request");
   await h.send(approval(h.runId));
   await vi.waitFor(() => expect(h.requestPermission).toHaveBeenCalledTimes(1));
   await h.cleanup();
+  const cancelled = requests.mock.calls[0]?.[2]?.cancellationSignal?.aborted;
   permission.resolve({ outcome: { outcome: "selected", optionId: "allow-once" } });
-  await vi.waitFor(() => {
-    const decisions = h.resolutions().map(([, params]) => params?.decision);
-    expect(decisions).toContain("deny");
-    expect(decisions).not.toContain("allow-once");
-  });
+  await setImmediate();
+  expect(h.resolutions()).toEqual([
+    ["exec.approval.resolve", { id: "approval-1", decision: "deny" }],
+  ]);
+  expect(cancelled).toBe(true);
 });

@@ -279,6 +279,7 @@ export class AcpTranslatorAgentEvents {
         continue;
       }
       this.approvalRelays.delete(approvalId);
+      relay.permissionRequest?.abort();
       if (relay.state === "active") {
         void this.resolveGatewayApproval(approvalId, "deny");
       }
@@ -366,7 +367,6 @@ export class AcpTranslatorAgentEvents {
         this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
       }
       if (!this.isApprovalRelayActive(relay)) {
-        resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
       }
 
@@ -375,15 +375,21 @@ export class AcpTranslatorAgentEvents {
         event: approvalEvent,
         details,
       });
+      relay.permissionRequest = new AbortController();
       try {
-        const response = await this.connection.request("session/request_permission", request);
+        const response = await this.connection.request("session/request_permission", request, {
+          cancellationSignal: relay.permissionRequest.signal,
+        });
         decision = resolveGatewayDecisionFromPermissionOutcome(response, request.options);
       } catch (err) {
         this.log(`approval relay request failed for ${relay.approvalId}: ${String(err)}`);
+      } finally {
+        relay.permissionRequest = undefined;
       }
 
-      const selectedDecision = this.isApprovalRelayActive(relay) && decision ? decision : "deny";
-      resolved = await this.resolveGatewayApproval(relay.approvalId, selectedDecision);
+      if (this.isApprovalRelayActive(relay)) {
+        resolved = await this.resolveGatewayApproval(relay.approvalId, decision ?? "deny");
+      }
     } finally {
       const current = this.approvalRelays.get(relay.approvalId);
       if (current === relay && current.state === "active") {

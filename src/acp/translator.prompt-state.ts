@@ -47,6 +47,7 @@ export type AcpPendingApprovalRelay = {
   runId: string;
   sessionId: string;
   state: "active" | "completed";
+  permissionRequest?: AbortController;
   pendingDecision?: GatewayExecApprovalDecision;
 };
 
