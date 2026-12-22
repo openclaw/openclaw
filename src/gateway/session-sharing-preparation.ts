@@ -108,7 +108,7 @@ export async function prepareSessionMutationFacts(
   let followRegistration: ((change: AgentDatabaseRegistryChange) => void) | undefined;
   let creation: SessionEntryCreationOperation | undefined;
   let expectedPlaceholder: SessionEntryPlaceholder | undefined;
-  let adoptCreatedEntry: ((entry: SessionSharingEntry) => void) | undefined;
+  let adoptCreatedEntry: ((entry: SessionSharingEntry, change: object) => void) | undefined;
   let assertSource: () => void;
   const selectedPaths = new Set<string>();
   const release = () => {
@@ -249,8 +249,12 @@ export async function prepareSessionMutationFacts(
       }
       const created = readSessionEntryCreatedEntry(change, creation);
       if (created && adoptCreatedEntry) {
-        adoptCreatedEntry(created);
         creation = undefined;
+        try {
+          adoptCreatedEntry(created, change);
+        } catch {
+          invalidate();
+        }
         return;
       }
     }
@@ -553,6 +557,12 @@ export async function prepareSessionMutationFacts(
     const sharing = selectedSharing?.facts;
     const readSource = selectedSharing?.source;
     selectedPaths.add(path.resolve(selected.storePath));
+    selectedPaths.add(
+      path.resolve(
+        readSource?.path ??
+          resolveUnsuffixedSqliteTargetFromSessionStorePath(selected.storePath).path,
+      ),
+    );
     if (sharing) {
       selectedPaths.add(path.resolve(sharing.source.path));
       // New and existing rows retain the captured aliases of the same physical store.
@@ -566,9 +576,7 @@ export async function prepareSessionMutationFacts(
       if (sourceCandidates.length === 0) {
         throw new SessionMutationFactsUnavailableError();
       }
-      for (const candidate of sourceCandidates) {
-        selectedPaths.add(path.resolve(candidate.path));
-      }
+      sourceCandidates.forEach((candidate) => selectedPaths.add(path.resolve(candidate.path)));
     }
     if (!match) {
       if (!params.allowMissing) {
@@ -588,10 +596,11 @@ export async function prepareSessionMutationFacts(
         sourceAgentId: sharing?.source.agentId,
         readSource,
       };
-      const retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
+      let retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
-      adoptCreatedEntry = (entry) => {
-        retained?.adoptCreatedEntry(entry);
+      adoptCreatedEntry = (entry, change) => {
+        retained ??= acquisition.adoptCreatedEntry(change, canonicalKey, entry);
+        retained.adoptCreatedEntry(entry);
         facts = {
           ...facts!,
           target: {
@@ -687,12 +696,7 @@ export async function prepareSessionMutationFacts(
         creation = operation;
       }
     };
-    const prepareRead = () => {
-      if (!active) {
-        return undefined;
-      }
-      return acquisition.prepareRead();
-    };
+    const prepareRead = () => (active ? acquisition.prepareRead() : undefined);
     const pending = prepareRead();
     if (pending) {
       phases.mark("sessionFacts.publication");
