@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { acceptsAudioBlocks, type ProviderModel } from "@openclaw/ai/provider-types";
+import {
+  acceptsAudioBlocks,
+  type ProviderModel,
+  transportMedia,
+} from "@openclaw/ai/provider-types";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -45,7 +49,7 @@ function configuredInput(params: ConfiguredModelRef) {
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {
   const configured = configuredInput(params);
   return (
-    (params.api ?? configured.api) === "openai-completions" &&
+    transportMedia(params.api ?? configured.api)?.video === "configured" &&
     (configured.modalities?.includes("video") ?? false)
   );
 }
@@ -196,7 +200,8 @@ export function resolveAttemptProviderInput(
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
-  if (acceptsAudioBlocks(model.api)) {
+  const media = transportMedia(model.api);
+  if (media?.audio !== undefined) {
     const endpoint = model[endpointInput] ?? configuredInput(ref);
     let modalities: readonly string[] | undefined = modelTransportRoutesPhysicallyMatch(
       model,
@@ -239,7 +244,7 @@ export function resolveAttemptProviderInput(
       extra.push("audio");
     }
   }
-  if (model.api === "openai-completions" && configuredModelSupportsNativeVideo(ref)) {
+  if (media?.video === "configured" && configuredModelSupportsNativeVideo(ref)) {
     extra.push("video");
   }
   return extra.length ? [...(model.input ?? ["text"]), ...extra] : undefined;

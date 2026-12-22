@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
+import { hasErrnoCode } from "../infra/errno.js";
 import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { MAX_IMAGE_INPUT_PIXELS } from "../media/image-processor-config.js";
 import type { TuiChatAttachment } from "./tui-backend.js";
@@ -365,8 +366,7 @@ export async function readBoundedRegularFile(
   try {
     handle = await open(filePath, flags);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === "ENOENT") {
+    if (hasErrnoCode(error, "ENOENT")) {
       return { ok: false, reason: "not-found" };
     }
     return {

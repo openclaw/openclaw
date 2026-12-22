@@ -22,6 +22,7 @@ export type SessionSubscribePhase =
   | "handlerPreparation"
   | "retainedReadAdmission"
   | "replayPreparation"
+  | "initialHistory"
   | "observerCommit"
   | "response"
   | "cleanup";

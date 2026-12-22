@@ -580,7 +580,11 @@ it("includes pending OSC 5522 text in the submitted draft for both non-empty and
   expect((second.payload as { message?: unknown }).message).toBe("fresh paste only");
 }, 30_000);
 
-it("keeps typing after a deferred Enter out of the first submission", async (context) => {
+it("keeps text and images pasted after a deferred Enter in the next draft", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-draft-"));
+  context.onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const pngPath = path.join(dir, "second.png");
+  await writeFile(pngPath, TINY_PNG);
   const fixture = await imageFixture(context);
 
   await fixture.write("\u001b[?5522;2$y");
@@ -594,7 +598,7 @@ it("keeps typing after a deferred Enter out of the first submission", async (con
 
   await fixture.write("\r");
   await fixture.frame((rows) => !rows.some((row) => row.includes("Describe this")));
-  await fixture.write("SECOND DRAFT");
+  await fixture.write(`SECOND DRAFT\u001b[200~${pngPath}\u001b[201~`);
   await fixture.row((row) => row.includes("SECOND DRAFT"));
 
   await fixture.write("\u001b]5522;type=read:status=OK:id=oc-1\u001b\\");
@@ -642,5 +646,5 @@ it("keeps typing after a deferred Enter out of the first submission", async (con
   );
   const secondPayload = second.payload as { message?: unknown; attachments?: unknown };
   expect(secondPayload.message).toBe("SECOND DRAFT");
-  expect(secondPayload.attachments).toBeUndefined();
+  expect(secondPayload.attachments).toEqual([expect.objectContaining({ fileName: "second.png" })]);
 }, 30_000);

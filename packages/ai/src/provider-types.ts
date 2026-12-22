@@ -26,21 +26,30 @@ export function isMediaUserMessage(message: {
   );
 }
 
-const AUDIO_CAPABLE_APIS: ReadonlySet<string> = new Set([
-  "openai-responses",
-  "openclaw-openai-responses-transport",
-  "azure-openai-responses",
-  "openclaw-azure-openai-responses-transport",
-  "openai-completions",
-  "google-generative-ai",
-  "openclaw-google-generative-ai-transport",
-  "google-vertex",
-  "google-interactions",
-  "mistral-conversations",
+type TransportMedia = {
+  readonly audio: "responses" | "blocks";
+  readonly video?: "configured" | "declared";
+};
+
+const mediaByApi = new Map<string, TransportMedia>([
+  ["openai-responses", { audio: "responses" }],
+  ["openclaw-openai-responses-transport", { audio: "responses" }],
+  ["azure-openai-responses", { audio: "responses" }],
+  ["openclaw-azure-openai-responses-transport", { audio: "responses" }],
+  ["openai-completions", { audio: "blocks", video: "configured" }],
+  ["google-generative-ai", { audio: "blocks" }],
+  ["openclaw-google-generative-ai-transport", { audio: "blocks" }],
+  ["google-vertex", { audio: "blocks" }],
+  ["google-interactions", { audio: "blocks", video: "declared" }],
+  ["mistral-conversations", { audio: "blocks" }],
 ]);
 
+export function transportMedia(api: string | undefined): TransportMedia | undefined {
+  return api ? mediaByApi.get(api) : undefined;
+}
+
 export function acceptsAudioBlocks(api: string | undefined): boolean {
-  return api !== undefined && AUDIO_CAPABLE_APIS.has(api);
+  return transportMedia(api)?.audio !== undefined;
 }
 
 export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };

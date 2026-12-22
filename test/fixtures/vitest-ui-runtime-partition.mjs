@@ -113,10 +113,12 @@ try {
             {
               ...spec,
               testModule: {
-                task: {
-                  meta: {},
-                  result: { duration: index * 100, state: index === 2 ? "fail" : "pass" },
-                },
+                task: {},
+                state: () => (index === 2 ? "failed" : "passed"),
+                meta: () => ({}),
+                diagnostic: () => ({ duration: index * 100 }),
+                errors: () => [],
+                children: [],
               },
             },
           ],
