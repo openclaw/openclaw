@@ -438,6 +438,12 @@ directory, reports `survivesRestart: false`.
     The lookup includes finished executions retained after a Gateway restart;
     older records return `generation` `0`. The result grants no authority.
 
+    **Reading.** With Gateway roles enabled, a local plugin's background
+    `getSessionMessages(...)` calls can read background sessions created by that same
+    plugin. This does not grant access to people's chats or other plugins'
+    sessions. Calls inside a Gateway request keep the requester's session
+    permissions. Bundled and trusted official plugins keep their existing access.
+
     **Input receipts.** `getSessionMessages({ sessionKey, limit, inputRunIds })`
     also returns `inputReceipts` for 1–50 unique run IDs in the current session
     (`sessionId`). A receipt has `runId` and either `state: "pending"` (with
