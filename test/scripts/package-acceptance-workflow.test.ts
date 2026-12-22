@@ -14177,6 +14177,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "${{ steps.plugin_compatibility.outputs.required }}",
     );
     expect(pluginCompatibilityJob.needs).toEqual(["resolve_target"]);
+    expect(workflowStep(pluginCompatibilityJob, "Checkout target source").with).toEqual({
+      ref: "${{ needs.resolve_target.outputs.sha }}",
+      "fetch-depth": 1,
+      "persist-credentials": false,
+      submodules: false,
+    });
     expect(pluginCompatibilityJob.if).toBe("inputs.rerun_group != 'build-only'");
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
