@@ -293,9 +293,9 @@ OpenClaw does not append auto-detected providers.
     Lyrics and instrumental mode are MiniMax-model-only; the other two
     models are prompt-only.
   </Accordion>
-  <Accordion title="Google (Lyria 3)">
-    Uses Lyria 3 batch generation. The current bundled flow supports
-    prompt, optional lyrics text, and optional reference images. The
+  <Accordion title="Google (Lyria)">
+    Choose `google/lyria-4` to generate an MP3 from text and optional lyrics.
+    Use Lyria 3 for reference images. The
     default `lyria-3-clip-preview` model outputs mp3 only; the
     `lyria-3-pro-preview` model also supports wav.
   </Accordion>

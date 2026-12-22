@@ -35,6 +35,23 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
+itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Project email" });
+  insertKeywordFixture(db, {
+    id: "project",
+    path: "MEMORY.md",
+    text: "İş: ✈️AI project for Ukraine users",
+  });
+  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US email" });
+
+  const options = { limit: 1, boostFallbackRanking: true };
+  expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
+});
+
 itWithTrigramFts("applies fallback lexical boosts without exceeding bounded scores", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const rows = [
@@ -242,6 +259,7 @@ describe("searchKeywordWithFallback statement reuse", () => {
           .toEqual([
             "openclaw_memory_exact_path_specificity",
             "openclaw_memory_normalized_contains",
+            "openclaw_memory_whole_words",
           ]);
         const searchSql = prepare.mock.calls
           .map(([sql]) => sql)
@@ -343,4 +361,58 @@ it("prefers the ordered phrase matched by a quoted identifier query", async () =
   insertKeywordFixture(db, { id: "phrase", path: "memory/log.md", text });
   const [hit] = await search("repair_complete", { snippetMaxChars: 700 });
   expect(hit).toMatchObject({ snippet: evidence });
+});
+
+it.each([
+  ["repair_complete", "complete before repair", "repair_complete"],
+  ["한국어 수리", "한국어 pending", "한국어 수리".normalize("NFD")],
+])(
+  "locates the stronger %s phrase within its original physical line",
+  async (query, first, match) => {
+    const { db, search } = createKeywordSearch();
+    const text = `${first} ${"notes ".repeat(140)}${match}: verified.\nUnrelated next line.`;
+    insertKeywordFixture(db, { id: "deep", path: "memory/log.md", text });
+    const [hit] = await search(query, { snippetMaxChars: 700 });
+    expect(hit).toMatchObject({
+      snippet: text.slice(0, 700),
+      displaySnippet: expect.stringContaining(`${match}: verified.`),
+    });
+    expect(hit?.displaySnippet).not.toContain("\n");
+    const [tied] = await search(first.split(" ")[0]!, { snippetMaxChars: 700 });
+    expect(tied).not.toHaveProperty("displaySnippet");
+  },
+);
+
+it("keeps both UTF-16 window boundaries intact for a buried single-line match", async () => {
+  const { db, search } = createKeywordSearch();
+  const text = "x".repeat(720) + "😀" + " ".repeat(79) + "repair " + ".".repeat(612) + "😺tail";
+  insertKeywordFixture(db, { id: "astral", path: "memory/log.md", text });
+  const [hit] = await search("repair", { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: "x".repeat(700), displaySnippet: text.slice(722, 1420) });
+});
+
+it.each([
+  ["kir", "kır", ""],
+  ["kır", "kir", "notes ".repeat(125)],
+])(
+  "shows the actual %s match when an earlier %s is a different FTS token",
+  async (query, decoy, lead) => {
+    const { db, search } = createKeywordSearch();
+    const text = `${lead}${decoy} pending ${"notes ".repeat(140)}${query} verified`;
+    insertKeywordFixture(db, { id: "dotless", path: "memory/log.md", text });
+    const [hit] = await search(query, { snippetMaxChars: 700 });
+    expect(hit).toMatchObject({
+      snippet: text.slice(0, 700),
+      displaySnippet: expect.stringContaining(`${query} verified`),
+    });
+    expect(hit?.displaySnippet).not.toContain(`${decoy} pending`);
+  },
+);
+
+it("keeps a complete short line ahead of a partial long-line window after a dotless decoy", async () => {
+  const { db, search } = createKeywordSearch();
+  const text = `kır sır pending ${"notes ".repeat(135)}kir partial\nkir sir verified`;
+  insertKeywordFixture(db, { id: "mixed", path: "memory/log.md", text });
+  const [hit] = await search("kir sir", { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: text.slice(0, 700), displaySnippet: "kir sir verified" });
 });

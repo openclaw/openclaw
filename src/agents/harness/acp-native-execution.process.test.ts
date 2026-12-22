@@ -52,7 +52,7 @@ import {
 import { AgentHarnessPreflightError } from "./errors.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 
-useNativeProcessFixture();
+const fixture = useNativeProcessFixture();
 
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -73,8 +73,13 @@ async function withNativeAttempt(
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
-  const env = { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" };
-  await withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
+  const env = {
+    OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1",
+    // Vibe builds its loopback tool catalog before session creation. registerNative
+    // registers the real ACPX facade; unrelated checkout plugins are not peer fixtures.
+    ...(agent === "vibe" ? { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } : {}),
+  };
+  const work = withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
     const config = {
       ...overrides,
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
@@ -88,6 +93,7 @@ async function withNativeAttempt(
       await native.service.stop?.(native.context);
     }
   });
+  await fixture.track(work);
 }
 
 async function fixtureEnteredBeforeSettlement(
@@ -410,7 +416,7 @@ it.each(
   60000,
 );
 
-it("routes a failed ACP turn to a new peer and restores its profile across compaction", async () => {
+async function verifyRestoredFallback(compaction: "default" | "disabled") {
   await withNativeAttempt(
     async ({ state, config, native, attempt }) => {
       const primary = "acp-antigravity";
@@ -571,11 +577,22 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
           currentModelId: "selected",
           effort: "low",
           controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
-          compactSettings: { model: "selected", effort: "low" },
           loadedMcpServers: expect.any(Array),
-          history: [reply.history[0], "/compact", expect.stringContaining(next.input.prompt)],
         });
-        expect(loaded.history[2]?.split("<persona_latch>")).toHaveLength(2);
+        // The peer records command delivery, not completion of the remote compaction.
+        const automatic = compaction === "default";
+        expect(loaded.history).toEqual([
+          reply.history[0],
+          ...(automatic ? ["/compact"] : []),
+          expect.stringContaining(next.input.prompt),
+        ]);
+        if (automatic) {
+          expect(loaded).toMatchObject({ compactSettings: { model: "selected", effort: "low" } });
+        } else {
+          expect(loaded).not.toHaveProperty("compactSettings");
+        }
+        expect(loaded.history.at(-1)?.split("<persona_latch>")).toHaveLength(2);
+        expect(loaded.history.at(-1)?.split(next.input.prompt)).toHaveLength(2);
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
         expect(resumed.currentAttemptAssistant?.usage).toMatchObject({
@@ -590,7 +607,15 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         next.close();
       }
     },
-    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    {
+      agents: {
+        defaults: {
+          modelProfile: "openclaw/gpt-5",
+          ...(compaction === "disabled" ? { compaction: { enabled: false } } : {}),
+        },
+      },
+      tools: { profile: "full" },
+    },
     {
       agentArgs: {
         antigravity: ["--antigravity", "--backend-error=1:PERMISSION_DENIED:403"],
@@ -598,6 +623,135 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       },
     },
     "antigravity",
+  );
+}
+
+it.each(["default", "disabled"] as const)(
+  "routes a failed ACP turn to a new peer and restores its profile after restart (compaction %s)",
+  verifyRestoredFallback,
+  60000,
+);
+
+it("switches ACP profile guidance across automatic compaction, cold resume and warm reuse", async () => {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const automatic: OpenClawConfig = {
+        ...config,
+        agents: { ...config.agents, entries: { main: { modelProfile: "auto" } } },
+      };
+      const history: string[] = [];
+      const transcriptKeys: string[] = [];
+      let session: string | undefined;
+      let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+      // The first peer reports context pressure. Its replacement must compact the same history,
+      // then use fresh instructions on the resumed turn and both warm turns.
+      for (const [index, cfg] of [config, automatic, automatic, config].entries()) {
+        if (index === 1) {
+          assert(native.service.stop);
+          await native.service.stop(native.context);
+          history.push("/compact");
+        }
+        const turn = index === 0 ? attempt : await attemptFor(state, cfg, "opencode", "full");
+        try {
+          const { agentId, provider, modelId, model, workspaceDir } = turn.input;
+          const selected = prepareCandidateModelProfile({
+            config: cfg,
+            agentId,
+            provider,
+            modelId,
+            wireModelId: model.id,
+            runtime: provider,
+            previous,
+          });
+          expect(selected.modelProfile.resolved.profileId).toBe(
+            cfg === config ? "openclaw/gpt-5" : "openclaw/base",
+          );
+          if (previous) {
+            expect(previous === selected).toBe(index === 2);
+          }
+          previous = selected;
+          const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const executionPhases: string[] = [];
+          const rule = `Caller rule ${index}`;
+          const result = await runAgentHarnessAttempt({
+            ...turn.input,
+            contextTokenBudget: 100_000,
+            extraSystemPrompt: rule,
+            runtimePlan: buildAgentRuntimePlan({
+              config: cfg,
+              agentId,
+              provider,
+              modelId,
+              model,
+              workspaceDir,
+              harnessRuntime: provider,
+              preparedModelProfile: selected,
+            }),
+            onExecutionPhase: ({ phase }) => {
+              executionPhases.push(phase);
+            },
+            onExecutionStarted: () => {
+              events.push("start");
+            },
+            onAssistantMessageStart: () => {
+              events.push("message");
+            },
+            onAgentEvent: ({ stream, data }) => {
+              if (stream === "assistant" || stream === "compaction") {
+                events.push({ stream, data });
+              }
+            },
+          });
+          expect(result.terminal.kind).toBe("ok");
+          expect(executionPhases).toEqual([
+            "context_assembled",
+            "turn_accepted",
+            "assistant_output_started",
+          ]);
+          const text = result.assistantTexts.join("");
+          const key = result.assistantTranscriptIdempotencyKey;
+          assert(key);
+          transcriptKeys.push(key);
+          expect(events).toEqual([
+            "start",
+            "message",
+            {
+              stream: "assistant",
+              data: expect.objectContaining({ text, delta: text, itemId: key }),
+            },
+          ]);
+          const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
+            JSON.parse(text);
+          assert(peer.sessionId);
+          session ??= peer.sessionId;
+          expect(peer.sessionId).toBe(session);
+          if (index === 0) {
+            expect(result.attemptUsage).toMatchObject({ cacheRead: 12, cacheWrite: 3 });
+          } else {
+            expect(peer.loadedMcpServers).toEqual(expect.any(Array));
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
+          }
+          const current = peer.history.at(-1);
+          assert(current);
+          expect(current.match(/Caller rule \d/gu)).toEqual([rule]);
+          expect(current.split("<persona_latch>")).toHaveLength(cfg === config ? 2 : 1);
+          expect(current.split(turn.input.prompt)).toHaveLength(2);
+          history.push(current);
+          expect(peer.history).toEqual(history);
+        } finally {
+          if (turn !== attempt) {
+            turn.close();
+          }
+        }
+      }
+      const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+      expect(
+        transcript.filter((row) => row.role === "assistant").map((row) => row.idempotencyKey),
+      ).toEqual(transcriptKeys);
+    },
+    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    { agentArgs: { opencode: ["--offer-compact", "--forget-config-on-load"] } },
   );
 }, 60000);
 

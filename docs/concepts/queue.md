@@ -46,7 +46,7 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 
 `/queue` controls what normal inbound messages do while a session already has an active run:
 
-- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish. A parallel batch that launched before the steer arrived is never skipped; a batch that would launch while a steer is already waiting runs sequentially, so only its first executable call starts. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
+- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish or return early from an interruptible wait. A parallel batch that launched before the steer arrived is never skipped; a batch that would launch while a steer is already waiting runs sequentially, so only its first executable call starts. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
 - `followup`: do not steer. Enqueue each message for a later agent turn after the current run ends.
 - `collect`: do not steer. Coalesce compatible queued messages into a **single** followup turn after the quiet window. Messages must share routing, authorization, and execution settings and must not have distinct exclusive admission lifecycles.
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
@@ -146,11 +146,10 @@ When channel streaming is `partial` or `block`, steering can look like several s
 - `block`: draft-sized blocks can create the same sequential appearance.
 - Without streaming, steering falls back to a followup after the active run when the runtime cannot accept same-turn steering.
 
-Ordinary `steer` does not abort in-flight tools. The Control UI's **Send now** link
-explicitly interrupts supported tools for a waiting steer while keeping the run
-alive; unsupported tools show why they must finish. Skipped OpenClaw tool calls
-receive synthetic paired error results so the transcript remains valid. Use
-`/queue interrupt` when the newest message should abort the current run.
+In the Control UI, **Queue** waits until the turn ends. **Steer** ends
+a wait for subagents or a background process and lets foreground commands
+finish. The model receives the message with the tool result.
+Use `/queue interrupt` to abort the current run on a new message.
 
 ## Answering a pending question
 
@@ -339,6 +338,7 @@ oldest pending message keeps its place ahead of later messages in the same lane.
 - Applies to auto-reply agent runs across all inbound channels that use the gateway reply pipeline (WhatsApp web, Telegram, Slack, Discord, Signal, iMessage, webchat, etc.).
 - Default lane (`main`) is process-wide for inbound turns; set `agents.defaults.maxConcurrent` to allow multiple sessions in parallel.
 - Heartbeat embedded runs use the bounded `cron-nested` lane for global admission so slow background work does not block inbound replies, while the configured heartbeat session controller still serializes work for that session.
+- Background `exec` notices and system events share `main` at normal priority after the session mailbox. Restart resumptions use `restart-recovery`. Tool handoffs, including project moves, keep the original turn’s lane.
 - Additional lanes may exist (e.g. `cron`, `cron-nested`, `nested`) so background jobs can run in parallel without blocking inbound replies. Isolated cron agent turns hold a `cron` slot while their inner agent execution uses `cron-nested`. Shared non-cron `nested` flows keep their own lane behavior. These detached runs remain owned by their native runtime.
 - Ordinary sub-agent execution uses `subagent:<immediate session>`. `agents.defaults.subagents.maxConcurrent` defaults to `8` for each session; independent sessions and nested orchestrators do not share those slots. The separate `maxChildrenPerAgent` admission limit still applies. [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
 - [Swarm](/tools/swarm) collector children use `subagent:swarm:<schedulerGroupKey>`, capped by the group's resolved `tools.swarm.maxConcurrent` (default `32`). They do not occupy their parent's ordinary sub-agent lane. An ordinary child spawned by a collector uses that collector's own sub-agent lane. Swarm's `maxChildrenPerGroup` and `maxTotalPerGroup` remain separate admission limits. Lane diagnostics identify the swarm lane and its group key.
@@ -347,7 +347,7 @@ oldest pending message keeps its place ahead of later messages in the same lane.
 
 ## Background work
 
-Plugin background completions, including [dreaming](/concepts/dreaming), use the Gateway's `subagent` lane at background priority. Its concurrency follows `agents.defaults.subagents.maxConcurrent` across plugins and workspaces (default: `8`). Set it to `1` to run one completion at a time. Ordinary spawned sub-agent queues retain their per-spawning-session budgets.
+Plugin background completions use the Gateway's `subagent` lane at background priority. Its concurrency follows `agents.defaults.subagents.maxConcurrent` across plugins and workspaces (default: `8`). Set it to `1` to run one completion at a time. Ordinary spawned sub-agent queues retain their per-spawning-session budgets.
 
 Skill Workshop reviews use a separate background budget, with at most one review running at a time.
 

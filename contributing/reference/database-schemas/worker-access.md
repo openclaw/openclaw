@@ -25,6 +25,11 @@ targets already retained by the lane need no worker cleanup request. Family
 discovery still closes unretained siblings; revocation, native-close qualification,
 worker retirement, and admission byte accounting keep their existing owners.
 
+Subagent registry writes obtain their initial host grant before opening the native
+write transaction. The FIFO row owner and write-ID sequence remain authoritative;
+terminal-event admission and the final commit grant stay inside the transaction.
+The initial host admission wait therefore does not hold the native writer.
+
 Plugin model catalog publication uses the agent database writer queue. Credential
 cleanup joins those same queues before inspecting candidate catalogs, so an earlier
 publication settles before a clean-catalog decision. Later publications revalidate
@@ -448,8 +453,11 @@ retains its clone-first transfer and byte-copy space admission.
 
 Generic scoped SQLite reads share at most four process slots, matched by captured
 runtime generation, environment, working directory, and spawn-broker owner.
-Compatible requests serialize on their slot and pass their database identity,
-command, and artifact-preserving scope on every request. Closing a caller scope
+Each request runs on a free compatible slot, launches another slot within the
+limit, or waits for the next released slot; a busy slot never queues a read while
+another is free. Under host memory pressure, requests queue on a compatible slot
+instead of launching more processes. Requests carry no slot affinity: each passes
+its database identity, command, and artifact-preserving scope. Closing a caller scope
 cancels and joins its reads; it does not close an idle pooled process. Each read
 releases its native readers before its reply. These independent processes do not
 receive the Gateway's shared-memory writer invalidations, so their local admission
@@ -512,7 +520,7 @@ Each `openEngineStore` caller supplies `inspectSqlite()` with explicit
 whether an engine switch is safe. See
 [`admission-scope.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/admission-scope.ts),
 [`open.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/open.ts),
-and [Database engines](https://docs.openclaw.ai/reference/database-engines#anchors-and-backups).
+and [PostgreSQL operator guide](https://docs.openclaw.ai/gateway/postgresql#backup-and-restore).
 
 The [generated inventory](worker-access-inventory.md)
 classifies static call sites, not observed query counts:
@@ -2025,10 +2033,12 @@ uses this signal in its database-open fact, so its existing manager registry
 re-admits the next request instead of reusing a terminal worker.
 
 Released raw SQLite callbacks retain their named native compatibility adapters.
-Deprecated approval callbacks instead run at worker precommit, with a shared
-warning on actual legacy use and signature removal at the next Plugin SDK major.
-They can reject the write, but cannot inspect tentative worker rows through a
-host connection. Test-labeled SQLite/state barrels are limited to
+The deprecated approval callback `sessionMutationCommitGuard` warns on use and
+runs at worker precommit. It can reject the write but cannot inspect tentative
+worker rows through a host connection. Its signature stays until an announced
+ordinary stable release. Use [host-bound approval requests](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#use-worker-owned-approval-requests).
+
+Test-labeled SQLite/state barrels are limited to
 isolated fixtures, read-only QA trajectory inspection, and offline recovery
 fixtures. Workspace deletion already uses the shared-state `workspace.delete`
 command with alias and deletion custody. Worktree run-lease release remains
@@ -4939,7 +4949,7 @@ Synchronous corpus callers and process-held transcripts keep their existing owne
 Cold bootstrap retains its existing owner. Schemas, stored formats, and update
 behavior are unchanged.
 
-Memory dreaming and backfill retain the selected physical corpus file across
+Historical memory readers retain the selected physical corpus file across
 filesystem discovery in the existing history reader. Read scopes that explicitly
 capture a physical source recheck its retained identity after asynchronous
 preparation and before disclosure or writable admission. Deleted or replaced files
@@ -5448,11 +5458,14 @@ Schemas, stored bytes, capacity, retention, and update behavior are unchanged.
 Mention storage SQL now lives only in `mention-inbox-store.worker.ts`. The
 synchronous `MentionInbox.list`, `dismiss`, `recordCommittedInput`, and
 `invalidate` signatures remain deprecated SDK members, but their native
-persistence implementation is retired. List and dismiss return migration-directed
-`UNAVAILABLE` results; recording and invalidation throw migration-directed errors.
-All bundled callers use the corresponding `Async` methods. No synchronous call
-queues an unobserved write. Removing the native writer also removes the host's
-native-revision arbitration: one FIFO applies acknowledged worker receipts,
+persistence implementation is retired. List and dismiss return `UNAVAILABLE`.
+Invalidation throws a migration error. Inside a managed write transaction on
+the Inbox database connection, recording waits for commit and rollback discards
+the request. Otherwise the Inbox queues accepted work immediately, even inside
+a transaction on another connection. After the source message commits, await
+`recordCommittedInputAsync` to confirm completion.
+Removing the native writer also removes the host's native-revision arbitration.
+One FIFO applies acknowledged worker receipts,
 while the worker's revision CAS still reconciles other in-process Inbox owners.
 
 Personal model-account success and failover-failure bookkeeping use typed reductions
@@ -5944,11 +5957,14 @@ Physical page reclamation releases the session writer permit between vacuum unit
 so queued foreground writers receive their FIFO turn before the next unit. Each
 connection starts with eight-page units and adjusts toward a 25 ms hold target,
 capped at 512 pages. Periodic and cold reclamation retain their existing total
-page budgets. Archive selection, file
-removal, and row deletion retain their existing shared permit, with disk pressure
-rechecked after admission. Page limits do not bound checkpoint copying or storage
-latency. Slow transaction diagnostics include commit and rollback time on both
-the main thread and workers, naming the database and operation when supplied.
+page budgets. Cold maintenance counts time in the writer queue against its
+one-second budget. When the writer becomes available, an expired request skips
+the checkpoint and vacuum. A later pass can reclaim the remaining pages.
+Archive selection, file removal, and row deletion keep their shared permit.
+Disk pressure is rechecked after admission. Page limits do not bound checkpoint
+copying or storage latency. Slow transaction diagnostics include commit and
+rollback time on both the main thread and workers, naming the database and
+operation when supplied.
 
 Session upstream-link adoption and native initialization writes use the existing
 shared-state writer. Callers capture the physical store and input before yielding;
@@ -6812,10 +6828,16 @@ the agent transaction and revalidates them at admission and commit; the worker
 rereads the exact session incarnation and preserves mention source ordering.
 Acknowledged results invalidate session rows through their existing owner.
 The Inbox FIFO joins accepted involvement and Inbox persistence before shutdown
-closes either database owner. Unknown outcomes are never replayed. The deprecated
-synchronous MentionInbox SDK signatures remain deprecated until the next Plugin
-SDK major, but reject calls in favor of the awaited worker operations.
-Schemas, stored bytes, retention, permissions, and update behavior are unchanged.
+closes either database owner. Unknown outcomes are never replayed.
+
+Deprecated Mention Inbox signatures stay until a separately announced ordinary
+stable release. `validateRecipients` still validates synchronously. `list` and
+`dismiss` return `UNAVAILABLE`, and `invalidate` throws. `recordCommittedInput`
+defers work only inside a managed transaction on the Inbox database connection.
+After the source message commits, use the
+[awaited Mention Inbox methods](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations)
+to confirm completion. Schemas, stored bytes, retention, permissions, and update
+behavior are unchanged.
 
 Sharing management retains the original session and physical source before
 membership preparation yields. Member add/remove grants and list disclosure
@@ -7157,6 +7179,8 @@ their separate native adapter.
 The hydration owner freezes shared bounded transcript snapshots, including navigation
 maps. Actor seeding consumes row sizes and sequences before publishing the shared
 read. Actor replicas and identical in-flight readers share sealed event payloads.
+Omitted cache-TTL replay rows are borrowed read-only. Their prefix containers are
+sealed, and the public projection getter detaches the rows before returning them.
 Full exports and compaction reads each own their decoded events. Public SessionManager
 getters detach shared hydrated entries before exposing them, and extension context
 hooks retain writable copies. Rewrite preparation, publication,

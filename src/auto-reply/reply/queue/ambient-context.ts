@@ -81,6 +81,7 @@ export function capturePendingGroupHistory(run: InternalFollowupRun): void | Pro
     return;
   }
   const capture = history.capture({
+    replyTarget: history.replyTarget?.snapshot?.(),
     entries: [...history.carried, ...history.own].flatMap(({ snapshot }) => {
       if (!snapshot) {
         return [];
@@ -136,8 +137,9 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
         const entries = [...history.own, ...history.carried].flatMap(({ editable }) =>
           editable ? [editable.entry] : [],
         );
-        if (history.replyTarget && !entries.includes(history.replyTarget.entry)) {
-          entries.push(history.replyTarget.entry);
+        const replyEntry = history.replyTarget?.retainedEntry ?? history.replyTarget?.entry;
+        if (replyEntry && !entries.includes(replyEntry)) {
+          entries.push(replyEntry);
         }
         return entries;
       },
@@ -161,7 +163,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   const { readBody, close } = history.active;
   const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
-  let replyEdit: { quote: string; historyWithoutCaption: string } | undefined;
+  let replyEdit: ReturnType<NonNullable<QueuedGroupHistory["replyTarget"]>["renderEdit"]>;
   let resolvedReplyTarget:
     | { original: string; replacement: string; historyBlock?: string; historyWithQuote?: string }
     | undefined;
@@ -184,7 +186,10 @@ function readHistoryBlocks(source: InternalFollowupRun) {
             quoteEdit = {
               replacement: replacement.quote,
               rowIndex: offset + i,
-              historyWithoutCaption: editable.format(replacement.historyWithoutCaption, true),
+              historyWithoutCaption:
+                replacement.historyWithoutCaption === undefined
+                  ? undefined
+                  : editable.format(replacement.historyWithoutCaption, true),
             };
           }
         }

@@ -89,7 +89,6 @@ export function applySessionActorAppend(
     database: database.db,
     databasePath: database.path,
     admit,
-    checkMessage: (facts: unknown) => context.admit("transaction", facts),
   };
   const applyToolUsage = () => {
     const usage = append.toolUsage;

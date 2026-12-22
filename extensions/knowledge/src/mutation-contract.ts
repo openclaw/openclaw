@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import { occurrencePeriod } from "./claim-occurrence.js";
 import { ExpectedHash } from "./hash-fence.js";
 import { BODY_INPUT_MAX_CHARS } from "./limits.js";
@@ -395,6 +396,48 @@ export const CorrectToolInput = Type.Object(
   { additionalProperties: false },
 );
 export type CorrectToolInput = Static<typeof CorrectToolInput>;
+export const CorrectionRef = Type.String({ minLength: 1, maxLength: 232 });
+export const CorrectAgentInput = Type.Object(
+  {
+    ...CorrectToolInput.properties,
+    ...Type.Partial(Type.Omit(CorrectToolInput, ["requestId", "reason", "replacement"])).properties,
+    correctionRef: Type.Optional(CorrectionRef),
+  },
+  { additionalProperties: false },
+);
+
+export function correctionRequest(input: Static<typeof CorrectAgentInput>): CorrectToolInput {
+  if (input.correctionRef === undefined && Check(CorrectToolInput, input)) {
+    return input;
+  }
+  const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
+  const [recordId, revision, expectedHash, expectedVaultId, expectedOntologyFingerprint, extra] =
+    correctionRef?.split(":") ?? [];
+  const expectedRevision = Number(revision);
+  const value = {
+    requestId: request,
+    reason,
+    replacement,
+    id: recordId,
+    expectedRevision,
+    expectedHash,
+    expectedVaultId,
+    expectedOntologyFingerprint,
+  };
+  if (
+    Object.keys(fields).length ||
+    extra !== undefined ||
+    !Number.isSafeInteger(expectedRevision) ||
+    String(expectedRevision) !== revision ||
+    !Check(CorrectToolInput, value)
+  ) {
+    throw new Error(
+      "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.",
+    );
+  }
+  return value;
+}
+
 export function correctInputErrors(input: unknown): string[] {
   const replacement = isObject(input) ? input.replacement : undefined;
   const kind = isObject(replacement) ? replacement.kind : undefined;

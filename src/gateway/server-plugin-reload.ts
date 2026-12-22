@@ -9,16 +9,23 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { prepareGatewayPluginMetadataSnapshotPublication } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import { withPluginHostCleanupTimeout } from "../plugins/host-hook-cleanup-timeout.js";
+import { artifactKey } from "../plugins/installs.js";
 import {
   createPluginRuntimeApplication,
   getPluginRuntimeGeneration,
   PluginRuntimeApplicationError,
 } from "../plugins/lifecycle.js";
 import { PluginLoadFailureError } from "../plugins/loader-shared.js";
+import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import type { prepareMemoryRuntimeReload } from "../plugins/memory-runtime.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
+import {
+  buildPluginMetadataSnapshot,
+  restorePluginMetadataSnapshot,
+  type PluginMetadataSnapshot,
+} from "../plugins/plugin-metadata-snapshot.js";
 import { withPluginRegistryPreparationScope } from "../plugins/registry-lifecycle.js";
 import { getPluginRegistryVersion } from "../plugins/runtime-state.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
@@ -53,6 +60,70 @@ import {
 import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import type { GatewayPostReadySidecarHandle } from "./server-startup-sidecar-scheduler.js";
 import { listPluginNodeCapabilities } from "./server/plugins-http/route-capability.js";
+
+function retainSkippedMetadata(
+  previous: PluginMetadataSnapshot,
+  next: PluginMetadataSnapshot,
+  ids: ReadonlySet<string>,
+  params: Pick<Parameters<GatewayReloadHandlerParams["reloadPlugins"]>[0], "sourceConfig" | "env">,
+) {
+  const paths = new Set<string>();
+  for (const id of ids) {
+    const current = previous.byPluginId.get(id);
+    const candidate = next.byPluginId.get(id);
+    const owner = current && resolvePluginManifestInstallOwner(current);
+    if (
+      !current ||
+      !candidate ||
+      current.manifestPath !== candidate.manifestPath ||
+      current.origin !== candidate.origin ||
+      current.rootDir !== candidate.rootDir ||
+      current.source !== candidate.source ||
+      owner !== resolvePluginManifestInstallOwner(candidate) ||
+      (owner &&
+        artifactKey(previous.index.installRecords[owner]) !==
+          artifactKey(next.index.installRecords[owner]))
+    ) {
+      return undefined;
+    }
+    paths.add(current.manifestPath);
+  }
+  const retainIndex = (
+    before: PluginMetadataSnapshot["index"],
+    after: PluginMetadataSnapshot["index"],
+  ) => ({
+    ...after,
+    plugins: after.plugins.map((record) =>
+      paths.has(record.manifestPath)
+        ? (before.plugins.find(
+            (old) => old.manifestPath === record.manifestPath && old.pluginId === record.pluginId,
+          ) ?? record)
+        : record,
+    ),
+  });
+  const index = retainIndex(previous.index, next.index);
+  return restorePluginMetadataSnapshot(
+    buildPluginMetadataSnapshot(
+      {
+        ...next,
+        index,
+        registryIndex:
+          next.registryIndex === next.index
+            ? index
+            : retainIndex(previous.registryIndex, next.registryIndex),
+        manifestRegistry: {
+          ...next.manifestRegistry,
+          plugins: next.plugins.map((record) =>
+            paths.has(record.manifestPath)
+              ? (previous.byPluginId.get(record.id) ?? record)
+              : record,
+          ),
+        },
+      },
+      { config: params.sourceConfig, env: params.env },
+    ),
+  );
+}
 
 export async function reloadGatewayPlugins(
   context: PluginBootstrap.GatewayPluginReloadRuntime,
@@ -100,7 +171,10 @@ export async function reloadGatewayPlugins(
   };
 
   const cache = createPluginCache();
-  const lifecycle = createPluginReloadLifecycle(params.pluginLifecycle?.operationId);
+  const lifecycle = createPluginReloadLifecycle(
+    params.pluginLifecycle?.operationId,
+    params.pluginLifecycle?.reason,
+  );
   const requestedIds = new Set(params.pluginLifecycle?.pluginIds ?? []);
   const { warnings, recordWarning, recordCleanup, cleanup } = createPluginReloadDiagnostics(log);
   const replacePluginIds = resolvePluginReloadReplacementIds(
@@ -141,6 +215,7 @@ export async function reloadGatewayPlugins(
     includeServiceStopFailure,
     assertResourceHandoff,
     selectResourceHandoff,
+    busyReloadGroups,
     drainInstances,
     drainMemory,
     drainRetainedWork,
@@ -199,7 +274,7 @@ export async function reloadGatewayPlugins(
           ),
         );
         await checkpoint();
-        const nextMetadata = await withPluginCache(cache, () =>
+        let nextMetadata = await withPluginCache(cache, () =>
           resolveConfigWidePluginMetadataSnapshotAsync({
             config: params.sourceConfig,
             env: params.env,
@@ -210,42 +285,94 @@ export async function reloadGatewayPlugins(
         if (params.pluginLifecycle?.reason === "reload") {
           await reverifyReloadedPluginPayloads(requestedIds, nextMetadata, params.env);
         }
-        const activationConfig = resolveGatewayStartupPluginActivationConfig({
-          runtimeConfig: params.nextConfig,
-          activationSourceConfig: params.sourceConfig,
-          env: params.env,
-          manifestRegistry: nextMetadata.manifestRegistry,
-          discovery: nextMetadata.discovery,
-          ambientEnvTriggers,
-        });
-        const lookup = withPluginCache(cache, () =>
-          loadPluginLookUpTable({
-            config: activationConfig,
-            workspaceDir: pluginWorkspaceDir,
-            env: params.env,
-            activationSourceConfig: params.sourceConfig,
-            metadataSnapshot: nextMetadata,
-            workerProviderIds: workerEnvironmentStartup?.listDurableProviderIds() ?? [],
-            ambientEnvTriggers,
-          }),
-        );
-        const loadParams = {
-          ...sharedLoadParams,
-          cfg: params.nextConfig,
-          activationSourceConfig: params.sourceConfig,
-          pluginLookUpTable: lookup,
-          pluginMetadataSnapshot: nextMetadata,
-          replacePluginIds,
-          pluginLifecycle: params.pluginLifecycle,
-          prepareRegistrationFailureCleanup: prepareRegistrationFailureCleanup(params.nextConfig),
-          env: params.env,
+        const planMetadata = (
+          metadata: PluginMetadataSnapshot,
+          pluginLifecycle: typeof params.pluginLifecycle,
+        ) =>
+          withPluginCache(cache, () => {
+            const activationConfig = resolveGatewayStartupPluginActivationConfig({
+              runtimeConfig: params.nextConfig,
+              activationSourceConfig: params.sourceConfig,
+              env: params.env,
+              manifestRegistry: metadata.manifestRegistry,
+              discovery: metadata.discovery,
+              ambientEnvTriggers,
+            });
+            const lookup = loadPluginLookUpTable({
+              config: activationConfig,
+              workspaceDir: pluginWorkspaceDir,
+              env: params.env,
+              activationSourceConfig: params.sourceConfig,
+              metadataSnapshot: metadata,
+              workerProviderIds: workerEnvironmentStartup?.listDurableProviderIds() ?? [],
+              ambientEnvTriggers,
+            });
+            return {
+              activationConfig,
+              loadParams: {
+                ...sharedLoadParams,
+                cfg: params.nextConfig,
+                activationSourceConfig: params.sourceConfig,
+                pluginLookUpTable: lookup,
+                pluginMetadataSnapshot: metadata,
+                replacePluginIds,
+                pluginLifecycle,
+                prepareRegistrationFailureCleanup: prepareRegistrationFailureCleanup(
+                  params.nextConfig,
+                ),
+                env: params.env,
+              },
+            };
+          });
+        let { activationConfig, loadParams } = planMetadata(nextMetadata, params.pluginLifecycle);
+        const planReplacement = async () => {
+          const preflight = await withPluginCache(cache, () =>
+            preparePlugins({ ...loadParams, loadModules: false }),
+          );
+          preflight.retireGatewayRuntimeBindings();
+          const registry = preflight.pluginRegistry;
+          resourceHandoffIds = selectResourceHandoff(registry, requestedIds);
+          channelTargets.clear();
+          channels.collectTargets(registry, changedPluginIds);
+          overlap =
+            canOverlap(registry, channelTargets.size > 0, params.restartServiceIds) &&
+            !params.changedPaths.some(
+              (key) => key === "transcripts" || key.startsWith("transcripts."),
+            );
+          return registry;
         };
-        const preflight = await withPluginCache(cache, () =>
-          preparePlugins({ ...loadParams, loadModules: false }),
-        );
-        preflight.retireGatewayRuntimeBindings();
-        let nextRegistry = preflight.pluginRegistry;
-        resourceHandoffIds = selectResourceHandoff(nextRegistry, requestedIds);
+        let nextRegistry = await planReplacement();
+        const request = params.pluginLifecycle;
+        if (
+          !overlap &&
+          previousMetadata &&
+          request?.reason === "reload" &&
+          request.reloadGroups &&
+          !request.waitForDrain &&
+          !params.changedPaths.length &&
+          !params.reloadPluginIds?.size
+        ) {
+          const groups = request.reloadGroups;
+          const skipped = busyReloadGroups(groups);
+          if (skipped.length && skipped.length < groups.length) {
+            const ids = new Set(skipped.flat());
+            const retained = withPluginCache(cache, () =>
+              retainSkippedMetadata(previousMetadata, nextMetadata, ids, params),
+            );
+            if (retained) {
+              for (const id of ids) {
+                requestedIds.delete(id);
+                replacePluginIds.delete(id);
+              }
+              nextMetadata = retained;
+              ({ activationConfig, loadParams } = planMetadata(nextMetadata, {
+                ...request,
+                pluginIds: [...requestedIds],
+              }));
+              nextRegistry = await planReplacement();
+            }
+          }
+        }
         pluginRuntimeGeneration.assertBuildsRetired(changedPluginIds);
         const drainPluginIds = new Set(resourceHandoffIds);
         for (const entry of previousRegistry.runtimeLifecycles) {
@@ -253,12 +380,6 @@ export async function reloadGatewayPlugins(
             drainPluginIds.add(entry.pluginId);
           }
         }
-        channels.collectTargets(nextRegistry, changedPluginIds);
-        overlap =
-          canOverlap(nextRegistry, channelTargets.size > 0, params.restartServiceIds) &&
-          !params.changedPaths.some(
-            (key) => key === "transcripts" || key.startsWith("transcripts."),
-          );
         for (const warning of await recovery.capture(changedPluginIds)) {
           log.warn(warning);
           recordWarning(warning);

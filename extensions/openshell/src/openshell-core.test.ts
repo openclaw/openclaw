@@ -916,6 +916,13 @@ describe("openshell fs bridges", () => {
         return;
       }
 
+      let uploadedText: string | undefined;
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+        if (args[1] === "upload" && args.at(-1) === "/sandbox/owner.txt") {
+          uploadedText = await fs.readFile(args.at(-2)!, "utf8");
+        }
+        return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+      });
       await bridge.writeFile({ filePath: "owner.txt", data: "owner" });
       await expect(fs.readFile(path.join(workspaceDir, "owner.txt"), "utf8")).resolves.toBe(
         "owner",
@@ -928,11 +935,12 @@ describe("openshell fs bridges", () => {
             "upload",
             "--no-git-ignore",
             backend.runtimeId,
-            path.join(workspaceDir, "owner.txt"),
+            expect.stringMatching(/\/openclaw-openshell-upload-[^/]+\/owner\.txt$/),
             "/sandbox/owner.txt",
           ],
         }),
       );
+      expect(uploadedText).toBe("owner");
     },
   );
 

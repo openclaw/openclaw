@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { ignoreMissingPath } from "../infra/errno.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
@@ -44,25 +44,21 @@ export async function retireStandaloneGitWrapper(params: {
 
   for (const wrapperPath of wrapperPaths) {
     let stat;
-    try {
-      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
-    } catch (error) {
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat ||
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
     let contents: string;
     try {
+      stat = await fs.lstat(wrapperPath, { bigint: true });
+      if (
+        !stat.isFile() ||
+        stat.size > 4096n ||
+        (platform !== "win32" && (stat.mode & 0o111n) === 0n)
+      ) {
+        continue;
+      }
       contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);

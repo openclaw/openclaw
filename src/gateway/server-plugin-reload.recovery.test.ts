@@ -434,6 +434,53 @@ it.each(["commit", "rollback"] as const)(
   },
 );
 
+it.each(["mixed", "serialized", "overlap", "shared package", "all busy", "wait"] as const)(
+  "selects ready packages using effective batch overlap: %s",
+  async (mode) => {
+    const fixture = await createRecoveryFixture({
+      abortOnCandidateStart: false,
+      generationOverlap: mode !== "serialized",
+      siblingOverlap: mode === "overlap",
+      reloadGroups: mode === "shared package" ? [["first", "sibling"]] : [["first"], ["sibling"]],
+      waitForDrain: mode === "wait",
+    });
+    const busy = fixture.instance();
+    const release = busy.retainWork("prepared-generation-lease");
+    const releaseSibling =
+      mode === "all busy" ? fixture.instance("sibling").retainWork() : undefined;
+    const draining = createDeferredCore();
+    const wait = busy.waitForRetainedWork.bind(busy);
+    const drain = vi.spyOn(busy, "waitForRetainedWork").mockImplementation((...args) => {
+      draining.resolve();
+      return wait(...args);
+    });
+    const operation = fixture.reload(undefined, ["first", "sibling"]);
+    const split = mode === "mixed" || mode === "serialized";
+    try {
+      await Promise.race([operation, draining.promise]);
+      if (mode === "shared package" || mode === "wait" || mode === "all busy") {
+        expect(drain).toHaveBeenCalled();
+        releaseSibling?.();
+        release();
+      } else {
+        expect(drain).not.toHaveBeenCalled();
+      }
+      const { runtime } = await operation;
+      expect(runtime.pluginIds).toEqual(split ? ["sibling"] : ["first", "sibling"]);
+      if (split) {
+        expect(busy.retainedWorkCount).toBe(1);
+        expect(busy.run(() => "still live")).toBe("still live");
+        fixture.expectServices({ firstStop: 0, siblingStop: 1 });
+      }
+    } finally {
+      releaseSibling?.();
+      release();
+      await operation;
+      drain.mockRestore();
+    }
+  },
+);
+
 it("validates expanded replacement targets before draining their live owners", () =>
   verifyExpandedReplacementTargets(createRecoveryFixture));
 

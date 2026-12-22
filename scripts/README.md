@@ -60,6 +60,27 @@ The Vitest wrappers report the selected test runtime and its version on stderr
 at launch. A Node launcher can still select pinned Bun for the tests. Read the
 runtime header rather than relying on the launcher command or log filename.
 
+## Control UI worker-count pilot
+
+Run `node scripts/bench-ci-ui-workers.mts` on Linux with Node 24.24.0, four
+available CPUs, and at least 8 GiB of memory capacity. The `ui-worker-pilot` mode
+of OpenClaw Performance runs this command on ordinary hosted CI. Its
+`target_ref` must match the workflow commit.
+
+The pilot runs four complete browser test files with 4, 2, then 4 workers,
+holding native thread pools constant. It retains named case identities,
+overlapping test-execution intervals, source identity, resource limits, CPU time, and
+peak process RSS under `.artifacts/ui-worker-pilot`. An existing output directory
+refuses another run. Failures retain an unqualified result.
+
+Hosted artifacts include measurement results and public failure summaries.
+Raw logs, test reports, and private browser captures stay on the runner.
+
+This is a diagnostic: fixed ordering, cache warmth, and the limited workload do
+not qualify a concurrency change or savings for the full CI job. Follow the
+performance gates and validate the complete affected inventory before changing
+production CI.
+
 ## Runtime script generation and proof builds
 
 `pnpm runtime:scripts:gen` bundles embedded programs and their materializer.
@@ -148,6 +169,29 @@ The locale finalizers use `filter: blob:none` to fetch history without the old
 file contents. For path comparisons, use `git diff --name-only --no-renames`.
 Rename detection can fetch old contents and hide the original path when a
 generator input moves.
+
+## Roll back native app locale files
+
+1. Confirm `pnpm native:i18n:check` passes on a synced `main`. In a source PR,
+   change `outputVersion: 3` to `outputVersion: 2` in the per-locale call from
+   `main()` in `scripts/native-app-i18n.ts`. Keep both readers and the restore check in place.
+2. Let **Native App Locale Refresh** run incrementally on its pinned source revision.
+   For both flat and grouped inputs, the writer requires every ID to carry forward unchanged.
+   A retired ID, a missing translation or a requested retranslation stops that locale
+   and blocks publication. Resolve the difference under v3 before retrying the rollback.
+3. Compare the checksum below on the workflow's source revision and its generated
+   revision. Verify `pnpm native:i18n:check` passes and
+   `jq --slurp --exit-status 'all(.[]; .version == 2)' apps/.i18n/native/*.json`
+   prints `true`. Restore v2-only tooling after the generated revision has landed.
+
+The checksum covers every locale, ID and translated string in either format.
+
+```bash
+set -o pipefail
+digest=$(jq -cs '[.[] | .locale as $locale | .translations | to_entries[] |
+  .value as $text | (.key | split(" ")[]) | [$locale, ., $text]] | sort' \
+  apps/.i18n/native/*.json | shasum -a 256) && printf '%s\n' "$digest"
+```
 
 ## Exact memory search benchmark
 
@@ -761,9 +805,15 @@ same 50-update warmup, then capture four rounds without updates (idle or repeate
 mount/retirement). Compare these with the update workload to distinguish
 Inspector/allocator footprint from surviving application data.
 Each checkpoint drains intentional retirement timers, clears synthetic request
-history, requests two GCs and saves a heap snapshot. Each observation gets its
-own browser process. Reports include process-tree RSS, WebKit resource categories,
-heap class counts, detached DOM and active resource counters.
+history, samples process-tree RSS, requests two GCs, then samples RSS again.
+Each observation gets its own browser process. Chromium and WebKit also save
+heap snapshots. Firefox supports the memory workloads through bounded Playwright
+GC requests; heap sizes, snapshots and detached-node counts remain unavailable.
+The `memory-route-new-session` scene checks retired hosts against unowned and
+deliberately retained WeakRef controls. `cache-natural-scalar` requires Chromium
+and is recorded as unsupported on other engines.
+Use `--engines firefox --steps memory-route-new-session,memory-long-session`
+to collect Firefox liveness and RSS without heap snapshots.
 
 `--steps memory-working-day` runs ten rounds of session switches, streaming,
 route/settings visits, pickers, dialogs and reconnects in one document. Use
@@ -773,7 +823,8 @@ once, and records a parked checkpoint. The fixture remains 200 sessions at every
 length. The manifest and scenario evidence record the selected workload; compare
 only runs with the same round count.
 
-Memory captures are excluded from the latency table. Compare warm and later
+Memory captures are excluded from the latency table. GC requests do not guarantee
+that every unreachable object is collected. Compare warm and later
 checkpoints within each engine before attributing growth: Inspector/JIT warmup,
 retained Chat panes and bounded caches are not leaks. WebKit snapshot self sizes
 omit some backing stores, and its DOM counts cover JavaScript wrappers;
@@ -1235,6 +1286,18 @@ There is no lint-staged formatter configuration; staged-file formatting belongs
 to the hooks above. References in configuration, test fixtures, and scope
 classifiers do not invoke a formatter.
 
+## Find deprecated SDK imports
+
+Run `pnpm check:deprecated-api-usage --report-sdk-imports` to inventory imports
+under `src`, `packages` and `extensions` with the guard's usual test exclusions.
+Each row shows the registry status, the public import policy and separate value
+and type-only counts. The lines below the table point to the callers.
+
+A restricted path can also appear in the registry. Count each literal reference
+once. Mixed imports count as values. The report includes re-exports, dynamic
+imports and CommonJS calls. It does not resolve computed names or infer runtime
+use. Only the selected guard rules affect the exit status.
+
 ## Script Families
 
 The database-worker ratchet always analyzes current sources, including personal
@@ -1362,3 +1425,13 @@ Package validation uses the selected npm's file-list libraries on POSIX with
 npm 11/12. Windows, packages with overrides, and unavailable libraries retain
 `npm pack --dry-run`. Inventory avoids archive compression and payload reads;
 the callers still copy or extract package contents before checking filenames.
+
+## Package import validation timing
+
+Run `node scripts/perf/package-dist-imports-measure.mjs <extracted-package-root>`
+to measure import collection and closure validation on a fixed package. Add
+`--module <baseline-module>` to select a preserved collector beside its matching
+`javascript-statements.mjs`. Use `--count` separately to count manifest parses
+and array checks; instrumentation is excluded from timing runs. Compare the
+reported graph hash across paired runs. Syntax parsing remains enabled for
+every statement, including those whose trees contain no possible import edges.

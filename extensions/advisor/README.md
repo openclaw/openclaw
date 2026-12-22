@@ -37,13 +37,18 @@ Each review attempt, including a failed one, starts a new interval; a review
 cancelled because the run ended is retried on the next run. The task is kept in
 memory and ends on reset, abort, plugin stop or Gateway restart.
 
+When the embedded model cannot fit the chat, Advisor reviews recent work. If
+that context is still too large, reviews pause until the chat compacts, resets,
+or moves to a different point in its history.
+
 A due review waits until every running tool call has its result, so the fork never
 sees a missing or synthetic tool outcome. User-triggered runs are reviewed,
 including subagent runs (also those a cron run spawns), each in its own session.
 A later review in the same task is told the correction it already gave and does
-not repeat it. Each conversation has at most one review in flight; the run
-ending or a new user message cancels it. Gateway info logs record review token
-usage, whether a correction was steered, and each cancelled review with its
-reason and running time.
+not repeat it. Advisor reviews one conversation at a time. If another review is
+in progress, Advisor skips the due review. Later eligible activity can trigger a
+review. The run ending or a new user message cancels its review. Gateway info
+logs record review token usage, whether a correction was steered, and each
+cancelled review with its reason and running time.
 
 Docs: https://docs.openclaw.ai/plugins/reference/advisor

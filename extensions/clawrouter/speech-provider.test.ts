@@ -25,7 +25,7 @@ type Catalog = {
 type Fixture = {
   catalog: Catalog;
   catalogRequests: string[];
-
+  transport: string[];
   cfg: OpenClawConfig;
   home: string;
   requests: Request[];
@@ -59,6 +59,7 @@ async function withFixture(
     async (home) => {
       const requests: Request[] = [];
       const catalogRequests: string[] = [];
+      const transport: string[] = [];
       const catalog: Catalog = {
         providerId: "openai",
         model: "tts-1",
@@ -70,6 +71,7 @@ async function withFixture(
       await withServer(
         (req, res) => {
           void (async () => {
+            transport.push(`${req.method} ${req.url?.split("?")[0]}`);
             if (req.url === "/v1/catalog" && catalog.redirectCatalog) {
               res.writeHead(307, { location: "/v1/redirected-catalog" }).end();
               return;
@@ -181,6 +183,7 @@ async function withFixture(
             requests,
             catalog,
             catalogRequests,
+            transport,
             tts: (options = {}) =>
               synthesizeSpeech({
                 text: "Hello from ClawRouter",
@@ -218,7 +221,7 @@ describe("ClawRouter native speech", () => {
   it.each(["native", "manifest"] as const)(
     "runs a catalog-selected %s offer through actual TTS",
     async (routeKind) => {
-      await withFixture(async ({ cfg, catalog, catalogRequests, requests, tts }) => {
+      await withFixture(async ({ cfg, catalog, catalogRequests, requests, transport, tts }) => {
         catalog.routeKind = routeKind;
         catalog.model = "gpt-4o-mini-tts";
         const result = await tts({
@@ -238,13 +241,13 @@ describe("ClawRouter native speech", () => {
           },
         });
         expect(result).toMatchObject({ success: true, audioBuffer: AUDIO });
+        const route =
+          routeKind === "native" ? "/v1/native/openai/v1/audio/speech" : "/v1/proxy/openai/speech";
+        expect(transport).toEqual(["GET /v1/catalog", `POST ${route}`]);
         expect(catalogRequests).toEqual(["Bearer fixture-router"]);
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({
-          url:
-            routeKind === "native"
-              ? "/v1/native/openai/v1/audio/speech"
-              : "/v1/proxy/openai/speech",
+          url: route,
           auth: "Bearer fixture-router",
           body:
             routeKind === "manifest"

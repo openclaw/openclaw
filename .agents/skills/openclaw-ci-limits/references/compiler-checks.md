@@ -6,7 +6,7 @@
   observed four-CPU 16-class allocation. Keep that resource guard authoritative.
   Compare equivalent workloads and cache states before claiming savings;
   historical 16/32-class runs also differed in compiler optimization. See
-  `docs/ci/routing-costs.md` for sizing evidence. No jobs, registrations,
+  `contributing/ci/routing-costs.md` for sizing evidence. No jobs, registrations,
   permissions, compiler checks, or hosted eligibility are added.
   Allow 40 minutes for the whole package-boundary job: hosted SDK preparation, 126 compiles and final checks exceeded 20 minutes; two 128-plugin validations exceeded 30 even after checks passed. Keep concurrency, inventory, receipt guards, canary and routing.
 - The Plugin SDK API diff row also has a 30-minute whole-job budget. Two hosted

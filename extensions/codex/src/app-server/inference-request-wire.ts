@@ -44,13 +44,13 @@ function createJsonScanner(text: string) {
     offset++;
     return true;
   };
-  const require = (char: string) => {
+  const expectChar = (char: string) => {
     if (!consume(char)) {
       fail();
     }
   };
   const readObject = (readField?: (key: Span) => void) => {
-    require("{");
+    expectChar("{");
     skip();
     if (consume("}")) {
       return;
@@ -61,7 +61,7 @@ function createJsonScanner(text: string) {
       match(string);
       const keyEnd = offset;
       skip();
-      require(":");
+      expectChar(":");
       skip();
       if (readField) {
         readField({ start: keyStart, end: keyEnd });
@@ -70,10 +70,10 @@ function createJsonScanner(text: string) {
       }
       skip();
     } while (consume(","));
-    require("}");
+    expectChar("}");
   };
   const readArray = (readItem: () => void = readValue): void => {
-    require("[");
+    expectChar("[");
     skip();
     if (consume("]")) {
       return;
@@ -83,7 +83,7 @@ function createJsonScanner(text: string) {
       readItem();
       skip();
     } while (consume(","));
-    require("]");
+    expectChar("]");
   };
   const readValue = (): void => {
     switch (text[offset]) {

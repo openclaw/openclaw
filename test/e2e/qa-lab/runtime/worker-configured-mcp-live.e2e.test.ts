@@ -258,6 +258,10 @@ it.skipIf(process.platform === "win32")(
           mockAuthAgentIds: [],
           mutateConfig: (config) => ({
             ...config,
+            models: {
+              ...config.models,
+              providers: { ...config.models?.providers, ...nodeConfig.models?.providers },
+            },
             mcp: {
               servers: {
                 lab: {
@@ -313,17 +317,6 @@ it.skipIf(process.platform === "win32")(
             );
           } while (result.status === "pending");
           if (result.status !== "ok") {
-            let workerError: string;
-            try {
-              const launch = node!.frames.findLast(
-                (frame) => frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
-              );
-              const launchId = launch?.paramsJSON?.match(/"launchId":"([^"]+)"/u)?.[1];
-              const status = launchId ? await node!.supervisor.status(launchId) : undefined;
-              workerError = redact(JSON.stringify(status) ?? "").slice(-2_000);
-            } catch (error) {
-              workerError = redact(error instanceof Error ? error.message : "status unavailable");
-            }
             expect.fail(
               redact(
                 JSON.stringify({
@@ -334,13 +327,12 @@ it.skipIf(process.platform === "win32")(
                   mcp: mcp!.counts(),
                   calls: mcp!.calls.length,
                   commands: node!.commands,
-                  workerError,
+                  gatewayLogs: gateway.logs().slice(-8_000),
                 }),
               ),
             );
           }
           expect(result.status).toBe("ok");
-          await node!.waitForWorkersIdle();
         };
         await turn("proof-read", "PROOF-READ");
         await turn("proof-delete", "PROOF-DELETE");
@@ -382,6 +374,7 @@ it.skipIf(process.platform === "win32")(
         const evidence = {
           commit: "3878a0830",
           workerLaunched: node.commands.includes(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND),
+          modelRequests: requests.length,
           offeredTools: offered,
           hiddenOffered: offered.includes(HIDDEN_TOOL),
           mcpCalls: mcp.calls.map((call) => ({ name: call.name, action: call.action ?? null })),
@@ -400,7 +393,8 @@ it.skipIf(process.platform === "win32")(
           ),
           hiddenRefused: toolMessages.some((text) => text.includes(HIDDEN_TOOL)),
         };
-        expect(evidence.workerLaunched).toBe(true);
+        expect(evidence.workerLaunched).toBe(false);
+        expect(evidence.modelRequests).toBeGreaterThan(0);
         expect(evidence.hiddenOffered).toBe(false);
         expect(evidence.mcpCalls).toEqual([{ name: "manage", action: "read" }]);
         expect(evidence.bearerAcceptedByMcp).toBe(true);

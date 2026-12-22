@@ -11,6 +11,8 @@ import {
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   reportRatchetFailures,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -196,15 +198,23 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
       : loadRatchetSnapshot(root, BASELINE, args.staged, parseBaseline);
     const delta = compareRatchetSets(current.entries, baseline);
     const expanded = compareRatchetSets(baseline, allowed).added;
+    const findings = [
+      {
+        title: "First-party mock factories must preserve real exports or explain isolation:",
+        entries: delta.added.map((entry) => current.locations.get(entry)!),
+      },
+      { title: "The mock factory baseline may only shrink:", entries: expanded },
+    ];
+    if (!frozenSha && reportsMainRatchets(args)) {
+      reportRatchetWarnings(BASELINE, [
+        ...findings,
+        { title: "Unused mock allowances", entries: delta.removed },
+      ]);
+      return 0;
+    }
     if (
       reportRatchetFailures(
-        [
-          {
-            title: "First-party mock factories must preserve real exports or explain isolation:",
-            entries: delta.added.map((entry) => current.locations.get(entry)!),
-          },
-          { title: "The mock factory baseline may only shrink:", entries: expanded },
-        ],
+        findings,
         "Spread the real module via importOriginal/vi.importActual, or place // mock-isolation: reason immediately above the mock call when real state must stay isolated.",
       )
     ) {

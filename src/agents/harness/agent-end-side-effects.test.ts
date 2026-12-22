@@ -138,7 +138,6 @@ it.each(["sdk", "bundled"] as const)(
     } else {
       expect(runAgentEndSideEffects(params)).toBeUndefined();
     }
-    expect(mockRunAgentEndHook).toHaveBeenCalledTimes(1);
     expect(mockRunAgentEndHook).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         event: expect.objectContaining({

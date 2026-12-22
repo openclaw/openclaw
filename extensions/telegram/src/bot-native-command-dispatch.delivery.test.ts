@@ -271,6 +271,34 @@ describe("Telegram native argument menus", () => {
     expect(latest?.text).toContain(sentMenu().text);
   });
 
+  it("uses the routed agent cutoff in both the /fast status and button", async () => {
+    const cfg = commandConfig({
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          model: "native-test/plain",
+          models: { "native-test/plain": { params: { fastAutoOnSeconds: 30 } } },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            fastModeDefault: "auto",
+            models: { "native-test/plain": { params: { fastAutoOnSeconds: 15 } } },
+          },
+        },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    await dispatchCommand(cfg, "/fast", 3115, {}, true);
+    const menu = sentMenu();
+    expect(menu.text).toContain("Current fast mode: auto (15 sec)");
+    expect(menu.text).not.toContain("30 sec");
+    expect(menu.reply_markup.inline_keyboard.flat()).toContainEqual({
+      text: "auto (15 sec)",
+      callback_data: "tgcmd:/fast auto",
+    });
+  });
+
   it.each(["parent", "off"] as const)(
     "uses the %s model settings for a DM-topic keyboard",
     async (thinking) => {

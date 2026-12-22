@@ -11,7 +11,11 @@ import {
 import { Check } from "typebox/value";
 import { parseKeywordQuery } from "./keyword-query.js";
 import { observeLifecycleGuards } from "./lifecycle.js";
-import { SEARCH_HIGHLIGHT_MAX_BYTES } from "./limits.js";
+import {
+  COMPACT_SNIPPET_CHARS,
+  COMPACT_SNIPPET_LEAD_IN,
+  SEARCH_HIGHLIGHT_MAX_BYTES,
+} from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
@@ -22,6 +26,7 @@ import {
   LookupInput,
   type SearchOutput,
   type LookupOutput,
+  type WorkerSearchHit,
 } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
@@ -110,6 +115,60 @@ const coverage = (data: Snapshot) => ({
     ? "Some authorized source material has validation issues. Invalid, ambiguous, withdrawn and dependent records are excluded; inspect Activity & issues. Results do not establish a complete vault inventory."
     : "Current eligible scoped records only. Ranked search is not exhaustive vault listing.",
 });
+function passageMatchOffset(
+  source: string,
+  marked: string,
+  marker: string,
+  terms: ReadonlySet<string>,
+) {
+  const first = marked.indexOf(marker);
+  let best = first;
+  let bestCoverage = 1;
+  let markupLength = 0;
+  const lastMatch = new Map<string, number>();
+  const openingWords = new Set<string>();
+  const span = COMPACT_SNIPPET_CHARS - COMPACT_SNIPPET_LEAD_IN;
+  const openingEnd = Math.max(first + span, snippetBounds(source, 0, COMPACT_SNIPPET_CHARS).end);
+  for (let open = first; open !== -1;) {
+    const textStart = open + marker.length;
+    const close = marked.indexOf(marker, textStart);
+    if (close === -1) {
+      return first;
+    }
+    const start = open - markupLength;
+    const end = start + close - textStart;
+    const term = end - start <= span ? normalize(marked.slice(textStart, close)) : "";
+    if (end <= openingEnd) {
+      openingWords.add(term);
+      bestCoverage = openingWords.size;
+      if (bestCoverage === terms.size) {
+        return first;
+      }
+    }
+    if (terms.has(term)) {
+      lastMatch.delete(term);
+      lastMatch.set(term, start);
+      let anchor = start;
+      for (const [word, at] of lastMatch) {
+        if (end - at <= span) {
+          anchor = at;
+          break;
+        }
+        lastMatch.delete(word);
+      }
+      if (lastMatch.size > bestCoverage) {
+        bestCoverage = lastMatch.size;
+        best = anchor;
+        if (bestCoverage === terms.size) {
+          break;
+        }
+      }
+    }
+    markupLength += 2 * marker.length;
+    open = marked.indexOf(marker, close + marker.length);
+  }
+  return best;
+}
 function hit(
   r: LoadedRecord,
   field: Hit["snippet"]["field"],
@@ -498,6 +557,7 @@ export function keywordSearch(
   generation: string,
   withdrawn = new Set<string>(),
   minScore?: number,
+  includeMatchOffset = false,
 ): SearchOutput {
   const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
@@ -538,13 +598,18 @@ export function keywordSearch(
             !current || ranked.length === 0 || ranked.length === history.length
               ? historyTable
               : cachedTemporaryCorpus(db, tempCache(), "history", binding, snapshot, ranked);
-        let marker: string;
-        do {
-          marker = randomUUID();
-        } while (
+        let marker = "\u001f";
+        while (
           selected.some((r) =>
             [r.title, r.body, ...(r.metadata.aliases ?? [])].some((v) => v.includes(marker)),
           )
+        ) {
+          marker = marker === "\u001f" ? "\u001e" : randomUUID();
+        }
+        const passageTerms = new Set(
+          marker.length === 1 && input.mode !== "phrase"
+            ? (parseKeywordQuery(input.query) ?? []).map(normalize)
+            : [],
         );
         const fieldExpression = keywordExpression(
           input,
@@ -586,13 +651,14 @@ export function keywordSearch(
           .prepare(`SELECT id,${score} AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
-      CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,'') END AS body
+      CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,?) END AS body
       ${eligibleRows}
       ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}score,id LIMIT ? OFFSET ?`)
           .all(
             marker,
             marker,
             marker,
+            passageTerms.size > 1 ? marker : "",
             ...bindings,
             ...(preferAllTerms ? [preferAllTerms] : []),
             limit,
@@ -616,13 +682,28 @@ export function keywordSearch(
             String(row[field]).includes(marker),
           );
           const field = fields.includes("body") ? "body" : (fields[0] ?? "title");
-          return hit(
-            byId.get(String(row.id))!,
-            field,
-            Math.max(0, String(row[field]).indexOf(marker)),
-            fields,
-            -Number(row.score),
-          );
+          const record = byId.get(String(row.id))!;
+          const marked = String(row[field]);
+          const passage = field === "body" && record.body.length > 480 && passageTerms.size > 1;
+          const at = passage
+            ? passageMatchOffset(record.body, marked, marker, passageTerms)
+            : Math.max(0, marked.indexOf(marker));
+          const result: WorkerSearchHit = hit(record, field, at, fields, -Number(row.score));
+          if (
+            includeMatchOffset &&
+            passage &&
+            result.snippet.start === 0 &&
+            at > COMPACT_SNIPPET_LEAD_IN
+          ) {
+            result.compactMatchOffset = at;
+            if (
+              result.snippet.text.includes("<!--") &&
+              record.body.includes("-->", result.snippet.end - 2)
+            ) {
+              result.compactCommentContinues = true;
+            }
+          }
+          return result;
         });
         const followed =
           ranked.length && minScore === undefined

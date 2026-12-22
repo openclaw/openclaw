@@ -23,6 +23,27 @@ const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const REGISTRY_DOWNLOAD_ATTEMPTS = 3;
 const REGISTRY_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 
+// Keep closeout diffs proportional to the number of shipped chunks, not their nested bindings.
+export function formatUpdateCompatibilityInventory(
+  inventory: UpdateCompatibilityInventory,
+): string {
+  const releases = inventory.releases.map(({ chunks, ...metadata }) => {
+    const lines = Object.entries(metadata)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => `      ${JSON.stringify(key)}: ${JSON.stringify(value)},`);
+    const rows = chunks.map((chunk) => `        ${JSON.stringify(chunk)}`);
+    return ["    {", ...lines, '      "chunks": [', rows.join(",\n"), "      ]", "    }"].join(
+      "\n",
+    );
+  });
+  return `{
+  "schemaVersion": ${inventory.schemaVersion},
+  "releases": [
+${releases.join(",\n")}
+  ]
+}\n`;
+}
+
 async function downloadRegistryTarball(url: URL, version: string): Promise<Buffer> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= REGISTRY_DOWNLOAD_ATTEMPTS; attempt += 1) {
@@ -251,7 +272,7 @@ async function runUpdateCompatibilityInventory(
         ? recorded
         : [...recorded.filter((row) => !expired.has(row.version)), ...additions],
     });
-    const contents = `${JSON.stringify(inventory, null, 2)}\n`;
+    const contents = formatUpdateCompatibilityInventory(inventory);
     if (values.check) {
       if (fs.readFileSync(output, "utf8") !== contents) {
         throw new Error(`Stale update compatibility inventory: ${output}`);

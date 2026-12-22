@@ -4,12 +4,13 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatQueueItem, ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
-  readChatOutboxRecovery as readRecovery,
   restoreChatOutboxRecovery as restoreRecovery,
-} from "../../lib/chat/outbox-recovery.ts";
+} from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
+import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   readStoredOutboxStore as readStore,
@@ -140,6 +141,7 @@ function clearOutbox(host: Host) {
   writeStore(sessionStorage, ownedTarget, store);
 }
 async function settleCleanup(cleanup: MockInstance<typeof payloadStore.removeOutboxPayloads>) {
+  await vi.dynamicImportSettled();
   await Promise.all(
     cleanup.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
   );
@@ -186,8 +188,8 @@ it("does not settle payload preparation under a pending connected recovery owner
   );
   const started = createDeferred();
   const release = createDeferred();
-  const read = payloadStore.readOutboxPayload;
-  vi.spyOn(payloadStore, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+  const read = payloadRead.readOutboxPayload;
+  vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
     const value = await read(...args);
     started.resolve();
     await release.promise;
@@ -251,10 +253,11 @@ it.each(["agent:main:topic", "global"])(
     expect(restored.sendRunId).toBeUndefined();
     expect(restored.sessionId).toBeUndefined();
     await expectBytes(host, restored);
+    await settleCleanup(cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     clearOutbox(host);
-    expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
     await settleCleanup(cleanup);
+    expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
     await expectUnavailable(host, restored, "missing");
   },
 );
@@ -279,10 +282,12 @@ it("keeps source Blob bytes across quota migration and explicit transfer failure
   expect(restoreRecovery(host, entry, destination)).toBe("storage-failed");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   await expectBytes(host, item);
+  await settleCleanup(cleanup);
   expect(cleanup).not.toHaveBeenCalled();
   write.mockRestore();
   expect(restoreRecovery(host, entry, destination)).toBe("restored");
   await expectBytes(host, item);
+  await settleCleanup(cleanup);
   expect(cleanup).not.toHaveBeenCalled();
 });
 
@@ -392,6 +397,7 @@ it("partitions a mixed-principal v3 bucket while retaining foreign recovery acro
   expect(restoreRecovery(b, ownedA, destination)).toBe("conflict");
   expect(restoreRecovery(a, ownedA, destination)).toBe("restored");
   clearOutbox(a);
+  await settleCleanup(cleanup);
   expect(cleanup).toHaveBeenCalledWith([first.attachmentPayload]);
   expect(cleanup).toHaveBeenCalledTimes(1);
   await expectBytes(b, second);
@@ -437,6 +443,7 @@ it.each(["failed-remove", "deferred-legacy", "unreadable-legacy"])(
     } else {
       writeStore(sessionStorage, target, store);
     }
+    await settleCleanup(cleanup);
     expect(cleanup).not.toHaveBeenCalled();
     await expectBytes(host, item);
   },

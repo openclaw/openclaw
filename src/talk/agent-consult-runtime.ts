@@ -18,6 +18,7 @@ import {
   inheritSessionCreationPolicy,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 import {
@@ -251,6 +252,7 @@ type ConsultRealtimeVoiceAgentParams = {
   questionSourceLabel?: string;
   agentId?: string;
   spawnedBy?: string | null;
+  toolPolicyCeilingSessionKey?: string;
   senderId?: string | null;
   senderIsOwner?: boolean;
   contextMode?: RealtimeVoiceAgentConsultContextMode;
@@ -335,7 +337,7 @@ async function runRealtimeVoiceAgentConsult(
       import("../gateway/operator-admission.js"),
     ]);
   const senderIsOwner =
-    params.senderIsOwner === true ||
+    params.senderIsOwner ??
     readIngressSenderAdmission(params.cfg, {
       messageChannel: params.messageProvider,
       senderId: params.senderId,
@@ -436,11 +438,13 @@ async function runRealtimeVoiceAgentConsult(
         sessionKey: params.sessionKey,
         readConsistency: "latest",
       });
-      const changed = initialSessionEntry
-        ? !currentEntry || currentEntry.sessionId !== initialSessionEntry.sessionId
-        : Boolean(currentEntry);
-      if (changed) {
-        throw new Error(`Session "${params.sessionKey}" changed while starting work. Retry.`);
+      const change = initialSessionEntry
+        ? !currentEntry
+          ? "session removed"
+          : currentEntry.sessionId !== initialSessionEntry.sessionId && "session replaced"
+        : currentEntry && "session created";
+      if (change) {
+        throw new Error(formatSessionWorkStartChange(params.sessionKey, change));
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
       if (archivedSessionError) {
@@ -642,6 +646,7 @@ async function runRealtimeVoiceAgentConsult(
               extraSystemPrompt: params.extraSystemPrompt ?? REALTIME_VOICE_CONSULT_SYSTEM_PROMPT,
               toolsAllow: params.toolsAllow,
               toolBindings: params.toolBindings,
+              toolPolicyCeilingSessionKey: params.toolPolicyCeilingSessionKey,
               deliver: false,
               abortSignal,
             },
@@ -687,6 +692,7 @@ async function runRealtimeVoiceAgentConsult(
             sessionRoot: normalizeOptionalString(sessionEntry.sessionRoot),
             toolsAllow: params.toolsAllow,
             toolBindings: params.toolBindings,
+            toolPolicyCeilingSessionKey: params.toolPolicyCeilingSessionKey,
             timeoutMs,
             runId,
             lane: params.lane,

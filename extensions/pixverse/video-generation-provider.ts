@@ -316,7 +316,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       if (seed !== undefined) {
         body.seed = seed;
       }
-      if (req.audio !== undefined) {
+      if (req.audio !== undefined && !templateId) {
         body.generate_audio_switch = req.audio;
       }
 

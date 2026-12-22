@@ -126,6 +126,7 @@ it.each([
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
   "wear-long-reply-stale",
+  "phone-reader-exhausted",
   "dirty-client",
   "wrong-client-head",
   "changed-client",
@@ -210,6 +211,7 @@ it.each([
     const serialRoles = new Map<string, string>();
     const phasePids = new Map<string, number>();
     const finishes = new Map<string, () => void>();
+    let failPhoneReader: (() => void) | undefined;
     let failWearLongReply: (() => void) | undefined;
     let wearContinueCount = 0;
     const traffic = Object.fromEntries(
@@ -221,6 +223,9 @@ it.each([
         const role = url.includes(":4001/") ? "phone" : "wear";
         if (url.endsWith("/finish")) {
           finishes.get(role)?.();
+        }
+        if (role === "phone" && url.endsWith("/continue")) {
+          failPhoneReader?.();
         }
         if (role === "wear" && url.endsWith("/continue") && ++wearContinueCount === 2) {
           failWearLongReply?.();
@@ -355,20 +360,42 @@ it.each([
         emit("16384");
       } else if (args.includes("tcp:0")) {
         emit(args.some((arg) => serialRoles.get(arg) === "phone") ? "4001" : "4002");
+      } else if (args.includes("files/release-validation-failure/phone-reader.json")) {
+        emit(
+          JSON.stringify({
+            transport: "private-transport",
+            assistantSentinels: { "HEAD SENTINEL": 1, "TRAILING SENTINEL": 1 },
+            sentinels: {
+              "HEAD SENTINEL": [],
+              "TRAILING SENTINEL": [{ visible: true, text: "private-reply" }],
+            },
+          }),
+        );
       } else if (args.includes("instrument")) {
         const role = args.some((arg) => serialRoles.get(arg) === "phone") ? "phone" : "wear";
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
+        const failsReader =
+          scenario === "phone-reader-exhausted" && role === "phone" && count === 2;
         const failsLongReply =
           scenario === "wear-long-reply-stale" && role === "wear" && count === 2;
         emit(
           ["initial", "relaunch", "phone-restart", "long-reply", "reader"]
+            .filter((phase) => !failsReader || phase !== "reader")
             .filter((phase) => !failsLongReply || phase !== "long-reply")
             .map((phase) => "OPENCLAW_ANDROID_PHASE_READY " + phase)
             .join("\n"),
         );
         return new Promise<number>((resolve) => {
+          if (failsReader) {
+            failPhoneReader = () => {
+              emit(
+                "java.lang.IllegalStateException: The rendered head of the long phone reply was not reachable\nFAILURES!!!\n",
+              );
+              resolve(0);
+            };
+          }
           if (failsLongReply) {
             failWearLongReply = () => {
               emit("androidx.test.uiautomator.StaleObjectException\nFAILURES!!!\n");
@@ -423,6 +450,28 @@ it.each([
       });
       expect(JSON.stringify(proof)).not.toContain("private-");
       expect(counters.size).toBe(0);
+    } else if (scenario === "phone-reader-exhausted") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "phone-reader",
+        cleanupConfirmed: true,
+      });
+      expect(proof.phases).toContain("wear:long-reply");
+      expect(proof.diagnostics).toContainEqual(
+        expect.objectContaining({
+          kind: "native",
+          details: expect.objectContaining({ unreachablePhoneEdge: "head" }),
+        }),
+      );
+      expect(proof.diagnostics).toContainEqual({
+        stage: "phone-reader",
+        kind: "phone-reader",
+        details: {
+          head: { inHistory: true, matched: false, visible: false },
+          tail: { inHistory: true, matched: true, visible: true },
+        },
+      });
+      expect(JSON.stringify(proof)).not.toContain("private-");
     } else if (scenario === "wear-long-reply-stale") {
       expect(proof).toMatchObject({
         status: "failed",

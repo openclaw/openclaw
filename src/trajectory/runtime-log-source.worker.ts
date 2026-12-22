@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
@@ -26,15 +28,17 @@ import {
 } from "./runtime-log.js";
 import { createTrajectoryImportDigest } from "./runtime-payload.js";
 
-export function readTrajectoryLogSource(database: EngineConnection, sessionId?: string) {
+function requireTrajectorySqlite(database: EngineConnection) {
   if (isPostgresSqlConnection(database)) {
     throw new Error("Local trajectory logs require SQLite");
   }
-  const db =
-    getNodeSqliteKysely<
-      Pick<DB, "trajectory_runtime_events" | "trajectory_archive_runs" | "session_windows">
-    >(database);
+  return database;
+}
+
+export function readTrajectoryLogSource(connection: EngineConnection, sessionId?: string) {
+  const database = requireTrajectorySqlite(connection);
   if (sessionId === undefined) {
+    const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database);
     const sessions = executeSqliteQuerySync(
       database,
       db
@@ -50,60 +54,71 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
       ...readTrajectoryArchiveStatusInDatabase(database, Date.now()),
     };
   }
+  const records: LogRecord[] = [];
+  const source = scanTrajectorySource(database, sessionId, records);
+  if (!source) {
+    return { kind: "missing" as const };
+  }
+  const log: TrajectoryLog = { sessionId, records, importedDigest: source.importedDigest };
+  return { kind: "session" as const, log };
+}
+
+function scanTrajectorySource(database: DatabaseSync, sessionId: string, records?: LogRecord[]) {
+  const db =
+    getNodeSqliteKysely<
+      Pick<DB, "trajectory_runtime_events" | "trajectory_archive_runs" | "session_windows">
+    >(database);
   const window = executeSqliteQueryTakeFirstSync(
     database,
     db.selectFrom("session_windows").where("session_id", "=", sessionId).select("session_id"),
   );
   if (!window) {
-    return { kind: "missing" as const };
+    return undefined;
   }
-  const cursors = new Map(
-    executeSqliteQuerySync(
-      database,
-      db.selectFrom("trajectory_archive_runs").where("session_id", "=", sessionId).selectAll(),
-    ).rows.map((row) => [row.tail_seq, row]),
-  );
+  const cursors = records
+    ? new Map(
+        executeSqliteQuerySync(
+          database,
+          db.selectFrom("trajectory_archive_runs").where("session_id", "=", sessionId).selectAll(),
+        ).rows.map((row) => [row.tail_seq, row]),
+      )
+    : undefined;
   const digest = createTrajectoryImportDigest();
-  const records = Array.from(
-    iterateSqliteQuerySync(
-      database,
-      db
-        .selectFrom("trajectory_runtime_events")
-        .where("session_id", "=", sessionId)
-        .selectAll()
-        .orderBy("seq"),
-    ),
-    (row): LogRecord => {
-      const archive = cursors.get(row.seq);
-      const line = digest.add(row);
-      const event: { type?: string } = JSON.parse(line);
-      const compressed = row.event_codec === "br" && row.event_payload;
-      const multiline = !compressed && line.includes("\n");
-      return {
-        seq: row.seq,
-        runId: row.run_id,
-        at: row.created_at,
-        observed:
-          archive?.ready_at == null ? row.created_at : archive.ready_at - TRAJECTORY_SETTLE_MS,
-        cursor: archive?.archive_cursor ?? undefined,
-        completedAtMs: archive?.completed_at ?? undefined,
-        marker:
-          event.type === "session.started" || event.type === "session.ended"
-            ? event.type
-            : undefined,
-        bytes: Buffer.byteLength(line) + 1,
-        compressed: compressed ? "br" : undefined,
-        escaped: multiline || undefined,
-        payload: compressed ? encodeLogBrotli(compressed) : multiline ? JSON.stringify(line) : line,
-      };
-    },
+  const rows = iterateSqliteQuerySync(
+    database,
+    db
+      .selectFrom("trajectory_runtime_events")
+      .where("session_id", "=", sessionId)
+      .selectAll()
+      .orderBy("seq"),
   );
-  const log: TrajectoryLog = {
-    sessionId,
-    records,
-    importedDigest: digest.finish(),
-  };
-  return { kind: "session" as const, log };
+  for (const row of rows) {
+    const line = digest.add(row);
+    const event: { type?: string } = JSON.parse(line);
+    const marker =
+      event.type === "session.started" || event.type === "session.ended" ? event.type : undefined;
+    if (!records) {
+      continue;
+    }
+    const archive = cursors?.get(row.seq);
+    const compressed = row.event_codec === "br" && row.event_payload;
+    const multiline = !compressed && line.includes("\n");
+    records.push({
+      seq: row.seq,
+      runId: row.run_id,
+      at: row.created_at,
+      observed:
+        archive?.ready_at == null ? row.created_at : archive.ready_at - TRAJECTORY_SETTLE_MS,
+      cursor: archive?.archive_cursor ?? undefined,
+      completedAtMs: archive?.completed_at ?? undefined,
+      marker,
+      bytes: Buffer.byteLength(line) + 1,
+      compressed: compressed ? "br" : undefined,
+      escaped: multiline || undefined,
+      payload: compressed ? encodeLogBrotli(compressed) : multiline ? JSON.stringify(line) : line,
+    });
+  }
+  return { importedDigest: digest.finish() };
 }
 
 export function retireTrajectoryLogSource(
@@ -111,8 +126,8 @@ export function retireTrajectoryLogSource(
   sessionId: string,
   digest: string,
 ) {
-  const current = readTrajectoryLogSource(database, sessionId);
-  if (current.kind !== "session" || current.log.importedDigest !== digest) {
+  const current = scanTrajectorySource(requireTrajectorySqlite(database), sessionId);
+  if (!current || current.importedDigest !== digest) {
     throw new Error("The trajectory source does not match the imported events");
   }
   const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database);
@@ -122,8 +137,17 @@ export function retireTrajectoryLogSource(
   );
 }
 
-export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sourcePath: string) {
-  const files = await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
+export async function embedTrajectoryLogsInSnapshot(
+  database: DatabaseSync,
+  sourcePath: string,
+  trajectoryDirectory?: string,
+) {
+  const files = trajectoryDirectory
+    ? (await readdir(trajectoryDirectory))
+        .filter((name) => /^[a-f0-9]{64}\.log$/.test(name))
+        .toSorted()
+        .map((name) => path.join(trajectoryDirectory, name))
+    : await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
   if (!files.length) {
     return;
   }
@@ -140,11 +164,11 @@ export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sour
       continue;
     }
     const sessionId = log.sessionId;
-    const legacy = readTrajectoryLogSource(database, sessionId);
-    if (legacy.kind !== "session") {
+    const legacy = scanTrajectorySource(database, sessionId);
+    if (!legacy) {
       continue;
     }
-    if (legacy.log.records.length && log.importedDigest !== legacy.log.importedDigest) {
+    if (legacy.importedDigest !== undefined && log.importedDigest !== legacy.importedDigest) {
       throw new Error("Trajectory log conflicts with the snapshot's existing events");
     }
     runSqliteImmediateTransactionSync(database, () => {

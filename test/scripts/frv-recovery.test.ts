@@ -196,7 +196,7 @@ function fixture(candidateSha = Q) {
     };
     runs.set(99, run);
     client.listRecoveryRuns.mockResolvedValue([run]);
-    return { request, run };
+    return { request };
   }
   return {
     path,

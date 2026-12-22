@@ -674,12 +674,19 @@ describe("self-hosted model listing outcomes", () => {
       const accepted = publish(listed, undefined);
       expect(accepted.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
 
-      fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(new Response(null, { status: 503 })));
-      const failedListing = await runCatalog();
-      const published = publish(failedListing, { ...accepted, providers: new Map() });
+      for (const failure of [
+        new Response(null, { status: 503 }),
+        Response.json({ data: [null, {}, { id: " " }] }),
+        Response.json({ data: [{ model_name: "not-a-canonical-id" }] }),
+      ]) {
+        fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(failure));
+        const published = publish(await runCatalog(), { ...accepted, providers: new Map() });
 
-      expect(published.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
-      expect(published.catalog.providerOutcomes).toEqual([{ provider: id, status: "unavailable" }]);
+        expect(published.catalog.entries).toEqual(accepted.catalog.entries);
+        expect(published.catalog.providerOutcomes).toEqual([
+          { provider: id, status: "unavailable" },
+        ]);
+      }
     },
   );
 

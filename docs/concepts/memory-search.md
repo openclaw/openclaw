@@ -18,7 +18,7 @@ trigram tokenizer, and `vector` for semantic search. Explicit
 `memory.search.provider: "none"` enables keyword-only search without `vector`;
 memory status reports this as `fts-only`. See
 [PostgreSQL memory search](/concepts/memory#postgresql-memory-search) for lifecycle
-behavior and [Database engines](/reference/database-engines#search-on-postgresql)
+behavior and [PostgreSQL operator guide](/gateway/postgresql#search-on-postgresql)
 for extension setup.
 
 On PostgreSQL, both body keywords and filename/path lookup use the admitted
@@ -267,7 +267,7 @@ Old notes gradually lose ranking weight so recent information surfaces first.
 With the default 30-day half-life, a note from last month scores at 50% of its
 original weight, while retaining its pre-decay eligibility. `MEMORY.md`, `USER.md`, and undated files under `memory/`
 remain evergreen. Dated `YYYY-MM-DD.md` and `YYYY-MM-DD-<slug>.md` files decay
-at any depth, including session-memory notes and nested dreaming reports.
+at any depth, including session-memory notes.
 
 Session transcript hits use the source activity timestamp captured during
 indexing. Retained transcript archives use their indexed file modification

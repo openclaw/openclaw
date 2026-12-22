@@ -30,7 +30,6 @@ import {
   resolveWindowsCommandShim,
 } from "../../windows-command.js";
 import { createOutputRelay } from "../service-child-output-relay.js";
-import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
   ChildStdinMode,
@@ -135,6 +134,7 @@ export async function createChildAdapter(
   params: ChildAdapterInput,
 ): Promise<ProcessAdapterStartup<WorkerChildAdapter>> {
   if (params.anchoredShellCommand !== undefined) {
+    const { createServiceChildRelayAdapter } = await import("../service-child-relay-host.js");
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,
@@ -197,6 +197,7 @@ export async function createChildAdapter(
         preparedSpawn.wrapped &&
         (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
   ) {
+    const { createServiceChildRelayAdapter } = await import("../service-child-relay-host.js");
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,

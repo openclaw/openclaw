@@ -110,7 +110,7 @@ export class StoragePublication extends StorageJournal {
     if ("userExcerpt" in input) {
       if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
         throw new Error(
-          "Nothing was corrected. Copy up to 500 characters directly from the current user's message, preserving capitalization.",
+          "Nothing was corrected. Copy up to 500 characters directly from the current user's message. Keep the exact first letter, including lowercase mid-sentence. Retry the same verified target. If you cannot verify it, ask. Do not save a second claim.",
         );
       }
       draft = { ...input, userExcerpt: authoredExcerpt };

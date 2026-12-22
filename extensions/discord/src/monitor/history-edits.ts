@@ -69,7 +69,10 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     }
   };
   let subscribers = 0;
-  function subscribe() {
+  function subscribe(replyTarget?: Message) {
+    if (replyTarget) {
+      trackReplyTarget(replyTarget);
+    }
     const channels = active.get(client) ?? new Map<string, Set<EditListener>>();
     const listeners = channels.get(channelId) ?? new Set<EditListener>();
     active.set(client, channels);
@@ -122,6 +125,23 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
     });
     return read;
   }
+  function trackReplyTarget(replyTarget: Message) {
+    const render = (message: Message) => {
+      const quoteBody = resolveDiscordMessageText(message, { includeForwarded: true });
+      return {
+        quoteBody,
+        historyBody: formatDiscordMessageHistoryText(message, quoteBody),
+      };
+    };
+    track(
+      replyTarget,
+      {
+        ...render(replyTarget),
+        historyWithoutCaption: formatDiscordMessageHistoryText(replyTarget, ""),
+      },
+      render,
+    );
+  }
   return {
     subscribe,
     track,
@@ -155,21 +175,7 @@ export function createDiscordHistoryEditWindow(client: Client, channelId: string
       if (replyTarget?.author && referenceRevision !== undefined) {
         const id = replyTarget.id;
         if (!rows.has(id)) {
-          const render = (message: Message) => {
-            const quoteBody = resolveDiscordMessageText(message, { includeForwarded: true });
-            return {
-              quoteBody,
-              historyBody: formatDiscordMessageHistoryText(message, quoteBody),
-            };
-          };
-          track(
-            replyTarget,
-            {
-              ...render(replyTarget),
-              historyWithoutCaption: formatDiscordMessageHistoryText(replyTarget, ""),
-            },
-            render,
-          );
+          trackReplyTarget(replyTarget);
         }
         const row = rows.get(id);
         if (row?.authorId === replyTarget.author.id) {

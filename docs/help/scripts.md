@@ -69,5 +69,5 @@ Examples:
 
 ## Related
 
-- [Testing](/help/testing)
-- [Testing live](/help/testing-live)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)
+- [Testing live](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md)

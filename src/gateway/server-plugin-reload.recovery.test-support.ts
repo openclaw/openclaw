@@ -62,6 +62,8 @@ export async function createPluginReloadRecoveryFixture(
     config?: OpenClawConfig;
     generationOverlap?: boolean;
     primaryPluginId?: string;
+    reloadGroups?: readonly (readonly string[])[];
+    siblingOverlap?: boolean;
     pluginMetadataSnapshot?: PluginMetadataSnapshot;
     env?: NodeJS.ProcessEnv;
     register?: (
@@ -134,7 +136,7 @@ export async function createPluginReloadRecoveryFixture(
   for (const id of ["first", "sibling"] as const) {
     const record = createPluginRecord({
       id: pluginId(id),
-      ...(id === "first" ? { generationOverlap: options.generationOverlap } : {}),
+      generationOverlap: id === "first" ? options.generationOverlap : options.siblingOverlap,
     });
     previous.registry.plugins.push(record);
     const api = previous.createApi(record, { config });
@@ -186,7 +188,7 @@ export async function createPluginReloadRecoveryFixture(
       }
       const record = createPluginRecord({
         id: pluginId(id),
-        ...(id === "first" ? { generationOverlap: options.generationOverlap } : {}),
+        generationOverlap: id === "first" ? options.generationOverlap : options.siblingOverlap,
       });
       candidate.registry.plugins.push(record);
       if (loadModules) {
@@ -339,6 +341,7 @@ export async function createPluginReloadRecoveryFixture(
                 waitForDrain: options.waitForDrain,
                 drainSignal: options.drainSignal,
                 operationId: "service-recovery",
+                reloadGroups: options.reloadGroups,
                 pluginIds,
               },
           commitRuntime: async (publication) => {

@@ -493,19 +493,21 @@ export async function dispatchMattermostInboundTurn(
               }
               return false;
             },
-            onPlanUpdate: async (payloadValue) => {
-              if (!draftProgressEnabled || payloadValue.phase !== "update") {
-                return false;
-              }
-              const boundarySettled = enterBlockPreviewActivity("tool");
-              const progressSettled = progressDraft.pushPlanProgress(payloadValue.steps, {
-                explanation: payloadValue.explanation,
-                explanationFormat: payloadValue.explanationFormat,
-              });
-              hasStreamedPreview = true;
-              const [, visible] = await Promise.all([boundarySettled, progressSettled]);
-              return visible;
-            },
+            onPlanUpdate: draftProgressEnabled
+              ? async (payloadValue) => {
+                  if (payloadValue.phase !== "update") {
+                    return false;
+                  }
+                  const boundarySettled = enterBlockPreviewActivity("tool");
+                  const progressSettled = progressDraft.pushPlanProgress(payloadValue.steps, {
+                    explanation: payloadValue.explanation,
+                    explanationFormat: payloadValue.explanationFormat,
+                  });
+                  hasStreamedPreview = true;
+                  const [, visible] = await Promise.all([boundarySettled, progressSettled]);
+                  return visible;
+                }
+              : undefined,
             onToolStart: (payload) => progressDraft.pushToolEvent(payload),
             onItemEvent: async (payloadLocal) => {
               if (!draftProgressEnabled) {

@@ -2,6 +2,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
 import {
   buildTtsSystemPromptHint,
   createMockSpeechProvider,
@@ -104,6 +106,97 @@ describe("TTS runtime native voice-note routing", () => {
   });
 
   afterEach(resetTtsRuntime);
+
+  it.each(["success", "failure"])(
+    "does not save audio or start a fallback after cancelled synthesis reports %s",
+    async (outcome) => {
+      const started = Promise.withResolvers<void>();
+      const completion = Promise.withResolvers<Awaited<ReturnType<typeof synthesizeMock>>>();
+      const fallback = vi.fn(synthesizeMock);
+      const persist = vi.fn(async () => "cancelled.mp3");
+      installSpeechProviders([
+        createMockSpeechProvider("primary", {
+          synthesize: () => {
+            started.resolve();
+            return completion.promise;
+          },
+        }),
+        createMockSpeechProvider("fallback", { synthesize: fallback }),
+      ]);
+      const controller = new AbortController();
+      const reason = new Error("Turn stopped");
+      const pending = textToSpeechCore(
+        {
+          text: "Read this aloud.",
+          cfg: { tts: { provider: "primary" } },
+          channel: "voice-memo-chat",
+          signal: controller.signal,
+        },
+        persist,
+      );
+      await started.promise;
+      controller.abort(reason);
+      if (outcome === "failure") {
+        completion.reject(new Error("Speech request aborted"));
+      } else {
+        completion.resolve({
+          audioBuffer: Buffer.from("late audio"),
+          fileExtension: ".mp3",
+          outputFormat: "mp3",
+          voiceCompatible: false,
+        });
+      }
+      await expect(pending).rejects.toBe(reason);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(transcodeAudioBufferMock).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains conversion cleanup after Stop without publishing audio", async () => {
+    const started = createDeferred();
+    const cleanup = createDeferred();
+    const controller = new AbortController();
+    const reason = new Error("turn stopped during conversion");
+    const persist = vi.fn(async () => "cancelled.caf");
+    let settled = false;
+    transcodeAudioBufferMock.mockImplementationOnce(async () => {
+      retainCommandProcessCleanup(cleanup.promise);
+      started.resolve();
+      return { ok: false, reason: "transcoder-failed" };
+    });
+    const pending = textToSpeechCore(
+      {
+        text: "Read this aloud.",
+        cfg: createTtsConfig("openclaw-speech-conversion-cleanup"),
+        channel: "voice-memo-chat",
+        signal: controller.signal,
+      },
+      persist,
+    ).then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    try {
+      await started.promise;
+      controller.abort(reason);
+      await nextEventLoopTurn();
+      expect(settled).toBe(false);
+      expect(persist).not.toHaveBeenCalled();
+      cleanup.resolve();
+      expect(await pending).toBe(reason);
+      expect(persist).not.toHaveBeenCalled();
+    } finally {
+      cleanup.resolve();
+      await pending;
+    }
+  });
 
   it("tries eligible normalized voice models in configured order when a fallback returns to the primary provider", async () => {
     installSpeechProviders([

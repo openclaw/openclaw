@@ -5,6 +5,7 @@ import {
 } from "../../components/command-palette-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { scheduleLayout } from "../../lib/layout-frame.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
   scopedAgentParamsForSession,
@@ -174,7 +175,11 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const historyLoad = getChatHistoryLoadState(state);
     const startup = historyLoad.phase === "failed" && historyLoad.startup;
-    const historyRead = loadChatHistory(state, { startup, supersedeInFlight: true });
+    const historyRead = loadChatHistory(state, {
+      startup,
+      supersedeInFlight: true,
+      reconcileBeforeSend: options?.replaceSession,
+    });
     void refreshPageChat(state, {
       historyLoad: historyRead,
       awaitHistory: true,
@@ -221,7 +226,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected reconcileHistoryAfterRender(): void {
-    this.evaluateHistoryEdge();
+    scheduleLayout(this, () => {
+      this.evaluateHistoryEdge();
+    });
     if (this.conversationPresented) {
       void getTranscriptState(this.presentationId).search.resumeEarlierHistory?.();
     }
