@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { Duplex } from "node:stream";
 import type {
   ComputerDesktopSession,
@@ -441,7 +442,10 @@ class ComputerRfbStream extends Duplex {
         if (!this.frame) {
           throw protocolError("input requires a delivered desktop image");
         }
-        this.clipboardText = message.subarray(8).toString("latin1");
+        if (!isUtf8(message.subarray(8))) {
+          throw protocolError("invalid UTF-8 clipboard text");
+        }
+        this.clipboardText = message.toString("utf8", 8);
         break;
       default:
         throw protocolError(`unsupported client message ${message[0]}`);
@@ -478,8 +482,11 @@ class ComputerRfbStream extends Duplex {
     }
     const held = this.taps.find((tap) => tap.symbol === symbol && !tap.released);
     if (down) {
-      if (held || this.taps.length >= MAX_PENDING_ACTIONS) {
-        throw protocolError("repeated key-down or too many overlapping taps");
+      if (held) {
+        return;
+      }
+      if (this.taps.length >= MAX_PENDING_ACTIONS) {
+        throw protocolError("too many overlapping taps");
       }
       this.taps.push({ symbol, action: this.keyAction(symbol), released: false });
     } else if (held) {
@@ -536,6 +543,10 @@ class ComputerRfbStream extends Duplex {
     this.clipboardText = undefined;
     if (!this.frame || x >= this.width || y >= this.height) {
       throw protocolError("pointer outside delivered desktop");
+    }
+    if (!buttons && !this.pointer && this.keys.size) {
+      this.buttons = 0;
+      return;
     }
     if (buttons & 128 || this.keys.size) {
       throw protocolError("extra buttons or modifier-held pointer input unsupported");

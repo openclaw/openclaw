@@ -568,12 +568,8 @@ export function createHostDesktopService(params: {
       ...(request.requester?.revocationSignal ? [request.requester.revocationSignal] : []),
       ...(request.requester?.signal ? [request.requester.signal] : []),
     ]);
-    // Superseded device tokens can retire this socket without revoking the underlying grant.
-    const isConnected = () => !signal.aborted && !request.requester?.isConnectionInvalidated?.();
     const assertHostCurrent = () => {
-      if (!isConnected()) {
-        throw new Error("Desktop observer connection is no longer current");
-      }
+      signal.throwIfAborted();
       assertCurrent(runtime);
     };
     let computer: ComputerDesktopSession | undefined;
@@ -606,7 +602,7 @@ export function createHostDesktopService(params: {
         requester: {
           ...request.requester,
           signal,
-          isCurrent: () => isConnected() && isCurrent(runtime),
+          isCurrent: () => !signal.aborted && isCurrent(runtime),
         },
         attachment,
         preauth: { auth: "paired-native" },

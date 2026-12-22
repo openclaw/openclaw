@@ -53,6 +53,43 @@ describe("private native desktop bridge", () => {
     client.close();
   });
 
+  it("closes only dispatched native work, including an in-flight first capture", async () => {
+    const write = vi.fn();
+    const client = new NodeHostWorkerBridgeClient(write);
+    client.setConnection(1, true);
+    const signal = new AbortController().signal;
+    const unused = await client.openNativeDesktop("viewer", signal);
+    await expect(unused.snapshot(AbortSignal.abort(new Error("skipped")))).rejects.toThrow(
+      "skipped",
+    );
+    const release = unused.close("attach failed");
+    expect(write).not.toHaveBeenCalled();
+    await release;
+    const desktop = await client.openNativeDesktop("viewer", signal);
+    const capture = desktop.snapshot(signal);
+    const closing = desktop.close("viewer left");
+    const [first, second] = write.mock.calls;
+    assert(first && second);
+    expect(second[0]).toMatchObject({ command: "close", executionId: first[0].executionId });
+    client.handleResponse({
+      type: "native-desktop-response",
+      generation: 1,
+      id: second[0].id,
+      ok: true,
+      result: {},
+    });
+    await closing;
+    client.handleResponse({
+      type: "native-desktop-response",
+      generation: 1,
+      id: first[0].id,
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "retired" },
+    });
+    await expect(capture).rejects.toThrow("retired");
+    client.close();
+  });
+
   it("borrows one registered consumer per native parent and releases it even after route loss", async () => {
     const write = vi.fn();
     const consumer = {
@@ -102,7 +139,7 @@ describe("private native desktop bridge", () => {
       result: { id: "input", ok: true },
     });
     client.setConnection(2, false);
-    await expect(desktop.close("parent gone")).rejects.toThrow("route is closed");
+    await desktop.close("parent gone");
     expect(consumer.close).toHaveBeenCalledTimes(1);
     client.close();
   });

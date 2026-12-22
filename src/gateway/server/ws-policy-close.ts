@@ -29,6 +29,26 @@ const responses = new WeakMap<RespondFn, PolicyResponse>();
 const clients = new WeakMap<GatewayPolicyClient, PolicyClientState>();
 const invalidationListeners = new WeakMap<GatewayPolicyClient, Set<() => void>>();
 
+// A socket can lose access while its admitted source remains valid for other work.
+const transportInvalidation = new WeakMap<
+  Pick<GatewayPolicyClient, "invalidated">,
+  AbortController
+>();
+
+export function gatewayTransportInvalidationSignal(
+  client: Pick<GatewayPolicyClient, "invalidated">,
+): AbortSignal {
+  if (client.invalidated) {
+    return AbortSignal.abort();
+  }
+  let controller = transportInvalidation.get(client);
+  if (!controller) {
+    controller = new AbortController();
+    transportInvalidation.set(client, controller);
+  }
+  return controller.signal;
+}
+
 export function hasCurrentGatewayPolicyClientSource(client: GatewayPolicyClient): boolean {
   return !(client.sourceInvalidated ?? client.invalidated ?? false);
 }
@@ -116,6 +136,7 @@ export function invalidateGatewayPolicyClient(
     (client.sourceInvalidated ?? client.invalidated ?? false) || policy.revokeSource !== false;
   client.invalidated = true;
   client.invalidatedReason ??= policy.reason;
+  transportInvalidation.get(client)?.abort();
   if (client.sourceInvalidated) {
     const listeners = invalidationListeners.get(client);
     invalidationListeners.delete(client);

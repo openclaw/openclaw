@@ -12,7 +12,13 @@ import {
   invokeNodeDesktopStream,
   invokeNodeWorkerDesktopStream,
 } from "./desktop-stream-command.js";
-import { portOf, streamParams, TICKET, useStreamFixture } from "./stream-command.test-support.js";
+import {
+  listen,
+  portOf,
+  streamParams,
+  TICKET,
+  useStreamFixture,
+} from "./stream-command.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { cleanups, closeServer } = useStreamFixture();
@@ -155,6 +161,35 @@ describe("node desktop stream command", () => {
       );
     },
   );
+
+  it("reports native cleanup failure through the invocation when cancelled during attach", async () => {
+    vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({
+      kind: "unreachable",
+      connectionRefused: true,
+    });
+    const controller = new AbortController();
+    const server = http.createServer();
+    server.once("upgrade", (_req, socket) => {
+      controller.abort();
+      socket.destroy();
+    });
+    await listen(server);
+    closeServer(server);
+    const failure = new Error("native desktop route is closed");
+    const close = vi.fn(async () => {
+      throw failure;
+    });
+    await expect(
+      invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: `ws://127.0.0.1:${portOf(server)}`,
+        config: { enabled: true, native: true },
+        signal: controller.signal,
+        openComputer: async () => ({ snapshot: vi.fn(), act: vi.fn(), close }),
+      }),
+    ).rejects.toBe(failure);
+    expect(close).toHaveBeenCalledOnce();
+  });
 
   it("does not fall back to an external desktop when the native provider refuses", async () => {
     const probe = vi

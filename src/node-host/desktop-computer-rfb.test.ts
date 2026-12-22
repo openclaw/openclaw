@@ -298,7 +298,8 @@ it.each(["linux", "darwin"] as const)(
     await frame(stream);
     const client = await viewer(stream, platform === "darwin" ? "MacIntel" : "Linux x86_64");
     const mac = platform === "darwin";
-    client.clipboard("café");
+    const pasted = "café 東京 🦀";
+    client.clipboard(Buffer.from(pasted).toString("latin1"));
     stream.write(request);
     await frame(stream);
     expect(computer.act).not.toHaveBeenCalled();
@@ -309,7 +310,7 @@ it.each(["linux", "darwin"] as const)(
     await frame(stream);
     expect(client.wire[0]?.[0]).toBe(6);
     expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
-      { action: "type", text: "café", refWidth: 1600, screenIndex: 0 },
+      { action: "type", text: pasted, refWidth: 1600, screenIndex: 0 },
       { action: "key", keys: `${mac ? "meta" : "ctrl"}+v`, refWidth: 1600, screenIndex: 0 },
       { action: "type", text: "x", refWidth: 1600, screenIndex: 0 },
     ]);
@@ -742,15 +743,55 @@ it("delivers overlapping physical key taps in press order through the viewer", a
   expect(stream.destroyed).toBe(false);
 });
 
-it("refuses repeated key-down semantics instead of simulating a held key", async () => {
+it("keeps a shortcut intact during passive mouse movement", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  client.event("keydown", "Shift", "ShiftLeft", { shiftKey: true });
+  stream.write(pointer(0, 1, 1));
+  client.event("keydown", "ArrowLeft", "ArrowLeft", { shiftKey: true });
+  client.event("keyup", "ArrowLeft", "ArrowLeft", { shiftKey: true });
+  client.event("keyup", "Shift", "ShiftLeft");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    { action: "key", keys: "shift+Left", refWidth: 1600, screenIndex: 0 },
+  ]);
+});
+
+it.each([
+  [key(true, 0xffe1), pointer(1, 0, 0)],
+  [pointer(1, 0, 0), key(true, 0xffe1), pointer(0, 1, 1)],
+])("refuses modified pointer gestures without native clicks or drags (%#)", async (...messages) => {
   const { stream, computer } = fixture();
   await handshake(stream);
   stream.write(request);
   await frame(stream);
   const failed = once(stream, "error");
-  stream.write(Buffer.concat([key(true, 97), key(true, 97)]));
-  expect(String((await failed)[0])).toContain("repeated key-down");
+  stream.write(Buffer.concat(messages));
+  expect(String((await failed)[0])).toContain("modifier-held pointer input");
   expect(computer.act).not.toHaveBeenCalled();
+});
+
+it("suppresses viewer key repeats until release and accepts the next tap", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  client.event("keydown", "Backspace", "Backspace");
+  client.event("keydown", "Backspace", "Backspace", { repeat: true });
+  client.event("keyup", "Backspace", "Backspace");
+  client.event("keydown", "Backspace", "Backspace");
+  client.event("keyup", "Backspace", "Backspace");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    { action: "key", keys: "Backspace", refWidth: 1600, screenIndex: 0 },
+    { action: "key", keys: "Backspace", refWidth: 1600, screenIndex: 0 },
+  ]);
 });
 
 it("aborts an in-flight capture and closes the native owner once without late pixels", async () => {

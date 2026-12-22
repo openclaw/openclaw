@@ -7,6 +7,9 @@ import type { DesktopSizingMode } from "./desktop-panel-state.ts";
 import { openDesktopSocket } from "./desktop-socket.ts";
 import { observeNoVncFirstImage, type NoVncFirstImageHost } from "./novnc-first-image.ts";
 
+// Matches MAX_TEXT_BYTES in the native desktop-computer-rfb adapter.
+const MAX_NATIVE_CLIPBOARD_BYTES = 16 * 1024;
+
 export type DesktopDisconnectDetail = {
   clean: boolean;
   code?: number;
@@ -287,7 +290,16 @@ export class DesktopClient {
       if (!event.clipboardData?.types.includes("text/plain")) {
         return;
       }
-      rfb.clipboardPasteFrom(event.clipboardData.getData("text/plain"));
+      let text = event.clipboardData.getData("text/plain");
+      if (options.nativeInput) {
+        // The native adapter reads UTF-8 bytes from noVNC's Latin-1 ClientCutText carrier.
+        const bytes = new TextEncoder().encode(text);
+        if (bytes.length > MAX_NATIVE_CLIPBOARD_BYTES) {
+          return;
+        }
+        text = String.fromCharCode(...bytes);
+      }
+      rfb.clipboardPasteFrom(text);
       clipboardPress("v");
     };
     const trackPointerDown = (event: PointerEvent) => {

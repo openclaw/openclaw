@@ -507,71 +507,75 @@ it("takes control without opening a viewer and ignores an idle superseded viewer
 });
 
 describe("provider-owned Gateway desktop", () => {
-  it("stops native capture on device revocation after the observing RPC ends", async () => {
-    const context = {};
-    const registry = createDesktopSessionRegistry();
-    cleanups.push(() => registry.stopAll());
-    unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
-    const connection = new AbortController();
-    const admitted = vi.fn(() => true);
-    const grant = captureGatewayDeviceRevocation(
-      context,
-      { deviceId: "viewer" },
-      admitted,
-      connection.signal,
-    );
-    const client = {
-      socket: { close: vi.fn() },
-      connId: "native-host",
-      connectionSignal: connection.signal,
-      connect: {
-        minProtocol: 1,
-        maxProtocol: 1,
-        client: {
-          id: GATEWAY_CLIENT_IDS.CONTROL_UI,
-          version: "test",
-          platform: "test",
-          mode: "webchat" as const,
+  it.each(["token replacement", "device revocation"])(
+    "stops native capture on %s after the observing RPC ends",
+    async (reason) => {
+      const context = {};
+      const registry = createDesktopSessionRegistry();
+      cleanups.push(() => registry.stopAll());
+      unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
+      const connection = new AbortController();
+      const admitted = vi.fn(() => true);
+      const grant = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "viewer" },
+        admitted,
+        connection.signal,
+      );
+      const client = {
+        socket: { close: vi.fn() },
+        connId: "native-host",
+        connectionSignal: connection.signal,
+        connect: {
+          minProtocol: 1,
+          maxProtocol: 1,
+          client: {
+            id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+            version: "test",
+            platform: "test",
+            mode: "webchat" as const,
+          },
         },
-      },
-    };
-    const requester = resolveDesktopObserveRequester({
-      client,
-      hasCurrentClientAuthority: grant.isCurrent,
-    });
-    const stopped = createDeferred();
-    const openComputer = vi.fn(
-      async (_request: { signal: AbortSignal; assertCurrent(): void }) => ({
-        snapshot: vi.fn(),
-        act: vi.fn(),
-        close: async () => stopped.resolve(),
-      }),
-    );
-    const service = createHostDesktopService({
-      getConfig: () => ({ enabled: true, native: true }),
-      registry,
-      openComputer,
-    });
-    await service.observe({ control: true, requester });
-    grant.release();
-    admitted.mockClear();
-    const session = openComputer.mock.calls[0]![0];
-    session.assertCurrent();
-    expect(admitted).not.toHaveBeenCalled();
-    invalidateGatewayPolicyClient(client, {
-      code: 1008,
-      reason: "superseded",
-      message: "reconnect",
-      revokeSource: false,
-    });
-    expect(session.signal.aborted).toBe(false);
-    expect(() => session.assertCurrent()).toThrow("connection");
-    expect(admitted).not.toHaveBeenCalled();
-    invalidateGatewayDeviceRevocation(context, "viewer");
-    expect(connection.signal.aborted).toBe(false);
-    expect(session.signal.aborted).toBe(true);
-    await stopped.promise;
-  });
+      };
+      const requester = resolveDesktopObserveRequester({
+        client,
+        hasCurrentClientAuthority: grant.isCurrent,
+      });
+      const stopped = createDeferred();
+      const openComputer = vi.fn(
+        async (_request: { signal: AbortSignal; assertCurrent(): void }) => ({
+          snapshot: vi.fn(),
+          act: vi.fn(),
+          close: async () => stopped.resolve(),
+        }),
+      );
+      const service = createHostDesktopService({
+        getConfig: () => ({ enabled: true, native: true }),
+        registry,
+        openComputer,
+      });
+      await service.observe({ control: true, requester });
+      grant.release();
+      admitted.mockClear();
+      const session = openComputer.mock.calls[0]![0];
+      session.assertCurrent();
+      expect(admitted).not.toHaveBeenCalled();
+      if (reason === "token replacement") {
+        invalidateGatewayPolicyClient(client, {
+          code: 1008,
+          reason: "superseded",
+          message: "reconnect",
+          revokeSource: false,
+        });
+      } else {
+        invalidateGatewayDeviceRevocation(context, "viewer");
+      }
+      expect(admitted).not.toHaveBeenCalled();
+      expect(connection.signal.aborted).toBe(false);
+      expect(session.signal.aborted).toBe(true);
+      await stopped.promise;
+    },
+  );
 
   it("opens a paired-native stream only after the implicit VNC server is absent", async () => {
     const registry = createDesktopSessionRegistry();

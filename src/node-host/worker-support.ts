@@ -255,13 +255,13 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
     if (!this.isCurrentConnection(generation)) {
       throw new Error("node-host native desktop route is closed");
     }
-    const executionId = randomUUID();
+    let executionId: string | undefined;
     if (this.desktopConsumers.has(parentInvokeId)) {
       throw new Error("duplicate native desktop parent");
     }
     const consumer: DesktopConsumer = { signal, operations: new Map() };
     this.desktopConsumers.set(parentInvokeId, consumer);
-    const request = async (command: string, params: unknown, requestSignal?: AbortSignal) => {
+    const request = async (command: string, params: object, requestSignal?: AbortSignal) => {
       const operationSignal =
         command === "close"
           ? requestSignal
@@ -294,6 +294,8 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         throw new Error("native desktop request id collision");
       }
       operationSignal?.addEventListener("abort", onAbort, { once: true });
+      // A close for an unknown ID reserves a Mac execution slot until route retirement.
+      executionId ??= randomUUID();
       this.writeMessage({
         type: "native-desktop",
         generation,
@@ -301,7 +303,7 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         parentInvokeId,
         executionId,
         command,
-        params,
+        params: { ...params, executionId },
       });
       return pending.promise;
     };
@@ -312,23 +314,23 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
         ...parseScreenSnapshotResult(
           await request(
             "screen.snapshot",
-            { executionId, maxWidth: 1600, quality: 0.72, format: "jpeg" },
+            { maxWidth: 1600, quality: 0.72, format: "jpeg" },
             captureSignal,
           ),
         ),
         referenceWidth: 1600,
       }),
       act: async (params, actionSignal) =>
-        parseComputerActResult(
-          await request("computer.act", { ...params, executionId }, actionSignal),
-        ),
+        parseComputerActResult(await request("computer.act", params, actionSignal)),
       close: async () => {
         if (closed) {
           return;
         }
         closed = true;
         try {
-          await request("close", { executionId });
+          if (executionId) {
+            await request("close", {});
+          }
         } finally {
           await this.closeDesktopConsumer(consumer, "viewer-closed");
           if (this.desktopConsumers.get(parentInvokeId) === consumer) {

@@ -10,12 +10,12 @@ import {
 } from "../ingress-attribution.js";
 import type { GatewayClient } from "../server-methods/client-types.js";
 import type { RemoteIngressPrincipalSnapshot } from "../server/client-identity-types.js";
+import { gatewayTransportInvalidationSignal } from "../server/ws-policy-close.js";
 
 export type DesktopObserveRequester = {
   connId?: string;
   operatorName?: string;
   signal?: AbortSignal;
-  isConnectionInvalidated?: () => boolean;
   revocationSignal?: AbortSignal;
   retainRevocation?: () => (() => void) | undefined;
   remoteIngressPrincipal?: RemoteIngressPrincipalSnapshot;
@@ -31,14 +31,16 @@ export function resolveDesktopObserveRequester(options: {
   if (!client) {
     return undefined;
   }
+  const invalidated = gatewayTransportInvalidationSignal(client);
   return {
     connId: client.connId,
     operatorName:
       client.authenticatedUserProfile?.displayName?.trim() ||
       client.authenticatedUserId?.trim() ||
       undefined,
-    signal: client.connectionSignal,
-    isConnectionInvalidated: () => client.invalidated === true,
+    signal: client.connectionSignal
+      ? AbortSignal.any([client.connectionSignal, invalidated])
+      : invalidated,
     revocationSignal: readGatewayDeviceRevocationSignal(hasCurrentClientAuthority),
     retainRevocation: () => retainGatewayDeviceRevocation(hasCurrentClientAuthority),
     remoteIngressPrincipal: client.internal?.remoteIngressPrincipal,

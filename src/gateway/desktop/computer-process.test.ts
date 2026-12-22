@@ -8,6 +8,10 @@ import type {
   SpawnInput,
 } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import {
+  gatewayTransportInvalidationSignal,
+  invalidateGatewayPolicyClient,
+} from "../server/ws-policy-close.js";
 import { startComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError, type ComputerHostInput } from "./computer-protocol.js";
 import {
@@ -272,6 +276,38 @@ describe("Gateway computer process", () => {
     await expect(f.invoke({ command: "screen.snapshot", params: {} })).rejects.toThrow();
     expect(f.messages.filter((message) => message.type === "invoke")).toHaveLength(1);
   });
+});
+
+it("cancels queued desktop input before socket teardown without stopping the agent helper", async () => {
+  const f = createChildFixture();
+  await f.child.ready;
+  const client = { invalidated: false, socket: { close: vi.fn() } };
+  const result = f.invoke({
+    command: "desktop.act",
+    params: {
+      desktopId: "123e4567-e89b-42d3-a456-426614174000",
+      params: { action: "key", keys: "Return" },
+    },
+    signal: gatewayTransportInvalidationSignal(client),
+  });
+  const rejected = expect(result).rejects.toThrow();
+  const queued = await f.invocationReceived.promise;
+  const close = vi.fn(() => f.messages.slice());
+  invalidateGatewayPolicyClient(client, {
+    code: 4001,
+    reason: "device-token-replaced",
+    message: "reconnect",
+    revokeSource: false,
+    close,
+  });
+  await rejected;
+  expect(close.mock.results[0]?.value).toContainEqual({ type: "cancel", id: queued.id });
+  expect(f.child.isCurrent()).toBe(true);
+  const closing = f.child.close();
+  await f.stopReceived.promise;
+  f.exit();
+  f.extinction.resolve();
+  await closing;
 });
 
 it("cancels a desktop capture without closing the borrowed agent helper", async () => {

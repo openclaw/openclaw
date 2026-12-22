@@ -17,11 +17,19 @@ const desktopObserve = {
   control: true,
 };
 
-async function openKeyboard(page: Page, beforeReady?: (panel: Locator) => Promise<void>) {
+async function openKeyboard(
+  page: Page,
+  beforeReady?: (panel: Locator) => Promise<void>,
+  auth?: "none" | "ard-account" | "vnc-password",
+) {
   const gateway = await installMockGateway(page, {
     deferredMethods: ["environments.list", "desktop.observe"],
     featureMethods: ["desktop.observe", "environments.list"],
-    methodResponses: { "desktop.observe": desktopObserve },
+    methodResponses: {
+      "desktop.observe": auth
+        ? { ...desktopObserve, auth, preauthenticated: true }
+        : desktopObserve,
+    },
   });
   await page.goto(`${suite.server.baseUrl}focus/desktop/control/source/gateway`);
   await gateway.waitForRequest("environments.list");
@@ -85,6 +93,38 @@ function keyPresses(keysyms: readonly number[]) {
 }
 
 suite.define(() => {
+  it.each(["none", "ard-account", "vnc-password"] as const)(
+    "sends a trusted canvas paste via preauthenticated noVNC (%s)",
+    async (auth) => {
+      await suite.withPage(
+        { serviceWorkers: "block", permissions: ["clipboard-write"] },
+        async ({ page }) => {
+          const { panel, peer } = await openKeyboard(page, undefined, auth);
+          await panel.locator(".desktop-surface canvas").click();
+          const paste = async (text: string) => {
+            await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+            await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+          };
+          if (auth === "none") {
+            await paste("🦀".repeat(4096) + "a");
+            expect(await peer.events()).toEqual(["authenticated:1"]);
+            expect((await peer.keyEvents()).some(({ keysym }) => keysym === 0x76)).toBe(false);
+          }
+          const text = auth === "none" ? "café 東京 🦀" : "café";
+          await paste(text);
+          const bytes = Buffer.from(text, auth === "none" ? "utf8" : "latin1");
+          expect(await peer.events()).toEqual([
+            "authenticated:1",
+            `cut-text:${[6, 0, 0, 0, 0, 0, 0, bytes.length, ...bytes].join(",")}`,
+          ]);
+          expect((await peer.keyEvents()).filter(({ keysym }) => keysym === 0x76)).toEqual(
+            keyPresses([0x76]),
+          );
+        },
+      );
+    },
+  );
+
   it.each([
     { destination: "canvas", release: true },
     { destination: "toolbar", release: true },
