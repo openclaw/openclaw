@@ -952,20 +952,12 @@ extension RootTabs {
 
     private func showSidebar() {
         if !self.isSidebarDrawerLayout { self.splitSidebarVisibility = true }
-        self.setSidebarPresented(true)
+        self.sidebarPresentation.setPresented(true, animation: self.sidebarAnimation)
     }
 
     private func hideSidebar() {
         if !self.isSidebarDrawerLayout { self.splitSidebarVisibility = false }
-        self.setSidebarPresented(false)
-    }
-
-    private func setSidebarPresented(_ isPresented: Bool) {
-        withAnimation(self.sidebarAnimation) {
-            self.sidebarPresentation.isPresented = isPresented
-        } completion: {
-            self.sidebarPresentation.isSettledPresented = self.sidebarPresentation.isPresented
-        }
+        self.sidebarPresentation.setPresented(false, animation: self.sidebarAnimation)
     }
 
     private func updateSidebarLayout(_ layoutMode: SidebarLayoutMode) {
