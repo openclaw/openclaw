@@ -521,7 +521,6 @@ export class SidebarSessionProjection {
   revision = 0;
   createdOrderRevision = 0;
   #observedResults: readonly { sessions: readonly { key: string }[] }[] = [];
-
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
