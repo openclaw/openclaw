@@ -692,6 +692,7 @@ export async function handleDirectiveOnly(
   if (modelSelection) {
     parts.push(
       formatModelSelectionScopeAck({
+        session: params,
         selection: modelSelection,
         configuredDefaultUpdate,
         ...(params.stickyModelSelectionTarget

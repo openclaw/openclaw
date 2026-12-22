@@ -31,7 +31,7 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
-function resolveSessionChannelModelRef(
+export function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
     agentId: string;
@@ -192,6 +192,7 @@ export function resolveSessionSelectedModelRef(
     cfg: params.cfg,
     agentId: params.agentId,
     entry,
+    sessionKey: params.sessionKey,
     defaultProvider: lookup.defaultProvider,
     allowPluginNormalization: params.allowPluginNormalization,
     manifestPlugins: params.manifestPlugins,

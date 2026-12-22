@@ -378,6 +378,7 @@ export async function applyInlineDirectiveOverrides(params: {
         }
         const parts = [
           formatModelSelectionScopeAck({
+            session: params,
             selection: {
               ...modelSelection,
               isDefault: sessionEntry.modelOverrideSource === "default",

@@ -546,8 +546,10 @@ it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
         modelOverride: "configured",
         modelOverrideSource: "user",
       });
-      await patchSuccessfully({ key, model: null }, config);
+      const [ok, result] = await patchSession({ key, model: null }, config);
+      expect(ok).toBe(true);
       expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+      expect(result).toMatchObject({ resolved: { modelProvider: "fixture", model: "y" } });
     }),
 );
 

@@ -9,6 +9,7 @@ import {
   sessionSnapshotChangesApplied,
 } from "../../config/sessions/session-snapshot-merge.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
+import { resolveSessionChannelModelRef } from "../../gateway/session-utils-model-selection.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { ReplyPayload } from "../types.js";
 import type { HandleDirectiveOnlyParams } from "./directive-handling.params.js";
@@ -44,6 +45,10 @@ export const withOptions = (line: string, options: string) => `${line}\nOptions:
 
 export function formatModelSelectionScopeAck(params: {
   selection: ModelDirectiveSelection;
+  session: Pick<
+    HandleDirectiveOnlyParams,
+    "cfg" | "agentId" | "sessionEntry" | "sessionKey" | "ctx" | "defaultProvider"
+  >;
   configuredDefaultUpdate?: StickyModelSelectionDispatchOutcome;
   stickyModelSelectionTarget?: AgentModelPrimaryWriteTarget;
 }): string {
@@ -51,7 +56,12 @@ export function formatModelSelectionScopeAck(params: {
   const ref = `${provider}/${model}`;
   const label = alias ? `${alias} (${ref})` : ref;
   if (isDefault && !params.stickyModelSelectionTarget) {
-    return `Session model reset to configured default (${label}).`;
+    const channel = resolveSessionChannelModelRef({
+      ...params.session,
+      entry: params.session.sessionEntry,
+    });
+    const selected = channel ? `${channel.provider}/${channel.model}` : label;
+    return `Session model reset to configured default (${selected}).`;
   }
   const targetLabel =
     params.stickyModelSelectionTarget === "agent"
