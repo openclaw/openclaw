@@ -122,6 +122,7 @@ gateway.controlUi.sessionObserver
 gateway.nodes.ssh.*
 gateway.openclawId.enabled
 gateway.roles.default
+labs.catalogRetrieval
 local.accent
 local.background.presentation
 local.background.showInSessions

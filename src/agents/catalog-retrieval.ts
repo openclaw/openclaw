@@ -12,7 +12,8 @@ import { resolveAgentDir } from "./agent-scope-config.js";
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 
-const MAX_DOCUMENTS = 128;
+const BATCH_SIZE = 128;
+const MAX_DOCUMENTS = 4 * BATCH_SIZE;
 const MAX_DIMENSIONS = 4096;
 const MIN_SIMILARITY = 0.6;
 const MAX_SEARCHES = 8;
@@ -222,9 +223,13 @@ async function rankEmbeddings(
   const { config, agentId, provider, model, signal, assertCurrent } = request;
   const documents: string[] = [];
   const positions: number[] = [];
-  for (const [position, { name, description }] of search.entries
-    .slice(0, MAX_DOCUMENTS)
-    .entries()) {
+  const count = Math.min(search.entries.length, MAX_DOCUMENTS);
+  for (let i = 0; i < count; i++) {
+    const position =
+      search.entries.length <= MAX_DOCUMENTS
+        ? i
+        : Math.round((i * (search.entries.length - 1)) / (MAX_DOCUMENTS - 1));
+    const { name, description } = search.entries[position]!;
     const text = name + " " + description.split("\n", 1)[0];
     if (
       text.length <= 4096 &&
@@ -268,12 +273,21 @@ async function rankEmbeddings(
       )
       .digest("hex");
     if (key !== cache.key || owner !== cache.owner || client.weightsChanged?.aborted) {
-      const vectors = await client.embedBatch(documents, { inputType: "document", signal });
-      assertCurrent();
-      if (vectors.length !== documents.length) {
-        return [];
+      const vectors: Float32Array[] = [];
+      for (let offset = 0; offset < documents.length; offset += BATCH_SIZE) {
+        assertCurrent();
+        const batch = documents.slice(offset, offset + BATCH_SIZE);
+        const embedded = await client.embedBatch(batch, { inputType: "document", signal });
+        assertCurrent();
+        if (embedded.length !== batch.length) {
+          return [];
+        }
+        for (const vector of embedded) {
+          vectors.push(normalize(vector, query.length));
+        }
       }
-      cache.vectors = vectors.map((vector) => normalize(vector, query.length));
+      assertCurrent();
+      cache.vectors = vectors;
       cache.key = key;
       cache.owner = owner;
     }

@@ -20,6 +20,7 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 | Surface                 | Key                                                                     | Use it when                                                                                                                       | More                                                                                                       |
 | ----------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Catalog retrieval model | `agents.defaults.experimental.retrievalModel`                           | You want a separate model to find installed skills or tools after a local search misses                                           | [Multilingual search](/tools/tool-search#multilingual-search)                                              |
 | Codex harness           | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox#sandboxed-native-execution) |
 | Cloud workers           | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                                         |
 | This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
@@ -31,7 +32,7 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
 
-Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
+Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop. **Catalog retrieval model** opens the [multilingual search settings](/tools/tool-search#multilingual-search) in **Agent defaults**.
 
 - **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.

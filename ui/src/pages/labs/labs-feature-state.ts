@@ -16,7 +16,7 @@ export const BOOLEAN_GATE = {
   resetScope: "gate",
 } as const;
 
-function recordAtPath(config: Record<string, unknown>, path: readonly string[]): unknown {
+export function recordAtPath(config: Record<string, unknown>, path: readonly string[]): unknown {
   let current: unknown = config;
   for (const segment of path) {
     if (!isRecord(current)) {

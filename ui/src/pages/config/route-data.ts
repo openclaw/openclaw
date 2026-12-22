@@ -25,6 +25,11 @@ export const appearanceSettingsRouteTarget = (targetId: string) =>
   ({ routeId: "appearance", search: "?section=__appearance__", hash: `#${targetId}` }) as const;
 
 export const SETTINGS_ROUTE_TARGETS = {
+  catalogRetrieval: {
+    routeId: "ai-agents",
+    search: "?section=agents&advanced=1",
+    hash: "#agents.defaults.experimental.retrievalModel.enabled",
+  },
   modelBehavior: {
     routeId: "model-providers",
     hash: `#${MODEL_SETTINGS_TARGET_IDS.behavior}`,

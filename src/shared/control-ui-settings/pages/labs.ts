@@ -6,6 +6,7 @@ export const LABS_SETTINGS = defineSettingsPage({
   settings: {
     "agents.defaults.experimental.decisionAssistance": { label: "Decision assistance" },
     "agents.defaults.experimental.usageRankedToolIndex": { label: "Usage-ranked tool index" },
+    "labs.catalogRetrieval": { label: "Catalog retrieval model" },
     "gateway.controlUi.experimental.composerPredictions.enabled": {
       label: "Composer predictions",
     },

@@ -13,11 +13,13 @@ import {
 import { ErrorDetails } from "../../components/config-error.tsx";
 import {
   LearnMoreLink,
+  SettingsNavRow,
   SettingsPage,
   SettingsPageHeader,
   SettingsRow,
   SettingsSection,
   SettingsToggleRow,
+  SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerLabsEnglish } from "../../i18n/locales/en-labs.ts";
@@ -30,8 +32,9 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { SETTINGS_ROUTE_TARGETS } from "../config/route-data.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
-import { resolveLabFeatureState, type LabFeature } from "./labs-feature-state.ts";
+import { recordAtPath, resolveLabFeatureState, type LabFeature } from "./labs-feature-state.ts";
 import { labFeatureMergePatch, labFeatureResetPatch, LAB_FEATURES } from "./labs-registry.ts";
 
 registerEnglishCatalog(registerLabsEnglish);
@@ -85,7 +88,7 @@ export function LabsPage() {
   function editableConfig(): Record<string, unknown> | null {
     return resolveEditableSnapshotConfig(config.read().state.configSnapshot);
   }
-  function decisionPreferenceKnown(): boolean {
+  function configReady(): boolean {
     const state = config.read().state;
     return (
       state.connected &&
@@ -120,11 +123,7 @@ export function LabsPage() {
     const scope = page.capture();
     const gateway = context.gateway;
     const runtimeConfig = context.runtimeConfig;
-    if (
-      !scope ||
-      !canToggle() ||
-      (featureId === "decisionAssistance" && !decisionPreferenceKnown())
-    ) {
+    if (!scope || !canToggle() || (featureId === "decisionAssistance" && !configReady())) {
       return;
     }
     const view = presentation();
@@ -191,6 +190,32 @@ export function LabsPage() {
       gateway: { controlUi: { experimental: { composerPredictions: { model } } } },
     });
   }
+  function CatalogRetrievalRow() {
+    const target = SETTINGS_ROUTE_TARGETS.catalogRetrieval;
+    const enabled = () =>
+      recordAtPath(editableConfig() ?? {}, [
+        "agents",
+        "defaults",
+        "experimental",
+        "retrievalModel",
+        "enabled",
+      ]) === true;
+    return (
+      <SettingsNavRow
+        setting="labs.catalogRetrieval"
+        title={t("labsPage.catalogRetrieval.title")}
+        description={t("labsPage.catalogRetrieval.description")}
+        control={
+          configReady() ? (
+            <SettingsValue value={t(enabled() ? "common.enabled" : "common.disabled")} />
+          ) : null
+        }
+        onClick={() =>
+          context.navigate(target.routeId, { search: target.search, hash: target.hash })
+        }
+      />
+    );
+  }
   function FeatureRow(props: { feature: LabFeature }) {
     const featureState = () => resolveLabFeatureState(editableConfig(), props.feature);
     const checked = () => {
@@ -201,7 +226,7 @@ export function LabsPage() {
     };
     return (
       <>
-        {props.feature.id === "decisionAssistance" && !decisionPreferenceKnown() ? (
+        {props.feature.id === "decisionAssistance" && !configReady() ? (
           <SettingsRow
             info
             title={props.feature.title()}
@@ -267,6 +292,7 @@ export function LabsPage() {
             }
           />
         )}
+        {props.feature.id === "usageRankedToolIndex" ? <CatalogRetrievalRow /> : null}
         {props.feature.id === "composerPredictions" ? (
           <SettingsSelectRow
             setting="gateway.controlUi.experimental.composerPredictions.model"

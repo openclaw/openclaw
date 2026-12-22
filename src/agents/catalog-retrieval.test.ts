@@ -9,6 +9,7 @@ import { createTestOperatorAuthority } from "./admitted-run-context.test-support
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
 import {
   expectCompleted,
+  jsonTool,
   mcpTool,
   resetCodeModeTestState,
   runUntilCompleted,
@@ -343,10 +344,168 @@ it("bounds the metadata batch, skips flagged descriptions and preserves result l
     skills: [{ name: "archive-1" }, { name: "archive-10" }],
     hasMore: true,
   });
-  const docs: string[] = fake.batch.mock.calls[0]![0];
-  expect(docs).toHaveLength(127);
+  const docs: string[] = fake.batch.mock.calls.flatMap(([batch]) => batch);
+  expect(docs).toHaveLength(149);
+  expect(fake.batch.mock.calls.map(([batch]) => batch.length)).toEqual([128, 21]);
   expect(docs.every((doc) => doc.length <= 192 && !doc.includes("PRIVATE_"))).toBe(true);
 });
+
+function largeSkills(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...skill,
+    name: i === count - 1 ? "zz_archive" : "index_" + i,
+    description: i === count - 1 ? skill.description : "Calendar events",
+  }));
+}
+
+function largeMcpCatalog() {
+  return Array.from({ length: 415 }, (_, i) => {
+    const tail = i === 414;
+    return mcpTool({
+      name: tail ? "zz_notes_lookup" : "calendar_" + i,
+      serverName: tail ? "zz_notes" : "calendar",
+      toolName: tail ? "lookup" : "event_" + i,
+      description: tail ? "Memory recall" : "Calendar events",
+    });
+  });
+}
+
+it.each(["embedding", "generation"] as const)(
+  "finds the final skill and MCP tool in large Code Mode catalogs with %s",
+  async (mode) => {
+    const ctx = {
+      config: config(mode),
+      agentId: "alice",
+      catalogRef: createToolSearchCatalogRef(),
+    };
+    const [execTool, waitTool] = createCodeModeTools(ctx);
+    const tools = largeMcpCatalog();
+    applyCodeModeCatalog({
+      ...ctx,
+      tools: [execTool!, waitTool!, ...tools, ...createInstalledSkillTools(largeSkills(286), ctx)],
+    });
+    const run = (code: string) =>
+      runUntilCompleted({ execTool: execTool!, waitTool: waitTool!, code });
+    const expected = [["zz_archive"], ["MCP.zzNotes.lookup"]];
+    expectCompleted(await run(discover.replaceAll("记忆召回", "memory recall")), expected);
+    expect(fake.create).not.toHaveBeenCalled();
+    expect(fake.acquire).not.toHaveBeenCalled();
+    expectCompleted(await run(discover), expected);
+    if (mode === "embedding") {
+      expect(fake.batch.mock.calls.map(([batch]) => batch.length)).toEqual([
+        128, 128, 30, 128, 128, 128, 33,
+      ]);
+      expect(fake.batch.mock.calls[2]![0].at(-1)).toContain("Memory recall");
+      expect(fake.batch.mock.calls[6]![0]).toContainEqual(expect.stringContaining("Memory recall"));
+    }
+    expect(tools.at(-1)!.execute).not.toHaveBeenCalled();
+  },
+);
+
+it.each([415, 482])(
+  "ranks the last of %i tools globally and reuses the full visible vector set",
+  async (size) => {
+    const catalogRef = createToolSearchCatalogRef();
+    const tools = largeMcpCatalog();
+    if (size === 482) {
+      tools.push(
+        ...Array.from({ length: 66 }, (_, i) => jsonTool("builtin_" + i, {}, "Calendar events")),
+        jsonTool("zz_tail", {}, "Memory recall"),
+      );
+      tools[414]!.description = "Calendar events";
+    }
+    registerHeadlessToolSearchCatalog({ catalogRef, tools });
+    const [search] = createToolSearchTools({
+      config: config("embedding"),
+      agentId: "alice",
+      catalogRef,
+    });
+    for (const query of ["memory recall", "记忆召回", "记忆召回"]) {
+      expect((await search!.execute("q", { query, limit: 1 })).details).toMatchObject([
+        { name: size === 415 ? "zz_notes_lookup" : "zz_tail" },
+      ]);
+    }
+    expect(fake.embed).toHaveBeenCalledTimes(2);
+    expect(fake.batch.mock.calls.map(([batch]) => batch.length)).toEqual([
+      128,
+      128,
+      128,
+      size - 384,
+    ]);
+    expect(fake.batch.mock.calls[3]![0].at(-1)).toContain("Memory recall");
+  },
+);
+
+it("keeps an explicitly disabled model local and preserves English results in a large catalog", async () => {
+  const disabled = config("embedding");
+  disabled.agents!.defaults!.experimental!.retrievalModel!.enabled = false;
+  const skills = largeSkills(286);
+  for (const cfg of [config(), disabled, config("embedding"), config("generation")]) {
+    const [search] = createInstalledSkillTools(skills, { config: cfg, agentId: "alice" });
+    const lookup = async (query: string) => (await search!.execute("q", { query })).details;
+    if (!cfg.agents?.defaults?.experimental?.retrievalModel?.enabled) {
+      expect(await lookup("记忆召回")).toMatchObject({ skills: [] });
+    }
+    expect(await lookup("memory recall")).toMatchObject({ skills: [{ name: "zz_archive" }] });
+  }
+  expect(fake.create).not.toHaveBeenCalled();
+  expect(fake.acquire).not.toHaveBeenCalled();
+});
+
+it("stops before the next batch if the visible tool catalog is revoked", async () => {
+  const cfg = config("embedding");
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: largeMcpCatalog() });
+  const [search] = createToolSearchTools({ config: cfg, agentId: "alice", catalogRef });
+  fake.batch.mockImplementationOnce(async (docs: string[]) => {
+    restrictToolSearchCatalog({ catalogRef, allowedToolNames: new Set() });
+    return docs.map(() => [1, 0]);
+  });
+  await expect(search!.execute("q", { query: "记忆召回" })).rejects.toThrow(/catalog/);
+  expect(fake.batch).toHaveBeenCalledOnce();
+  expect(fake.close).toHaveBeenCalledOnce();
+});
+
+it("bounds very large catalogs without dropping the final entry", async () => {
+  const [search] = createInstalledSkillTools(largeSkills(1025), {
+    config: config("embedding"),
+    agentId: "alice",
+  });
+  expect((await search!.execute("q", { query: "记忆召回" })).details).toMatchObject({
+    skills: [{ name: "zz_archive" }],
+  });
+  expect(fake.batch.mock.calls.map(([batch]) => batch.length)).toEqual([128, 128, 128, 128]);
+});
+
+it.each(["timeout", "failure", "short batch"])(
+  "does not cache partial vectors after a second-batch %s",
+  async (reason) => {
+    const [search] = createInstalledSkillTools(largeSkills(286), {
+      config: config("embedding", 250),
+      agentId: "alice",
+    });
+    const fallback = () => search!.execute("q", { query: "记忆召回" });
+    fake.batch.mockImplementationOnce(async (docs: string[]) => docs.map(() => [1, 0]));
+    fake.batch.mockImplementationOnce(async (_docs, { signal }) => {
+      if (reason === "timeout") {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      if (reason === "failure") {
+        throw new Error("provider failed");
+      }
+      return [];
+    });
+    expect((await fallback()).details).toMatchObject({ skills: [] });
+    await vi.waitFor(() => expect(fake.close).toHaveBeenCalledOnce());
+    expect(fake.batch).toHaveBeenCalledTimes(2);
+    expect(fake.batch.mock.calls[0]![1].signal).toBe(fake.batch.mock.calls[1]![1].signal);
+    expect((await fallback()).details).toMatchObject({ skills: [{ name: "zz_archive" }] });
+    expect((await fallback()).details).toMatchObject({ skills: [{ name: "zz_archive" }] });
+    expect(fake.batch.mock.calls.map(([batch]) => batch.length)).toEqual([128, 128, 128, 128, 30]);
+  },
+);
 
 it("isolates cached vectors across interleaved catalogs, caller visibility and query budgets", async () => {
   const cfg = config("embedding");

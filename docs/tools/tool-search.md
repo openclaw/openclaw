@@ -287,9 +287,17 @@ Tool Search.
 ## Multilingual search
 
 If `记忆召回` misses an English-only “memory recall” entry, you can use a separate
-model for discovery. This config-only experiment applies to Code Mode `skills.search`
+model for discovery. This experiment applies to Code Mode `skills.search`
 and `catalog.search` (including MCP), and to `skills_search` and `tool_search`.
 It does not change the conversation model, use Decision assistance, or search ClawHub.
+
+In the Control UI, open **Settings → Labs → Catalog retrieval model** or search
+Settings for **Catalog retrieval model**. This opens the experiment in **Agent defaults**.
+Choose **Embedding** or **Generation**, enter the full `provider/model` ID (including
+self-hosted IDs not in the model picker), and optionally set the timeout. Turn on
+**Enable model-assisted catalog search**. The form saves automatically. Select
+**Apply changes** if prompted. Turn the same switch off to keep your model settings
+without sending searches.
 
 For example, after [configuring Ollama](/providers/ollama) and installing a multilingual
 embedding model:
@@ -325,11 +333,15 @@ runs suggestions or grants access.
 
 **Privacy and cost:** Only a search with no local matches can trigger a request. Queries
 over 256 characters or flagged by secret redaction stay local. Embedding mode also
-sends names and short descriptions for up to the first 128 visible entries (192 characters
-each), not skill bodies, paths, server instructions, or schemas. OpenClaw reuses matching
-document vectors in memory within the same search runtime. Later entries still support
-local word matching. Increase the timeout if a local model needs a cold start. Choose a provider you trust with this data. Hosted requests may cost
-money, and remote or cold models can add latency.
+sends names and short descriptions (up to 192 characters each), not skill bodies, paths,
+server instructions, or schemas. A search embeds one query and, on a cold cache, up to
+four batches of 128 entries under one timeout. For more than 512 visible entries, it
+samples evenly across the catalog, including both ends. Local keyword search still
+covers the entire visible catalog. Only complete document vectors are reused in memory
+for the same catalog and caller within a search runtime.
+
+Increase the timeout if a local model needs a cold start. Choose a provider you trust
+with this data. Hosted requests may cost money, and remote or cold models can add latency.
 
 Each search runtime allows up to eight model-assisted attempts. Errors, invalid replies,
 low similarity, and timeouts preserve the original empty result. A provider may finish
