@@ -18,6 +18,35 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("requires explicit catalog retrieval consent, mode and provider/model without changing old defaults", () => {
+    const setting = { enabled: true, mode: "embedding", model: "localtest/org/model" };
+    for (const retrievalModel of [
+      setting,
+      { ...setting, mode: "generation", timeoutMs: 500 },
+      { ...setting, enabled: false },
+    ]) {
+      const experimental = { retrievalModel };
+      expect(AgentDefaultsSchema.parse({ experimental })?.experimental).toEqual(experimental);
+    }
+    for (const patch of [
+      { enabled: undefined },
+      { mode: "auto" },
+      { model: "small" },
+      { model: "auto/x" },
+      { model: "none/x" },
+      { model: "a/ " },
+      { timeoutMs: 0 },
+      { timeoutMs: 10001 },
+      { fallback: "other" },
+    ]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({
+          experimental: { retrievalModel: { ...setting, ...patch } },
+        }),
+        "experimental.retrievalModel",
+      );
+    }
+  });
   it("accepts up to 100 ordinary children per parent", () => {
     const subagents = { maxChildrenPerAgent: 100 };
     expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);

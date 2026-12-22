@@ -503,6 +503,9 @@ function* createOpenClawToolsSteps(
   };
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
+      config: availabilityConfig,
+      pluginExecutionAuthority: options.pluginExecutionAuthority,
+      agentId: sessionAgentId,
       modelContextWindowTokens: options?.modelContextWindowTokens,
     }),
     headlessUiUnavailable

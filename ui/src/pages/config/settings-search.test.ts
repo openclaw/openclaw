@@ -43,6 +43,17 @@ it.each(["Code Mode", "Tool Search", "QuickJS"])(
   },
 );
 
+it("finds the catalog retrieval editor before the schema or Labs page loads", () => {
+  expect(search("retrieval model")).toContainEqual(
+    expect.objectContaining({
+      label: "Catalog retrieval model",
+      routeId: "ai-agents",
+      search: "?section=agents&advanced=1",
+      hash: "#agents.defaults.experimental.retrievalModel.enabled",
+    }),
+  );
+});
+
 it("normalizes the query once across static blocks and nested settings on a warm miss", () => {
   const options = {
     schema: section("mcp", { server: object({ endpoint: field("Café endpoint") }) }),

@@ -332,13 +332,18 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       label: "Tool Search",
       description: TOOL_SEARCH_DESCRIPTION,
       parameters: resolveSearchParameters(config.searchDefaultLimit),
-      execute: async (toolCallId: string, args: unknown): Promise<AgentToolResult<unknown>> => {
+      execute: async (
+        toolCallId: string,
+        args: unknown,
+        signal?: AbortSignal,
+      ): Promise<AgentToolResult<unknown>> => {
         const request = readToolSearchRequest(args, config);
         try {
           if (request.kind === "single") {
             return formatToolSearchControlResult(
               await runtime.search(request.search.query, {
                 limit: request.search.limit,
+                signal,
                 parentToolCallId: toolCallId,
               }),
               runtime,
@@ -350,6 +355,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
               query: search.query,
               candidates: await runtime.search(search.query, {
                 limit: search.limit,
+                signal,
                 parentToolCallId: toolCallId,
               }),
             })),

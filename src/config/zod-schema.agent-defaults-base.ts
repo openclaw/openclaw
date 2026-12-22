@@ -11,6 +11,7 @@ import {
   AgentModelSchema,
   AgentToolModelSchema,
   DecisionModelSchema,
+  RetrievalModelSchema,
 } from "./zod-schema.agent-model.js";
 
 const NonNegativeByteSizeSchema = z.union([
@@ -82,6 +83,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   experimental: z
     .strictObject({
       decisionAssistance: z.boolean().optional(),
+      retrievalModel: RetrievalModelSchema.optional(),
       usageRankedToolIndex: z.boolean().optional(),
       localModelLean: z.boolean().optional(),
     })

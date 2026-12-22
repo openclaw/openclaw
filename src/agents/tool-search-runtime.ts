@@ -19,6 +19,7 @@ import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
 } from "./agent-tools.execution-validation.js";
+import { createCatalogRetrieval, type CatalogRetrieval } from "./catalog-retrieval.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
@@ -201,6 +202,7 @@ function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
 export class ToolSearchRuntime {
   readonly sourceReplyCell = new ToolSourceReplyCell();
   readonly resultBudget: ToolResultBudget | undefined;
+  private readonly retrieval?: CatalogRetrieval;
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
@@ -225,6 +227,7 @@ export class ToolSearchRuntime {
     } = {},
   ) {
     const { agentId, sessionId, sessionKey, runId } = ctx;
+    this.retrieval = createCatalogRetrieval(ctx);
     this.resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
     this.applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
       runtime: "openclaw",
@@ -237,7 +240,11 @@ export class ToolSearchRuntime {
 
   search = async (
     query: string,
-    options?: { limit?: number; parentToolCallId?: string } & CatalogVisibilityOptions,
+    options?: {
+      limit?: number;
+      parentToolCallId?: string;
+      signal?: AbortSignal;
+    } & CatalogVisibilityOptions,
   ) => {
     const catalog = resolveCatalog(this.ctx);
     catalog.searchCount += 1;
@@ -262,7 +269,34 @@ export class ToolSearchRuntime {
     }
     const index = getToolSearchLexicalIndex(catalog.entries, entries);
     const terms = tokenizeQuery(query);
-    const hits = scoreLexical(index.text, terms);
+    let hits = scoreLexical(index.text, terms);
+    if (this.retrieval && !hits.length && !exactMatches.length) {
+      const snapshot = entries.slice();
+      const signal =
+        options?.signal && this.ctx.abortSignal
+          ? AbortSignal.any([options.signal, this.ctx.abortSignal])
+          : (options?.signal ?? this.ctx.abortSignal);
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        const current = resolveCatalog(this.ctx);
+        const visible = visibleCatalogEntries(current, options);
+        if (
+          current !== catalog ||
+          visible.length !== snapshot.length ||
+          visible.some((entry, i) => entry !== snapshot[i])
+        ) {
+          throw new Error("Tool Search catalog changed during retrieval.");
+        }
+      };
+      hits = await this.retrieval({
+        query: spelling,
+        entries: snapshot,
+        index: index.text,
+        signal,
+        assertCurrent,
+      });
+      assertCurrent();
+    }
     const nameScores = new Map(
       scoreLexical(index.names, terms)
         .filter((hit) => hit.literalMatches > 1)

@@ -14,6 +14,10 @@ import { capabilityCatalogFamilies } from "./capability-catalog.js";
 import type { PluginCapabilityCatalog } from "./capability-catalog.types.js";
 import { normalizePluginsConfig, type NormalizedPluginsConfig } from "./config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import {
+  OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
+  resolveConfiguredGenericEmbeddingProviderId,
+} from "./embedding-provider-config.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
 import { resolvePluginCapabilityCatalogContext } from "./loader-runtime-load.js";
 import { resolveRuntimePluginRegistry, type PluginLoadOptions } from "./loader.js";
@@ -475,7 +479,14 @@ export function preparePluginCapabilityProviderLookup<K extends CapabilityProvid
   let pluginIds = resolvePluginIds(params.key, params.providerId);
   if (pluginIds.runtimePluginIds.length === 0) {
     pluginIds = resolvePluginIds(params.key);
-    if (pluginIds.runtimePluginIds.length === 0) {
+    if (
+      pluginIds.runtimePluginIds.length === 0 ||
+      (params.key === "embeddingProviders" &&
+        pluginIds.runtimePluginIds.length === pluginIds.bundledCompatPluginIds.length &&
+        params.providerId === normalizeOptionalLowercaseString(params.providerId) &&
+        resolveConfiguredGenericEmbeddingProviderId(params.providerId, params.cfg) ===
+          OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID)
+    ) {
       return { load: undefined, resolve: (_entries: PluginRegistry[K]) => undefined };
     }
   }

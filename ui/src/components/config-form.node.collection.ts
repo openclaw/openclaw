@@ -1,5 +1,10 @@
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { copyWithPathPatch, objectFormOfUnion, schemaType } from "../lib/config-form-utils.ts";
+import {
+  copyWithPathPatch,
+  objectFormOfUnion,
+  pathKey,
+  schemaType,
+} from "../lib/config-form-utils.ts";
 import {
   objectAdditionalPropertiesSchema,
   objectPropertyKeys,
@@ -247,6 +252,10 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
         contextLabel,
         helpContext,
         inlineObject: inline,
+        commitOnBlur:
+          params.commitOnBlur ||
+          (propertyKey === "model" &&
+            pathKey(path) === "agents.defaults.experimental.retrievalModel"),
         schema: hasInheritedChild ? { ...node, default: objectValue[propertyKey] } : node,
         value: inherited ? undefined : objectValue[propertyKey],
         path: [...path, propertyKey],
