@@ -117,7 +117,7 @@ export function protectChatsMissingFromDatabase(
     if (
       !refs ||
       !ref ||
-      (item.outcome !== "candidate" && item.outcome !== "verification-required") ||
+      item.outcome !== "candidate" ||
       item.reason === "resume-pending-disposal"
     ) {
       continue;
