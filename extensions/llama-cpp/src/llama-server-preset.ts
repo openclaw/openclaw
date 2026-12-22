@@ -154,6 +154,16 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
 }
 
+function appendSettings(contents: string, lines: readonly string[], newline: string): string {
+  let end = contents.length;
+  while (end > 0 && (contents[end - 1] === "\n" || contents[end - 1] === "\r")) {
+    end -= 1;
+  }
+  const first =
+    end === contents.length ? newline : contents.startsWith("\r\n", end) ? "\r\n" : contents[end];
+  return contents.slice(0, end) + first + lines.map((line) => line + newline).join("");
+}
+
 function updateModelSection(
   sections: Map<string, string>,
   id: string,
@@ -171,7 +181,7 @@ function updateModelSection(
       .toSorted((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
       .at(-1) ?? id;
   const pending = new Set(Object.keys(values));
-  let contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
+  const contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
     PRESET_SETTING_PATTERN,
     (line, key: string, separator: string, _value: string, comment: string, ending: string) => {
       const canonical = PRESET_KEY_ALIASES[key] ?? key;
@@ -182,10 +192,8 @@ function updateModelSection(
       return `${canonical}${separator}${values[canonical]}${comment}${ending}`;
     },
   );
-  for (const key of pending) {
-    contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${key} = ${values[key]}${newline}`;
-  }
-  sections.set(name, contents);
+  const added = [...pending].map((key) => `${key} = ${values[key]}`);
+  sections.set(name, appendSettings(contents, added, newline));
 }
 
 export function buildLlamaServerPreset(

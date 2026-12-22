@@ -132,3 +132,23 @@ describe("managed embedding capacity through server preparation", () => {
     }
   });
 });
+
+describe("settings appended to a model section", () => {
+  const configureChat = (existing: string) =>
+    buildLlamaServerPreset(existing, {
+      chatModel: { mode: "configure", id: "chat", path: "/models/chat.gguf" },
+      embeddingModelPath: "/models/embedding.gguf",
+    });
+
+  it("adds missing settings above the blank line that ends the section", () => {
+    const existing = "[chat]\nmodel = /models/chat.gguf\n\n[next]\nmodel = /models/next.gguf\n";
+    expect(configureChat(existing)).toContain(
+      "[chat]\nmodel = /models/chat.gguf\nctx-size = 65536\nn-predict = 2048\njinja = true\n\n[next]",
+    );
+  });
+
+  it("keeps the line ending of the user's last line", () => {
+    const existing = "version = 1\r\n\r\n[chat]\r\nmodel = /models/chat.gguf\r\n; mine\n";
+    expect(configureChat(existing)).toContain("; mine\nctx-size = 65536\r\n");
+  });
+});
