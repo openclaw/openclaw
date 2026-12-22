@@ -42,7 +42,10 @@ import {
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
-import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
+import {
+  listCanonicalUserChannelIdentities,
+  prepareUserChannelIdentityAuthority,
+} from "../state/user-channel-identity-operations.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { profileCatalogPath } from "../state/user-profile-identity.read.js";
 import {
@@ -64,7 +67,15 @@ import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./aut
 import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import {
-  isOpenClawIdTunnelPrincipalCurrent,
+  isOpenClawIdBrowserDevice,
+  prepareDeviceTokenBindingLookup,
+} from "./openclaw-id/device-token-binding.js";
+import { resolveOpenClawIdOwnerAccount } from "./openclaw-id/owner-account.js";
+import {
+  admitRecordedOpenClawIdPrincipal,
+  browserChannelGuard,
+  isOpenClawIdMembershipReady,
+  isOpenClawIdProfileMember,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
@@ -93,12 +104,21 @@ export type OperatorAdmissionContext = Pick<
   | "sharedGatewaySessionGenerationState"
 >;
 
+export function admitOperatorAgent(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  agentId: string,
+): void {
+  const agents = authority?.rolePolicy?.agents;
+  if (agents && agents !== "*" && !agents.includes(agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+}
+
 export function admitSessionPrincipalScope(
   authority: AdmittedRunOperatorAuthority,
   required: "operator.sessions.read" | "operator.sessions.write",
   operation?: "activity-summary",
 ): "operator.sessions.write" | undefined {
-  // Without a role, session sharing alone decides access to the owner's recap.
   if (operation === "activity-summary" && !authority.rolePolicy) {
     return undefined;
   }
@@ -114,7 +134,6 @@ export function admitSessionPrincipalScope(
   throw new Error("Session principal has no current run authority.");
 }
 
-/** Only a definite sharing denial settles a recap. Unavailable facts can be retried. */
 export function refuseSessionPrincipalAccess(
   error: ErrorShape,
   operation?: "activity-summary",
@@ -128,10 +147,6 @@ export function refuseSessionPrincipalAccess(
   throw new Error(error.message);
 }
 
-/**
- * Finish start admission against the selected row, using only the frozen requester facts. Work
- * without an admitted operator (an automation) brings its owner's requirement in its creation stamp.
- */
 export function admitOperatorSessionTarget(
   authority: AdmittedRunOperatorAuthority | undefined,
   target: {
@@ -151,12 +166,9 @@ export function admitOperatorSessionTarget(
         : null,
     ),
   );
-  const agents = policy?.agents;
-  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
-    throw new OperatorRefusalError("agent-not-in-role");
+  if (!invited) {
+    admitOperatorAgent(authority, target.agentId);
   }
-  // Source admission already binds the invitation and any independently restricted child.
-  // A new row receives the creation stamp; an existing row must already carry it.
   const sandboxRequired = authority
     ? policy?.sandboxRequired && !invited
     : target.entry && target.creationSandbox === "required";
@@ -165,11 +177,6 @@ export function admitOperatorSessionTarget(
   }
 }
 
-/**
- * The turn's model must be one its role allows: no permitted model, or a locked model the role
- * denies, is a decision about the person, not a transient failure. Refuse the turn once so the
- * channel settles it.
- */
 export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(
   authority: AdmittedRunOperatorAuthority | undefined,
   selection: Model | undefined,
@@ -192,20 +199,28 @@ type Facts = (
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
-  // A session's person with no recorded source: a background turn admits only their role.
-  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
+  | {
+      kind: "person";
+      snapshot: {
+        profileId: string;
+        gatewayAccessGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
+      };
+      operation?: "activity-summary";
+    }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
   context: OperatorAdmissionContext;
   identity: PreparedUserProfileIdentity | undefined;
   paired: PairedDevice | null | undefined;
+  browserPeerKey: string | undefined;
   ingress:
     | { assertCurrent: () => void; release: () => void; scopes: readonly string[] }
     | undefined;
   channel:
     | {
         isCurrent: (config: OpenClawConfig) => boolean;
+        identity?: UserChannelIdentity;
         operatorProfile: {
           profileId: string;
           scopes: readonly string[];
@@ -241,7 +256,38 @@ function admissionError(error: unknown, facts: Facts): never {
   throw error;
 }
 
-/** Load the owners needed for one start; no authority escapes this preparation. */
+/** A role alone must not outlive OpenClaw ID access that was the person's only way in. */
+export async function assertOpenClawIdAccessRemains(
+  identity: PreparedUserProfileIdentity,
+  config: OpenClawConfig,
+): Promise<void> {
+  const { profile } = identity.readCurrentFacts();
+  const accounts = profile.openclawIdAccountIds;
+  if (
+    !accounts?.length ||
+    profile.emails.length > 0 ||
+    profile.hasOtherIdentity ||
+    (await listCanonicalUserChannelIdentities(profile.profileId)).length > 0
+  ) {
+    return;
+  }
+  if (config.gateway?.openclawId?.enabled) {
+    await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
+      throw new GatewayOperatorAccessUnavailableError();
+    });
+    if (!isOpenClawIdMembershipReady()) {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
+  }
+  const ownerAccount = resolveOpenClawIdOwnerAccount();
+  if (
+    !isOpenClawIdProfileMember(accounts) &&
+    (ownerAccount === undefined || !accounts.includes(ownerAccount))
+  ) {
+    throw new OperatorRefusalError("sign-in-ended");
+  }
+}
+
 export async function prepareOperatorAdmission(
   facts: Facts,
   context: OperatorAdmissionContext,
@@ -266,7 +312,10 @@ export async function prepareOperatorAdmission(
             prepared: native,
           })
         : undefined;
-    const channel = link?.state === "linked" ? link : undefined;
+    if (link?.state === "denied" && link.refusal === "access-check-unavailable") {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
+    const channel = link?.state === "linked" ? { ...link, identity: channelIdentity } : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();
@@ -280,7 +329,7 @@ export async function prepareOperatorAdmission(
         : facts.kind === "recorded"
           ? facts.snapshot.openclawIdPrincipal
           : gateway?.openclawIdPrincipal;
-    if (principal) {
+    if (principal && !browserChannelGuard(principal)) {
       await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
         throw new GatewayOperatorAccessUnavailableError();
       });
@@ -291,6 +340,14 @@ export async function prepareOperatorAdmission(
           throw new GatewayOperatorAccessUnavailableError();
         })
       : undefined;
+    const browserPeerKey =
+      principal && gateway && paired && isOpenClawIdBrowserDevice(paired)
+        ? await prepareDeviceTokenBindingLookup()
+            .then((lookup) => lookup(paired.deviceId, "operator"))
+            .catch(() => {
+              throw new GatewayOperatorAccessUnavailableError();
+            })
+        : undefined;
     if (gateway?.sourceIngress === "principal") {
       ingress = await restoreIngressPrincipalRecovery(
         context,
@@ -312,6 +369,7 @@ export async function prepareOperatorAdmission(
       identity,
       ingress,
       paired,
+      browserPeerKey,
       channel,
       ingressAuth,
     };
@@ -322,7 +380,6 @@ export async function prepareOperatorAdmission(
   }
 }
 
-/** The only producer of what a turn may do; every entry kind reaches it through admission. */
 export function decideTurnGrant(scopes: readonly string[]): TurnGrant {
   const owner = operatorScopeSatisfied("operator.admin", scopes);
   const sessionsWrite = operatorScopeSatisfied("operator.sessions.write", scopes);
@@ -339,17 +396,44 @@ export function decideTurnGrant(scopes: readonly string[]): TurnGrant {
   });
 }
 
-/** A process the operator runs on this host (CLI, standalone MCP, MCP owner token) is the owner. */
 export const LOCAL_HOST = Object.freeze({ grant: decideTurnGrant(["operator.admin"]) });
 
-/** A request may do what its admitted run may; a bare connection gets what its scopes decide. */
 export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
   grant:
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
+  scopes: client?.connect?.scopes ?? [],
 });
 
-/** A command sender's grant: the admitted turn's on the internal provider, an owner admitted at
- * ingress or for a session event, or a configured owner principal for one of its identifiers. */
+export function admitGatewayPortalOpen(
+  authority: { grant: TurnGrant; scopes: readonly string[] },
+  target:
+    | { kind: "configured-permanent" }
+    | { kind: "gateway-host"; isToolAllowed: () => boolean }
+    | { kind: "attached-environment"; hasSessionToolCaller: boolean },
+): "owner" | "session" | "configured-permanent" {
+  if (target.kind === "configured-permanent") {
+    return "configured-permanent";
+  }
+  const owner = authority.grant.owner && operatorScopeSatisfied("operator.admin", authority.scopes);
+  if (target.kind === "attached-environment") {
+    if (!target.hasSessionToolCaller) {
+      throw new OperatorRefusalError("portal-session-required", {
+        action: "open an attached-environment portal",
+      });
+    }
+    return owner ? "owner" : "session";
+  }
+  if (!owner) {
+    throw new OperatorRefusalError("owner-only", { action: "open a Gateway-host portal" });
+  }
+  if (!target.isToolAllowed()) {
+    throw new OperatorRefusalError("gateway-tool-policy-denies", {
+      action: "open a Gateway-host portal",
+    });
+  }
+  return "owner";
+}
+
 export function readCommandSenderAdmission(
   ctx: MsgContext,
   owners: readonly string[],
@@ -365,7 +449,6 @@ export function readCommandSenderAdmission(
   return { grant: decideTurnGrant(owner ? ["operator.admin"] : []) };
 }
 
-/** What channel ingress knows about a sender; admission decides what it may do. */
 export type ChannelSenderFacts = Readonly<
   UserChannelIdentity & { authentication: "verified" | "asserted" }
 >;
@@ -373,14 +456,12 @@ export type ChannelSenderFacts = Readonly<
 const isChannelOwner = (config: OpenClawConfig, sender: UserChannelIdentity) =>
   isConfiguredCommandOwner(config, { ...sender, channel: sender.channelId });
 
-/** Gather a channel sender's link, operator profile and command-owner policy once, at ingress. */
 export async function prepareChannelSenderAdmission(
   { authentication, ...principal }: ChannelSenderFacts,
   getConfig: () => OpenClawConfig,
 ) {
   const verified = authentication === "verified";
   const requester = verified ? await prepareUserChannelIdentityAuthority(principal) : undefined;
-  // An asserted identifier can match a configured owner, never a personal link.
   const owner = verified || isChannelOwner(getConfig(), principal) ? principal : undefined;
   const prepared = { identity: principal, prepared: requester };
   return {
@@ -393,7 +474,6 @@ export async function prepareChannelSenderAdmission(
   };
 }
 
-/** A verified sender in the global `commands.ownerAllowFrom` is the owner principal. */
 export function decideChannelOwnerPrincipal(config: OpenClawConfig, sender: UserChannelIdentity) {
   return isChannelOwner(config, sender)
     ? {
@@ -407,7 +487,6 @@ export function decideChannelOwnerPrincipal(config: OpenClawConfig, sender: User
     : undefined;
 }
 
-/** A plugin-run ingress turn gets the grant of its sender's channel owner principal, if any. */
 export const readIngressSenderAdmission = (
   config: OpenClawConfig,
   opts: { messageChannel?: string; accountId?: string; senderId?: string | null },
@@ -450,13 +529,12 @@ export function decideOperatorAdmission(
   facts: Facts,
   prepared: PreparedOperatorAdmission,
 ): OperatorAdmissionDecision;
-/** Decide once from prepared owners and committed config; the run keeps only frozen facts. */
 export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperatorAdmission) {
   const { config, identity, ingress, paired, channel, context } = prepared;
   const live = facts.kind === "live" ? facts.authority : undefined;
   const snapshot = facts.kind === "live" ? facts.authority : facts.snapshot;
   const gateway = facts.kind === "gateway" ? facts.snapshot : undefined;
-  const principal =
+  let principal =
     live?.openclawIdPrincipal ??
     (facts.kind === "recorded" ? facts.snapshot.openclawIdPrincipal : gateway?.openclawIdPrincipal);
   const device = gateway?.device ?? live?.device;
@@ -475,15 +553,24 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         throw new OperatorRefusalError("sign-in-ended");
       }
       try {
-        if (readOpenClawIdTunnelPrincipal(principal.peerKey) === null) {
+        if (
+          !browserChannelGuard(principal) &&
+          readOpenClawIdTunnelPrincipal(principal.peerKey) === null
+        ) {
           if (config.gateway?.openclawId?.enabled) {
             throw new GatewayOperatorAccessUnavailableError();
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
+        // The turn was admitted on its live channel; work it starts depends only on the grant.
+        const admitted = admitRecordedOpenClawIdPrincipal(principal);
+        if (admitted === null) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        if (!admitted) {
           throw new OperatorRefusalError("sign-in-ended");
         }
+        principal = admitted;
       } catch (error) {
         if (
           error instanceof OperatorRefusalError ||
@@ -491,7 +578,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         ) {
           throw error;
         }
-        // A failed membership read is not evidence that the principal was revoked.
         throw new GatewayOperatorAccessUnavailableError();
       }
     }
@@ -525,7 +611,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         ? live.gatewayAccessGrant
         : facts.kind === "recorded"
           ? facts.snapshot.gatewayAccessGrant
-          : null;
+          : ((facts.kind === "person" ? facts.snapshot.gatewayAccessGrant : undefined) ?? null);
     if (facts.kind === "channel") {
       if (
         !channel ||
@@ -537,12 +623,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       scopes = intersectOperatorScopes(scopes, channel.operatorProfile.scopes);
     }
     const source = gateway?.authPolicy ?? live?.authPolicy;
-    // Browser origin is checked at connect; saved work follows its person's access,
-    // not the submitting browser (owner decision, 2026-11-20).
     const policy = source
       ? resolveGatewayAuthPolicyGrant(config, { ...source, browserOrigin: undefined })
       : undefined;
-    // Proxy policy generations do not describe either ambient identity or local fallback secrets.
     const sharedGeneration =
       !principal &&
       (source?.authMethod === "trusted-proxy" ||
@@ -578,7 +661,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       }
     }
     if (device && live) {
-      // Token sources keep their accepted token generation; tokenless pairing keeps its key.
       if (
         !isPairedDeviceTokenIdentityCurrent(paired ?? null, "operator", device, []) &&
         (!paired ||
@@ -603,7 +685,13 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         device.key === publicKey &&
         listApprovedPairedDeviceRoles(paired).includes("operator") &&
         !paired.tokens?.operator?.revokedAtMs;
-      if (!tokenCurrent && !tokenlessIdentityCurrent) {
+      const listedBrowserApproved =
+        principal &&
+        prepared.browserPeerKey === principal.peerKey &&
+        paired &&
+        paired.deviceId === device.deviceId &&
+        listApprovedPairedDeviceRoles(paired).includes("operator");
+      if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
         refuse();
       }
       scopes = intersectOperatorScopes(scopes, [
@@ -613,8 +701,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         ...(policy?.grant ?? []),
       ]);
     } else if (gateway && source?.authMethod === "tailscale") {
-      // Older rows omitted tokenless device facts. An unchanged grant preserves their
-      // hidden device scopes; changed grants can only narrow until these rows age out.
       if (
         source.grantGeneration !== stableStringify(resolveGatewayAuthPolicyGrant(config, source))
       ) {
@@ -692,7 +778,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     if (role) {
       scopes = intersectOperatorScopes(scopes, role.scopes);
     } else if (facts.kind === "person" && profileId !== GATEWAY_OWNER_PROFILE_ID) {
-      // Without a recorded source, a person has only what a named role gives them.
       scopes = [];
     }
     const agents = role?.agents ?? (!identity ? live?.rolePolicy?.agents : undefined);
@@ -701,7 +786,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         action: `start a session for agent "${facts.agentId}"`,
       });
     }
-    // A local recap needs the registered owner's identity, never a grant to start a turn.
     const recapOnly =
       facts.kind === "person" && facts.operation === "activity-summary" && profile && !role;
     if (scopes.length === 0 && !recapOnly) {
@@ -739,7 +823,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       source: live?.source,
       channelRecoverySource:
         facts.kind === "channel"
-          ? { reference: facts.snapshot.reference, modelPolicy: originalModels }
+          ? {
+              reference: facts.snapshot.reference,
+              modelPolicy: originalModels,
+              ...(channel?.identity && { sender: channel.identity }),
+            }
           : undefined,
       channelOwner: live?.channelOwner,
       localOwner: facts.kind === "local-owner" ? true : live?.localOwner,
@@ -791,7 +879,16 @@ export async function admitScheduledRequesterGrant(
   requester:
     | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
     | { kind: "profile"; profileId: string },
-): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
+  recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+): Promise<
+  | {
+      grant: TurnGrant;
+      gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+      principal: { kind: "profile"; profileId: string } | { kind: "channel-owner" };
+      ceiling?: ScheduledRequesterCeiling;
+    }
+  | undefined
+> {
   let enforced = false;
   try {
     let facts: Extract<Facts, { kind: "person" | "recorded" }>;
@@ -800,7 +897,11 @@ export async function admitScheduledRequesterGrant(
       const sender = { channelId: channel, accountId, senderId };
       const owner = decideChannelOwnerPrincipal(config, sender);
       if (owner) {
-        return { grant: decideTurnGrant(owner.scopes) };
+        return {
+          grant: decideTurnGrant(owner.scopes),
+          gatewayAccessGrant: null,
+          principal: { kind: "channel-owner" },
+        };
       }
       enforced = true;
       const profileId =
@@ -815,6 +916,8 @@ export async function admitScheduledRequesterGrant(
       const linked = await prepareChannelOperatorAuthority(
         config,
         profileId ? { identity: sender, prepared: original } : sender,
+        {},
+        recoveryGrant,
       );
       if (linked.state === "unlinked") {
         return undefined;
@@ -825,36 +928,44 @@ export async function admitScheduledRequesterGrant(
       facts = { kind: "recorded", snapshot: linked.operatorProfile, agentId };
     } else {
       const { profileId } = requester;
-      const subject = operatorRoleSubject(
-        captureResidentUserProfileAccess(profileId).readCurrentFacts(),
-      );
-      enforced = isOperatorRoleEnforcedFor(config, subject);
-      facts = { kind: "person", snapshot: { profileId }, agentId };
+      const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
+      enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      if (!enforced && !recoveryGrant) {
+        return {
+          grant: decideTurnGrant(["operator.admin"]),
+          gatewayAccessGrant: null,
+          principal: { kind: "profile", profileId: current.profileId },
+        };
+      }
+      facts = {
+        kind: "person",
+        snapshot: { profileId, gatewayAccessGrant: recoveryGrant },
+        agentId,
+      };
     }
     const admitted = decideOperatorAdmission(
       facts,
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
-    const { grant, scopes, profileId } = admitted.authority;
+    const { grant, scopes, profileId, gatewayAccessGrant } = admitted.authority;
+    const access = {
+      grant,
+      gatewayAccessGrant,
+      principal: { kind: "profile" as const, profileId },
+    };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
-      return { grant };
+      return access;
     }
     const role = {
       sessions: policy?.sessions ?? { others: "write" as const },
       agents: "*" as const,
       scopes: policy?.scopes ?? scopes.filter(isOperatorScope),
     };
-    return { grant, ceiling: { profileId, scopes, role } };
+    return { ...access, ceiling: { profileId, scopes, role } };
   } catch (error) {
     if (requester.kind === "profile") {
-      if (!enforced && error instanceof OperatorRefusalError && error.refusal === "role-denies") {
-        throw new OperatorRefusalError("automation-requester-source-required", {
-          action: "run this automation",
-          cause: error,
-        });
-      }
       throw error;
     }
     if (enforced) {

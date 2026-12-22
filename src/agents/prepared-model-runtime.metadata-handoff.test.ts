@@ -1,10 +1,14 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { refreshModelRuntimeAfterHotReload } from "../gateway/server-reload-model-runtime-scope.js";
+import { diffConfigPaths } from "../gateway/config-diff.js";
+import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
+import {
+  createGatewayModelRuntimeReload,
+  refreshModelRuntimeAfterHotReload,
+} from "../gateway/server-reload-model-runtime-scope.js";
 import * as manifestEligibility from "../plugins/manifest-contract-eligibility.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -13,6 +17,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   beginPreparedModelRuntimePluginDrain,
@@ -23,11 +28,68 @@ import {
   getPreparedModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
 } from "./prepared-model-runtime.js";
+import * as scope from "./prepared-model-runtime.refresh-scope.js";
 
 const fixture = usePreparedModelRuntimeHarness();
 const { mocks } = fixture;
 
 describe("prepared model runtime metadata handoff", () => {
+  it("retains workspace plugins when switching an agent between prepared models", async () => {
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "fixture", providers: ["fixture"] }],
+    });
+    mocks.configuredAgentIds = ["worker"];
+    const load = mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+      ({ reusableRegistry }) => {
+        if (reusableRegistry) {
+          return reusableRegistry;
+        }
+        const registry = createEmptyPluginRegistry();
+        registry.plugins.push(createPluginRecord({ id: "fixture" }));
+        return registry;
+      },
+    );
+    const config = (model: string): OpenClawConfig => ({
+      agents: {
+        defaults: { models: { "fixture/a": {}, "fixture/b": {} } },
+        entries: { worker: { model } },
+      },
+      plugins: { allow: ["fixture"] },
+    });
+    let before = config("fixture/a");
+    await refresh(before, {
+      gatewayLifecycle: true,
+      catalogMode: "static",
+      allowGatewaySubagentBinding: true,
+      pluginMetadataSnapshot: metadata,
+    });
+    const dispatch = async () => (await loadPublishedDispatch({ agentId: "worker" }))!;
+    const generation = (await dispatch()).pluginGeneration!;
+    const change = async (model: string) => {
+      const next = config(model);
+      const reload = createGatewayModelRuntimeReload().prepare(
+        buildGatewayReloadPlan(diffConfigPaths(before, next)),
+        before,
+        next,
+      );
+      load.mockClear();
+      await refreshModelRuntimeAfterHotReload({
+        config: next,
+        ...reload.scope,
+        pluginMetadataSnapshot: metadata,
+      });
+      before = next;
+      const current = await dispatch();
+      expect(current.config).toBe(next);
+      return current.pluginGeneration;
+    };
+    expect(await change("fixture/b")).toBe(generation);
+    expect(load.mock.calls.every(([params]) => params.reusableRegistry)).toBe(true);
+    const unprepared = await change("fixture/new");
+    expect(unprepared).not.toBe(generation);
+    expect(await change("another/c")).not.toBe(unprepared);
+  });
+
   it("adds an agent using captured model policies without rediscovering plugin inventory", async () => {
     const metadata = (model: string) =>
       createPluginMetadataSnapshotFixture({
@@ -161,7 +223,6 @@ describe("auth replacement publication", () => {
         return operation;
       },
       async [Symbol.asyncDispose]() {
-        // Release gates before joining producers; listeners observe their final publication.
         for (const release of releases) {
           release();
         }
@@ -188,6 +249,46 @@ describe("auth replacement publication", () => {
       agentDir: agentDir(agentId),
       affectsInheritedStores: false,
     });
+
+  it("checks catalogs only for owners published by config and auth", async () => {
+    const checks: string[][] = [];
+    const refreshCatalogs = scope.refreshCommittedProviderCatalogs;
+    using spy = vi.spyOn(scope, "refreshCommittedProviderCatalogs").mockImplementation((owners) => {
+      const batch = [...owners];
+      checks.push(batch.map((owner) => owner.input.agentId!).toSorted());
+      refreshCatalogs(batch);
+    });
+    await start(["default", "worker", "other"]);
+    const scoped = { gatewayLifecycle: true, agentIds: new Set(["worker"]) };
+    await refresh({}, scoped);
+    mutate("other");
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    // One failed component blocks the global notification, not the successful owner's check.
+    mocks.ensureOpenClawModelsJson
+      .mockImplementationOnce(async () => ({}))
+      .mockRejectedValueOnce(new Error("other failed"));
+    mutate("worker");
+    mutate("other");
+    await expect(dispatch("other")).rejects.toThrow("other failed");
+    await refresh({}, { ...scoped, agentIds: new Set(["other"]) });
+    mocks.configuredAgentIds.push("new-agent");
+    await using work = pendingWork();
+    const pending = work.build();
+    mocks.ensureOpenClawModelsJson.mockImplementationOnce(pending.run);
+    const publication = work.track(refresh({}, scoped));
+    await pending.started;
+    mutate("other");
+    pending.resolve({});
+    await publication;
+    expect(checks).toEqual([
+      ["default", "other", "worker"],
+      ["worker"],
+      ["other"],
+      ["worker"],
+      ["other"],
+      ["new-agent", "other", "worker"],
+    ]);
+  });
 
   it("commits auth invalidation inside the active lifecycle publication", async () => {
     await using work = pendingWork();

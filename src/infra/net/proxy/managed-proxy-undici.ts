@@ -1,5 +1,3 @@
-// Bridges OpenClaw-managed proxy TLS trust into Undici EnvHttpProxyAgent and
-// explicit ProxyAgent options without changing unrelated operator proxies.
 import { isRecord as isProxyTlsRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveActiveManagedProxyTlsOptions } from "./active-managed-proxy-tls.js";
 import type { ManagedProxyTlsOptions } from "./proxy-tls.js";
@@ -37,12 +35,10 @@ type AddActiveManagedProxyTlsOptionsParams = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Adds active managed proxy TLS options to env proxy agent options. */
 export function addActiveManagedProxyTlsOptions(
   options: undefined,
   params?: AddActiveManagedProxyTlsOptionsParams,
 ): { proxyTls: ManagedProxyTlsOptions } | undefined;
-/** Adds active managed proxy TLS options to explicit proxy agent options. */
 export function addActiveManagedProxyTlsOptions<TOptions extends object>(
   options: TOptions,
   params?: AddActiveManagedProxyTlsOptionsParams,
@@ -73,8 +69,6 @@ export function addActiveManagedProxyTlsOptions<TOptions extends object>(
     return options;
   }
   const existingProxyTls = readProxyTlsRecord(options);
-  // Caller-supplied proxyTls wins over managed defaults so explicit TLS policy
-  // is not overwritten while still inheriting missing managed CA fields.
   return {
     ...options,
     proxyTls: {

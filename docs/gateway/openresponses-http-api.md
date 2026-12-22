@@ -40,6 +40,12 @@ If a routed session is archived, non-streaming requests return HTTP `409` with
 requests report the same error in the stream. Unarchive the session before
 retrying; the rejected request preserves its archived state and history.
 
+Right after a Gateway start, the agent database may still be in startup
+preparation. If the agent refuses a request for that reason, non-streaming
+requests return HTTP `503` with `Retry-After: 1` and a failed response with code
+`agent_database_starting`; streaming requests report the same error in the
+stream. Retry the request after the delay.
+
 If the request includes an OpenResponses `user` string, the Gateway derives a stable session key from it so repeated calls can share an agent session.
 
 `previous_response_id` reuses the earlier response's session when the request stays within the same agent/user/requested-session scope (matched by auth subject, agent id, and `x-openclaw-session-key`).

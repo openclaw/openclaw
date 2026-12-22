@@ -4,7 +4,6 @@ import { saveCronJobsStore } from "./store.js";
 import { resolveCronStoreKeyInDatabase } from "./store/paths.js";
 import type { CronStoredJob } from "./types.js";
 
-/** Persist the same completed job/receipt pair that setup and Doctor own. */
 export async function saveProactiveJobsForTest(storePath: string, jobs: CronStoredJob[]) {
   await saveCronJobsStore(storePath, { version: 1, jobs });
   runOpenClawStateWriteTransaction(({ db }) => {

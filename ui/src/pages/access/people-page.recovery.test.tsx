@@ -12,7 +12,6 @@ import {
 } from "./people-page.test-support.tsx";
 import { PeoplePage } from "./people-page.tsx";
 
-// Signing needs this browser's owner key from IndexedDB; the tests stand in for it.
 // mock-isolation: the owner device key lives in IndexedDB, which these page tests replace with a fixed signer.
 vi.mock("./owner-signing.ts", () => ({
   thisOwnerDevice: vi.fn(async (link: { ownerDevices?: Array<{ devicePub: string }> }) =>

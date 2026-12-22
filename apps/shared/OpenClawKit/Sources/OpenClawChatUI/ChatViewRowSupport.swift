@@ -45,7 +45,20 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         if let part = cell.part {
-            self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+            if case let .row(.message(message)) = part, message.isInterruptedReply, message.presentationOwnsFooter {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !message.content.isEmpty {
+                        self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+                    }
+                    Label(String(localized: "Interrupted"), systemImage: "stop.circle")
+                        .font(OpenClawChatTypography.transcriptBody)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chat-interrupted")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+            }
         } else {
             self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)
         }
@@ -88,6 +101,21 @@ struct ChatRowPassInputs {
     /// "↩ name" lines by the row that shows them.
     var replyLines: [UUID: ChatReplyLine] = [:]
 
+    @MainActor
+    func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {
+        guard let run = message.workRunID, let calls = self.liveToolCalls[run] else { return [] }
+        #if os(iOS)
+        if message.content.contains(where: \.isToolCall) {
+            return message.content.compactMap { block in
+                guard block.isToolCall, let id = block.id,
+                      let call = model.turnToolCallsById[id], call.runID == run else { return nil }
+                return call
+            }
+        }
+        #endif
+        return calls
+    }
+
     static func liveToolCallsByRun(_ calls: [OpenClawChatPendingToolCall]) -> [String: [OpenClawChatPendingToolCall]] {
         var byRun: [String: [OpenClawChatPendingToolCall]] = [:]
         for call in calls {
@@ -108,6 +136,15 @@ struct ChatRunStatusContent<Content: View>: View {
 }
 
 #if os(iOS)
+struct ChatTimelineChange: ViewModifier {
+    let viewModel: OpenClawChatViewModel
+    let action: (UInt64, UInt64) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.viewModel.timelineRevision, self.action)
+    }
+}
+
 /// The working line leaves with a fade, as it came in. Only when the claw alone goes: a reply that
 /// replaces live text in the same pass keeps its unanimated swap.
 struct ChatWorkingLineExit: ViewModifier {

@@ -130,7 +130,7 @@ tasks:
       heartbeatTaskState: { inbox: nowMs - 30 * 60_000 },
     },
   );
-  return { cfg, env, monitor, nowMs, session, storePath };
+  return { cfg, env, monitor, nowMs, storePath };
 }
 
 async function createExistingInboxJob(fixture: Awaited<ReturnType<typeof createFixture>>) {
@@ -198,7 +198,6 @@ describe("heartbeat scratch task cron migration", () => {
       const store = await loadCronJobsStore(fixture.storePath);
       const inbox = store.jobs.find((job) => job.name === "inbox")!;
       const calendar = store.jobs.find((job) => job.name === "calendar")!;
-      // Reproduce the bytes written before task prompts used the silence migration.
       inbox.payload = { ...inbox.payload, kind: "agentTurn", message: "Inbox: HEARTBEAT_OK." };
       calendar.payload = {
         ...calendar.payload,
@@ -363,7 +362,6 @@ describe("heartbeat scratch task cron migration", () => {
         },
       };
       const storePath = resolveCronJobsStorePathFromConfig(cfg);
-      // An implicit cadence alone must not provision a new automation.
       expect((await ensureHeartbeatMonitorJobs(cfg, storePath)).size).toBe(0);
       const legacy: CronJob = {
         id: "task-only",

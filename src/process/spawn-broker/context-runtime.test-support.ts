@@ -1,4 +1,3 @@
-// Gateway import hooks require the prepared graph's physical module boundaries.
 function entrypoint(sourceWorkerName: string, distWorkerPath: string) {
   return {
     currentModuleUrl: import.meta.url,

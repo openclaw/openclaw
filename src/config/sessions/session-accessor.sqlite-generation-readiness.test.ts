@@ -1,10 +1,7 @@
 import "./session-accessor.sqlite-replacement-publication.test-support.js";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import {
   resolveMemoryAudienceFromEntry,
   assertMemoryAudienceCurrent,
@@ -75,7 +72,7 @@ function holdPublication(signal: AbortSignal) {
     committed,
     release,
     wait(write: Promise<unknown>, message: string) {
-      return withinTest(awaitGateBeforeSettlement(committed.promise, write, message), signal);
+      return waitForGate(committed.promise, write, message, signal);
     },
     close() {
       release.resolve();
@@ -174,7 +171,6 @@ it.for(["permissionMode", "toolOverrides", "lifecycleRunId"] as const)(
     const write = replace(scope, { ...original, ...settings, lifecycleRunId: "completion-wake" });
     try {
       await held.wait(write, "policy write did not commit");
-      // Exec wakes check identity and settings synchronously after tool-preparation awaits.
       generation.assertCurrent();
       if (setting === "lifecycleRunId") {
         expect(generation.readSessionSettings()).toMatchObject(settings);
@@ -223,8 +219,6 @@ it.for(["metadata", "replacement"] as const)(
         const write = replaceLabel(`metadata-${round}`);
         writes.push(write);
         await held.wait(write, "replacement did not reach publication");
-        // Synchronous reads stay available for an identity-preserving publication; a
-        // replacement fences them. Prepared reads still join either publication.
         if (kind === "metadata") {
           generation.assertCurrent();
           assertMemoryAudienceCurrent(grant.audience);
@@ -285,7 +279,6 @@ it.for(["metadata", "replacement"] as const)(
       }
       delivery.afterResult = undefined;
       if (kind === "metadata") {
-        // A queued successor has not published an admission and cannot make its owner wait.
         let successor: Promise<unknown> | undefined;
         await runOpenClawAgentWriteAdmission(
           { agentId: scope.agentId, path: scope.storePath },
@@ -329,12 +322,10 @@ it.for(["metadata", "reset"] as const)(
       spawnedBySenderIsOwner: true,
       parentSessionLifecycleRevision: parent.lifecycleRevision,
     });
-    // The child's audience is minted through the real lineage walk and leases its parent.
     const grant = await memoryGrant(childScope, child, false);
     const { health, provider } = memoryProvider(childScope, grant.audience);
     const held = holdPublication(signal);
     const { release } = held;
-    // Hold the parent publication mid-flight; a reset keeps the session id but changes its revision.
     const reset = replace(parentScope, {
       ...parent,
       label: "parent-metadata",
@@ -343,7 +334,6 @@ it.for(["metadata", "reset"] as const)(
     });
     try {
       await held.wait(reset, "parent reset did not reach publication");
-      // The child audience waits on its parent's admitted publication instead of failing.
       const waiting = prepareMemoryAudienceRead(grant.audience)?.then(
         () => "current",
         (error: unknown) => error,

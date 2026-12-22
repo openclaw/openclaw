@@ -127,10 +127,14 @@ export async function createPublicationActionFixture(
   let rejectEdit = false;
   let loseResponse = false;
   let reviewResponse: ReturnType<typeof commandResult> | undefined;
+  const commits: Record<string, unknown>[] = [];
   const previous = mocks.runCommand.getMockImplementation()!;
   mocks.runCommand.mockImplementation(async (argv: string[], options?: { input?: string }) => {
     if (argv[0] !== "gh" || !argv.includes("--method")) {
       return await previous(argv, options);
+    }
+    if (argv.includes("GET") && argv.some((arg) => /\/pulls\/\d+\/commits\?/u.test(arg))) {
+      return commandResult(commits.map((commit) => JSON.stringify(commit)).join("\n"));
     }
     const pullRequest = argv.some((arg) => /\/pulls\/\d+$/u.test(arg));
     if (argv.includes("GET") && pullRequest) {
@@ -196,6 +200,7 @@ export async function createPublicationActionFixture(
     ...f,
     publication,
     state,
+    commits,
     writes,
     invoke: createPublicationActionInvoker(f, writerSource),
     expected: { requestId: publication.requestId, expectedHeadCommit: publication.headCommit },

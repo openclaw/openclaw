@@ -2,6 +2,7 @@ import net from "node:net";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describePendingFakeTimers } from "../../../test/helpers/fake-timer-diagnostics.js";
 import * as ssrf from "../../infra/net/ssrf.js";
+import { restoreTimersAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   preflightCronModelProvider,
   resetCronModelProviderPreflightCacheForTest,
@@ -68,10 +69,7 @@ describe("preflightCronModelProvider", () => {
     resetCronModelProviderPreflightCacheForTest();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   afterAll(() => connectMock.mockRestore());
 
@@ -110,7 +108,6 @@ describe("preflightCronModelProvider", () => {
       });
       expect(connectMock).toHaveBeenCalledOnce();
 
-      // Enabling on-demand startup must bypass the same endpoint's cached failure.
       expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
       expect(connectMock).toHaveBeenCalledOnce();
     },

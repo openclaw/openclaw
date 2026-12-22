@@ -47,7 +47,6 @@ const EVENT_PUSH_PREPARATION_CONCURRENCY = 8;
 const NEEDS_SUMMARY = Symbol("Web Push needs summary");
 const log = createSubsystemLogger("gateway/web-push");
 
-/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
 export function readNotificationSessionLabel(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
@@ -57,7 +56,6 @@ export function readNotificationSessionLabel(
   if (!intent.labelsSession || !sessionKey) {
     return undefined;
   }
-  // Read resident metadata only after authorization; never infer a title from content.
   const authorized = snapshot.sessions.get(sessionKey)?.target;
   const entry = authorized
     ? projection?.readCapabilityEntry({
@@ -71,7 +69,6 @@ export function readNotificationSessionLabel(
   );
 }
 
-/** Sends event intents to offline browsers without expanding live session visibility. */
 export function createWebPushNotificationDestination(
   getRuntimeConfig: () => OpenClawConfig,
   viewers?: Pick<SessionViewerPresenceDeclarations, "isViewedOnDevice">,
@@ -88,9 +85,9 @@ export function createWebPushNotificationDestination(
     }
   >();
   return {
-    deliver(intent: NotificationIntent): void {
+    deliver(intent: NotificationIntent) {
       let stage = "subscriptions";
-      void (async () => {
+      return (async () => {
         const { agentId, sessionKeys, recipient } = intent;
         const viewedSessionKey =
           intent.category === "agent-finished" && sessionKeys.length === 1
@@ -119,7 +116,7 @@ export function createWebPushNotificationDestination(
           );
         });
         if (!eventBindings) {
-          return;
+          return false;
         }
         const publish = async (summary?: { value: string | undefined }) => {
           stage = "sender";
@@ -237,6 +234,9 @@ export function createWebPushNotificationDestination(
                 .slice(0, 32);
               return {
                 start: () => {
+                  if (intent.questionPending?.() === false) {
+                    return [];
+                  }
                   const groups = new Map<
                     string,
                     {
@@ -306,7 +306,7 @@ export function createWebPushNotificationDestination(
           groupedResults = await publish({ value: await intent.readSummary?.() });
         }
         if (!groupedResults || groupedResults === NEEDS_SUMMARY) {
-          return;
+          return false;
         }
         const results = groupedResults.flat();
         const failed = results.filter((result) => !result.ok).length;
@@ -317,6 +317,7 @@ export function createWebPushNotificationDestination(
             failed,
           });
         }
+        return results.some((result) => result.ok);
       })().catch((error: unknown) => {
         log.warn("event Web Push delivery could not complete", {
           category: intent.category,
@@ -327,6 +328,7 @@ export function createWebPushNotificationDestination(
           stack: error instanceof Error ? error.stack : undefined,
           retry: false,
         });
+        return false;
       });
     },
   };

@@ -1,4 +1,5 @@
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
+import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
@@ -24,7 +25,6 @@ export type PreparedAgentRunModelRuntime =
       acquireWorkspaceModelRuntime?: never;
     }
   | {
-      /** Retains the dispatch generation until deferred workspace preparation selects its lease. */
       preparedModelRuntimeLease: PreparedModelRuntimeLease;
       acquireWorkspaceModelRuntime: (
         workspaceDir: string | undefined,
@@ -45,6 +45,7 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
   effectiveModelOverride?: string;
   effectiveThinking?: string;
   effectiveAllowModelOverride: boolean;
+  configuredAcpTarget?: ConfiguredAcpTarget;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   lifecycleStorePath?: string;
   resolvedThreadId?: string | number;
@@ -58,6 +59,7 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
 
 export type PrepareAgentRunDispatchParams = Omit<
   Parameters<typeof prepareAgentRunUserTurn>[0],
+  | "admittedOperatorAuthority"
   | "assertCurrent"
   | "assertCompletionCurrent"
   | "abortSignal"
@@ -69,7 +71,6 @@ export type PrepareAgentRunDispatchParams = Omit<
 > & {
   sourceWork: Promise<void>;
   needsImageUnderstanding?: boolean;
-  /** Consumed host-bound child creation facts, never a wire-request option. */
   freshChild?: boolean;
   assertAdmissionCurrent?: () => void;
   hasCurrentClientAuthority?: () => boolean;

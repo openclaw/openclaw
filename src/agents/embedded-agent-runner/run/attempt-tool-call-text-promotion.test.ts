@@ -132,7 +132,6 @@ it.each([
             for (const delta of chunks) {
               prefix += delta;
               yield { type: "text_delta", contentIndex: 0, delta, partial: message(prefix) };
-              // The consumer has processed every event produced for this source prefix.
               expect(projection.text).toBe(expected[prefix.length]);
             }
             yield { type: "text_end", contentIndex: 0, content: source, partial: message(source) };
@@ -166,7 +165,6 @@ it.each([
 
 const readCall = "<function=read>\n<parameter=path>\nnotes.txt\n</parameter>\n</function>";
 
-// A scrubbed call never reaches terminal recovery as text; the wrapper must report it.
 it.each([
   ["prose before a wrapped call", `Let me check.\n<tool_call>\n${readCall}\n</tool_call>`, true],
   ["a wrapped call alone", `<tool_call>\n${readCall}\n</tool_call>`, true],

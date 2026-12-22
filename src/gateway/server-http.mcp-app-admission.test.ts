@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   getActiveGatewayRootWorkCount,
   markGatewayRestartDraining,
@@ -40,12 +40,10 @@ afterEach(() => {
 });
 
 it("keeps deferred handler work visible until it settles", async () => {
-  const started = createDeferred();
-  const finish = createDeferred();
+  const gate = createEnteredGate();
   handleMcpAppStandaloneHttpRequest.mockImplementation(
     async (_req: IncomingMessage, res: ServerResponse) => {
-      started.resolve();
-      await finish.promise;
+      await gate.hold();
       res.end("ok");
       return true;
     },
@@ -53,18 +51,17 @@ it("keeps deferred handler work visible until it settles", async () => {
 
   await withMcpAppServer(async (server) => {
     const pending = sendRequest(server, { path: MCP_APP_PATH });
-    await started.promise;
+    await gate.entered;
 
     try {
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       markGatewayRestartDraining();
       expect(getActiveGatewayRootWorkCount()).toBe(1);
     } finally {
-      finish.resolve();
+      gate.release();
     }
     const response = await pending;
     expect(response.res.statusCode).toBe(200);
-    // res.end() resolves the mock before admission's finally releases the root.
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
   });
 });

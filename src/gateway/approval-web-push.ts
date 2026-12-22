@@ -1,5 +1,3 @@
-// Delivers generic approval notifications to Web Push subscriptions whose
-// persisted browser binding still has current approval and visibility access.
 import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -203,8 +201,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
         );
       }),
     });
-    // Receipt persistence can yield. Recheck recipients and approval lifetime in
-    // the network continuation so revoked or resolved requests never dispatch.
     const now = Date.now();
     if (params.record.resolvedAtMs !== undefined || params.record.expiresAtMs <= now) {
       return undefined;
@@ -262,7 +258,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
     : null;
 }
 
-/** Retains successful request targets so terminal state replaces their tagged alert. */
 export function createApprovalWebPushDelivery(params: {
   getRuntimeConfig: () => OpenClawConfig;
   readSharedGatewaySessionGeneration?: () => string | undefined;
@@ -411,7 +406,6 @@ export function createApprovalWebPushDelivery(params: {
     );
 
   return {
-    /** Sends a request notification only when at least one browser has a durable binding. */
     handleRequested<TPayload>(record: ExecApprovalRecord<TPayload>): Promise<boolean> {
       const requestPush = deliverBoundApprovalWebPush({
         record,

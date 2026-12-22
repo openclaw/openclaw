@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as cliTestHelpers from "./templates-cli.test-helpers.js";
@@ -109,7 +109,7 @@ async function runCli(args: string[]) {
   }
 }
 
-async function add(args: string[] = [], source?: string) {
+async function add(args: string[], source?: string) {
   await runCli(["templates", "add", source ?? (await writeManifest()), ...args]);
   return args.includes("--json") ? output() : undefined;
 }
@@ -216,7 +216,12 @@ describe("templates cli", () => {
       status: "complete",
     });
     mocks.applyTemplateAddPlanStateless.mockClear();
-    await registryFixture("dependency");
+    const stateDir = tempDirs.make("blocked-template-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const blocked = await registryFixture("dependency");
     expect(await add(["--acknowledge-clawhub-risk", "--json"], registry.name)).toMatchObject({
       summary: { blockedActions: 1 },
       blockers: expect.arrayContaining([
@@ -224,6 +229,9 @@ describe("templates cli", () => {
       ]),
     });
     expect(mocks.applyTemplateAddPlanStateless).not.toHaveBeenCalled();
+    expect(
+      existsSync(join(stateDir, "templates", "sources", blocked.integrity.slice(7) + ".tgz")),
+    ).toBe(false);
   });
 
   it.for(["family", "name", "digest", "version", "trust"] as const)(
@@ -399,7 +407,6 @@ describe("templates cli", () => {
     await add(["--acknowledge-clawhub-risk", "--json"], root);
     expect(mocks.applyTemplateAddPlanStateless).toHaveBeenCalledOnce();
     const consent = mocks.applyTemplateAddPlanStateless.mock.calls[0]?.[1]?.skillConsent;
-    expect(consent).toBeDefined();
     const reviewed = { ref: "@acme/demo-skill", version: "1.0.0", integrity, riskWarning: warning };
     expect(() => consent.assertApproved(reviewed)).not.toThrow();
     expect(() => consent.assertApproved({ ...reviewed, riskWarning: "changed" })).toThrow(
@@ -471,15 +478,16 @@ describe("templates cli", () => {
   );
 });
 
-// Wire fixtures keep the real registry client, trust gate, downloader, extractor,
-// manifest reader, and Add planner; only HTTP responses and the final mutation are controlled.
 async function registryFixture(
   failure?: "family" | "name" | "digest" | "version" | "trust" | "dependency" | "manifest",
 ) {
   const { root } = await cliTestHelpers.writePackageFixture(tempDirs);
   const manifestPath = join(root, "CLAW.md");
   const manifest = JSON.parse((await readFile(manifestPath, "utf8")).split("---")[1]!);
-  if (failure !== "dependency") {
+  if (failure === "dependency") {
+    await mkdir(join(root, "template-scripts"));
+    await writeFile(join(root, "template-scripts", "brief.py"), "print('brief')");
+  } else {
     manifest.skills = [];
     manifest.plugins = [];
   }

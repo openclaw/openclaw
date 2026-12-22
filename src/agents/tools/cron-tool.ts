@@ -143,9 +143,8 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
-  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan);
+  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan, opts?.runId);
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
-  // Trigger-gated surfaces default on, matching cron/service/jobs-validation.ts.
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
   const tool: AnyAgentTool = {
@@ -310,8 +309,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               "Automation target has no current revision. Inspect it again before retrying.",
             );
           }
-          // Pin the observed definition across preparation; the mutation owner
-          // rejects a later edit instead of applying this request to its successor.
           return target.configRevision;
         };
         return await withGatewayToolCallerIdentity(callerIdentity, async () => {
@@ -354,8 +351,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                     ) {
                       throw error;
                     }
-                    // Protocol v4 gateways predating compact reject the additive field.
-                    // Retry without it for mixed-version correctness; remove at the next protocol break.
                     useCompactList = false;
                   }
                 }
@@ -571,7 +566,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 params,
                 "update",
               );
-              // Owner and admin turns may edit these unless config refuses every chat turn.
               const assertCommandEdit = (value: Record<string, unknown>) => {
                 if (!managementAuthority || !allowCommandJobs) {
                   assertNoCronShellExecution(value, allowCommandJobs && !callerScoped);
@@ -604,7 +598,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   normalizeAccountId(current.owner?.accountId) ===
                     normalizeAccountId(opts?.agentAccountId)
                 ) {
-                  // Resolve a fresh owner ceiling even for already-visible tools.
                   creatorOptions = { ...opts, creatorToolAllowlist: undefined };
                 }
               }
@@ -625,8 +618,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                     creatorAuthorityUnavailableReason:
                       creatorOptions?.creatorAuthorityUnavailableReason,
                     prepareStreamExecAuthority: async (creatorTools) => {
-                      // Management edits preserve the target's cap, but a stream still
-                      // executes under the caller's own complete executable surface.
                       assertCronCreatorAuthorityResolutionAvailable({
                         required: creatorOptions === undefined,
                         creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
@@ -642,10 +633,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             }
             case "run": {
               const id = requireCronJobIdParam(params);
-              const runMode =
-                params.runMode === "due" || params.runMode === "force" ? params.runMode : "due";
-              // The Gateway holds the request until the run records its outcome, so the model
-              // learns the result in this call instead of scheduling a follow-up check.
+              const runMode = params.runMode === "force" ? "force" : "due";
               const waitTimeoutMs = Math.min(
                 parsedGatewayOpts.timeoutMs ?? 60_000,
                 CRON_RUN_MAX_WAIT_MS,
@@ -658,11 +646,16 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   { id, mode: runMode, waitTimeoutMs },
                 );
               } catch (error) {
-                // Shipped Gateways reject the param before enqueueing, so retrying cannot double-run.
                 if (!isOlderGatewayRejectingParam(error, "cron.run", "waitTimeoutMs")) {
                   throw error;
                 }
                 result = await callGateway("cron.run", gatewayOpts, { id, mode: runMode });
+              }
+              if (result.reason === "not-due") {
+                return jsonResult({
+                  ...result,
+                  note: 'This automation is not due. To run it manually now, pass runMode: "force".',
+                });
               }
               if (result.enqueued !== true || result.run) {
                 return jsonResult(result);
@@ -691,13 +684,9 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 params.mode === "now" || params.mode === "next-heartbeat"
                   ? params.mode
                   : "next-heartbeat";
-              // An omitted target wakes the originating conversation, not the
-              // heartbeat lane. Gateway owns target validation and authorization.
               const explicitSessionKey = readToolStringParam(params, "sessionKey");
               const explicitAgentId = readToolStringParam(params, "agentId");
               const sessionKey = explicitSessionKey ?? callerSessionKey;
-              // Pair an explicit session with its own agent; caller defaults must
-              // not rewrite that target before the Gateway can validate it.
               const agentIdFromExplicitSessionKey = explicitSessionKey
                 ? parseAgentSessionKey(explicitSessionKey)?.agentId
                 : undefined;

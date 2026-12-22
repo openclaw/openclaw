@@ -118,9 +118,6 @@ describe("sandbox explain command", () => {
   );
 
   it("resolves the channel from a slash alias when the CLI registry has no channel plugins", async () => {
-    // `openclaw sandbox explain` loads plugins with the sandbox-backends scope,
-    // which activates an empty registry for stock docker/podman configs. Channel
-    // inference must not depend on runtime channel plugin registration.
     const previousRegistry = captureActivePluginRegistrySnapshot();
     try {
       setActivePluginRegistry(createTestRegistry([]));
@@ -152,8 +149,6 @@ describe("sandbox explain command", () => {
       setActivePluginRegistry(createTestRegistry([]));
       await withOpenClawTestState({ label: "sandbox-explain-channel" }, async (state) => {
         const storePath = path.join(state.sessionsDir("builder"), "sessions.json");
-        // The key carries no channel, so only the stored delivery context can
-        // supply telegram. This fails if the stored-delivery fallback is removed.
         const sessionKey = "agent:builder:main";
         await replaceSessionEntry(
           { storePath, sessionKey },
@@ -190,14 +185,22 @@ describe("sandbox explain command", () => {
     [
       "nope-agent",
       'Unknown agent id "nope-agent". Run openclaw agents list to see configured agents.',
+      "Error",
     ],
-    [" ", "--agent must not be blank"],
-  ])("rejects an explicit agent %j", async (agent, message) => {
+    [
+      "客服",
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      "ExpectedCliError",
+    ],
+    [
+      "---",
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      "ExpectedCliError",
+    ],
+    [" ", "--agent must not be blank", "ExpectedCliError"],
+  ])("rejects an explicit agent %j", async (agent, message, name) => {
     mockCfg = config({ mode: "off" }, { main: {} });
-    await expect(explain({ agent })).rejects.toMatchObject({
-      message,
-      name: agent.trim() ? "Error" : "ExpectedCliError",
-    });
+    await expect(explain({ agent })).rejects.toMatchObject({ message, name });
   });
   it("reads a missing session without creating or registering an agent database", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-readonly" }, async (state) => {

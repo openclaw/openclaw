@@ -41,7 +41,6 @@ export function createGatewaySidecarStopOwner() {
     if (activeStop) {
       return activeStop;
     }
-    // Install single-flight before any stop can synchronously publish another owner.
     const stopping = Promise.resolve().then(async () => {
       const failedSidecars = new Set<GatewayPostReadySidecarHandle>();
       failure = undefined;
@@ -64,8 +63,6 @@ export function createGatewaySidecarStopOwner() {
           const pending = sidecars.filter(
             (_sidecar, index) => results[index]?.status === "rejected",
           );
-          // A late publisher can report a handle already being stopped. Keep its new owners,
-          // but remove duplicate ownership of this batch before draining the next batch.
           sidecars.forEach(remove);
           if (pending.length > 0) {
             const rejected = results.find((result) => result.status === "rejected");
@@ -80,7 +77,6 @@ export function createGatewaySidecarStopOwner() {
           }
         }
         if (failure) {
-          // Preserve failed handles so a later close can try again.
           registered = new Set([...failedSidecars, ...registered]);
           throw failure;
         }
@@ -89,7 +85,6 @@ export function createGatewaySidecarStopOwner() {
       }
     });
     activeStop = stopping;
-    // Detached late publications retain their failure for sealAndJoin.
     void stopping.catch(() => {});
     return stopping;
   };
@@ -104,7 +99,6 @@ export function createGatewaySidecarStopOwner() {
       }
     }
     phase = "sealed";
-    // A settled failed stop still owns its handles and original failure until a retry succeeds.
     if (failure || registered.size > 0) {
       throw failure ?? new Error("Gateway sidecar cleanup did not complete");
     }
@@ -118,7 +112,6 @@ export function createGatewaySidecarStopOwner() {
     stop,
     sealAndJoin,
     async stopAndJoin(this: void) {
-      // Seal late acquisition cleanup before its supervisor transport can retire.
       try {
         await stop();
       } finally {

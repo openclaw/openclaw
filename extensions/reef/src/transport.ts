@@ -12,31 +12,14 @@ import type { InboxEntry, ReefKeys, RelayFriend } from "./types.js";
 
 type FetchLike = typeof fetch;
 
-// Relay JSON is untrusted network input. Cap success bodies at the shared
-// provider default and keep error bodies smaller so a hostile relay cannot
-// force unbounded allocation through response.json().
 const REEF_RELAY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const REEF_RELAY_ERROR_JSON_MAX_BYTES = 64 * 1024;
 const REEF_RELAY_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
-// Relay envelopes are capped at 48 KiB. Leave room for inbox metadata while
-// rejecting oversized or compressed frames before ws materializes the message.
 const REEF_RELAY_WEBSOCKET_MAX_PAYLOAD_BYTES = 64 * 1024;
-// A reconnect recovers dropped frames from REST, so keep only a bounded live
-// window while catch-up or entry dispatch is busy. At the payload cap this
-// limits retained frame data to roughly 16 MiB per connection.
 const REEF_INBOX_LIVE_BUFFER_MAX_ENTRIES = 256;
-// Mailbox.pull returns at most 200 entries; a shorter page proves the tail absent.
 const REEF_INBOX_REST_PAGE_SIZE = 200;
-// Stalled TCP peers that never complete the HTTP upgrade would otherwise hang
-// forever — ws defaults to no handshakeTimeout. Match sibling channel WS budgets.
 const REEF_WS_HANDSHAKE_MS = 30_000;
-// The relay answers a literal "ping" with "pong". Long-idle inbox sockets get
-// cut without a close frame on some network paths (observed as periodic 1006
-// reconnects); the keepalive both prevents the idle cut and detects a dead
-// link within two intervals instead of waiting for the next relay push.
 const REEF_INBOX_KEEPALIVE_MS = 45_000;
-// Cover headers and body consumption. A relay that accepts the request but
-// stops producing bytes must not pin inbox recovery forever.
 const REEF_RELAY_REQUEST_TIMEOUT_MS = 15_000;
 
 export class ReefRelayError extends Error {
@@ -95,8 +78,6 @@ async function readReefRelaySuccessJson<T>(response: Response, signal?: AbortSig
     if (signal?.aborted) {
       throw signal.reason;
     }
-    // Undici surfaces socket loss during response-body consumption as a
-    // TypeError even though fetch already resolved with response headers.
     if (error instanceof TypeError) {
       throw new ReefRelayUnavailableError(error);
     }
@@ -105,9 +86,6 @@ async function readReefRelaySuccessJson<T>(response: Response, signal?: AbortSig
 }
 
 export class ReefTransportClient {
-  // Ed25519 is deterministic: identical (method, path, ts, body) requests produce
-  // identical signatures, which collide with the relay's replay key. Keep ts
-  // strictly monotonic per client so back-to-back identical requests stay unique.
   private lastTs = 0;
 
   constructor(
@@ -320,7 +298,6 @@ export class ReefTransportClient {
       try {
         const initiate = () => {
           timeout.signal?.throwIfAborted();
-          // Host effect preparation may yield after the peer was last observed.
           assertCurrent?.();
           initiated = true;
           return this.fetcher(url, {
@@ -360,8 +337,6 @@ export class ReefTransportClient {
           if (timeout.signal?.aborted) {
             throw timeout.signal.reason;
           }
-          // Keep the status fallback when the error body is missing, malformed,
-          // or oversized; callers still get a typed ReefRelayError.
         }
         throw new ReefRelayError(response.status, message, code);
       }
@@ -391,12 +366,6 @@ export interface WebSocketLike {
   terminate(): void;
 }
 
-/**
- * An inbox entry whose processing parked instead of completing: a pending owner
- * review, or a transient guard failure. The entry stays un-acked at the relay,
- * the durable cursor holds before it, and the next poll re-attempts it. The
- * socket stays up and no error surfaces — this is a waiting state, not a fault.
- */
 export class ReefInboxEntryParkedError extends Error {
   constructor(message: string) {
     super(message);
@@ -423,19 +392,10 @@ export function createReefWebSocket(
 
 export class ReefInboxConnection {
   private cursor: number;
-  // Entry dispatch remains serial across socket replacements. A closed socket
-  // can be replaced immediately while its in-flight pull finishes, without a
-  // second connection concurrently delivering the same durable cursor range.
   private processing = Promise.resolve();
   private stopped = false;
-  // Live frames cannot prove an older park resolved. Only a successful REST
-  // drain may clear this barrier, including across socket replacements.
   private parked = false;
-  // REST-covered frames need no live dispatch (parks retry via REST). Keep this
-  // watermark after pruning completions whose delayed socket frames may still arrive.
   private reconciledThrough = 0;
-  // Avoid replaying completed entries while a park holds the durable cursor.
-  // REST pages prune entries no longer retained in their authoritative range.
   private readonly processedAboveCursor = new Set<number>();
   constructor(
     readonly client: ReefTransportClient,
@@ -454,17 +414,11 @@ export class ReefInboxConnection {
     let delay = 250;
     for (;;) {
       if (this.stopped || signal?.aborted) {
-        // An error callback may abort after live() already detached its listener.
-        // Do not return control until every older socket's serial work is quiescent.
         await this.processing;
         return;
       }
       try {
-        // Establish the live feed first. live() buffers frames behind the REST
-        // catch-up, so a slow backlog cannot make a healthy socket look offline.
         await this.live(signal, () => {
-          // A socket that completed catch-up is healthy. Future disconnects
-          // start from the short delay instead of inheriting old failures.
           delay = 250;
         });
       } catch (error) {
@@ -509,14 +463,10 @@ export class ReefInboxConnection {
       }
       highestSequence = Math.max(highestSequence, entry.seq);
     }
-    // Validate the complete REST page before dispatch. Delivery and cursor
-    // persistence are irreversible, so a contradictory page must have no side effects.
     if (cursor !== undefined && entries.length > 0 && cursor !== highestSequence) {
       throw new Error("Reef relay inbox cursor does not match its entries");
     }
     const fresh = entries.toSorted((left, right) => left.seq - right.seq);
-    // REST orders all retained entries in its range; a live batch cannot clear
-    // an older barrier. Publish new parks immediately, even if this scan fails.
     let parked = cursor === undefined && this.parked;
     for (const entry of fresh) {
       if (
@@ -537,8 +487,6 @@ export class ReefInboxConnection {
           throw error;
         }
       }
-      // A completed handler has consumed the entry even if shutdown arrived
-      // while it ran. Persist it before the next abort check to avoid replay.
       if (parked) {
         this.processedAboveCursor.add(entry.seq);
       } else {
@@ -555,18 +503,12 @@ export class ReefInboxConnection {
         }
       }
       if (fresh.length === 0) {
-        // Empty pages may echo the old cursor after expiry/acknowledgment.
         await this.advanceCursor(this.reconciledThrough);
       }
     }
     return parked;
   }
 
-  /**
-   * Re-attempts parked entries over REST while the live socket stays up. The
-   * reconcile loop calls this; after an owner decides a review (or a guard
-   * outage ends) the next poll completes the delivery.
-   */
   async poll(signal?: AbortSignal): Promise<void> {
     if (this.stopped || signal?.aborted) {
       return;
@@ -579,7 +521,6 @@ export class ReefInboxConnection {
       return;
     }
     await this.options.persistCursor?.(cursor);
-    // A direct drain may publish a newer cursor while this persistence waits.
     if (cursor <= this.cursor) {
       return;
     }
@@ -593,8 +534,6 @@ export class ReefInboxConnection {
 
   private serialize(task: () => Promise<void>): Promise<void> {
     const scheduled = this.processing.then(task);
-    // Keep the shared serial tail usable after a socket-local failure. The
-    // caller still observes scheduled's rejection and tears down that socket.
     this.processing = scheduled.catch(() => {});
     return scheduled;
   }
@@ -608,9 +547,6 @@ export class ReefInboxConnection {
         socket.addEventListener("close", () => done());
       });
       const workAbort = new AbortController();
-      // Emit each state transition at most once per socket and never after this
-      // invocation settles, so late events from an abandoned socket cannot
-      // overwrite the lifecycle state of its replacement (or of a stopped channel).
       let finished = false;
       let disconnected = false;
       let aborting = false;
@@ -627,8 +563,6 @@ export class ReefInboxConnection {
         aborting = true;
         markDisconnected();
         socket.terminate();
-        // Older socket work can still own the shared serial tail. Waiting here
-        // prevents a replacement channel from dispatching the same cursor range.
         void this.processing.then(
           () => finish(),
           () => finish(),
@@ -643,7 +577,6 @@ export class ReefInboxConnection {
           clearInterval(keepalive);
         }
         signal?.removeEventListener("abort", abortListener);
-        // A close handshake can retain TLS and its timeout after the account settles.
         void closed.then(() => (error ? reject(error) : resolve()));
       };
       const markDisconnected = () => {
@@ -660,7 +593,6 @@ export class ReefInboxConnection {
           return;
         }
         markDisconnected();
-        // A synchronous close on terminate must still wait for the class-wide serial tail.
         if (aborting) {
           return;
         }
@@ -723,7 +655,6 @@ export class ReefInboxConnection {
           if (disconnected || finished) {
             return;
           }
-          // An unanswered ping means the link died without a close frame.
           if (awaitingPong) {
             disconnect(new Error("reef inbox keepalive timed out"));
             return;
@@ -761,8 +692,6 @@ export class ReefInboxConnection {
           disconnect(asError(error));
         }
       });
-      // Socket state is independent of a slow REST pull or entry handler. Mark
-      // it disconnected now; the shared serial tail preserves ordered recovery.
       socket.addEventListener("close", (event) => {
         if (aborting || finished) {
           return;

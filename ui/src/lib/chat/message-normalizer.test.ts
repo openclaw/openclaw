@@ -249,7 +249,6 @@ describe("message-normalizer", () => {
     Object.freeze(initial);
     expect(normalizeMessage(message)).toBe(initial);
     const replacement = normalizeMessage({ ...message, content: "finished answer" });
-    expect(replacement).not.toBe(initial);
     expect(replacement.content).toEqual([text("finished answer")]);
     expect(initial.content).toEqual([text("answer")]);
   });
@@ -262,7 +261,6 @@ describe("message-normalizer", () => {
     vi.setSystemTime(200);
     const second = normalizeMessage(message);
     expect([first.timestamp, second.timestamp]).toEqual([100, 200]);
-    expect(second).not.toBe(first);
   });
 
   it("keeps user directives literal", () => {
@@ -373,5 +371,14 @@ describe("message-normalizer", () => {
   ])("normalizes forwarded source attribution %j", (source, expected) => {
     const result = assistant("Forwarded report", { senderSession: source });
     expect(result.senderSession).toStrictEqual(expected);
+  });
+
+  it("treats a prototype-named MEDIA file extension as an unknown document instead of throwing", () => {
+    const result = assistant("Intro\nMEDIA:/tmp/report.constructor\nOutro");
+    expect(result.content).toEqual([
+      text("Intro"),
+      media("/tmp/report.constructor", "document", "report.constructor"),
+      text("Outro"),
+    ]);
   });
 });

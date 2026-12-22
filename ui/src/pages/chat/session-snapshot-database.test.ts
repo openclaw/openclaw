@@ -1,6 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { requestResult } from "../../lib/chat/control-ui-database.runtime.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   CHAT_SNAPSHOT_METADATA_STORE_NAME,
   CHAT_SNAPSHOT_STORE_NAME,
@@ -10,10 +11,7 @@ import {
 
 const CHAT_SNAPSHOT_DB_NAME = "openclaw-chat-snapshots";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("finishes migration and releases a blocked open after its caller has given up", async () => {
   const factory = new IDBFactory();

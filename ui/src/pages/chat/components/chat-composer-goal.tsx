@@ -6,7 +6,7 @@ import {
   formatGoalUsage,
   goalElapsedMs,
 } from "../../../../../src/shared/session-goal-display.js";
-import type { SessionGoal } from "../../../api/types.ts";
+import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
 import "../../../components/modal-dialog.tsx";
 import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -15,6 +15,7 @@ import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-
 import type { ChatGoalActionHandler } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { formatGoalRunStateLabel } from "../chat-goals.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -26,7 +27,6 @@ const goalStatusIcons = {
   complete: "check",
 } as const;
 
-// Keep the shared clock local to its span; it must not invalidate the composer.
 function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
   const now = () => (props.goal.status === "active" ? readVisibleTime(1_000) : 0);
   return <span class={props.class}>{formatGoalElapsed(goalElapsedMs(props.goal, now()))}</span>;
@@ -34,6 +34,7 @@ function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
 
 type ChatGoalProps = {
   goal?: SessionGoal;
+  goalRunState?: GatewaySessionRow["goalRunState"];
   sessionId?: string;
   expanded: boolean;
   canAct: boolean;
@@ -58,7 +59,6 @@ type GoalPresentationProps = Pick<
   "sessionId" | "canAct" | "resumeBusy" | "resuming" | "connected" | "onGoalAction" | "onGoalEdit"
 > & { goal: SessionGoal };
 
-/** Shared eligibility and callbacks; the parent supplies native write availability. */
 export function ChatGoalActions(props: GoalPresentationProps) {
   const visibleAction = (action: (typeof goalActions)[number]) =>
     !props.resuming &&
@@ -245,7 +245,11 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
   const pauseReason = () =>
     canResume() && !props.expanded && !props.resuming ? props.goal.lastStatusNote : undefined;
   const statusLabel = () =>
-    props.resuming ? t("chat.goals.resuming") : formatGoalStatusLabel(props.goal.status);
+    props.resuming
+      ? t("chat.goals.resuming")
+      : props.goal.status === "active"
+        ? formatGoalRunStateLabel(props.goalRunState)
+        : formatGoalStatusLabel(props.goal.status);
   return (
     <div
       class={[
@@ -255,7 +259,9 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
       data-expanded={String(props.expanded)}
       role="group"
       aria-label={
-        props.resuming ? `${statusLabel()}: ${props.goal.objective}` : formatGoalDetail(props.goal)
+        props.resuming
+          ? `${statusLabel()}: ${props.goal.objective}`
+          : formatGoalDetail(props.goal, statusLabel())
       }
       aria-busy={props.resuming ? "true" : "false"}
     >
@@ -328,6 +334,7 @@ export function ChatGoal(props: ChatGoalProps) {
     <Show when={props.goal !== undefined}>
       <GoalCard
         goal={props.goal!}
+        goalRunState={props.goalRunState}
         sessionId={props.sessionId}
         expanded={props.expanded}
         canAct={props.canAct}

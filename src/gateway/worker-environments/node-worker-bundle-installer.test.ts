@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
 import type {
   NodeWorkerSupervisorNodeProof,
@@ -139,10 +140,7 @@ function observedInstaller() {
 }
 
 describe("Gateway node worker bundle installer", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
   it.each([false, true])(
     "negotiates archive-only prefetch while preserving session install (supported=%s)",
     async (supported) => {
@@ -188,7 +186,6 @@ describe("Gateway node worker bundle installer", () => {
       "worker runtime install started (refresh): node=node-1 bundle=aaaaaaaaaaaa size=4.0 MB",
     );
 
-    // First progress, throttled progress, timed publication, throttled progress, completion.
     for (const [elapsed, bytes, notices, logs] of [
       [500, 1_000_000, 2, 1],
       [1_500, 2_000_000, 2, 1],
@@ -278,7 +275,6 @@ describe("Gateway node worker bundle installer", () => {
     refreshProgress.mockClear();
     duplicate.fail(new Error("caller cancelled"));
     await expect(duplicate.pending).rejects.toThrow("caller cancelled");
-    // A settled caller stops hearing the shared transfer; a remaining caller still does.
     expect(provisionProgress).not.toHaveBeenCalled();
     expect(refreshProgress).toHaveBeenCalledOnce();
     expect(h.ensure.readInstallForEnvironment("environment-1")).toBeUndefined();

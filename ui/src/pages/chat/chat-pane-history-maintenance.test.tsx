@@ -21,7 +21,6 @@ import { render, renderChatThread } from "./test-helpers/chat-transcript-native.
 
 beforeEach(installTranscriptDomMocks);
 afterEach(() => {
-  // Disconnect the real pane while its observers and timers still exist.
   document.body.replaceChildren();
   vi.useRealTimers();
   resetTranscriptTestDom();
@@ -38,12 +37,9 @@ it.each([
     const pendingRestoration = movement.startsWith("pending restoration");
     const pendingMovement = movement.startsWith("pending ");
     transcriptDomState.measuredRowHeight = 120;
-    // Startup frames and the scroll idle debounce must share the controlled clock.
     vi.useFakeTimers();
     let maximum = 800;
     const nativeScrollHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!;
-    // Both the pane and the explicit thread mount need their real scroll range
-    // before the initial intersection can decide whether this is a short page.
     vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
       return this.classList.contains("chat-thread")
         ? maximum + 600
@@ -52,14 +48,12 @@ it.each([
     const context = createInitializationContext();
     context.config.subscribe = () => () => {};
     const pane = createRenderTestChatPane();
-    // Independent scenarios must not restore the previous case's cached reader.
     pane.paneId = `maintenance-history-${movement}`;
     pane.presentationId = pane.paneId;
     pane.sessionKey = `agent:main:maintenance-history-${movement}`;
     pane.initialize(context);
     document.body.append(pane.element);
     await pane.updateComplete;
-    // Connect normally: the pane lifecycle must supply the scroll-policy owners.
     const state = (pane as unknown as TestChatPane).state;
     state.sessionKey = pane.sessionKey;
     const request = vi.fn(async () => ({
@@ -85,11 +79,14 @@ it.each([
     const props = expectDefined(pane.chatProps, "rendered pane callbacks");
     const host = document.body.appendChild(document.createElement("div"));
     onTestFinished(() => render(null, host));
-    // The production thread owns geometry updates; the pane only supplies policy callbacks.
     render(renderChatThread(props, props.transcript), host);
     await vi.advanceTimersByTimeAsync(0);
     flush();
     const transcript = props.transcript;
+    await vi.waitFor(() => {
+      flush();
+      expect(transcript.scrollElement).toBeInstanceOf(HTMLElement);
+    });
     const container = expectDefined(transcript.scrollElement, "mounted transcript scrollport");
     Object.defineProperties(container, {
       clientHeight: { configurable: true, value: 600 },
@@ -110,12 +107,9 @@ it.each([
         scrolling = event.scrolling;
       }
     });
-    // Establish a settled end command before exercising maintenance above it.
     flush();
     vi.advanceTimersToNextFrame();
     flush();
-    // The pane's Latest action resets reader policy before commanding the
-    // separately mounted thread; this shell fixture has no commit scheduler.
     resetChatScroll(state);
     expect(transcript.scrollToEnd({ behavior: "instant" })).toBe(true);
     expect(container.scrollTop).toBe(800);
@@ -140,7 +134,6 @@ it.each([
       container.scrollTop = 0;
       container.dispatchEvent(new Event("scroll"));
       expect(transcript.isProgrammaticScroll).toBe(true);
-      // A wheel at native zero can cancel the journey without another scroll event.
       if (movement.endsWith("with wheel")) {
         container.dispatchEvent(new WheelEvent("wheel", { deltaY: -2000, bubbles: true }));
       }
@@ -161,15 +154,13 @@ it.each([
           },
           { signal: expect.any(AbortSignal) },
         );
-        expect(state.chatMessages).toHaveLength(190);
+        await vi.waitFor(() => expect(state.chatMessages).toHaveLength(190));
         expect(state.chatFollowLocked).toBe(true);
         expect(state.chatReadingHistory).toBe(true);
       }
       return;
     }
 
-    // The browser clamps the current position as the scroll range shrinks,
-    // before viewport observation or any JavaScript scroll write.
     maximum = 760;
     container.scrollTop = maximum;
     expect(container.scrollTop).toBe(760);
@@ -179,8 +170,6 @@ it.each([
     expect.soft(state.chatFollowLocked).toBe(false);
     expect.soft(state.chatReadingHistory).toBe(false);
 
-    // Native movement without a classified key (e.g. focus navigation) still
-    // owns reader intent after leaving the maintenance target.
     container.scrollTop = 720;
     container.dispatchEvent(new Event("scroll"));
     await vi.advanceTimersByTimeAsync(0);

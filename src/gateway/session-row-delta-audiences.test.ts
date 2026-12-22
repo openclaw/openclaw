@@ -9,6 +9,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as modelPresentation from "./operator-model-presentation.js";
+import { SerializedGatewayFrame } from "./serialized-json.js";
 import { createSessionLifecyclePublisher } from "./server-chat-lifecycle-publication.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import {
@@ -16,6 +17,7 @@ import {
   listSessions,
   requestContext,
 } from "./server-methods/sessions-read-cache.test-support.js";
+import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { createLifecycleEventBroadcastHandler } from "./server-session-lifecycle-events.js";
 import { broadcastSessionActivitySummary } from "./session-activity-summary-events.js";
 import { drainSessionEventPublications } from "./session-event-prepared-row.js";
@@ -25,6 +27,86 @@ import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { rolePolicyConfig } from "./session-sharing.test-utils.js";
 import type { SessionsListResult } from "./session-utils.types.js";
+
+it("shares one oversized ancestor compression input across exact and roster delivery", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const profile = ensureProfileForEmail("reader@example.test");
+    const parent = "agent:main:large-parent";
+    const child = "agent:main:visible-child";
+    const label = "Shared context ".repeat(10000);
+    for (const key of [parent, child, "agent:main:prior"]) {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: key },
+        {
+          sessionId: key,
+          updatedAt: 1,
+          visibility: "shared",
+          label: key === parent ? label : "Session",
+          ...(key === child ? { parentSessionKey: parent } : {}),
+        },
+      );
+    }
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const connection = createGatewayConnectionState({
+      cfg,
+      scheduler: createTestGatewayScheduler(),
+      bootId: "wide",
+    });
+    const detach = connection.attachSessionRowProjection(projection);
+    try {
+      await projection.ensureMaterialized();
+      const peers = ["exact", "roster"].map((id) => {
+        const peer = createSessionRowEventPeer(profile, id, 1);
+        peer.client.connect.caps = [
+          "session-row-deltas",
+          "session-event-field-refs",
+          "roster-message-bodies-optional",
+        ];
+        connection.clients.add(peer.client);
+        connection.sessionEventSubscribers.subscribe(id);
+        return peer;
+      });
+      connection.sessionMessageSubscribers.subscribe("exact", child);
+      connection.broadcastToConnIds(
+        "sessions.changed",
+        { sessionKey: "agent:main:prior", agentId: "main", reason: "patch" },
+        new Set(["roster"]),
+      );
+      await createTranscriptUpdateBroadcastHandler(connection)({
+        sessionKey: child,
+        agentId: "main",
+        messageSeq: 1,
+        messageId: "visible",
+        message: { role: "assistant", content: [{ type: "text", text: "Ready" }], timestamp: 2 },
+      });
+      const inputs = new Set<Uint8Array>();
+      for (const [index, peer] of peers.entries()) {
+        const frame: unknown = peer.send.mock.lastCall?.[0];
+        if (!(frame instanceof SerializedGatewayFrame)) {
+          throw new Error("Expected a serialized session message");
+        }
+        const event = JSON.parse(frame.toString()) as EventFrame;
+        expect(event.event).toBe("session.message");
+        expect(event.payload).toMatchObject({
+          ancestorSessions: [{ version: 2 + index, full: { key: parent, label } }],
+        });
+        expect(isRecord(event.payload) && Boolean(event.payload.message)).toBe(index === 0);
+        for (const segment of frame.segments) {
+          if (segment.byteLength >= label.length) {
+            inputs.add(segment);
+          }
+        }
+      }
+      expect(inputs.size).toBe(1);
+    } finally {
+      detach();
+      await connection.mentionInbox.dispose();
+      projection.dispose();
+    }
+  });
+});
 
 it("preserves shared ancestor references across staggered roster reads and first admission", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -74,7 +156,6 @@ it("preserves shared ancestor references across staggered roster reads and first
       JSON.parse(peer.send.mock.lastCall![0]) as EventFrame;
     try {
       publish();
-      // The socket admits this row before a roster listener or its first list exists.
       for (const peer of peers) {
         peer.decoder.dispatch(frameFor(peer));
       }
@@ -156,7 +237,6 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
       cfg,
     });
     const detach = connection.attachSessionRowProjection(projection);
-    // Matching recipients are separated by different histories, capabilities, and authority.
     const peers = [0, 1].flatMap((copy) =>
       ["current", "stale"].flatMap((baseline) =>
         ["delta", "refs", "legacy"].flatMap((capability) =>
@@ -257,7 +337,6 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
     };
     const prime = async (selected: typeof peers, label: string) => {
       const previousSends = selected.map((peer) => peer.send.mock.calls.length);
-      // Separate publications leave equal wire baselines with distinct history tokens.
       for (const copy of [0, 1]) {
         const ids = selected.filter((peer) => peer.copy === copy).map((peer) => peer.client.connId);
         await publish(ids);
@@ -282,7 +361,6 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         peers.filter((peer) => peer.capability !== "legacy" && peer.baseline === "current"),
         "After",
       );
-      // Every delta socket has version 1, but the stale sockets contain a different label.
       for (const peer of peers.filter((value) => value.capability !== "legacy")) {
         expect(JSON.parse(peer.send.mock.lastCall![0]).payload.session.version).toBe(1);
       }
@@ -389,6 +467,8 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         adding.mockRestore();
         copying.mockRestore();
       }
+      const frames = peers.map((peer) => peer.send.mock.lastCall![0]);
+      expect(new Set(frames).size).toBe(new Set(frames.map(String)).size);
       const decodedPayloads: unknown[] = [];
       for (const [index, peer] of peers.entries()) {
         expect(peer.send).toHaveBeenCalledTimes(previousSends[index]! + 1);
@@ -455,24 +535,15 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
           });
         }
       }
-      // Field order needs only names, never a temporary tuple for every row value.
       expect([...fieldEnumerations.values()]).toEqual([]);
-      // Referenced fields must not allocate entry tuples just to discard them.
       expect(envelopeEnumerations).toBe(0);
-      // Interleaved histories and audiences share only synchronous copy scratch space.
       expect(envelopeTuples.size).toBe(envelopeMaxFields);
-      // A producer-owned envelope is filtered once per authority, even with divergent baselines.
       expect(filteredEnvelopes).toBe(2);
-      // Field names are indexed once per audience, not inserted into a Set per history.
       expect(fieldNameInsertions).toBe(0);
-      // Index construction must not stage a tuple for every field before inserting it.
       expect(stagedFieldIndexTuples).toBe(0);
-      // Row changes retain connection keys; only four unprimed legacy sockets need encoding.
       expect(sharingKeyEncodings).toBe(4);
       expect(rowEncodings).toBeLessThanOrEqual(16);
-      // Stable fields are serialized apart from each socket's delta and ancestor history.
       expect(envelopeEncodings).toBe(0);
-      // Two authorities, each with stale/current deltas and one legacy representation.
       expect(sessionEncodings).toHaveLength(6);
       expect(ancestorFieldEncodings).toBe(0);
     } finally {
@@ -573,7 +644,6 @@ it("shares model presentation and full-row encodings across audience delivery hi
         }
         expect.soft(modelPreparations).toHaveBeenCalledTimes(Math.min(count, 2));
         expect.soft(nestedKeyEncodings).toBe(0);
-        // History-specific wrappers must reuse the immutable row encoding.
         expect.soft(fullRowTraversals).toBe(0);
         for (const [i, peer] of peers.entries()) {
           expect(peer.send).toHaveBeenCalledOnce();

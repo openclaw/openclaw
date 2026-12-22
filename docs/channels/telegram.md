@@ -25,14 +25,11 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 
 - [Telegram setup](/channels/telegram/setup) — install the bot, set the token, approve the first DM, and add the bot to a group.
 - [Telegram access control](/channels/telegram/access-control) — DM policy, group allowlists, mention gating, and per-chat tool policy.
-- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, native commands, reply tags, send limits, and receiving OpenClaw notifications.
-- [Telegram threads and sessions](/channels/telegram/threads-and-sessions) — forum topic session keys, per-topic agents, and ACP bindings.
-- [Telegram rich messages and approvals](/channels/telegram/rich-messages) — Bot API 10.3 rich messages, inline buttons, message actions, and exec approvals.
-- [Telegram media and attachments](/channels/telegram/media) — photo albums, voice and video notes, locations, venues, and stickers.
-- [Telegram events and operations](/channels/telegram/events) — reaction notifications, config writes, and error reply policy.
+- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, commands, reply tags, send limits, forum topics and per-topic agents, reactions, config writes, error replies, and OpenClaw notifications.
+- [Telegram rich messages and media](/channels/telegram/rich-messages-and-media) — rich messages, inline buttons, message actions, polls, exec approvals, widgets, media, and stickers.
 - [Telegram transports](/channels/telegram/transports) — long polling and webhook mode compared.
 - [Telegram Control UI Mini App](/channels/telegram/mini-app) — open the Control UI inside Telegram with `/controlui`.
-- [Telegram troubleshooting](/channels/telegram/troubleshooting) — silent groups, missing commands, rejected tokens, and unstable polling.
+- [Telegram troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram) — silent groups, missing commands, rejected tokens, and unstable polling.
 
 ## Where each section moved
 
@@ -47,13 +44,13 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="runtime-behavior" />[Runtime behavior](/channels/telegram/messaging#runtime-behavior)
 - <a id="feature-reference" />[Feature reference](/channels/telegram#what-each-page-covers)
 - <a id="device-pairing-commands-(device-pair-plugin)" />[Device pairing commands (`device-pair` plugin)](</channels/telegram/messaging#device-pairing-commands-(device-pair-plugin)>)
-- <a id="photo-albums" />[Photo albums](/channels/telegram/media#photo-albums)
-- <a id="audio-messages" />[Audio messages](/channels/telegram/media#audio-messages)
-- <a id="video-messages" />[Video messages](/channels/telegram/media#video-messages)
-- <a id="locations-and-venues" />[Locations and venues](/channels/telegram/media#locations-and-venues)
-- <a id="stickers" />[Stickers](/channels/telegram/media#stickers)
-- <a id="error-reply-controls" />[Error reply controls](/channels/telegram/events#error-reply-controls)
-- <a id="troubleshooting" />[Troubleshooting](/channels/telegram/troubleshooting#troubleshooting)
+- <a id="photo-albums" />[Photo albums](/channels/telegram/rich-messages-and-media#photo-albums)
+- <a id="audio-messages" />[Audio messages](/channels/telegram/rich-messages-and-media#audio-messages)
+- <a id="video-messages" />[Video messages](/channels/telegram/rich-messages-and-media#video-messages)
+- <a id="locations-and-venues" />[Locations and venues](/channels/telegram/rich-messages-and-media#locations-and-venues)
+- <a id="stickers" />[Stickers](/channels/telegram/rich-messages-and-media#stickers)
+- <a id="error-reply-controls" />[Error reply controls](/channels/telegram/messaging#error-reply-controls)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting-teams-slack-telegram#telegram)
 - <a id="device-pairing-commands-device-pair-plugin" />[Device pairing commands (`device-pair` plugin)](/channels/telegram/messaging#device-pairing-commands-device-pair-plugin)
 - <a id="create-the-bot-token-in-botfather" />[Create the bot token in BotFather](/channels/telegram/setup#create-the-bot-token-in-botfather)
 - <a id="configure-token-and-dm-policy" />[Configure token and DM policy](/channels/telegram/setup#configure-token-and-dm-policy)
@@ -67,24 +64,24 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="group-policy-and-allowlists" />[Group policy and allowlists](/channels/telegram/access-control#group-policy-and-allowlists)
 - <a id="mention-behavior" />[Mention behavior](/channels/telegram/access-control#mention-behavior)
 - <a id="live-stream-preview-message-edits" />[Live stream preview (message edits)](/channels/telegram/messaging#live-stream-preview-message-edits)
-- <a id="rich-message-formatting" />[Rich message formatting](/channels/telegram/rich-messages#rich-message-formatting)
+- <a id="rich-message-formatting" />[Rich message formatting](/channels/telegram/rich-messages-and-media#rich-message-formatting)
 - <a id="native-commands-and-custom-commands" />[Native commands and custom commands](/channels/telegram/messaging#native-commands-and-custom-commands)
-- <a id="inline-buttons" />[Inline buttons](/channels/telegram/rich-messages#inline-buttons)
-- <a id="telegram-message-actions-for-agents-and-automation" />[Telegram message actions for agents and automation](/channels/telegram/rich-messages#telegram-message-actions-for-agents-and-automation)
+- <a id="inline-buttons" />[Inline buttons](/channels/telegram/rich-messages-and-media#inline-buttons)
+- <a id="telegram-message-actions-for-agents-and-automation" />[Telegram message actions for agents and automation](/channels/telegram/rich-messages-and-media#telegram-message-actions-for-agents-and-automation)
 - <a id="reply-threading-tags" />[Reply threading tags](/channels/telegram/messaging#reply-threading-tags)
-- <a id="forum-topics-and-thread-behavior" />[Forum topics and thread behavior](/channels/telegram/threads-and-sessions#forum-topics-and-thread-behavior)
-- <a id="photo-albums-audio-video-and-stickers" />[Photo albums, audio, video, and stickers](/channels/telegram/media#photo-albums-audio-video-and-stickers)
-- <a id="reaction-notifications" />[Reaction notifications](/channels/telegram/events#reaction-notifications)
+- <a id="forum-topics-and-thread-behavior" />[Forum topics and thread behavior](/channels/telegram/messaging#forum-topics-and-thread-behavior)
+- <a id="photo-albums-audio-video-and-stickers" />[Photo albums, audio, video, and stickers](/channels/telegram/rich-messages-and-media#photo-albums-audio-video-and-stickers)
+- <a id="reaction-notifications" />[Reaction notifications](/channels/telegram/messaging#reaction-notifications)
 - <a id="ack-reactions" />[Ack reactions](/channels/telegram/messaging#ack-reactions)
-- <a id="config-writes-from-telegram-events-and-commands" />[Config writes from Telegram events and commands](/channels/telegram/events#config-writes-from-telegram-events-and-commands)
+- <a id="config-writes-from-telegram-events-and-commands" />[Config writes from Telegram events and commands](/channels/telegram/messaging#config-writes-from-telegram-events-and-commands)
 - <a id="long-polling-vs-webhook" />[Long polling vs webhook](/channels/telegram/transports#long-polling-vs-webhook)
 - <a id="limits-and-cli-targets" />[Limits and CLI targets](/channels/telegram/messaging#limits-and-cli-targets)
-- <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](/channels/telegram/rich-messages#exec-approvals-in-telegram)
-- <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](/channels/telegram/troubleshooting#bot-does-not-respond-to-non-mention-group-messages)
-- <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](/channels/telegram/troubleshooting#bot-not-seeing-group-messages-at-all)
-- <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](/channels/telegram/troubleshooting#commands-work-partially-or-not-at-all)
-- <a id="startup-reports-unauthorized-token" />[Startup reports unauthorized token](/channels/telegram/troubleshooting#startup-reports-unauthorized-token)
-- <a id="polling-or-network-instability" />[Polling or network instability](/channels/telegram/troubleshooting#polling-or-network-instability)
+- <a id="exec-approvals-in-telegram" />[Exec approvals in Telegram](/channels/telegram/rich-messages-and-media#exec-approvals-in-telegram)
+- <a id="bot-does-not-respond-to-non-mention-group-messages" />[Bot does not respond to non mention group messages](/channels/troubleshooting-teams-slack-telegram#bot-does-not-respond-to-non-mention-group-messages)
+- <a id="bot-not-seeing-group-messages-at-all" />[Bot not seeing group messages at all](/channels/troubleshooting-teams-slack-telegram#bot-not-seeing-group-messages-at-all)
+- <a id="commands-work-partially-or-not-at-all" />[Commands work partially or not at all](/channels/troubleshooting-teams-slack-telegram#commands-work-partially-or-not-at-all)
+- <a id="startup-reports-unauthorized-token" />[Startup reports unauthorized token](/channels/troubleshooting-teams-slack-telegram#startup-reports-unauthorized-token)
+- <a id="polling-or-network-instability" />[Polling or network instability](/channels/troubleshooting-teams-slack-telegram#polling-or-network-instability)
 
 ## Configuration reference
 
@@ -113,11 +110,17 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 
 </Accordion>
 
-`mediaMaxMb` accepts fractional limits. Oversize warnings report the effective
-limit using binary units, so `mediaMaxMb: 0.5` appears as `512KB`.
+`mediaMaxMb` accepts fractional limits. For downloads, OpenClaw checks the account setting, the
+channel setting, then `agents.defaults.mediaMaxMb`, and a change applies to the next download.
+The cloud Bot API downloads up to its [20 MB `getFile` limit](https://core.telegram.org/bots/api#getfile);
+a larger setting does not raise it.
+The [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) has no
+download limit; with a custom `apiRoot`, OpenClaw keeps its 100 MB default. Outbound media
+uses `mediaMaxMb` (default 100). Oversize warnings report the effective limit using binary units,
+so `mediaMaxMb: 0.5` appears as `512KB`.
 
 <Note>
-Multi-account precedence: with two or more account IDs configured, set `channels.telegram.defaultAccount` (or include `channels.telegram.accounts.default`) to make default routing explicit. Otherwise OpenClaw falls back to the first normalized account ID and `openclaw doctor` warns. Omitted account `dmPolicy`, `groupPolicy`, `allowFrom`, and `groupAllowFrom` inherit the channel root, not `accounts.default.*`. Explicit account policies win; if neither scope sets them, DMs use `pairing` and groups use `allowlist`.
+`channels.telegram.defaultAccount` and account inheritance follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels). Omitted account `allowFrom` and `groupAllowFrom` also inherit the channel root, not `accounts.default.*`.
 </Note>
 
 ## Multi-agent account ownership

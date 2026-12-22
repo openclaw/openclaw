@@ -86,7 +86,6 @@ export type ProviderRequestPolicyInput = {
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
 };
 
-/** Provider policy facts consumed by transports before constructing a request. */
 export type ProviderRequestPolicyResolution = {
   provider?: string;
   policy?: ProviderAttributionPolicy;
@@ -134,7 +133,6 @@ function readCompatBoolean(
 
 const OPENCLAW_ATTRIBUTION_PRODUCT = "OpenClaw";
 const OPENCLAW_ATTRIBUTION_ORIGINATOR = "openclaw";
-// OpenRouter honors at most two recognized categories per request and silently drops the rest.
 const OPENROUTER_ATTRIBUTION_CATEGORIES = "personal-agent,cli-agent";
 
 const LOCAL_ENDPOINT_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -215,7 +213,6 @@ function isLocalEndpointHost(host: string): boolean {
   );
 }
 
-/** Classify loopback and private-network endpoint names without loading plugin metadata. */
 export function isLocalProviderEndpoint(baseUrl: string | null | undefined): boolean {
   const host = resolveUrlHostname(baseUrl);
   return host !== undefined && isLocalEndpointHost(host);
@@ -322,9 +319,6 @@ function resolveProviderAttributionPolicy(
       };
     case "openai":
     case "xai": {
-      // ChatGPT gates models on this header and on the /models `client_version` that reads it
-      // (extensions/openai/base-url.ts). Send the numeric release; prerelease or build suffixes are
-      // untested, and placeholders such as "unknown" fail the gate. User-Agent keeps the full build.
       const release = /^(\d{4})\.\d+\.\d+/u.exec(version);
       const gateVersion = release && Number(release[1]) >= 2026 ? release[0] : "99.0.0";
       return {
@@ -404,7 +398,6 @@ export function resolveProviderRequestPolicy(
   if (provider === "openai" && usesVerifiedOpenAIAttributionHost) {
     attributionProvider = "openai";
   } else if (provider === "xai" && policy?.enabledByDefault) {
-    // Default (unset baseUrl) maps to api.x.ai; custom baseUrls are treated as proxies and withheld.
     if (endpointClass === "xai-native" || endpointClass === "default") {
       attributionProvider = "xai";
     }
@@ -413,12 +406,9 @@ export function resolveProviderRequestPolicy(
     ((provider === "opencode-go" && endpointClass === "opencode-go-native") ||
       (provider === "opencode" && endpointClass === "opencode-native"))
   ) {
-    // Native OpenCode routes identify OpenClaw; custom proxies do not inherit attribution.
     attributionProvider = provider;
   }
   if (!attributionProvider) {
-    // Endpoint-owned attribution also applies to custom provider ids on the native host.
-    // Perplexity's plugin uses the default route; any configured baseUrl is a proxy.
     attributionProvider =
       ENDPOINT_ATTRIBUTION_PROVIDERS.get(endpointClass) ??
       (endpointClass === "default" &&
@@ -456,7 +446,6 @@ export function resolveProviderRequestPolicy(
   };
 }
 
-/** Catalog speed policy needs endpoint facts, without constructing request attribution. */
 export function resolveProviderFastModeRequestCapabilities(
   input: ProviderRequestPolicyInput,
   endpointClass = resolveProviderEndpoint(input.baseUrl, input.providerMetadataOwners)
@@ -490,14 +479,6 @@ export function resolveProviderRequestCapabilities(
 
   const isResponsesApi = api !== undefined && OPENAI_RESPONSES_APIS.has(api);
   const promptCacheKeySupport = readCompatBoolean(input.compat, "supportsPromptCacheKey");
-  // Default strip behavior (proxy-like endpoints with responses APIs) is
-  // preserved as a safety net for providers that reject prompt_cache_key,
-  // such as Volcano Engine DeepSeek. Operators running their payload
-  // through an OpenAI-compatible proxy known to forward the field
-  // (CLIProxy, LiteLLM, etc.) can opt out via compat.supportsPromptCacheKey
-  // to recover prompt caching; providers known to reject the field can
-  // force the strip with compat.supportsPromptCacheKey = false even on
-  // native endpoints.
   const shouldStripResponsesPromptCache =
     promptCacheKeySupport === true
       ? false
@@ -525,8 +506,6 @@ export function resolveProviderRequestCapabilities(
         api === "openai-chatgpt-responses" ||
         api === "azure-openai-responses"),
     ...resolveProviderFastModeRequestCapabilities(input, endpointClass),
-    // This is intentionally the gate for emitting `store: false` on Responses
-    // transports, not just a statement about vendor support in the abstract.
     supportsResponsesStoreField:
       readCompatBoolean(input.compat, "supportsStore") !== false && isResponsesApi,
     allowsResponsesStore:
@@ -536,8 +515,6 @@ export function resolveProviderRequestCapabilities(
       OPENAI_RESPONSES_PROVIDERS.has(provider) &&
       policy.usesKnownNativeOpenAIEndpoint,
     shouldStripResponsesPromptCache,
-    // Native endpoint class is the real signal here. Users can point a generic
-    // provider key at Moonshot or DashScope and still need streaming usage.
     supportsNativeStreamingUsageCompat:
       endpointClass === "moonshot-native" || endpointClass === "modelstudio-native",
     supportsOpenAICompletionsStreamingUsageCompat:

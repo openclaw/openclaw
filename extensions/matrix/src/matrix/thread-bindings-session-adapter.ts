@@ -138,7 +138,6 @@ export function createMatrixSessionBindingAdapter(
   };
   const projectCommittedBinding = (record: MatrixThreadBindingRecord) => {
     const observed = manager.getByConversation(record);
-    // Only activity may precede persistence; binding ownership and policy stay committed.
     return toSessionBindingRecord(
       observed && sameBindingIncarnation(record, observed)
         ? { ...record, lastActivityAt: Math.max(record.lastActivityAt, observed.lastActivityAt) }
@@ -269,7 +268,6 @@ export function createMatrixSessionBindingAdapter(
 
       return toSessionBindingRecord(record, defaults);
     },
-    // Matrix reads its worker-hydrated owner projection; no SQLite runs here.
     listBySessionAsync: async (targetSessionKey) => {
       assertManagerCurrent();
       return [...committedBindings.values()]

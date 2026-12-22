@@ -91,7 +91,6 @@ function MessageActionsRow(props: {
   );
 }
 
-/** A flat reply has no bubble edge: its reactions lead the row under it instead. */
 function RowReactions(props: {
   frame: MessageGroupFrame;
   details: MessageActionDetails | null | undefined;
@@ -114,7 +113,6 @@ function PreparedMessage(props: {
   options: NativeMessageGroupOptions & Pick<GroupedMessageOptions, "replyLine">;
   prepared?: ReturnType<typeof prepareGroupMessage>;
   completionDelay?: number;
-  /** Off when the row under a flat reply carries its reactions. */
   bubbleReactions?: boolean;
 }) {
   const prepared = createMemo(
@@ -123,7 +121,7 @@ function PreparedMessage(props: {
   const isStreaming = () =>
     props.group.isStreaming && props.index === props.group.messages.length - 1;
   const options = createMemo(() => {
-    const actionDetails = prepared().actions;
+    const { actions: actionDetails, pendingDelivery } = prepared();
     let assistantMessageDisclosure: AssistantMessageDisclosure | undefined;
     const fullMessage = actionDetails?.fullMessage;
     if (fullMessage) {
@@ -150,13 +148,13 @@ function PreparedMessage(props: {
           ? props.options.firstBubbleKey
           : (props.group.messages.find((message) => message.hasVisibleContent)?.key ?? null),
       isStreaming: isStreaming(),
+      pendingDelivery,
       entryId,
       showToolCalls: props.options.showToolCalls ?? true,
       assistantMessageDisclosure,
       messageActions: actionDetails,
     };
   });
-  // A spoken handoff acknowledgment marks where its run resumed.
   const resumed = createMemo(() => {
     const handoff = readHandoffDisplay(props.item.message);
     const resumedAt = handoff?.resumedAt;
@@ -282,7 +280,6 @@ function GroupAvatar(props: {
 }) {
   const frame = () => props.frame;
   const options = () => frame().options;
-  // Agent-written openings show their agent like forwarded agent messages do.
   const agentSenderId = () => {
     const identity = frame().group.sender?.identity;
     return identity?.type === "agent" ? identity.id : undefined;
@@ -409,8 +406,7 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
         ? avatar
         : undefined,
   }));
-  const earlierSteer = () =>
-    props.index < frame().lastMessageIndex && options().pendingSteer?.(props.item.message);
+  const earlierSteer = () => props.index < frame().lastMessageIndex && prepared().pendingSteer;
   const showActions = () =>
     !earlierSteer() &&
     prepared().ownsActions &&
@@ -422,7 +418,7 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
     !frame().rowReactions || (props.index < frame().lastMessageIndex && !showActions());
   return (
     <>
-      {/* Showing a previously absent peer reply changes this local message's structural wrapper. */}
+      {}
       <Show
         when={peerHoldsRow()}
         fallback={
@@ -574,7 +570,9 @@ function FramedMessageGroup(props: {
                     frame().isPeerGroup ||
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
-                "chat-group-footer--send-status": Boolean(frame().pendingSteer),
+                "chat-group-footer--send-status": Boolean(
+                  frame().pendingSteer?.sendNow && options().onSteerNow,
+                ),
               },
             ]}
           >
@@ -595,7 +593,7 @@ function FramedMessageGroup(props: {
                   />
                 ) : undefined}
                 <SenderIdentity frame={frame()} />
-                {/* Keep delivery status and timestamp in one slot to avoid wrapping them together. */}
+                {}
                 <Show
                   when={frame().sendStatus?.id}
                   keyed

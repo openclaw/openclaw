@@ -23,6 +23,7 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { loadSqliteTrajectoryRuntimeEvents } from "../../../trajectory/runtime-store.sqlite.js";
 import {
   createOperationalRunInstanceRef,
+  InactiveAdmittedRunError,
   prepareAgentRunAdmission,
 } from "../../admitted-run-context.js";
 import { resolveSessionGitCoauthorPrompt } from "../../git-coauthor-prompt.js";
@@ -97,7 +98,7 @@ async function writeRetrySettings(directory: string, maxRetries: number, maxRetr
 }
 
 it.each(dispatchCases)(
-  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, native access $nativeAccess, preliminary $preliminaryProvider, final $nativeResultProvider, transcript target $transcriptTargetInvalidation/$targetField",
+  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, retired during projection $retireDuringProjection, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, native access $nativeAccess, preliminary $preliminaryProvider, final $nativeResultProvider, transcript target $transcriptTargetInvalidation/$targetField",
   async ({
     nativeAccess,
     preliminaryProvider,
@@ -113,6 +114,7 @@ it.each(dispatchCases)(
     realManagedWorkspace,
     hostMedia,
     retirePlacement,
+    retireDuringProjection,
     configuredContextEngine,
     diffBaseline,
     retryCount,
@@ -304,7 +306,6 @@ it.each(dispatchCases)(
         | undefined;
       let checkRetiredDuringSuccessor: (() => Promise<void>) | undefined;
       const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (params) => {
-        // Daybreak is OpenAI-only: the fixture provider dispatches a saved choice as Standard.
         expect(params.cyberAccessProgram).toBe(
           nativeAccess
             ? "daybreak_blue"
@@ -352,7 +353,6 @@ it.each(dispatchCases)(
           expect(assertPreparedTarget).toBeTypeOf("function");
           assertSourceCurrent.mockClear();
           assertPreparedTarget!();
-          // Admission checked the run's source once; the prepared target never re-checks it.
           expect(assertSourceCurrent).not.toHaveBeenCalled();
           if (transcriptTargetInvalidation === "closed") {
             activeControls!.close();
@@ -647,7 +647,11 @@ it.each(dispatchCases)(
           },
           activePrompt: { persisted: false, internal: false },
           onUserMessagePersisted: vi.fn(),
-          settleOwnedTranscriptProjection: vi.fn(),
+          settleOwnedTranscriptProjection: vi.fn(async () => {
+            if (retireDuringProjection) {
+              admission.close();
+            }
+          }),
           suppressNextUserMessagePersistence: false,
         },
         terminalRetryState: { beforeFinalizeRevisionAttempts: 0 },
@@ -762,6 +766,14 @@ it.each(dispatchCases)(
         }
       };
       try {
+        if (retireDuringProjection) {
+          await expect(pending).rejects.toThrow(
+            "embedded attempt reached dispatch without an active admitted run",
+          );
+          await expect(pending).rejects.toBeInstanceOf(InactiveAdmittedRunError);
+          expectNoDispatch();
+          return;
+        }
         if (transcriptTargetInvalidation) {
           await expect(pending).rejects.toBe(targetChecked);
           if (interrupted) {
@@ -781,8 +793,6 @@ it.each(dispatchCases)(
             }
           }
           expect(runAttempt).toHaveBeenCalledTimes(interrupted ? 2 : 1);
-          // A callback can outlive dispatch cleanup. Record only its first refusal,
-          // even when later calls observe the now-closed attempt instead.
           expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
           expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
           const refusals = await readTargetRefusals();

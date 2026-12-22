@@ -2,13 +2,13 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
 
-// Real Git against a local bare remote; only the GitHub REST API is simulated.
 const github = vi.hoisted(() => ({
   bare: "",
   pulls: [] as Array<{ html_url: string; head: string; base: string }>,
@@ -55,12 +55,21 @@ vi.mock("../process/exec.js", async (original) => {
       }
       if (endpoint.startsWith("repos/openclaw/openclaw/pulls?head=")) {
         const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        return reply(github.pulls.filter((pull) => pull.head === head));
+        const repo = { full_name: "OpenClaw/OpenClaw" };
+        const ref = head.split(":")[1]!;
+        return reply(
+          github.pulls
+            .filter((pull) => pull.head === head)
+            .map((pull) => ({
+              html_url: pull.html_url,
+              head: { ref, sha: git(github.bare, "rev-parse", "refs/heads/" + ref), repo },
+              base: { ref: pull.base, repo },
+            })),
+        );
       }
       if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
         github.posts += 1;
         if (github.crashBeforeCreate) {
-          // The Gateway died after the push; GitHub never saw the create request.
           github.crashBeforeCreate = false;
           return reply("gh: connection reset", 1);
         }
@@ -103,6 +112,7 @@ async function withPublication(
     publish: (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+      updateTargetDigest?: string,
     ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
   }) => Promise<void>,
@@ -127,6 +137,7 @@ async function withPublication(
     const publish = (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+      updateTargetDigest?: string,
     ) =>
       publishGitHubWorktree({
         row: {
@@ -159,6 +170,7 @@ async function withPublication(
         },
         lastPublishedHead,
         confirmed,
+        updateTargetDigest,
         assertWorkflowChangesAllowed: () => {},
       });
     const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
@@ -177,15 +189,28 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
     expect(github.pulls).toEqual([
       { html_url: published.url, head: `openclaw:${BRANCH}`, base: "main" },
     ]);
-    // Publishing again with nothing new is a no-op that returns the same PR.
     expect(await publish(published.headCommit)).toEqual(published);
+    expect(github.posts).toBe(1);
+  });
+});
+
+it("keeps a named update local when the PR is no longer open", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const initial = await publish();
+    github.pulls = [];
+    await fs.writeFile(path.join(cwd, "file.txt"), "follow-up\n");
+    await expect(publish(initial.headCommit, undefined, sha256Hex(initial.url))).rejects.toThrow(
+      "The requested PR is not open on this publishing branch",
+    );
+    expect(remoteHead()).toBe(initial.headCommit);
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(initial.headCommit);
+    expect(await fs.readFile(path.join(cwd, "file.txt"), "utf8")).toBe("follow-up\n");
     expect(github.posts).toBe(1);
   });
 });
 
 it("retries after a crash between push and PR creation without a duplicate PR", async () => {
   await withPublication(async ({ cwd, publish, remoteHead }) => {
-    // Personal confirmation still holds on restart, though HEAD is now this request's own commit.
     const approved = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
     github.crashBeforeCreate = true;
     await expect(publish(undefined, approved)).rejects.toThrow("connection reset");
@@ -202,7 +227,7 @@ it("retries after a crash between push and PR creation without a duplicate PR", 
   });
 });
 
-it("finds the PR GitHub created when the create response is lost", async () => {
+it("finds the PR after a lost response even when GitHub canonicalizes repository casing", async () => {
   await withPublication(async ({ publish, remoteHead }) => {
     github.loseCreateResponse = true;
 
@@ -231,7 +256,6 @@ it("refuses contents or history other than what a personal confirmation approved
     };
 
     await expectRefused({ ...approved, workspaceTree: git(cwd, "rev-parse", "HEAD^{tree}") });
-    // Same final tree, but history the requester never saw: a secret added and removed.
     await fs.writeFile(path.join(cwd, "secret.txt"), "synthetic secret\n");
     git(cwd, "add", "secret.txt");
     git(cwd, "commit", "-qm", "add secret");

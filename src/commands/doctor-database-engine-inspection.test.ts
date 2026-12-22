@@ -17,7 +17,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 let root: string;
 let inspection: DoctorDatabaseEngineInspection;
-// Missing PostgreSQL connection prevents registry discovery, but cannot hide state evidence.
 const config = { database: { engine: "postgres" as const } };
 
 beforeAll(async () => {
@@ -78,8 +77,6 @@ describe("Doctor physical engine inspection", () => {
     expect(fs.readdirSync(path.join(root, "voice-calls", "state"))).toEqual(["openclaw.sqlite"]);
   });
 
-  // An installed plugin outside the memory slot never runs, but Doctor still reads its
-  // contract. Each `doctor --lint` used to leave that package's capture in the temp directory.
   it("removes an installed plugin's Doctor contract capture when inspection ends", () =>
     withOpenClawTestState(
       { label: "doctor-engine-contract-capture", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
@@ -115,7 +112,6 @@ describe("Doctor physical engine inspection", () => {
           { [pluginId]: { source: "npm", installPath: packageDir } },
           { config: pluginConfig, env: state.env },
         );
-        // The fallback prefix hashes this fresh state dir, so no other run shares it.
         const prefix = resolvePluginSourceCaptureFallbackPrefix(state.stateDir);
 
         const inspected = await inspectDoctorDatabaseEngines({
@@ -124,7 +120,6 @@ describe("Doctor physical engine inspection", () => {
           env: state.env,
         });
 
-        // "none" (not "unknown") proves Doctor loaded the contract it inspected.
         expect(new Set(inspected.stores?.map((store) => store.legacyMigrations?.state))).toEqual(
           new Set(["none"]),
         );

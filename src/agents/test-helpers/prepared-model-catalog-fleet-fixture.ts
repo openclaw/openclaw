@@ -99,7 +99,6 @@ module.exports = { id: ${JSON.stringify(PROVIDER_ID)}, register(api) {
     } satisfies OpenClawConfig;
     onBeforePublication?.(fixture);
     const snapshots: PreparedModelRuntimeSnapshot[] = [];
-    // Cold scoped tests publish individually; fleet refresh renews all credentialed providers.
     if (!individual) {
       await refreshPreparedModelRuntimeSnapshots(config, {
         gatewayLifecycle: true,

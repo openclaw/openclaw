@@ -1,4 +1,3 @@
-// Snapshots every SQLite database owned by the frozen backup resource inventory.
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,9 +12,9 @@ import {
   type BackupResourcePlan,
 } from "../commands/backup-resource-inventory.js";
 import type { BackupManifestPostgresAnchor } from "../commands/backup-verify-manifest.js";
-import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { capturePostgresBackup, readBackupEngineImage } from "../snapshot/database-backup.js";
@@ -113,7 +112,6 @@ export async function discoverBackupDatabasePaths(params: {
       .filter((store) => store.postgres)
       .map((store) => store.id),
   );
-  // Retained engine stores remain downgrade-sensitive when their plugin is disabled.
   const retained = plugins.plugins.flatMap((plugin) =>
     (plugin.backupResources ?? [])
       .filter((resource) => capable.has(resource.databaseFamily ?? plugin.id))
@@ -130,7 +128,6 @@ export async function discoverBackupDatabasePaths(params: {
     pluginRoots: plugins.plugins.map((plugin) => plugin.rootDir),
   });
   const inventory = sealBackupResourceInventory(resources, []);
-  // Core paths are already known; unrelated state cannot contribute plugin stores.
   paths.push(
     ...(
       await createBackupSqliteDiscovery({
@@ -153,7 +150,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
   tempDir: string;
   legacyAuditSnapshots: readonly LegacyAuditBackupSnapshot[];
   legacyAuditDatabaseWitness?: string;
-  /** Only in an isolated backup process; preserves source artifacts and snapshot row IDs. */
   preserveSourceArtifacts?: boolean;
   localCompanion?: boolean;
   onProgress?: ReportBackupProgress;
@@ -166,9 +162,11 @@ export async function createBackupSqliteSnapshotPlan(params: {
   headerIndexPath?: string;
   sharedDatabaseSourcePath?: string;
   deferredContentChecks: Map<string, DeferredSqliteContentCheck>;
+  verifiedContents: Map<string, DeferredSqliteContentCheck["content"]>;
 }> {
   const capturedSnapshots = new Map<BackupSqliteSourceGroup, string>();
   const deferredContentChecks = new Map<string, DeferredSqliteContentCheck>();
+  const verifiedContents = new Map<string, DeferredSqliteContentCheck["content"]>();
   const snapshots: SqliteBackupAsset[] = [];
   const postgresSnapshots: Array<{ sourcePath: string; manifestSha256: string }> = [];
   const postgresAnchors: BackupManifestPostgresAnchor[] = [];
@@ -216,6 +214,10 @@ export async function createBackupSqliteSnapshotPlan(params: {
     let hasPostgresAnchor: boolean | undefined;
     try {
       const capture = async () => {
+        await using embed = await prepareSessionArchiveSnapshot(
+          canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
+          params.tempDir,
+        );
         const snapshot = await createVerifiedSqliteSnapshot({
           sourcePath: sourceDatabasePath,
           targetPath: sourcePath,
@@ -258,6 +260,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
               }
             : {}),
           requireNonEmptySource: Boolean(canonicalSource),
+          captureSource: embed,
           validate: canonicalSource
             ? (database, pathname) => {
                 hasPostgresAnchor ??= readEngineAnchor(database) !== undefined;
@@ -276,7 +279,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
             : undefined,
           transform: async (database) => {
             hasPostgresAnchor ??= readEngineAnchor(database) !== undefined;
-            // Anchors are verified and captured with their PostgreSQL data below.
             if (hasPostgresAnchor) {
               return;
             }
@@ -301,7 +303,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
               canonicalSource?.role === "client" &&
               tableExists(database, "native_exec_socket_credentials")
             ) {
-              // Socket authentication is installation-local and must regenerate on restore.
               executeSqliteQuerySync(
                 database,
                 getNodeSqliteKysely<ClientCredentialDatabase>(database)
@@ -309,11 +310,12 @@ export async function createBackupSqliteSnapshotPlan(params: {
                   .set({ socket_token: null }),
               );
             }
-            await embedSessionColdArchivesInSnapshot({
-              database,
-              sourceStorePath: canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
-            });
+            await embed.embed(database);
           },
+        });
+        verifiedContents.set(sourcePath, {
+          sha256: snapshot.sha256,
+          sizeBytes: snapshot.sizeBytes,
         });
         if (snapshot.deferredContentCheck) {
           deferredContentChecks.set(path.resolve(sourcePath), {
@@ -323,15 +325,18 @@ export async function createBackupSqliteSnapshotPlan(params: {
         }
       };
       const capturedPath = capturedSnapshots.get(sourceGroup);
-      // Alias staging reuses the private image but still validates its journal binding.
       await captureBackupSqliteSourceGroup(sourceGroup, async () => {
         if (capturedPath) {
+          const content = verifiedContents.get(capturedPath);
+          if (!content) {
+            throw new Error(`Captured SQLite content is missing: ${capturedPath}`);
+          }
           const check = deferredContentChecks.get(path.resolve(capturedPath));
           if (check) {
             await assertDeferredSqliteContent(capturedPath, check);
           }
           await fs.copyFile(capturedPath, sourcePath, fs.constants.COPYFILE_EXCL);
-          // Keep both comparisons: a pre-copy check does not cover a mutation during copying.
+          verifiedContents.set(sourcePath, content);
           if (check) {
             deferredContentChecks.set(path.resolve(sourcePath), {
               identity: await fs.lstat(sourcePath, { bigint: true }),
@@ -413,9 +418,15 @@ export async function createBackupSqliteSnapshotPlan(params: {
       sourcePath,
       archiveSourcePath,
       skippedSourcePaths: new Set(
-        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) =>
-          resolveSqliteDatabaseFilePaths(databasePath).map((pathname) => path.resolve(pathname)),
-        ),
+        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) => {
+          const paths = resolveSqliteDatabaseFilePaths(databasePath).map((pathname) =>
+            path.resolve(pathname),
+          );
+          if (canonicalSource?.role === "agent" && engine.engine === "sqlite") {
+            paths.push(path.resolve(databasePath + ".trajectories"));
+          }
+          return paths;
+        }),
       ),
     });
   }
@@ -520,7 +531,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
     }
     if (discoveredPath) {
       discoveredDatabasePaths.push(discoveredPath);
-      // Keep directory links as links; publish the database at its real archive path.
       database.sourcePath = await fs.realpath(database.sourcePath);
     }
     coreDatabases.push(Object.freeze({ ...database, identity }));
@@ -567,5 +577,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
     headerIndexPath,
     sharedDatabaseSourcePath,
     deferredContentChecks,
+    verifiedContents,
   };
 }

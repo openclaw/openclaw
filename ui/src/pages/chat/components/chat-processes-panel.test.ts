@@ -32,6 +32,19 @@ function process(overrides: Partial<SessionsProcessesListResult["processes"][num
   };
 }
 
+function processDetails(sessionKey: string) {
+  const details = document.createElement("openclaw-chat-details-session");
+  details.props = {
+    sessionKey,
+    currentAgentId: "main",
+    selectedSession: undefined,
+    messages: [],
+    onOpenProcesses: () => {},
+  };
+  details.presented = true;
+  return details;
+}
+
 function mountProcesses(
   request: Parameters<typeof createTestGatewayClient>[0],
   methods = ["sessions.processes.list", "sessions.processes.stop"],
@@ -51,17 +64,12 @@ function mountProcesses(
     provider.append(element);
     document.body.append(provider);
   };
-  function mountDetails(panel: HTMLElementTagNameMap["openclaw-chat-processes-panel"]) {
-    const details = document.createElement("openclaw-chat-details-session");
-    details.props = {
-      sessionKey: panel.sessionKey,
-      currentAgentId: "main",
-      selectedSession: undefined,
-      messages: [],
-      onOpenProcesses: () => {},
-    };
-    details.presented = true;
-    details.desktop = true;
+  function mountDetails(
+    panel: HTMLElementTagNameMap["openclaw-chat-processes-panel"],
+    desktop = true,
+  ) {
+    const details = processDetails(panel.sessionKey);
+    details.desktop = desktop;
     const surfaces = document.createElement("div");
     surfaces.append(panel, details);
     mount(surfaces);
@@ -229,7 +237,6 @@ it("keeps Stop separate from opening output and restores list focus after return
   stopped.resolve({ requested: true });
   await vi.advanceTimersByTimeAsync(0);
   await panel.updateComplete;
-  // Acknowledgment alone does not prove the process has exited.
   expect(detailStop.disabled).toBe(true);
   result = {
     ...result,
@@ -294,15 +301,7 @@ it("keeps details process observation through refreshes and follows its presente
     } satisfies SessionsProcessesListResult;
   });
   const { mount } = mountProcesses(request, ["sessions.processes.list"]);
-  const details = document.createElement("openclaw-chat-details-session");
-  details.props = {
-    sessionKey: "agent:main:parent",
-    currentAgentId: "main",
-    selectedSession: undefined,
-    messages: [],
-    onOpenProcesses: () => {},
-  };
-  details.presented = true;
+  const details = processDetails("agent:main:parent");
   mount(details);
   await settle(details, 0);
   const row = details.querySelector(".chat-details__process");
@@ -538,7 +537,7 @@ it("keeps history in the panel and recovers legacy Details after access denial",
     ],
   };
   let denied = false;
-  const { connection, mount } = mountProcesses(() => {
+  const { connection, mountDetails } = mountProcesses(() => {
     if (denied) {
       throw new GatewayProtocolRequestError({
         code: "FORBIDDEN",
@@ -549,19 +548,7 @@ it("keeps history in the panel and recovers legacy Details after access denial",
   });
   const panel = document.createElement("openclaw-chat-processes-panel");
   panel.sessionKey = "agent:main:preview";
-  const details = document.createElement("openclaw-chat-details-session");
-  details.props = {
-    sessionKey: panel.sessionKey,
-    currentAgentId: "main",
-    selectedSession: undefined,
-    messages: [],
-    onOpenProcesses: () => {},
-  };
-  details.presented = true;
-  details.desktop = false;
-  const surfaces = document.createElement("div");
-  surfaces.append(panel, details);
-  mount(surfaces);
+  const details = mountDetails(panel, false);
   await settle(details, 0);
   expect(details.querySelector('[data-process-id="build"]')).toBeNull();
   expect(details.textContent).toContain("Live watch");

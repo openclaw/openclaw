@@ -18,7 +18,7 @@ Cloud workers are opt-in. If `cloudWorkers` is absent, or `profiles` is empty, O
 
 SSH-backed `remote-exec` providers must return a trusted `hostKey` as exactly `algorithm base64`, without a hostname or comment. Bootstrap writes that key to an isolated `known_hosts` file, uses `StrictHostKeyChecking=yes`, and fails before opening a connection when the provider omits it. There is no trust-on-first-use fallback. These providers also carry workspace traffic over separate pinned SSH connections so rsync cannot block control traffic.
 
-Node-backed providers return an authenticated node device id for either `worker-turn` or `remote-exec`. The Gateway installs the current pinned bundle and transfers the workspace through the node transport; these leases do not return or resolve OpenClaw SSH endpoint credentials. `worker-turn` requires a node lease and launches a restricted OpenClaw worker child. `remote-exec` can use either an enrolled node or an existing SSH-backed provider and keeps the harness plus model authentication on the Gateway.
+Node-backed providers return an authenticated node device id. The Gateway installs the current pinned bundle and transfers the workspace through the node transport; these leases do not return or resolve OpenClaw SSH endpoint credentials. OpenClaw and Codex sessions use `remote-exec`, which can use either an enrolled node or an existing SSH-backed provider and keeps the turn plus model authentication on the Gateway.
 
 ### Required worker profile
 
@@ -34,7 +34,7 @@ optional per-session placement and Gateway-local execution.
     profiles: {
       "dedicated-native": {
         provider: "device",
-        settings: { device: "PAIRED_DEVICE_ID", inference: "worker" },
+        settings: { device: "PAIRED_DEVICE_ID" },
       },
     },
   },
@@ -47,9 +47,9 @@ session-scoped writers and contains only the required profile's identity, infere
 placement, and supported required execution mode—not worker inventory, machine
 options, endpoint settings, or command grants. Ordinary `agents.list` replies are
 unchanged. Control UI shows the required destination without a placement,
-operating-system, or machine selector. Required placement uses the OpenClaw
-worker-turn runtime; a provider that supports only remote-exec cannot satisfy
-this policy. Ordinary session creation uses the server-owned placement
+operating-system, or machine selector. Required placement runs OpenClaw sessions
+in `remote-exec` mode, so a device profile must keep `settings.inference` unset
+or `"gateway"`. Ordinary session creation uses the server-owned placement
 flow; users do not need permission to choose or administer cloud workers. Manual
 placement administration retains its existing permissions.
 
@@ -67,9 +67,7 @@ cannot prove its original profile and will not choose a new one automatically.
 Stop and recovery retain the normal placement lifecycle; stopping a worker does not authorize local turns.
 Sessionless model helpers and local CLI execution cannot bypass the policy.
 
-This setting selects execution, not provider credentials or an OS sandbox. For
-node-only credentials, configure the required profile and node as described in
-[Worker-local inference](/gateway/cloud-workers/native-inference).
+This setting selects execution, not provider credentials or an OS sandbox.
 
 ### Repository workspace durability
 
@@ -125,7 +123,7 @@ See [lifecycle and durability](/gateway/cloud-workers/session-lifecycle#retained
 
 Manage profiles under **Settings → Connections → Cloud environments → Advanced → Machines**. Repository defaults, snapshot actions, pool limits, and retention are described in [Cloud environments](/gateway/cloud-workers/warm-images#inspect-snapshots-in-the-control-ui). Saving settings does not start a build.
 
-The bundled `crabbox` provider provisions a disposable machine through the local Crabbox CLI, enrolls it as an ephemeral outbound node, and returns the same node transport for OpenClaw `worker-turn` or Codex `remote-exec`. One configured profile can therefore be selected by both harnesses; the selected session runtime determines its execution semantics. The inner `settings.provider` selects the Crabbox backend; it is separate from the outer OpenClaw provider id.
+The bundled `crabbox` provider provisions a disposable machine through the local Crabbox CLI, enrolls it as an ephemeral outbound node, and returns the same node transport for OpenClaw and Codex `remote-exec` sessions. One configured profile can therefore be selected by both harnesses. The inner `settings.provider` selects the Crabbox backend; it is separate from the outer OpenClaw provider id.
 
 ```json5
 {
@@ -259,15 +257,15 @@ Doctor requires explicit destination bindings and compatible existing mappings; 
 
 - `profiles`: named worker profiles with non-empty, whitespace-trimmed ids. Each profile selects a provider registered by a plugin.
 - `provider`: non-empty worker provider id. The examples use the bundled `crabbox` provider and the QA Lab `static-ssh` provider.
-- `install`: SSH-backed `remote-exec` worker installation method. `"bundle"` (default) transfers a content-hashed bundle of the gateway's installed build and supports released, development, and unreleased versions. `"npm"` is an opt-in optimization for an unmodified packaged release; it installs `openclaw@<exact gateway version>` from the public npm registry and never installs `latest`. Node-backed `worker-turn` and `remote-exec` providers install the pinned Gateway bundle through node transport instead.
+- `install`: SSH-backed `remote-exec` worker installation method. `"bundle"` (default) transfers a content-hashed bundle of the gateway's installed build and supports released, development, and unreleased versions. `"npm"` is an opt-in optimization for an unmodified packaged release; it installs `openclaw@<exact gateway version>` from the public npm registry and never installs `latest`. Node-backed providers install the pinned Gateway bundle through node transport instead.
 - `workspaceDurability`: optional repository durability selection; omission or `{ mode: "mirrored" }` keeps mirroring. `{ mode: "retained-disk", computeWindowSeconds: 3600 }` selects the exact original disk and a finite explicit compute window; see [requirements and limits](/gateway/config-cloud-workers#repository-workspace-durability).
 - `suspendAfter`: optional profile-level duration such as `45m`, `90m`, or `2h`; minimum `1m`. Applies to mirrored/fixed-lease workers, not retained environments. The Gateway safely reclaims the worker after its session stays idle for this long. A connected desktop and its brief reconnect window also prevent idle suspension. The next message provisions a replacement, warm when an image exists. Omit this field to disable automatic idle suspension; Crabbox lifetime limits still apply.
 - Bundled provider plugins are selected automatically when configured, but explicit disables and `plugins.allow` still apply. Include the provider id (for example, `crabbox`) when an allowlist is configured. External provider plugins must also be installed and explicitly enabled.
 - `settings`: provider-owned bounded JSON. The selected plugin defines and validates its keys; use [SecretRef objects](/gateway/secrets) for secret-bearing values. The static SSH provider requires `host`, `user`, `hostKey`, and `keyRef`; `port` defaults to `22`. `hostKey` must be one OpenSSH public host-key line (`algorithm base64`) obtained from the known host or another trusted channel, with no options prefix.
 
-A compatible Node runtime (24.16.0+ on 24.x or 26.1.0+; 24.22.1+/26.12.1+ strongly recommended for security) with WAL-reset-safe SQLite must already be installed on the worker. The opt-in `"npm"` method also requires `npm` and outbound HTTPS access to the public npm registry. Networked toolchain setup is provider policy; bootstrap reports an actionable error instead of installing toolchains itself.
+A compatible Node runtime (24.16.0+ on 24.x or 26.1.0+; 24.24.0+/26.15.1+ strongly recommended for security) with WAL-reset-safe SQLite must already be installed on the worker. The opt-in `"npm"` method also requires `npm` and outbound HTTPS access to the public npm registry. Networked toolchain setup is provider policy; bootstrap reports an actionable error instead of installing toolchains itself.
 
-Node-backed `worker-turn` launches the self-contained worker loop and proxies model inference through the Gateway by default. A device-provider profile with `settings.inference: "worker"` instead uses [worker-local native inference](/gateway/cloud-workers/native-inference) and node-local provider credentials. Node-backed or SSH-backed `remote-exec` keeps the model loop on the Gateway and routes sandbox operations to the remote host. Node-backed Codex accepts process, filesystem, capability, and credential-free HTTP operations; authenticated HTTP is rejected before reaching the node. Both modes reconcile the session workspace and transcript through the durable placement lifecycle. A disconnected node-backed Codex attempt is terminal; reconnect permits only a fresh attempt, never process or stream resumption.
+Node-backed and SSH-backed placements use `remote-exec` for both OpenClaw and Codex: the model loop stays on the Gateway and sandbox operations run on the remote host, through the `node` or SSH sandbox backend for OpenClaw and through its node or SSH transport for Codex. Older releases recorded OpenClaw placements as `worker-turn`; `openclaw doctor --fix` moves them to `remote-exec`. A device-provider profile with `settings.inference: "worker"` can no longer run OpenClaw sessions; set it to `"gateway"`. Node-backed Codex accepts process, filesystem, capability, and credential-free HTTP operations; authenticated HTTP is rejected before reaching the node. Both modes reconcile the session workspace and transcript through the durable placement lifecycle. A disconnected node-backed Codex attempt is terminal; reconnect permits only a fresh attempt, never process or stream resumption.
 
 Each durable environment record retains its validated provider settings and resolved install method in a creation-time profile snapshot. Changing or removing a named profile affects new creates; existing records continue lifecycle reconciliation with that snapshot, provided the owning plugin remains available.
 

@@ -14,7 +14,6 @@ type HeaderSearchFieldProps = {
   placeholder?: string;
   query: string;
   disabled?: boolean;
-  /** Search opened from a closed header takes focus; a restored query does not. */
   focus?: boolean;
   class?: string;
   inputProps?: JSX.InputHTMLAttributes<HTMLInputElement>;
@@ -23,7 +22,6 @@ type HeaderSearchFieldProps = {
   onQueryChange: (query: string) => void;
   onClose: () => void;
   onKeyDown?: (event: KeyboardEvent) => void;
-  /** Lets a host leave Escape to another open overlay. */
   ownsEscape?: () => boolean;
 };
 
@@ -95,7 +93,6 @@ export function HeaderSearchToggle(props: {
     <button
       ref={[
         props.controlRef?.(),
-        // Menus stop content clicks natively, before any delegated handler could run.
         nativeListener("click", (event) => {
           event.stopPropagation();
           props.onToggle();
@@ -112,17 +109,12 @@ export function HeaderSearchToggle(props: {
   );
 }
 
-export type HeaderSearchProps = {
+type HeaderSearchProps = {
   leading?: JSX.Element;
   label: string;
   placeholder?: string;
-  clearLabel?: string;
   query: string;
   disabled?: boolean;
-  /**
-   * Takes focus when a hardware keyboard is likely: "popover" whenever its surface opens,
-   * "menu" as the menu's initial item. Menus without it keep row focus and still search on typing.
-   */
   autofocus?: "popover" | "menu";
   class?: string;
   inputClass?: string;
@@ -131,31 +123,25 @@ export type HeaderSearchProps = {
   inputRef?: (element: HTMLInputElement) => void;
   onQueryChange: (query: string) => void;
   onInputKeyDown?: (event: KeyboardEvent) => void;
-  /** Lets a host leave Escape to another open overlay. */
   ownsEscape?: () => boolean;
 };
 
-/** The search row that heads a card: always visible, so the list below filters as you type. */
 export function HeaderSearch(props: HeaderSearchProps) {
   let root!: HTMLDivElement;
   let input!: HTMLInputElement;
-  // A phone sheet holds its full height while the on-screen keyboard is up.
   const [focused, setFocused] = createSignal(false);
   const focusInput = () => {
     input.focus({ preventScroll: true });
     input.setSelectionRange(input.value.length, input.value.length);
   };
   onSettled(() => {
-    // Menu entries can be built before insertion, while their nodes belong to a template document.
     const ownerDocument = document;
     const owner = () => {
-      // The overlay owner chooses the active card, including hover-opened submenus.
       const active = registryFor(ownerDocument).stack.at(-1);
       return active?.open && active.surface.contains(root) && root.checkVisibility()
         ? active.surface
         : undefined;
     };
-    // A lazily loaded card can arrive after its surface's native autofocus has run.
     if (props.autofocus === "popover" && !props.disabled && keyboardHints.visible()) {
       const surface = owner();
       const active = ownerDocument.activeElement;
@@ -194,7 +180,6 @@ export function HeaderSearch(props: HeaderSearchProps) {
         ) {
           return;
         }
-        // Typing on a list row searches: the key lands in the field, not in row typeahead.
         focusInput();
         event.stopImmediatePropagation();
       },
@@ -205,7 +190,6 @@ export function HeaderSearch(props: HeaderSearchProps) {
     <div
       ref={[
         (element) => (root = element),
-        // The whole row reads as the field, including its icon and padding.
         nativeListener("click", (event) => {
           if (!(event.target instanceof Element && event.target.closest("button, input"))) {
             focusInput();
@@ -244,14 +228,12 @@ export function HeaderSearch(props: HeaderSearchProps) {
         onQueryChange={props.onQueryChange}
         onClose={() => props.onQueryChange("")}
         onKeyDown={props.onInputKeyDown}
-        // Escape clears a query first; an empty field leaves it to the surface.
         ownsEscape={() => Boolean(props.query) && props.ownsEscape?.() !== false}
       />
       <Show when={props.query && !props.disabled}>
         <button
           ref={[
             props.controlRef?.(),
-            // Menus stop content clicks natively, before any delegated handler could run.
             nativeListener("click", (event) => {
               event.stopPropagation();
               props.onQueryChange("");
@@ -261,7 +243,7 @@ export function HeaderSearch(props: HeaderSearchProps) {
           type="button"
           class="header-search__clear"
           data-form-control=""
-          aria-label={props.clearLabel ?? t("common.clearSearch")}
+          aria-label={t("common.clearSearch")}
         >
           <Icon name="x" />
         </button>

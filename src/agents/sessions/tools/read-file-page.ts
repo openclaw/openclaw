@@ -21,7 +21,6 @@ export type ReadFilePage = {
   sha256?: string;
 };
 
-/** Runs in the admitted reader process, never opening a state-file handle in the Gateway. */
 export async function captureReadFilePage(
   filePath: string,
   params: ReadFilePageParams,
@@ -36,7 +35,6 @@ export async function captureReadFilePage(
     hardlinks: params.skillRoot ? "reject" : "allow",
   });
   try {
-    // Virtual files can report zero or stale sizes; only a read establishes EOF.
     const stat = params.verifySource ? await opened.handle.stat({ bigint: true }) : undefined;
     const version = stat && [stat.dev, stat.ino, stat.size, stat.ctimeNs].join("/");
     const prefix = Buffer.allocUnsafe(FILE_TYPE_SNIFF_MAX_BYTES);

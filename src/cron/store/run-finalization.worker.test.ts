@@ -9,10 +9,11 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
-import { scriptEvidenceDefinition } from "../script-offer.js";
 import { claimCronRecoveryReceipt } from "../service/run-recovery.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
+import { mutateCronExternalStateInWorker } from "./external-state.worker.js";
 import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
 import { cronStoreKey } from "./key.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
@@ -193,7 +194,6 @@ it.each(["cancel", "disable", "quiet check"] as const)(
         const claim = () =>
           requestCronRunsInWorker(database, { storeKey, nowMs: attemptAt, requests: [request] });
         const current = () => loadCronStoreFromDatabase(database.db, storeKey).store.jobs[0]!;
-        // Each retry replaces its unstarted receipt while preserving the pending slot.
         for (let index = 0; index < 2; index += 1) {
           expect(claim().accepted).toHaveLength(1);
           const run = drainCronQueueInWorker(database, {
@@ -238,7 +238,6 @@ it.each(["cancel", "disable", "quiet check"] as const)(
         const retried = claim().accepted[0]!;
         expect(retried.runReceipt.receiptId).not.toBe(request.receiptId);
         if (terminalAction === "quiet check") {
-          // A check that runs and finds nothing ends the waiting episode it recovered from.
           const [run] = drainCronQueueInWorker(database, {
             storeKey,
             nowMs: attemptAt,
@@ -257,7 +256,6 @@ it.each(["cancel", "disable", "quiet check"] as const)(
           expect(current().state.admissionDeferred).toBeUndefined();
           return;
         }
-        // The final decision is authoritative even after a backward clock adjustment.
         if (terminalAction === "cancel") {
           cancelCronRequestsInWorker(database, {
             storeKey,
@@ -352,7 +350,6 @@ it("preserves a durable claim when its runtime queue marker is absent", async ()
     expect(first.accepted).toHaveLength(1);
     await closeOpenClawStateDatabaseAsync();
     const db = openOpenClawStateDatabase().db;
-    // An offline fixture repair loses the marker but must not release the durable claim.
     db.prepare("UPDATE cron_jobs SET state_json = ? WHERE store_key = ? AND job_id = ?").run(
       JSON.stringify(job.state),
       storeKey,
@@ -389,7 +386,6 @@ it("keeps requested occurrences and siblings intact when activation rolls back",
     expect((await queue.request(requests)).accepted).toHaveLength(2);
     await closeOpenClawStateDatabaseAsync();
     const database = openOpenClawStateDatabase();
-    // Install the fault after admission on the connection this storage operation owns.
     database.db.exec(`CREATE TRIGGER fail_queue_activation
       BEFORE UPDATE OF state_json ON cron_jobs
       WHEN NEW.job_id = 'failing' AND json_extract(NEW.state_json, '$.runningAtMs') IS NOT NULL
@@ -506,7 +502,6 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
     await queue.request(jobs.map((job) => scheduled(storeKey, job, job.state.nextRunAtMs!)));
     const launch = async () => (await queue.drain([], 3)).launches.map(({ job }) => job.id);
     const first = await queue.drain([], 3);
-    // The long runs take every run slot; three checks start anyway, and early and late wait.
     expect(first.launches.map(({ job }) => job.id)).toEqual([
       "w1",
       "w2",
@@ -522,8 +517,6 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
         type: "cron.reconcileRunSlot",
         input: { storeKey, jobId: fired.jobId, receiptId: fired.receiptId },
       });
-    // A fired condition waits for a run slot, and frees its check for the earliest waiter; it
-    // takes the next slot that opens.
     expect(await fire()).toMatchObject({
       runSlot: false,
       job: { state: { runSlotWaitReceiptId: fired.receiptId } },
@@ -531,7 +524,6 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
     expect(await launch()).toEqual(["early"]);
     await queue.drain([], 4);
     expect(await fire()).toMatchObject({ runSlot: true });
-    // The check still waiting was never started, so a restart keeps its occurrence.
     await queue.recover();
     const late = (await queue.read()).jobs.find((job) => job.id === "late")!;
     expect(late.state).toMatchObject({ nextRunAtMs: now, queuedAtMs: now });
@@ -562,94 +554,78 @@ it("gives freed run slots to fired conditions and queued runs in due order", asy
         input: { storeKey, jobId: watch.id, receiptId: watch.state.runningReceiptId! },
       });
     expect(await fire()).toMatchObject({ runSlot: false });
-    // The first free slot goes to the run due before the condition fired, not to the condition.
     expect(await launch(3)).toEqual(["older"]);
     expect(await fire()).toMatchObject({ runSlot: false });
-    // The next goes to the fired condition, ahead of the run due after it.
     expect(await launch(4)).toEqual([]);
     expect(await fire()).toMatchObject({ runSlot: true });
     expect(await launch(5)).toEqual(["newer"]);
   });
 });
 
-it("records a script offer once held-out runs agree, drops it while the script could not run, keeps it while paused, and clears it when a parent is bound", async () => {
-  await withOpenClawTestState({ label: "cron-script-offer" }, async (fixture) => {
+it("keeps a review offer across runs and drops only the offer when the definition changes", async () => {
+  await withOpenClawTestState({ label: "cron-review" }, async (fixture) => {
     const start = Date.now();
     const storePath = fixture.statePath("cron", "jobs.json");
     const job = createDueIsolatedJob({ id: "disk", nowMs: start, nextRunAtMs: start });
-    const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
     job.schedule = { kind: "every", everyMs: 60_000, anchorMs: start };
-    job.payload = { kind: "agentTurn", message };
-    const parentSessionKey = "agent:main:telegram:direct:owner";
-    job.sessionKey = parentSessionKey;
+    job.payload = { kind: "agentTurn", message: "Check disk usage and say so above 85%." };
+    job.agentId = "main";
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const database = openOpenClawStateDatabase();
-    const run = (index: number, value: number, hostExecutionDisabled?: boolean) =>
-      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () =>
-        finalizeCronRunsInWorker(database, {
-          storeKey: cronStoreKey(storePath),
-          snapshot: {
-            nowMs: start + index * 60_000 + 10,
-            defaultAgentId: "main",
-            hostExecutionDisabled,
-            outcomes: [
-              {
-                job,
-                jobId: job.id,
-                startedAt: start + index * 60_000,
-                endedAt: start + index * 60_000 + 10,
-                status: "ok",
-                errorReason: undefined,
-                completionStatus: "succeeded",
-                ...(value >= 85 ? { summary: `Disk usage is ${value}%.` } : {}),
-                usage: { total_tokens: 15_000 },
-                deliveryState: { status: "not-requested", failureNotification: notRequested },
-                scriptEvidence: {
-                  definition: scriptEvidenceDefinition({ message }),
-                  reading: { args: { command: "cat disk.txt" }, value },
-                },
-              },
-            ],
-          },
-        }),
-      );
-    const offer = async () => (await loadCronStore(storePath)).jobs[0]?.state.scriptOffer;
-    for (const [index, value] of [62, 91, 70, 88, 55].entries()) {
-      run(index, value);
-    }
-    expect(await offer()).toBeUndefined();
-    run(5, 93);
-    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
-    run(6, 67, true);
-    expect(await offer()).toBeUndefined();
-    run(7, 64);
-    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
-    const update = (patch: object, options: object = {}) =>
-      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () =>
-        mutateCronJobsInWorker(database, {
-          storeKey: cronStoreKey(storePath),
-          jobMutation: {
-            kind: "update",
-            id: job.id,
-            patch,
-            options: { captured: false, ...options },
-          },
-          snapshot: { nowMs: start + 9 * 60_000 },
-        }),
-      );
-    update({ enabled: false });
-    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
-    update(
-      {},
-      {
-        bindSourceConversation: {
-          sessionKey: parentSessionKey,
-          sessionId: "parent-session",
-          lifecycleRevision: "parent-revision",
+    const inWorker = <T>(work: () => T) =>
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, work);
+    const offer = { kind: "prompt" as const, message: "Check disk usage.", reason: "Shorter." };
+    inWorker(() =>
+      mutateCronExternalStateInWorker(database, {
+        storeKey: cronStoreKey(storePath),
+        jobId: job.id,
+        change: {
+          kind: "review",
+          review: { reviewedAtMs: start, configRevision: resolveCronJobConfigRevision(job), offer },
         },
-      },
+        snapshot: { nowMs: start },
+      }),
     );
-    expect(await offer()).toBeUndefined();
+    const review = async () => (await loadCronStore(storePath)).jobs[0]?.state.review;
+    expect(await review()).toMatchObject({ reviewedAtMs: start, offer });
+    inWorker(() =>
+      finalizeCronRunsInWorker(database, {
+        storeKey: cronStoreKey(storePath),
+        snapshot: {
+          nowMs: start + 60_010,
+          defaultAgentId: "main",
+          outcomes: [
+            {
+              job,
+              jobId: job.id,
+              startedAt: start + 60_000,
+              endedAt: start + 60_010,
+              status: "ok",
+              errorReason: undefined,
+              completionStatus: "succeeded",
+              deliveryState: { status: "not-requested", failureNotification: notRequested },
+            },
+          ],
+        },
+      }),
+    );
+    expect(await review()).toMatchObject({ offer });
+    inWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: cronStoreKey(storePath),
+        jobMutation: {
+          kind: "update",
+          id: job.id,
+          patch: { payload: { kind: "agentTurn", message: "Check disk usage hourly." } },
+          options: { captured: false },
+        },
+        snapshot: { nowMs: start + 120_000 },
+      }),
+    );
+    expect(await review()).toEqual({
+      reviewedAtMs: start,
+      configRevision: resolveCronJobConfigRevision(job),
+    });
   });
 });
 

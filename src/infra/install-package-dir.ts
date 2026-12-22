@@ -1,4 +1,3 @@
-// Installs package directories under canonical plugin roots.
 import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -7,6 +6,7 @@ import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs
 import type { MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
@@ -24,6 +24,7 @@ import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { movePackageRoot } from "./package-update-filesystem.js";
+import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { copyWindowsJunction } from "./windows-junction-copy.js";
 
@@ -86,6 +87,34 @@ async function restoreProjectNpmConfigAfterInstall(
 
 function isInstallBaseChangedError(error: unknown): boolean {
   return error instanceof Error && error.message === INSTALL_BASE_CHANGED_ERROR_MESSAGE;
+}
+
+// A source nested inside the target would be deleted with the backup after publish.
+// The target itself is a safe source because it is staged before it moves.
+// The source also must not contain stageParentDir, which receives the staged copy.
+function describeInstallSourceOverlap(params: {
+  sourceDir?: string;
+  sourceArchivePath?: string;
+  targetDir: string;
+  stageParentDir: string;
+}): string | undefined {
+  const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
+  const inputs = [params.sourceDir, params.sourceArchivePath].filter(
+    (input) => input !== undefined,
+  );
+  for (const input of inputs) {
+    if (isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input))) {
+      return `source ${input} is inside the install directory ${params.targetDir}`;
+    }
+  }
+  if (params.sourceDir === undefined) {
+    return undefined;
+  }
+  const sourceDir = resolvePathViaExistingAncestorSync(params.sourceDir);
+  if (isPathInside(sourceDir, resolvePathViaExistingAncestorSync(params.stageParentDir))) {
+    return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
+  }
+  return undefined;
 }
 
 export type PackageDirInstallTransaction = {
@@ -156,15 +185,12 @@ export function resolvePackageDirInstallTransaction(
   ];
 }
 
-/**
- * Publishes a copied package or a privately prepared package directory into its install target.
- * Update mode backs up the existing target, runs optional validation hooks,
- * and rolls back when copy, dependency install, or validation fails.
- */
 export async function installPackageDir<
   TAfterInstallFailure extends InstallPackageDirFailure = InstallPackageDirFailure,
 >(params: {
   sourceDir?: string;
+  /** Local archive that sourceDir was extracted from; the install must not delete it. */
+  sourceArchivePath?: string;
   targetDir: string;
   mode: "install" | "update";
   timeoutMs: number;
@@ -175,7 +201,6 @@ export async function installPackageDir<
   };
   copyErrorPrefix: string;
   hasDeps: boolean;
-  /** Resolve and validate the staging tree, then discard it without publication. */
   prepareOnly?: boolean;
   publishDependenciesOnly?: boolean;
   omitOpenClawHostDependency?: boolean;
@@ -185,14 +210,11 @@ export async function installPackageDir<
   afterInstall?: (installedDir: string) => Promise<InstallPackageDirSuccess | TAfterInstallFailure>;
   afterBackup?: (backupDir: string) => Promise<InstallPackageDirSuccess | TAfterInstallFailure>;
   beforePersistentApply?: () => void;
-  /** Remote owners answer before displacement/publication; local checks still run at the mutation. */
   authorizeMutation?: () => Promise<void>;
   requireExistingTarget?: boolean;
 }): Promise<InstallPackageDirSuccess | InstallPackageDirFailure | TAfterInstallFailure> {
   const transactionRequest = resolvePackageDirInstallTransactionRequest(params);
   const deferCommit = transactionRequest !== undefined;
-  // A retry cannot revive a refused transaction or borrow a successor's lease.
-  // Publication-only cancellation remains separate so the owner can still roll back.
   const originalAssertOwned = transactionRequest?.assertOwned;
   const originalPrepareSettlement = transactionRequest?.prepareSettlement;
   let settlementRefusal: { error: unknown } | undefined;
@@ -218,8 +240,20 @@ export async function installPackageDir<
   });
   params.logger?.info?.(terminalText`Installing to ${params.targetDir}…`);
   const installBaseDir = path.dirname(params.targetDir);
+  const stageParentDir = params.publishDependenciesOnly
+    ? path.dirname(installBaseDir)
+    : installBaseDir;
   let initialInstallBaseRealPath: string;
   try {
+    const sourceOverlap = describeInstallSourceOverlap({
+      sourceDir: params.sourceDir,
+      sourceArchivePath: params.sourceArchivePath,
+      targetDir: params.targetDir,
+      stageParentDir,
+    });
+    if (sourceOverlap) {
+      return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
+    }
     if (!params.publishDependenciesOnly) {
       await fs.mkdir(installBaseDir, { recursive: true });
     }
@@ -252,7 +286,6 @@ export async function installPackageDir<
   const baseIdentity = await readDirectoryIdentity(installBaseRealPath);
   const assertDirectoryIdentity = (directory: string, identity: { dev: bigint; ino: bigint }) => {
     try {
-      // Publication receipts survive relocation into rollback quarantine.
       assertDirectoryIdentitySync(directory, { dev: identity.dev, ino: identity.ino });
     } catch (error) {
       if (error instanceof FsSafeError && error.category === "policy") {
@@ -324,8 +357,6 @@ export async function installPackageDir<
         );
         const identity = await readDirectoryIdentity(directory);
         try {
-          // Detach atomically before any recursive deletion. Copy fallback would still
-          // clean the shared source after ownership can close, so it is forbidden here.
           await prepareSettlement();
           assertRollbackOwned(assertCurrent);
           assertDirectoryIdentity(directory, identity);
@@ -341,8 +372,6 @@ export async function installPackageDir<
       await removeInstallTree({
         directory: path.join(detached.directory, "package"),
         identity: installedIdentity,
-        // Detachment transferred this object into private cleanup custody. Its
-        // original identities remain required even when the update lease closes.
         assertOwner: () => assertDirectoryIdentity(detached.directory, detached.identity),
       });
     }
@@ -403,8 +432,6 @@ export async function installPackageDir<
           throw new Error(`install target changed during rollback: ${canonicalTargetDir}`);
         }
         const original = originalIdentity;
-        // Copy-fallback displacement can stop at a held file after deleting siblings.
-        // Filters admit each missing entry before asynchronous restoration and leave held files alone.
         await fs.cp(restoring.path, canonicalTargetDir, {
           recursive: true,
           verbatimSymlinks: true,
@@ -429,7 +456,6 @@ export async function installPackageDir<
         published.restore = { path: canonicalTargetDir, ...original };
       }
       if (published.restore) {
-        // A prior attempt restored the target; retry only its remaining backup cleanup.
         const restored = published.restore;
         await removeInstallTree({
           directory: restoring.path,
@@ -484,9 +510,6 @@ export async function installPackageDir<
       await withInstallActivity(params.logger, "files", () =>
         fs.cp(params.sourceDir!, stageDir!, {
           recursive: true,
-          // Keep relative symlinks relative to the staged copy. Node's default
-          // rewrites them toward the source tree, which makes valid vendored
-          // package links look like install-root escapes during post-copy scans.
           verbatimSymlinks: true,
           filter: copyWindowsJunction,
         }),
@@ -519,11 +542,6 @@ export async function installPackageDir<
           async () => {
             try {
               return await runCommandWithTimeout(
-                // Plugins install into isolated directories, so omitting peer deps can strip
-                // runtime requirements that npm would otherwise materialize for the package.
-                // Verified on Blacksmith Ubuntu/Node 24/npm 11: `--silent` can make npm fail
-                // with empty stdout/stderr for bad specs like `workspace:^`; `--loglevel=error`
-                // stays quiet on success while preserving the actionable npm failure text.
                 resolveNpmCommand(
                   createSafeNpmInstallArgs({
                     ignoreWorkspaces: true,
@@ -604,7 +622,6 @@ export async function installPackageDir<
         installBaseDir,
         expectedRealPath: installBaseRealPath,
       });
-      // Displacing the current install uses the same final ownership check as publication.
       if (params.authorizeMutation) {
         await params.authorizeMutation();
       }
@@ -618,7 +635,6 @@ export async function installPackageDir<
         sourceHardlinks,
         warn,
       });
-      // Only incomplete displacement can leave the original at the target path.
       originalIdentity = undefined;
     } catch (err) {
       return await fail(`${params.copyErrorPrefix}: ${String(err)}`, err);
@@ -626,8 +642,6 @@ export async function installPackageDir<
   }
 
   if (published.backup && params.afterBackup) {
-    // Validate the moved original, not its former path: new path-based writes now
-    // reach the replacement, while a refusal can still restore the original tree.
     try {
       const backupResult = await params.afterBackup(published.backup.path);
       if (!backupResult.ok) {
@@ -699,7 +713,6 @@ export async function installPackageDir<
     apply: (assertCurrent: () => void) => Promise<void>,
     settlementAssertCurrent?: () => void,
   ) => {
-    // Share in-flight settlement, but retain rollback progress when an I/O failure needs a retry.
     settlement ??= Promise.resolve()
       .then(() => {
         const assertCurrent = () => assertSettlementOwned(settlementAssertCurrent);

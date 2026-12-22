@@ -219,7 +219,7 @@ it("settles each retired request once when its timing observer shuts down again"
   const timings: string[] = [];
   const { requests } = fixture({
     nowMs: () => 0,
-    onTiming: ({ method }) => {
+    onRequestTiming: ({ method }) => {
       timings.push(method);
       if (timings.length === 1) {
         requests.flush(new Error("nested shutdown"));
@@ -234,4 +234,51 @@ it("settles each retired request once when its timing observer shuts down again"
   expect(timings).toEqual(["session.observe"]);
   await expect(retired).rejects.toThrow("transport closed");
   expect(requests.hasPending).toBe(false);
+});
+
+it("carries the request tracer's traceparent and ends its span at settlement", async () => {
+  const traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+  const ended: Array<{ method: string; ok: boolean; errorCode?: string }> = [];
+  const traceRequest = vi.fn((method: string) =>
+    method === "telemetry.skip"
+      ? undefined
+      : {
+          traceparent,
+          end: ({ ok, errorCode }: { ok: boolean; errorCode?: string }) =>
+            ended.push({ method, ok, ...(errorCode ? { errorCode } : {}) }),
+        },
+  );
+  const { requests, sender, frame } = fixture({ traceRequest });
+  const traced = requests.request(sender, "sessions.list", {}, { timeoutMs: 1_000 });
+  const untraced = requests.request(sender, "telemetry.skip", {}, { timeoutMs: 1_000 });
+  expect(frame(0).traceparent).toBe(traceparent);
+  expect(frame(1)).not.toHaveProperty("traceparent");
+  expect(ended).toEqual([]);
+
+  requests.handleResponse({
+    type: "res",
+    id: frame(0).id,
+    ok: false,
+    error: { code: "INVALID_REQUEST", message: "bad" },
+  });
+  requests.handleResponse({ type: "res", id: frame(1).id, ok: true, payload: {} });
+  await expect(traced).rejects.toThrow("bad");
+  await untraced;
+  expect(ended).toEqual([{ method: "sessions.list", ok: false, errorCode: "INVALID_REQUEST" }]);
+  expectSettled(requests);
+});
+
+it("serves the request when the tracer throws", async () => {
+  const onCallbackError = vi.fn();
+  const { requests, sender, frame } = fixture({
+    traceRequest: () => {
+      throw new Error("tracer broke");
+    },
+    onCallbackError,
+  });
+  const result = requests.request(sender, "sessions.list", {}, { timeoutMs: 1_000 });
+  expect(frame(0)).not.toHaveProperty("traceparent");
+  requests.handleResponse({ type: "res", id: frame(0).id, ok: true, payload: { ok: 1 } });
+  await expect(result).resolves.toEqual({ ok: 1 });
+  expect(onCallbackError).toHaveBeenCalledWith("trace", expect.any(Error));
 });

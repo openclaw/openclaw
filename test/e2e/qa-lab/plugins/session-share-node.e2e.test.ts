@@ -84,8 +84,6 @@ it(
               for (const host of catalog!.hosts) {
                 expect(host.error, context).toBeUndefined();
               }
-              // The RPC budget can expire before source discovery settles. Retry only
-              // an explicit pending result; errors and settled empty lists must fail.
               return catalog!.pending || catalog!.hosts.some((host) => host.pending)
                 ? false
                 : result;
@@ -100,7 +98,6 @@ it(
           });
         const sourceRequests = vi.spyOn(node, "request");
         try {
-          // This stored row and source config have neither a person selector nor identity metadata.
           await write("group-only", {}, "Existing group-only transcript");
           const legacy = await list();
           expect(legacy.catalogs.find(({ id }) => id === "openclaw")?.hosts).toMatchObject([
@@ -155,8 +152,6 @@ it(
           for (const denied of ["group-only", "mention", "unrelated", "other-group"]) {
             await expect(read(denied)).rejects.toThrow(/not visible|not shared/i);
           }
-          // Emit only synthetic fixture effects so hosted proof is inspectable without
-          // copying device identities, tokens, paths, or unbounded protocol frames.
           console.info(
             "[session-share-node] " +
               JSON.stringify({
@@ -181,8 +176,6 @@ it(
             const entered = createDeferredCore();
             const release = createDeferredCore();
             const readPage = transcriptRuntime.readSessionTranscriptCatalogPage;
-            // Hold actual prepared bytes, not a synthetic page. Only the final source guard
-            // can keep them out of the real node result and receiver RPC after revocation.
             const held = vi
               .spyOn(transcriptRuntime, "readSessionTranscriptCatalogPage")
               .mockImplementationOnce(async (...args) => {

@@ -160,6 +160,109 @@ it.each([
   await expect(configure({ prompter })).rejects.toBeInstanceOf(WizardCancelledError);
 });
 
+it("keeps proxy order and offers each eligible chat deployment once", async () => {
+  discoveryFetch.mockImplementation(async () =>
+    reply({
+      data: [
+        { id: "embed", mode: "embedding" },
+        { id: "opaque", mode: "image_generation", endpoints: ["/images/generate"] },
+        { id: "other", mode: "completion", supported_endpoints: ["/v1/completions"] },
+        { id: "team/whisper" },
+        { id: "ambiguous", mode: "scorer" },
+        { id: "disabled", enabled: false },
+        { id: "rank", inference: { chat: false } },
+        { id: "rank" },
+        { id: "team/z", task: "reranking" },
+        { id: "team/z", mode: "chat" },
+        { id: "a" },
+      ],
+    }),
+  );
+  const prompter = createPrompter();
+  expectModel(await configure({ prompter }), "team/z");
+  expect(prompter.select).toHaveBeenCalledWith(
+    expect.objectContaining({
+      initialValue: "team/z",
+      options: [
+        { value: "team/z", label: "team/z" },
+        { value: "a", label: "a" },
+        { value: "", label: "Enter model ID manually" },
+      ],
+    }),
+  );
+});
+
+it.each([
+  ["team/chat", 32768, 2048, 2048],
+  ["claude-opus-4-6", 16384, 4096, 4096],
+  ["capped", 8192, 16384, 8192],
+] as const)(
+  "keeps the selected deployment metadata for %s",
+  async (id, contextWindow, output, maxTokens) => {
+    discoveryFetch.mockImplementation(async () =>
+      reply({
+        data: [
+          { id, mode: "embedding", max_input_tokens: 512 },
+          {
+            id,
+            mode: "chat",
+            max_input_tokens: contextWindow,
+            max_output_tokens: output,
+            input_modalities: ["text", "image"],
+            parameterCount: 7_000_000_000,
+            supports_reasoning: true,
+            extra: "ignore",
+          },
+          { id: "unselected", mode: "chat", max_input_tokens: 2048 },
+        ],
+      }),
+    );
+    const configured = await configure();
+    expectModel(configured, id);
+    expectDiscoveryKey("resolved-fixture-key");
+    const [model] = configured.config.models?.providers?.litellm?.models ?? [];
+    expect(model).toMatchObject({
+      id,
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow,
+      maxTokens,
+    });
+    expect(model).not.toHaveProperty("parameterCount");
+    expect(model).not.toHaveProperty("extra");
+  },
+);
+
+it.each([
+  [false, 8192],
+  [true, 8192],
+  [false, 16384],
+  [true, 16384],
+] as const)(
+  "keeps both chat limits across deployments (reversed %s, peer window %s)",
+  async (reverse, peerWindow) => {
+    const models = [
+      { id: "chat", mode: "chat", max_input_tokens: 8192, max_output_tokens: 4096 },
+      { id: "chat", mode: "chat", max_input_tokens: peerWindow, max_output_tokens: 1024 },
+      { id: "chat", mode: "chat", max_input_tokens: 128, max_output_tokens: 16, enabled: false },
+      {
+        id: "chat",
+        mode: "embedding",
+        endpoints: ["/embeddings/generate"],
+        max_input_tokens: 128,
+        max_output_tokens: 16,
+      },
+    ];
+    discoveryFetch.mockImplementation(async () =>
+      reply({ data: reverse ? models.toReversed() : models }),
+    );
+    const { config } = await configure();
+    expect(config.models?.providers?.litellm?.models).toMatchObject([
+      { id: "chat", contextWindow: 8192, maxTokens: 1024 },
+    ]);
+  },
+);
+
 it("preserves a selected proxy alias containing a slash", async () => {
   const prompter = createPrompter();
   vi.mocked(prompter.select).mockImplementation(async ({ options }) => {
@@ -173,6 +276,7 @@ it("preserves a selected proxy alias containing a slash", async () => {
 it.each([
   ["HTTP", { error: "unavailable" }, 503, /503/],
   ["empty", { data: [] }, 200, /no models|empty/i],
+  ["non-chat", { data: [{ id: "vectors", mode: "embedding" }] }, 200, /no eligible chat models/i],
   ["malformed", { unexpected: [] }, 200, /invalid|malformed/i],
 ] as const)(
   "shows the %s failure reason before manual entry",
@@ -239,6 +343,19 @@ it.each([
 ] as const)(
   "preserves authored metadata in %s mode with canonical row %s",
   async (mode, canonical) => {
+    discoveryFetch.mockImplementation(async () =>
+      reply({
+        data: [
+          {
+            id: servedModel.id,
+            mode: "chat",
+            max_input_tokens: 65536,
+            max_output_tokens: 1024,
+            supports_reasoning: false,
+          },
+        ],
+      }),
+    );
     const selected = structuredClone(authoredProvider);
     if (canonical) {
       selected.baseUrl = "https://canonical.example/v1";

@@ -6,12 +6,13 @@ import { isMainThread } from "node:worker_threads";
 const fixture = process.env.GATEWAY_COLD_STORAGE_FIXTURE_DIR;
 if (fixture) {
   const flag = (name) => path.join(fixture, name);
-  const transactions = new WeakSet();
-  const cursors = new WeakMap();
+  const archiveWrites = new WeakMap();
   let pausedTransaction;
   const exec = DatabaseSync.prototype.exec;
   const prepare = DatabaseSync.prototype.prepare;
-  const iterate = StatementSync.prototype.iterate;
+  const close = DatabaseSync.prototype.close;
+  const truncated = new WeakSet();
+  const run = StatementSync.prototype.run;
   const writeFile = fs.writeFileSync;
   const wait = new Int32Array(new SharedArrayBuffer(4));
   const waitForFlag = (name) => {
@@ -22,81 +23,65 @@ if (fixture) {
   };
   DatabaseSync.prototype.exec = function (sql) {
     const result = exec.call(this, sql);
-    if (!isMainThread && this.location()?.endsWith("openclaw-agent.sqlite")) {
-      if (/^BEGIN IMMEDIATE\b/i.test(sql)) {
-        transactions.add(this);
-      } else if (!this.isTransaction) {
-        transactions.delete(this);
-        if (this === pausedTransaction) {
-          pausedTransaction = undefined;
-          if (/^ROLLBACK\b/i.test(sql)) {
-            writeFile(flag("rolled-back"), "");
-          }
-        }
+    if (this === pausedTransaction && !this.isTransaction) {
+      pausedTransaction = undefined;
+      if (/^ROLLBACK\b/i.test(sql)) {
+        writeFile(flag("rolled-back"), "");
       }
     }
     return result;
   };
   DatabaseSync.prototype.prepare = function (sql) {
     const statement = prepare.call(this, sql);
+    if (/^PRAGMA wal_checkpoint\(TRUNCATE\)/i.test(sql)) {
+      truncated.add(this);
+    }
+    if (
+      process.env.GATEWAY_COLD_STORAGE_FIXTURE_SELECTION === "1" &&
+      /^select "window"\."session_id", "window"\."session_key" from "session_windows" as "window" /i.test(
+        sql,
+      ) &&
+      this.location()?.endsWith("openclaw-agent.sqlite") &&
+      !fs.existsSync(flag("selection-entered"))
+    ) {
+      writeFile(
+        flag("selection-entered"),
+        JSON.stringify({ pid: process.pid, ppid: process.ppid }),
+      );
+      prepare
+        .call(
+          this,
+          "WITH RECURSIVE counter(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM counter WHERE n < 80000000) SELECT sum(n) FROM counter",
+        )
+        .get();
+      writeFile(flag("selection-returned"), "");
+    }
     if (
       !isMainThread &&
-      /has_optional_references.*from "session_nodes"/i.test(sql) &&
+      /insert into "session_transcript_cold_archive(?:s|_chunks)"/i.test(sql) &&
       this.location()?.endsWith("openclaw-agent.sqlite")
     ) {
-      cursors.set(statement, this);
+      archiveWrites.set(statement, this);
     }
     return statement;
   };
-  StatementSync.prototype.iterate = function (...args) {
-    const cursor = iterate.apply(this, args);
-    const database = cursors.get(this);
-    if (!database || fs.existsSync(flag("entered"))) {
-      return cursor;
+  StatementSync.prototype.run = function (...args) {
+    const result = run.apply(this, args);
+    const database = archiveWrites.get(this);
+    if (database?.isTransaction && !fs.existsSync(flag("entered"))) {
+      pausedTransaction = database;
+      writeFile(flag("entered"), "");
+      waitForFlag("release");
+    } else if (database && database === pausedTransaction) {
+      writeFile(flag("continued"), "");
     }
-    if (!transactions.has(database)) {
-      if (!fs.existsSync(flag("initial-scan"))) {
-        writeFile(flag("initial-scan"), "");
-      } else if (!fs.existsSync(flag("preflight-entered"))) {
-        const next = cursor.next.bind(cursor);
-        cursor.next = () => {
-          cursor.next = next;
-          const row = next();
-          if (!row.done) {
-            writeFile(flag("preflight-entered"), "");
-            waitForFlag("preflight-release");
-          }
-          return row;
-        };
-      }
-      return cursor;
-    }
-    const next = cursor.next.bind(cursor);
-    let first = true;
-    cursor.next = () => {
-      if (!first) {
-        writeFile(flag("continued"), "");
-        return next();
-      }
-      first = false;
-      const row = next();
-      if (!row.done) {
-        pausedTransaction = database;
-        writeFile(flag("entered"), "");
-        waitForFlag("release");
-      }
-      return row;
-    };
-    return cursor;
+    return result;
   };
-  fs.writeFileSync = function (file, ...args) {
-    const result = writeFile.call(this, file, ...args);
-    if (
-      typeof file === "string" &&
-      file.endsWith(".sqlite.seal") &&
-      fs.existsSync(flag("release"))
-    ) {
-      writeFile(flag(path.basename(file)), "");
+  DatabaseSync.prototype.close = function () {
+    const location = truncated.has(this) ? this.location() : undefined;
+    const result = close.call(this);
+    if (location && fs.existsSync(flag("release"))) {
+      writeFile(flag(`${path.basename(location)}.closed`), "");
     }
     return result;
   };

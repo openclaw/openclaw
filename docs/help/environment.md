@@ -34,16 +34,16 @@ The variables below are the supported environment contract for operators. Undocu
 
 ### Paths and instances
 
-| Variable                  | Purpose                                                                                              |
-| ------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `OPENCLAW_HOME`           | Override the home directory used for OpenClaw path defaults.                                         |
-| `OPENCLAW_STATE_DIR`      | Override the mutable state directory.                                                                |
-| `OPENCLAW_CONFIG_PATH`    | Override the active config file path.                                                                |
-| `OPENCLAW_WORKSPACE_DIR`  | Override the default agent workspace.                                                                |
-| `OPENCLAW_PROFILE`        | Select a named profile and its isolated defaults.                                                    |
-| `OPENCLAW_GIT_DIR`        | Override the source checkout used by development-channel updates.                                    |
-| `OPENCLAW_INCLUDE_ROOTS`  | Allow `$include` to resolve from additional roots.                                                   |
-| `OPENCLAW_SQLITE_LIBRARY` | Override the SQLite library for [Bun on macOS](/install/bun-compatibility#sqlite-library-selection). |
+| Variable                  | Purpose                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------- |
+| `OPENCLAW_HOME`           | Override the home directory used for OpenClaw path defaults.                           |
+| `OPENCLAW_STATE_DIR`      | Override the mutable state directory.                                                  |
+| `OPENCLAW_CONFIG_PATH`    | Override the active config file path.                                                  |
+| `OPENCLAW_WORKSPACE_DIR`  | Override the default agent workspace.                                                  |
+| `OPENCLAW_PROFILE`        | Select a named profile and its isolated defaults.                                      |
+| `OPENCLAW_GIT_DIR`        | Override the source checkout used by development-channel updates.                      |
+| `OPENCLAW_INCLUDE_ROOTS`  | Allow `$include` to resolve from additional roots.                                     |
+| `OPENCLAW_SQLITE_LIBRARY` | Override the SQLite library for [Bun on macOS](/install/bun#sqlite-library-selection). |
 
 A named `OPENCLAW_PROFILE` uses `~/.openclaw-<profile>` for state and config defaults, even before that profile has a config file. Explicit `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` values take precedence. An explicit CLI `--profile` selects the requested profile as described in [Global flags](/cli#global-flags).
 
@@ -78,6 +78,9 @@ Blank values and the literal strings `undefined` and `null` (after trimming) are
 Explicit path variables such as `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and `OPENCLAW_GIT_DIR` still take precedence. OS-account tasks such as shell startup file detection, package-manager setup, and host `~` expansion may still use the real system home.
 
 ### Temporary compile cache
+
+OpenClaw ignores `NODE_COMPILE_CACHE`, `TMPDIR`, `TMP`, and `TEMP` in workspace `.env` files.
+To customize these paths for a CLI command, set them in your shell before starting OpenClaw.
 
 Packaged OpenClaw worker caches use `node-compile-cache/openclaw` under the OS
 temporary directory by default. If `NODE_COMPILE_CACHE` is inherited, OpenClaw's
@@ -228,10 +231,19 @@ what is never included.
 | --------------------------- | ------------------------------------------------------------------- |
 | `CLAWHUB_DISABLE_TELEMETRY` | Disable ClawHub install reporting with `1`, `true`, `yes`, or `on`. |
 
-This setting also removes analytics attribution from Control UI plugin searches.
+This setting also removes analytics attribution from Control UI plugin searches and the
+install source label that plugin installs add to their ClawHub download request. The label
+says where the install started: `openclaw-control-ui`, `openclaw-chat`, `openclaw-cli`, or
+`openclaw-welcome`. It is sent whether or not you are signed in to ClawHub.
 See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
 `CLAWDHUB_DISABLE_TELEMETRY` is accepted when `CLAWHUB_DISABLE_TELEMETRY` is unset or blank.
+
+## Yarn registry settings
+
+If you use a private Yarn registry, move `YARN_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `YARN_NPM_AUTH_TOKEN`, and `YARN_NPM_AUTH_IDENT` out of the workspace `.env` before upgrading. Set the values you need in the environment of the process that starts OpenClaw or in `$OPENCLAW_STATE_DIR/.env` (normally `~/.openclaw/.env`). Restart OpenClaw after moving them.
+
+OpenClaw ignores these four settings in workspace `.env` files. Without trusted replacements, Yarn may use its default registry or fail to authenticate.
 
 ## Provider credentials and workspace `.env`
 
@@ -369,8 +381,8 @@ You can reference env vars directly in config string values using `${VAR_NAME}` 
 {
   models: {
     providers: {
-      "vercel-gateway": {
-        apiKey: "${VERCEL_GATEWAY_API_KEY}",
+      "vercel-ai-gateway": {
+        apiKey: "${AI_GATEWAY_API_KEY}",
       },
     },
   },

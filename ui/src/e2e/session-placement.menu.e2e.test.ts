@@ -84,7 +84,7 @@ function localSession() {
     key: sessionKey,
     sessionId: "menu-placement-1",
     kind: "direct",
-    label: "", // Exercise the display-name fallback without using the routing key.
+    label: "",
     displayName: label,
     updatedAt: Date.now(),
     status: "done",
@@ -119,6 +119,14 @@ const catalog = {
       status: "available",
       sessionHost: true,
       workerSlots: { total: 1, available: 1 },
+    },
+    {
+      id: "node:ssh:Cedar",
+      type: "node",
+      label: "Cedar",
+      status: "available",
+      capabilities: ["ssh", "system.run"],
+      sessionHost: false,
     },
     {
       id: "node:offline",
@@ -186,6 +194,7 @@ suite.define(() => {
           await dialog.locator('[data-value="device:runner"]').waitFor();
           expect(await dialog.locator(".session-move__description").textContent()).toContain(label);
           expect(await dialog.locator('[data-value="gateway"]').count()).toBe(0);
+          expect(await dialog.locator('[data-value="device:ssh:Cedar"]').count()).toBe(0);
           expect(await dialog.locator('[data-value="device:offline"]').isDisabled()).toBe(true);
           await gateway.deferNext("sessions.dispatch");
           const device = surface === "sessions";

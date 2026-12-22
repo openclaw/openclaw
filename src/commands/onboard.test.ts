@@ -1,4 +1,3 @@
-// Onboard command tests cover guided setup entrypoints, setup aliases, and CLI messaging.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
@@ -308,8 +307,6 @@ describe("setupWizardCommand", () => {
   });
 
   it("refuses a full state reset when config is unreadable", async () => {
-    // readConfigFileSnapshot always returns a sourceConfig object, so an
-    // unreadable config is only recognizable through readError.
     mocks.readConfigFileSnapshot.mockResolvedValue({
       exists: true,
       valid: false,
@@ -790,7 +787,7 @@ describe("setupWizardCommand", () => {
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
-    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime);
+    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime, expect.any(Object));
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 

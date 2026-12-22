@@ -41,7 +41,7 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 type GatewayAuthMode = NonNullable<NonNullable<GatewayHelloOk["snapshot"]>["authMode"]>;
 
-export type ConnectionProps = ReturnType<ConnectionDraft["viewProps"]> & {
+type ConnectionProps = ReturnType<ConnectionDraft["viewProps"]> & {
   systemInfoReady: Accessor<boolean | null>;
 };
 
@@ -142,7 +142,6 @@ function Ping(props: ConnectionProps) {
   );
 }
 
-/** Facts on one line; a separator belongs to the fact after it and is clipped at a line start. */
 function Facts(props: { children: JSX.Element }) {
   return (
     <span class="connection-facts">
@@ -154,7 +153,6 @@ function Facts(props: { children: JSX.Element }) {
 function ActivitySection(props: ConnectionProps) {
   const connected = () => props.phase === "connected";
   const status = () => props.statusHistory.at(-1)?.status ?? {};
-  // Rows hold their place until the first read answers; a metric the Gateway never reports has no row.
   const reported = (read: (sample: GatewayStatusSnapshot) => number | undefined) =>
     (!props.systemInfoUnavailable && props.statusHistory.length === 0 && !props.statusFailed) ||
     props.statusHistory.some((sample) => read(sample.status) !== undefined);
@@ -209,7 +207,6 @@ function ConnectionActions(
   const busy = () => ["connecting", "starting", "reconnecting"].includes(props.phase);
   const submitting = () => busy() && !props.dirty;
   const reloadRequired = () => props.phase === "reload-required";
-  // Connected and clean, or waiting for a reload: the slot holds the plain Reconnect.
   const quiet = () => reloadRequired() || (props.connected && !props.dirty);
   const label = () =>
     quiet()
@@ -278,7 +275,6 @@ function BrowserSection(props: ConnectionProps) {
       <SettingsRow
         setting="local.sessionKey"
         title={t("connection.access.sessionKey")}
-        description={t("connection.access.sessionKeyHint")}
         control={
           <div class="connection-session-field">
             <input
@@ -432,7 +428,6 @@ type SystemStat = {
   value: string;
   unit?: string;
   detail?: string;
-  /** Used share of the resource (0..1); renders the meter bar when present. */
   usedFraction?: number;
   path?: string;
   title?: string;
@@ -441,7 +436,6 @@ type SystemStat = {
 function SystemMeter(props: { label: string; fraction: number }) {
   const clamped = () => Math.min(Math.max(props.fraction, 0), 1);
   const percent = () => Math.round(clamped() * 100);
-  // Meter tones reuse the status palette: calm until 75%, warn to 92%, critical beyond.
   const tone = () => (clamped() >= 0.92 ? "critical" : clamped() >= 0.75 ? "warn" : "ok");
   return (
     <div
@@ -540,7 +534,6 @@ function buildSystemStats(info: SystemInfoResult): SystemStat[] {
           value: load.toFixed(1),
           unit: t("quickSettings.system.load"),
           detail: coresLabel,
-          // 1-minute load over core count approximates saturation; >100% clamps full.
           usedFraction: info.cpuCount > 0 ? load / info.cpuCount : undefined,
           title: cpuTitle,
         };
@@ -554,7 +547,6 @@ function buildSystemStats(info: SystemInfoResult): SystemStat[] {
   return stats;
 }
 
-/** Gateway host section with the stable settings-search scroll target id. */
 function SystemSection(props: ConnectionProps & { pending: boolean }) {
   const info = () => props.systemInfo;
   const hostTitle = () =>
@@ -565,7 +557,6 @@ function SystemSection(props: ConnectionProps & { pending: boolean }) {
       : undefined;
   const stats = createMemo(() => (info() ? buildSystemStats(info()!) : []));
 
-  // Nothing to show offline: the Activity section already says to connect.
   return (
     <Show when={!props.systemInfoUnavailable}>
       <div id={CONNECTION_SETTINGS_TARGET_IDS.host} aria-busy={props.pending ? "true" : "false"}>

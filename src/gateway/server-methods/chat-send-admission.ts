@@ -16,6 +16,7 @@ import {
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -25,11 +26,12 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
   isProgressCardRefreshInputProvenance,
-  progressCardRefreshRunProjection,
+  internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
+  hasSessionControllerQueuedWork,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -37,7 +39,9 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
+import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import { captureIosCompletion } from "../notification-run-facts.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -52,6 +56,7 @@ import {
   prepareChatSendAcpRefresh,
 } from "./chat-send-admission-context.js";
 import {
+  CHAT_SESSION_BUSY,
   createChatSessionRoutingAssertion,
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
@@ -92,7 +97,6 @@ import {
 } from "./chat-send-work-admission.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Reserve the session lifecycle and register the abortable run before attachment work. */
 export async function admitChatSend(
   params: ChatSendAdmissionParams,
   handler?: GatewayRequestHandlerOptions,
@@ -167,15 +171,33 @@ export async function admitChatSend(
     if (!uploadAdmission.ok) {
       return undefined;
     }
-    // Keeps the run abortable; admission rejects it once expired or missing, never revives it.
+    const retrying = p.retryAbortedAttempt
+      ? context.chatRunState.runs.get(clientRunId)?.abortMarker?.unadmitted
+      : undefined;
+    if (p.retryAbortedAttempt && retrying?.attemptId !== p.retryAbortedAttempt) {
+      respondChatSendAdmissionError(new Error(CHAT_SESSION_BUSY), respond);
+      return undefined;
+    }
     reservation.reserve();
-    return { retryComparison, uploadAdmission };
+    if (retrying && context.dedupe.get(`chat:${clientRunId}`) === retrying.response) {
+      context.dedupe.delete(`chat:${clientRunId}`);
+    }
+    return { retryComparison, uploadAdmission, retrying };
   }).catch(clearReservationAndThrow);
   if (!reserved) {
     return { ok: false as const };
   }
+  if (
+    p.requireIdle &&
+    hasSessionControllerQueuedWork(storePath, [sessionKey, backingSessionId], agentId)
+  ) {
+    reservation.clear();
+    respondChatSendAdmissionError(new Error(CHAT_SESSION_BUSY), respond);
+    return { ok: false as const };
+  }
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
+  const { retrying } = reserved;
   const preparedGoalEntry =
     request.goalStart && !entry && !requestedSessionId
       ? await prepareChatSendSessionEntry({
@@ -189,6 +211,7 @@ export async function admitChatSend(
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localInputAdmission = false;
+  let remotePlacement = false;
   let commitInitialInput = false;
   let initialSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionEntry: InternalSessionEntry | undefined;
@@ -201,7 +224,7 @@ export async function admitChatSend(
   let assertAcceptedInputAuthority: (() => void) | undefined;
   const sessionTarget = captureSessionTarget({
     storeScope: storePath,
-    physicalStorePath: session.sessionTarget.readSource?.path,
+    physicalStorePath: session.physicalStorePath,
     sessionKey,
     aliases: [rawSessionKey, session.sessionTarget.storeKey],
     agentId,
@@ -231,14 +254,14 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
-  // A message to people never interrupts or steers the active run.
   const runInterruptCapture =
     admittedRunAbort.entry?.input.policy.mode === "interrupt" && !request.humanAddressed
       ? captureSessionControllerInterruptBefore(admittedRunAbort.entry.input)
       : undefined;
   const placementService = context.workerSessionPlacementService;
   const isPendingReservationCurrent = () => {
-    if (context.chatRunState.hasAbortMarker(clientRunId)) {
+    const marker = context.chatRunState.runs.get(clientRunId)?.abortMarker;
+    if (marker && (!retrying || marker.unadmitted !== retrying)) {
       return false;
     }
     const currentReservation = reservation.read();
@@ -310,7 +333,6 @@ export async function admitChatSend(
         }
         const latestEntry = latestSession.entry;
         const latestSessionId = latestEntry?.sessionId;
-        // A reset between preparation and write admission must leave the replacement untouched.
         if (request.targetPrecondition?.matches(latestEntry) === false) {
           throw new Error(SESSION_INCARNATION_CHANGED);
         }
@@ -336,9 +358,13 @@ export async function admitChatSend(
         if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
-        // Check the leaf first for typed errors; a reset must never redirect this request.
         if (backingSessionId && latestSessionId !== backingSessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw new Error(
+            formatSessionWorkStartChange(
+              sessionKey,
+              latestSessionId ? "session replaced" : "session removed",
+            ),
+          );
         }
         pendingAcpRead = prepareChatSendAcpRefresh(params, acp, latestSession);
         if (pendingAcpRead) {
@@ -355,7 +381,6 @@ export async function admitChatSend(
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
         replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
         if (request.goalStart && !latestEntry && !requestedSessionId) {
-          // A goal-mode first message creates the session row with its goal and input.
           const prepared = preparedGoalEntry!;
           const sessionId = prepared.entry.sessionId;
           const { goal } = applySessionGoalOperation(
@@ -377,7 +402,6 @@ export async function admitChatSend(
         }
         const placementChanged = preparedPlacement?.sessionId !== admittedSessionId;
         if (placementService && placementChanged) {
-          // Local input needs placement facts outside this synchronous reader.
           refreshPlacement = true;
           return;
         }
@@ -387,6 +411,7 @@ export async function admitChatSend(
           return;
         }
         const placement = preparedPlacement?.facts.current();
+        remotePlacement = Boolean(placement && placement.state !== "local");
         const acpMeta = acp?.meta ?? null;
         if (
           request.goalStart &&
@@ -422,13 +447,22 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
-          (localInput || params.sessionCreate === true) &&
+          (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined;
+        if (p.requireIdle && !idleForInput) {
+          throw new Error(CHAT_SESSION_BUSY);
+        }
+        if (
+          retrying &&
+          (!retrying.view.matches(latestEntry) || !comparison || comparison.submitted)
+        ) {
+          throw new Error(CHAT_SESSION_BUSY);
+        }
         localInputAdmission = localInput && idleForInput;
         commitInitialInput = params.sessionCreate === true && idleForInput;
         if (initialSessionEntry && !localInputAdmission) {
@@ -439,7 +473,6 @@ export async function admitChatSend(
         }
       }).catch((error: unknown) => {
         if (isSessionTranscriptProjectionUnavailableError(error)) {
-          // Cancellation still owns the outcome when worker preparation cannot finish.
           isPendingReservationCurrent();
         }
         throw error;
@@ -452,7 +485,6 @@ export async function admitChatSend(
       if (!pendingPlacementRead) {
         break;
       }
-      // End row consumption before joining the native writer; retain FIFO and recheck authority.
       currentPhase?.mark("detail.admission.placement_refresh");
       await pendingPlacementRead();
     }
@@ -530,6 +562,19 @@ export async function admitChatSend(
     retainedRequestConflict = await consumeChatSendCurrent(params, () =>
       resolveChatSendRequestConflict(params, retryComparison, pendingAttemptId),
     );
+    if (retrying && !retainedRequestConflict) {
+      if (
+        !admittedRunAbort.registered ||
+        context.chatRunState.runs.get(clientRunId)?.abortMarker?.unadmitted !== retrying ||
+        context.dedupe.has(`chat:${clientRunId}`) ||
+        !isPendingReservationCurrent()
+      ) {
+        throw new Error(CHAT_SESSION_BUSY);
+      }
+      admittedRunAbort.controller.signal.throwIfAborted();
+      context.chatRunState.deleteAbortMarker(clientRunId);
+      beginAgentJob(clientRunId);
+    }
     if (
       runInterruptCapture &&
       !retainedRequestConflict &&
@@ -540,8 +585,7 @@ export async function admitChatSend(
       interruptedActiveRun = preparedInterrupt.interrupt();
     }
   } catch (err) {
-    const pendingReservationAtFailure = reservation.read();
-    reservation.clear();
+    const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
@@ -572,8 +616,6 @@ export async function admitChatSend(
     !reservationSuperseded &&
     !readChatSendDedupeResponse(context.dedupe, clientRunId)
   ) {
-    // Transfer immutable input identity before retiring the pending reservation.
-    // It survives transient pre-ACK failures without inventing a successful response.
     context.dedupe.set(`chat:${clientRunId}`, {
       ts: Date.now(),
       ok: true,
@@ -662,9 +704,6 @@ export async function admitChatSend(
       isActive: () => acquiredGatewayWorkAdmission.isActive(),
     },
   });
-  // Abandoned preparation discards media only while no transcript or pending
-  // input retains it. Dispatch disarms this cleanup before taking custody, so
-  // admission cleanup cannot race its persistence or final media disposal.
   const { cleanup: cleanupAdmittedRun, setDiscardPreparedMedia } = createAdmittedChatSendCleanup({
     cleanupAbort: () => {
       sessionPreparationActive = false;
@@ -677,18 +716,24 @@ export async function admitChatSend(
     clearAgentRunContext(clientRunId, lifecycleGeneration);
     respondChatSessionRoutingChanged(respond);
   };
+  const iosCompletion =
+    !progressRefresh && turnKind === "main"
+      ? captureIosCompletion(client, context.nodeRegistry?.agentFinishedPushVersions)
+      : undefined;
   claimAgentRunContext(clientRunId, {
+    ...(iosCompletion ? { iosCompletion } : {}),
     agentId: selectedAgent.agentId ?? agentId,
     sessionKey,
     sessionId: admittedSessionId,
     lifecycleGeneration,
-    ...progressCardRefreshRunProjection(request.systemInputProvenance),
+    ...internalTurnRunProjection(request.systemInputProvenance),
   });
 
   return {
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      remotePlacement,
       operatorAuthority: capturedOperator.authority,
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
@@ -725,7 +770,6 @@ export async function admitChatSend(
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
-      // Only a bound question takes a default Send off its normal dispatch path.
       messageInjectionTarget:
         request.activeSteer || p.queueMode === "steer" || replaceQuestion
           ? replyTargets?.target

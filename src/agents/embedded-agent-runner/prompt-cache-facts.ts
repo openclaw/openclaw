@@ -1,6 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 
-// These are renderer-owned labels, never names read from user-controlled text.
 const RUNTIME_FIELDS = new Set([
   "name",
   "agent",
@@ -90,7 +89,6 @@ function fingerprintFacts(text: string, section: string): Map<string, string> {
   return facts;
 }
 
-/** Called only for an already-reported drop; neither values nor their hashes escape. */
 export function describePromptCacheFactChanges(
   before: string,
   after: string,
@@ -101,7 +99,6 @@ export function describePromptCacheFactChanges(
   const changed = [...new Set([...prior.keys(), ...next.keys()])].filter(
     (key) => prior.get(key) !== next.get(key),
   );
-  // Membership changes inherently change order too; report the narrower useful cause.
   if (changed.includes("tool list membership")) {
     const order = changed.indexOf("tool list order");
     if (order >= 0) {
@@ -128,7 +125,6 @@ const PROMPT_SECTION_NAMES = [
   "Control UI Embed",
   "Other",
 ] as const;
-// Only renderer-owned heading names may appear in diagnostics.
 export type PromptSectionDigests = Record<string, string>;
 const promptSectionHeadings = new Map<string, string>(
   PROMPT_SECTION_NAMES.map((name) => [`${name === "Project Context" ? "#" : "##"} ${name}`, name]),
@@ -182,7 +178,6 @@ export function fingerprintPromptSections(
     append(heading.index);
     start = heading.index;
     name = resolvePromptSectionKey(heading[0], index++);
-    // Injected files own the rest of the stable prefix, including their headings.
     if (name === "Project Context") {
       break;
     }

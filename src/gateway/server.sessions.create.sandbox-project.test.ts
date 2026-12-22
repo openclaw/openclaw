@@ -22,6 +22,7 @@ import {
   syncGitHubIdentity,
 } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import {
   projectRequesterForClient,
@@ -42,8 +43,6 @@ import {
 import { agentDiscoveryMock, testState } from "./test-helpers.js";
 import { setupGatewaySessionsHandlerTestHarness } from "./test/server-sessions.test-helpers.js";
 
-// This suite does not resolve bundled plugin surfaces; keep the GitHub transport
-// contract (JSON body, statusCode on failure) over the stubbed global fetch.
 vi.mock("./github-public-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./github-public-api.js")>()),
   gitHubPublicApi: {
@@ -59,7 +58,6 @@ vi.mock("./github-public-api.js", async (importOriginal) => ({
   },
 }));
 
-// Opening a registered project by URL never clones, refreshes or selects a GitHub identity.
 const cloneWork = vi.hoisted(() => ({
   materializeProjectClone: vi.fn(async () => {
     throw new Error("unexpected clone");
@@ -97,10 +95,6 @@ async function publishOrigin(repo: string, name: string) {
   ]);
 }
 
-/**
- * Restricted roles see only repositories GitHub reports as public, plus granted
- * repositories that GitHub lists `readers` (`owner/repo:accountId`) as able to read.
- */
 function stubRepositoryVisibility(visibility: Record<string, string>, readers: string[] = []) {
   vi.stubEnv("GH_TOKEN", "service-token");
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
@@ -182,19 +176,12 @@ test.each(["all", "off"] as const)(
           other: { workspace: outside },
         },
       },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
-              agents: ["main"],
-              sessions: { others: "none" as const },
-              sandbox: requireSandbox ? ("required" as const) : undefined,
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
+        agents: ["main"],
+        sessions: { others: "none" as const },
+        sandbox: requireSandbox ? ("required" as const) : undefined,
+      }),
     });
     const cfg = makeConfig();
     let activeCfg: ReturnType<typeof getRuntimeConfig> = cfg;
@@ -240,7 +227,6 @@ test.each(["all", "off"] as const)(
           }
         };
         await joinRefresh();
-        // Native watch admission invalidates once to cover the asynchronous startup gap.
         await Promise.all(watchAdmissions);
         await joinRefresh();
         result = await request("projects.checkoutOptions", { projectId });
@@ -250,7 +236,6 @@ test.each(["all", "off"] as const)(
     if (mode === "off") {
       activeCfg = makeConfig(false);
       await expectOptions(project.id, true, true);
-      // A prior availability response grants nothing after the effective requirement changes.
       activeCfg = cfg;
     }
     await expectOptions(project.id, false, true);
@@ -292,7 +277,6 @@ test.each(["all", "off"] as const)(
         },
       });
     }
-    // A cached public picker answer cannot authorize source after visibility changes.
     visibility[repository] = "private";
     expect(await request("sessions.create", { projectId: project.id, worktree: true })).toEqual([
       false,
@@ -304,7 +288,6 @@ test.each(["all", "off"] as const)(
     expect(
       (listed as { projects: { id: string }[] }).projects.map((entry) => entry.id),
     ).not.toContain(project.id);
-    // A registered repository that is no longer public reads as an unknown URL.
     expect(
       await request("sessions.create", {
         message: "Start",
@@ -327,7 +310,6 @@ test("role project grants open private projects only in isolated worktrees", asy
   const workspace = await initializeRepository(root, "workspace");
   const privateRepo = await initializeRepository(root, "private");
   const publicRepo = await initializeRepository(root, "public");
-  // A local checkout with no GitHub origin has no account to check.
   const localRepo = await initializeRepository(root, "local");
   await publishOrigin(privateRepo, "openclaw/grant-private");
   await publishOrigin(publicRepo, "openclaw/grant-public");
@@ -349,21 +331,13 @@ test("role project grants open private projects only in isolated worktrees", asy
   const baseCfg = getRuntimeConfig();
   const makeConfig = (projects?: "*" | string[]) => ({
     ...baseCfg,
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
-            agents: ["main"],
-            sessions: { others: "none" as const },
-            ...(projects ? { projects } : {}),
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
+      agents: ["main"],
+      sessions: { others: "none" as const },
+      ...(projects ? { projects } : {}),
+    }),
   });
-  // Each config edit is a new Gateway publication with its own session projection.
   let context!: ReturnType<typeof createDirectChatContext>;
   const useConfig = async (projects?: "*" | string[]) => {
     const cfg = makeConfig(projects);
@@ -395,7 +369,6 @@ test("role project grants open private projects only in isolated worktrees", asy
     { code: "INVALID_REQUEST", message: `unknown project id: ${privateProject.id}` },
   ];
 
-  // Without a grant the public fallback is unchanged, including its direct checkout.
   expect(await listed()).toEqual(expect.arrayContaining([publicProject.id]));
   expect(await listed()).not.toContain(privateProject.id);
   expect(await listed()).not.toContain(localProject.id);
@@ -415,7 +388,6 @@ test("role project grants open private projects only in isolated worktrees", asy
     expect(
       await request("projects.checkoutOptions", { agentId: "main", projectId: privateProject.id }),
     ).toEqual([true, { current: false, worktree: true }, undefined]);
-    // The client did not ask for a worktree; a grant-only project still gets one.
     const [ok, result, error] = await create(privateProject.id);
     expect(ok, JSON.stringify(error)).toBe(true);
     const { key, worktree } = expectDefined(result, "granted session") as {
@@ -429,7 +401,6 @@ test("role project grants open private projects only in isolated worktrees", asy
     expect(worktree.path).not.toBe(privateRepo);
   }
 
-  // Revocation applies to the next source handoff.
   await useConfig();
   expect(await create(privateProject.id)).toEqual(unknown);
   expect(await listed()).not.toContain(privateProject.id);
@@ -535,7 +506,6 @@ test("retained run clients read project grants live for creation and inherited s
   expect(parentOk, JSON.stringify(parentError)).toBe(true);
   const parentKey = (parent as { key: string }).key;
 
-  // Revoking the grant applies to the retained run's next handoff without a restart.
   activeCfg = configFor();
   expect(projectRequesterForClient(runClient(), activeCfg)).toEqual({ kind: "operator", scopes });
   expect(await create()).toEqual([
@@ -549,7 +519,6 @@ test("retained run clients read project grants live for creation and inherited s
     message: "The parent session's project is not available to this requester.",
   });
 
-  // Adding a grant admits the same retained run again.
   activeCfg = configFor("*");
   expect(projectRequesterForClient(runClient(), activeCfg)).toEqual({
     kind: "operator",
@@ -565,7 +534,6 @@ test("retained run clients read project grants live for creation and inherited s
     await managedWorktrees.findLiveByOwner("session", (child as { key: string }).key),
   ).toMatchObject({ repoRoot: privateRepo });
 
-  // Merging the person into a granted staff profile never lends that grant to the retained run.
   const staff = ensureProfileForEmail("run-grant-staff@example.test");
   setUserProfileRole(staff.id, "staff");
   activeCfg = configFor();
@@ -720,7 +688,6 @@ test("project URLs name only the registered repository on its default endpoint",
     expect((await resolveRequesterProjectByGitUrl(cfg, url, requester))?.id, url).toBe(project.id);
   }
   for (const url of [
-    // The clone parser drops HTTPS ports; another port is another endpoint.
     "https://github.com:8443/openclaw/url-public.git",
     "https://github.com/openclaw/url-public-fork.git",
     "https://github.com/openclaw/url-hidden.git",
@@ -729,7 +696,6 @@ test("project URLs name only the registered repository on its default endpoint",
     expect(await resolveRequesterProjectByGitUrl(cfg, url, requester), url).toBeUndefined();
   }
 
-  // A second checkout of the same private origin, granted alone, opens by URL.
   const granted = await initializeRepository(tempDirs.make("openclaw-project-url-copy-"), "copy");
   await publishOrigin(granted, "openclaw/url-hidden");
   const grantedProject = await registerProjectRegistry({ path: granted, name: "zz hidden copy" });
@@ -742,14 +708,12 @@ test("project URLs name only the registered repository on its default endpoint",
       ?.id,
   ).toBe(grantedProject.id);
 
-  // A registered repository the caller cannot open reads exactly like an unregistered one.
   const create = (repository: string) =>
     request({ message: "Start", projectGitUrl: `https://github.com/${repository}.git` });
   const hidden = await create("openclaw/url-hidden");
   expect(hidden).toEqual([false, undefined, UNAVAILABLE_PROJECT_URL]);
   expect(await create("openclaw/url-unregistered")).toEqual(hidden);
 
-  // A caller that may clone by URL keeps the clone path.
   const writerProfile = ensureProfileForEmail("project-url-writer@example.test");
   setUserProfileRole(writerProfile.id, "writer");
   const writer = identifiedClient(writerProfile.id);

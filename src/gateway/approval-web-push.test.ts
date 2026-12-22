@@ -9,6 +9,7 @@ import { captureGatewayAuthPolicy, captureGatewayCredentialAuthPolicy } from "./
 import { resolveGatewayAuth } from "./auth-resolve.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.types.js";
 import { createExecApprovalRecord } from "./exec-approval-registration.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
 const mocks = vi.hoisted(() => ({
@@ -120,12 +121,7 @@ const readOnlyPolicy = () => ({
   scopes: ["operator.read"],
 });
 const roleConfig = (): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "denied",
-      definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
-    },
-  },
+  gateway: gatewayWithRole("denied", { agents: [], scopes: [], sessions: { others: "none" } }),
 });
 
 function success(subscription: BoundWebPushSubscription) {
@@ -335,7 +331,7 @@ it("sends a generic approval link only to currently authorized visible bindings"
     payload: {
       ...notificationPayload(record.id),
       title: "Approval requested",
-      body: "Open OpenClaw to review this request.",
+      body: "Review this request in OpenClaw.",
       url: "approve/exec%3Aapproval.1#gatewayUrl=wss%3A%2F%2Fgateway.example.test%2Foperator",
     },
     deliveryOptions: deliveryOptions(60),
@@ -361,7 +357,7 @@ it("sanitizes identified approval labels without changing agent filters", async 
   expectSend({
     payload: expect.objectContaining({
       title: "Phone\\u{202E} · agent\\u{A}\\u{202E}",
-      body: "Needs your approval.",
+      body: "Review this request in OpenClaw.",
     }),
   });
   expect(record.request.agentId).toBe(agentId);
