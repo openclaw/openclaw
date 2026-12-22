@@ -23,6 +23,56 @@ function object(value) {
   return /** @type {Record<string,unknown>} */ (value);
 }
 
+/** @param {string} stream */
+export function readCompletedModelText(stream) {
+  /** @type {Record<string,unknown>|undefined} */
+  let response;
+  let completed = 0;
+  for (const frame of stream.split(/\r?\n\r?\n/)) {
+    const data = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (!data || data === "[DONE]") {
+      continue;
+    }
+    const event = object(JSON.parse(data));
+    assert(
+      event.type !== "response.failed" &&
+        event.type !== "response.incomplete" &&
+        event.type !== "error",
+      "model failure",
+    );
+    if (event.type === "response.completed") {
+      completed++;
+      response = object(event.response);
+    }
+  }
+  assert.equal(completed, 1, "expected one completed model response");
+  assert(response);
+  assert.equal(response.status, "completed");
+  assert(Array.isArray(response.output) && response.output.length > 0);
+  let text = "";
+  // Deltas may be absent or contain previews; the completed snapshot owns final text.
+  for (const outputValue of response.output) {
+    const item = object(outputValue);
+    assert.equal(item.type, "message");
+    assert.equal(item.role, "assistant");
+    assert.equal(item.status, "completed");
+    assert(Array.isArray(item.content) && item.content.length > 0);
+    for (const contentValue of item.content) {
+      const part = object(contentValue);
+      assert.equal(part.type, "output_text");
+      if (typeof part.text !== "string") {
+        throw new TypeError("completed model output text must be a string");
+      }
+      text += part.text;
+    }
+  }
+  return text;
+}
+
 /** @param {string} root */
 export function runtimeFiles(root) {
   /** @type {Array<{path:string,sha256:string}>} */
@@ -137,33 +187,7 @@ export async function startZalouserFixture(options) {
         assert(
           expected && firstForwardedAt !== undefined && contentType.includes("text/event-stream"),
         );
-        let text = "";
-        let completed = 0;
-        for (const frame of Buffer.concat(chunks)
-          .toString("utf8")
-          .split(/\r?\n\r?\n/)) {
-          const data = frame
-            .split(/\r?\n/)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-            .join("\n");
-          if (!data || data === "[DONE]") {
-            continue;
-          }
-          const event = object(JSON.parse(data));
-          assert(event.type !== "response.failed" && event.type !== "error", "model failure");
-          if (event.type === "response.output_text.delta") {
-            const delta = event.delta;
-            if (typeof delta !== "string") {
-              throw new TypeError("model output delta must be a string");
-            }
-            text += delta;
-          }
-          if (event.type === "response.completed") {
-            completed++;
-          }
-        }
-        assert.equal(completed, 1);
+        const text = readCompletedModelText(Buffer.concat(chunks).toString("utf8"));
         assert.equal(text, expected.text, "returned model bytes changed");
         const debug = await fetch(new URL("/debug/last-request", upstream), { signal });
         assert(debug.ok);
