@@ -478,8 +478,11 @@ export function planCronJobMutation(
     if (
       mutation.kind === "update" &&
       (options.inferenceBinding === null ||
-        Object.hasOwn(mutation.patch, "agentId") ||
-        (mutation.patch.payload && Object.hasOwn(mutation.patch.payload, "model")))
+        (previousJob &&
+          (resolveCronJobEffectiveAgentId(previousJob, defaultAgentId) !==
+            resolveCronJobEffectiveAgentId(nextJob, defaultAgentId) ||
+            ("model" in previousJob.payload ? previousJob.payload.model : undefined) !==
+              ("model" in nextJob.payload ? nextJob.payload.model : undefined))))
     ) {
       delete nextJob.inferenceBinding;
     }

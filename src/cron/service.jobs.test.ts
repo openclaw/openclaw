@@ -1,6 +1,7 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
 import type { CronConfig } from "../config/types.cron.js";
+import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
@@ -15,9 +16,10 @@ import {
   recomputeSingleJobForMaintenance,
 } from "./service/jobs-scheduling.js";
 import { recomputeNextRunsForMaintenance } from "./service/jobs-scheduling.test-support.js";
+import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./service/jobs.js";
 import { planCronJobMutation } from "./store/job-mutations.js";
-import type { CronJob, CronJobCreate, CronJobPatch } from "./types.js";
+import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 
 const NOW = Date.parse("2026-07-21T12:00:00.000Z");
 const WEBHOOK = "https://example.invalid/cron";
@@ -542,7 +544,7 @@ it.each(["systemEvent", "agentTurn"] as const)(
 it("keeps an older explicit account pin until a model or agent edit, or a reminder clear", () => {
   const legacyPin = { version: 1, provider: "openai", profileId: "openai:work", source: "user" };
   const job = {
-    ...cronTestJob({ id: "pinned", payload: agentPayload() }),
+    ...cronTestJob({ id: "pinned", payload: agentPayload({ model: "openai/original" }) }),
     inferenceBinding: legacyPin,
   };
   const update = (patch: CronJobPatch, mutationOptions: { inferenceBinding?: null } = {}) =>
@@ -554,7 +556,42 @@ it("keeps an older explicit account pin until a model or agent edit, or a remind
 
   expect(update({ name: "renamed" })).toEqual(legacyPin);
   expect(update({ payload: { kind: "agentTurn", message: "new text" } })).toEqual(legacyPin);
+  expect(update({ agentId: "main" })).toEqual(legacyPin);
+  expect(update({ payload: { kind: "agentTurn", model: "openai/original" } })).toEqual(legacyPin);
   expect(update({ payload: { kind: "agentTurn", model: "openai/gpt-5" } })).toBeUndefined();
   expect(update({ agentId: "other" })).toBeUndefined();
   expect(update({}, { inferenceBinding: null })).toBeUndefined();
+});
+
+it("authorizes the final stored definition before clearing a saved account pin", () => {
+  const job: CronStoredJob = {
+    ...cronTestJob({ id: "sealed-pin", payload: agentPayload({ model: "openai/original" }) }),
+    inferenceBinding: { provider: "openai", profileId: "openai:work", source: "user" },
+  };
+  const source = {
+    version: 1 as const,
+    kind: "gateway" as const,
+    agentId: "main",
+    sourceRunId: "pin-owner",
+    snapshot: operatorRecoverySnapshotFixture("pin-owner", "original"),
+  };
+  job.operatorSource = { source, executionRevision: resolveCronOperatorExecutionRevision(job) };
+  const update = (patch: CronJobPatch, inferenceBinding?: null) =>
+    planCronJobMutation(
+      { version: 1, jobs: [job] },
+      {
+        kind: "update",
+        id: job.id,
+        patch,
+        options: { captured: false, ...(inferenceBinding === null ? { inferenceBinding } : {}) },
+      },
+      { nowMs: NOW, defaultAgentId: "main" },
+    ).job;
+  expect(
+    update({ agentId: "main", payload: { kind: "agentTurn", model: "openai/original" } }),
+  ).toMatchObject({ inferenceBinding: job.inferenceBinding, operatorSource: job.operatorSource });
+  expect(() => update({}, null)).toThrow("original requester");
+  expect(() => update({ payload: { kind: "agentTurn", model: "openai/changed" } })).toThrow(
+    "original requester",
+  );
 });

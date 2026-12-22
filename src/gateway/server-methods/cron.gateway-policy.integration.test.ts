@@ -436,6 +436,29 @@ describe("Gateway automation policy", () => {
             },
             { createdActor: job.createdActor, operatorSource: independentSource },
           );
+          const pluginCron = expectDefined(
+            createPluginServiceCronGetter({
+              getCron: () => cron,
+              lease: createPluginRuntimeCapabilityLease("requester proof"),
+              isStopping: () => false,
+              pluginId: "requester-proof",
+            })(),
+            "plugin cron",
+          );
+          const serviceStatePatch = {
+            enabled: script.enabled,
+            state: { triggerState: { instruction: "changed by service" } },
+          };
+          await expect(pluginCron.update(script.id, serviceStatePatch)).rejects.toThrow(
+            "original requester",
+          );
+          await expect(
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: script.id, patch: { name: "Different wake instructions" } },
+              { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+            ),
+          ).rejects.toThrow("original requester");
           await expect(
             dispatchGatewayRequestInProcess(
               "cron.update",

@@ -191,7 +191,9 @@ export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronS
   return {
     scriptExecutionChanged,
     executionChanged:
-      ((next.payload.kind === "agentTurn" || next.payload.kind === "systemEvent") &&
+      ((next.payload.kind === "agentTurn" ||
+        next.payload.kind === "systemEvent" ||
+        next.payload.kind === "script") &&
         next.name !== previous.name) ||
       scriptExecutionChanged,
   };
@@ -240,7 +242,11 @@ export function reconcileCronOperatorSource(params: {
     job.operatorSource = previous;
     return;
   }
-  if (params.replacingDeclaration && previousJob && previous) {
+  if (
+    previousJob &&
+    previous &&
+    (params.replacingDeclaration || resolveCronExecutionChanges(previousJob, job).executionChanged)
+  ) {
     const retained = retainCronOperatorSource({
       job: previousJob,
       currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
