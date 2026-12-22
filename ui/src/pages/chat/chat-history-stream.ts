@@ -230,12 +230,8 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(
-      state,
-      inFlightRunId,
-      run?.startedAt,
-      sole === inFlightRunId ? sessionInfo?.startedAt : undefined,
-    );
+    const rowStart = sole === inFlightRunId ? sessionInfo?.startedAt : null;
+    adoptStartedChatRun(state, inFlightRunId, run?.startedAt, rowStart ?? null);
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;

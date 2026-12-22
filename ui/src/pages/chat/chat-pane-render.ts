@@ -72,10 +72,10 @@ import {
   dismissChatRunError,
   hasAbortableSessionRun,
   hasDirectSessionRun,
-  soleActiveRunId,
+  rosterClock,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
-import { matchingRunClock, validRunStart } from "./stream-causal-boundary.ts";
+import { matchingRunClock } from "./stream-causal-boundary.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
@@ -212,11 +212,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
-    const sole = soleActiveRunId(selectedSession);
-    const rowStart = sole ? validRunStart(selectedSession?.startedAt) : null;
-    const activeRunId = projectionRunId ?? (rowStart ? sole : null) ?? null;
-    const clock = matchingRunClock(state, activeRunId);
-    const owned = clock?.provisional && selectedSession ? null : validRunStart(clock?.startedAt);
+    const roster = rosterClock(state.sessionKey, selectedSession);
+    const runId = catalog ? null : (projectionRunId ?? roster?.runId ?? null);
+    const clock = matchingRunClock(state, runId);
+    const fallback = roster?.runId === runId ? roster : null;
+    const workingClock = clock && (!clock.provisional || !selectedSession) ? clock : fallback;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -516,8 +516,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog ? null : (owned ?? (sole === activeRunId ? rowStart : null)),
-      runId: catalog ? null : activeRunId,
+      streamStartedAt: workingClock?.startedAt ?? null,
+      workingClock,
+      runId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,

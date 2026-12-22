@@ -9,7 +9,7 @@ import type {
   ChatStreamSegment,
 } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
-import { validRunStart } from "./stream-causal-boundary.ts";
+import { matchingRunClock, validRunStart } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { ChatRunClock, CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
@@ -243,22 +243,15 @@ export function resolveWorkingProgress(
       sessionKey,
       id ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  const clock =
-    typeof streamStartedAt === "object" &&
-    streamStartedAt?.sessionKey === sessionKey &&
-    streamStartedAt.runId === id
-      ? streamStartedAt
-      : null;
+  const chatRunClock = typeof streamStartedAt === "number" ? null : streamStartedAt;
+  const clock = matchingRunClock({ sessionKey, chatRunClock }, id);
   const previous = cached?.runId === id ? cached : undefined;
   const stream =
     runId || !id || placementTurnId === queued?.id ? validRunStart(streamStartedAt) : null;
-  let start = validRunStart(
-    previous?.observed ? null : previous?.startedAt,
-    stream,
-    clock?.provisional ? null : clock?.startedAt,
-  );
+  const authoritativeStream = stream ?? (clock?.provisional ? null : clock?.startedAt);
+  let start = validRunStart(previous?.observed ? null : previous?.startedAt, authoritativeStream);
   for (const item of visibleSends) {
-    if (item.id === placementTurnId && stream && !isQueuedSendInlineState(item)) {
+    if (item.id === placementTurnId && authoritativeStream && !isQueuedSendInlineState(item)) {
       continue;
     }
     if (id ? (item.sendRunId ?? item.pendingRunId) === id : item === queued) {
@@ -276,23 +269,10 @@ export function resolveWorkingProgress(
       start = validRunStart(start, item.ts);
     }
   }
-  if (
-    stream &&
-    !queued &&
-    cached?.runId === null &&
-    cached.observed &&
-    idleObservedAtBySession.has(sessionKey)
-  ) {
-    start = validRunStart(start, cached.startedAt);
-  }
-  setSessionCacheValue(workingProgressBySession, sessionKey, {
-    key,
-    runId: id,
-    rowRunId,
-    startedAt: start ?? observedAt,
-    observed: !start,
-  });
-  return { key, runId: id, startedAt: start ?? validRunStart(clock?.startedAt) ?? observedAt };
+  const progress = { key, runId: id, startedAt: start ?? observedAt };
+  const entry = { ...progress, rowRunId, observed: !start };
+  setSessionCacheValue(workingProgressBySession, sessionKey, entry);
+  return { key, runId: id, startedAt: start ?? clock?.startedAt ?? observedAt };
 }
 
 export function isSubmitting(item: ChatQueueItem) {

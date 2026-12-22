@@ -734,41 +734,42 @@ it("does not resurrect delayed history after a newer intervening run completes",
   expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatRunClock: null });
 });
 
-it.each([
-  ["row", undefined],
-  ["untimed", undefined],
-  ["overlap", 90_000],
-  ["future", 110_000],
-] as const)("retains and corrects the recovered clock (%s)", async (kind, startedAt) => {
-  vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const history = activeSnapshot("clock");
+it("retains a roster clock through delta readoption until a timed snapshot arrives", async () => {
+  const history = activeHistory("live");
+  history.inFlightRun = undefined;
   history.sessionInfo!.startedAt = 25_000;
-  if (kind === "overlap") {
-    history.sessionInfo!.activeRunIds = ["other", "clock"];
-  }
-  history.inFlightRun = kind === "row" ? undefined : { runId: "clock", text: "", startedAt };
+  const { state, response } = delayed(history);
+  const loading = loadChatHistory(state);
+  assistant(state, "live", "Starting");
+  response.resolve(history);
+  await loading;
+  const recovered = state.chatRunClock;
+  expect(recovered).toMatchObject({ startedAt: 25_000, provisional: true });
+  state.chatRunId = null;
+  assistant(state, "live", "Checking");
+  expect(state.chatRunClock).toEqual(recovered);
+  delete history.sessionInfo!.startedAt;
+  await loadChatHistory(state);
+  expect(state.chatRunClock).toBeNull();
+  history.inFlightRun = { runId: "live", text: "", startedAt: 95_000 };
+  await loadChatHistory(state);
+  expect(state.chatRunClock?.startedAt).toBe(95_000);
+});
+
+it("keeps a timed snapshot through overlap, tool persistence and untimed refresh", async () => {
+  const history = activeHistory("live");
+  history.sessionInfo!.activeRunIds = ["other", "live"];
+  history.inFlightRun!.startedAt = 90_000;
   const state = createState(history);
-  const expected = kind === "overlap" ? 90_000 : 25_000;
   await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(expected);
-  assistant(state, "clock", "Checking");
-  publish(state, "clock", {
-    runId: "clock",
-    messageId: "preamble",
-    messageSeq: 1,
-    message: {
-      ...message("assistant", "Checking", { id: "preamble", seq: 1, runId: "clock" }),
-      stopReason: "toolUse",
-    },
-  });
+  assistant(state, "live", "Checking");
+  const preamble = message("assistant", "Checking", { id: "p", seq: 1, runId: "live" });
+  publish(state, "live", { runId: "live", message: { ...preamble, stopReason: "toolUse" } });
   expect(state.chatStream).toBeNull();
-  expect(state.chatRunClock?.startedAt).toBe(expected);
-  history.inFlightRun = { runId: "clock", text: "" };
+  expect(state.chatRunClock?.startedAt).toBe(90_000);
+  delete history.inFlightRun!.startedAt;
   await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(expected);
-  history.inFlightRun.startedAt = 95_000;
-  await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(kind === "overlap" ? 90_000 : 95_000);
+  expect(state.chatRunClock?.startedAt).toBe(90_000);
 });
 
 it("keeps a pending submission start after dequeue and a later snapshot", async () => {
@@ -782,39 +783,27 @@ it("keeps a pending submission start after dequeue and a later snapshot", async 
   expect(state.chatRunClock?.startedAt).toBe(100);
 });
 
-it.each(["foreign", "sibling", "overlap", "untimed"])(
-  "drops a %s clock while live",
-  async (kind) => {
+it.each([
+  ["foreign", "live", false, null],
+  ["foreign", "live", false, "live"],
+  ["main", "other", false, "live"],
+  ["main", "live", true, "live"],
+] as const)(
+  "drops a stale %s/%s clock (provisional %s, local %s)",
+  async (sessionKey, runId, provisional, local) => {
     const history = activeHistory("live");
     history.inFlightRun = undefined;
-    if (kind !== "untimed") {
-      history.sessionInfo!.activeRunIds = ["other", "live"];
-    }
+    history.sessionInfo!.activeRunIds = ["other", "live"];
     const state = createState(history);
-    state.chatRunId = "live";
-    state.chatRunClock = {
-      sessionKey: kind === "foreign" ? "foreign" : state.sessionKey,
-      runId: kind === "sibling" ? "other" : "live",
-      startedAt: 100,
-      provisional: kind === "overlap" || kind === "untimed",
-    };
+    state.chatRunId = local;
+    state.chatRunClock = { sessionKey, runId, startedAt: 100, provisional };
+    const progress = () => resolveWorkingProgress(state.sessionKey, local, null, [], [], []);
+    const row = progress();
     await loadChatHistory(state);
     expect(state.chatRunClock).toBeNull();
+    expect(progress()).toEqual(row);
   },
 );
-
-it("keeps anonymous work across active history but drops a foreign clock", async () => {
-  const history = activeHistory("live");
-  history.inFlightRun = undefined;
-  history.sessionInfo!.activeRunIds = ["live", "other"];
-  const state = createState(history);
-  state.chatRunClock = { sessionKey: "foreign", runId: "live", startedAt: 1 };
-  const progress = () => resolveWorkingProgress(state.sessionKey, null, null, [], [], []);
-  const row = progress();
-  await loadChatHistory(state);
-  expect.soft(progress()).toEqual(row);
-  expect(state.chatRunClock).toBeNull();
-});
 
 it("does not install a clock for a locally settled snapshot", async () => {
   const history = activeHistory("done");
@@ -823,18 +812,6 @@ it("does not install a clock for a locally settled snapshot", async () => {
   state.chatRunStatus = { runId: "done", sessionKey: "main", phase: "done", occurredAt: 200 };
   await loadChatHistory(state);
   expect(state).toMatchObject({ chatRunId: null, chatRunClock: null });
-});
-
-it("recovers the start when a delta beats untimed history", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(100_000);
-  const history = activeHistory("run-live");
-  history.sessionInfo!.startedAt = 25_000;
-  const { state, response } = delayed(history);
-  const loading = loadChatHistory(state);
-  assistant(state, "run-live", "Working");
-  response.resolve(history);
-  await loading;
-  expect(state.chatRunClock?.startedAt).toBe(25_000);
 });
 
 it("retains newer live startup progress through delayed history", async () => {

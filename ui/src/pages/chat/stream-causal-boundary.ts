@@ -27,12 +27,13 @@ export function validRunStart(...values: unknown[]) {
 
 export function matchingRunClock(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
   const clock = state.chatRunClock;
-  return clock && clock.sessionKey === state.sessionKey && clock.runId === runId ? clock : null;
+  const matches = clock && clock.sessionKey === state.sessionKey && clock.runId === runId;
+  return matches && validRunStart(clock.startedAt) ? clock : null;
 }
 
 export function ownedRunStart(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
   const clock = matchingRunClock(state, runId);
-  return clock?.provisional ? null : validRunStart(clock?.startedAt);
+  return clock?.provisional ? null : (clock?.startedAt ?? null);
 }
 
 export function clearChatRunClock(host: Partial<StreamRolloverState>, runId?: string | null) {

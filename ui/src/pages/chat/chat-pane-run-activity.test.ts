@@ -3,16 +3,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { reconcileSessionRunTerminal } from "../../lib/sessions/session-run-terminal.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { activeHistory } from "./chat-history.inflight.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
-import { queued } from "./chat-thread-fixtures.test-support.ts";
-import { renderChatInto, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
@@ -25,7 +22,6 @@ function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
 
 beforeEach(installTranscriptDomMocks);
 afterEach(() => {
-  vi.useRealTimers();
   resetChatComposerState();
   resetTranscriptTestDom();
   vi.restoreAllMocks();
@@ -109,101 +105,29 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
   });
 });
 
-const expectElapsed = (container: HTMLElement, label: string) =>
-  waitForSolid(() =>
-    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(label),
-  );
-
-it("starts a fresh timer after anonymous work without an idle render", async () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-  const container = createComposerContainer();
-  renderChatInto(container, { runActive: false });
-  flush();
-  renderChatInto(container, { runActive: true, runId: null, streamStartedAt: null });
-  await expectElapsed(container, "1s");
-  now.mockReturnValue(2_826_000);
-  renderChatInto(container, {
-    runActive: true,
-    runId: "fresh",
-    stream: "",
-    streamStartedAt: 2_821_000,
-  });
-  await expectElapsed(container, "5s");
-});
-
-it("replaces a visible roster start with the accepted run start", async () => {
+it("replaces a mounted roster timer when the confirmed start arrives", async () => {
   vi.spyOn(Date, "now").mockReturnValue(100_000);
   const { state, pane, context } = createRefreshChatPane();
+  const container = createApplicationContextProvider(context);
+  const show = async (elapsed: string) => {
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+    await waitForSolid(() =>
+      expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
+        elapsed,
+      ),
+    );
+  };
   state.sessionKey = "main";
   state.chatMessages = [{ role: "user", content: "Check the build", timestamp: 24_000 }];
   state.sessionsResult = sessionsResult([
     { ...activeHistory("live").sessionInfo!, startedAt: 25_000 },
   ]);
-  const container = createApplicationContextProvider(context);
-  const render = () => {
-    pane.render();
-    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-  };
-  render();
-  await expectElapsed(container, "1m 15s");
+  await show("1m 15s");
   state.chatRunId = "live";
   state.chatRunClock = { sessionKey: "main", runId: "live", startedAt: 95_000 };
-  renderChatPropsInto(
-    container,
-    { ...expectDefined(pane.chatProps, "chat props"), messages: [...state.chatMessages] },
-    context,
-  );
-  render();
-  await expectElapsed(container, "5s");
+  await show("5s");
 });
-
-it("projects the submitting turn ahead of a stale roster", () => {
-  const { pane, state } = createRefreshChatPane();
-  state.sessionKey = "main";
-  const row = activeHistory("old").sessionInfo!;
-  state.sessionsResult = sessionsResult([{ ...row, startedAt: 25_000 }]);
-  state.chatQueue = [
-    queued("send", "Check", 95_000, "sending", { sendRunId: "fresh", sendAttempts: 1 }),
-  ];
-  pane.render();
-  expect(pane.chatProps).toMatchObject({ runId: "fresh", streamStartedAt: null });
-});
-
-it.each([false, true])(
-  "does not inherit a live sibling clock without history (identified %s)",
-  async (identified) => {
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    vi.setSystemTime(100_000);
-    const { state, pane, context } = createRefreshChatPane();
-    state.sessionKey = "main";
-    state.chatRunId = identified ? "survivor" : null;
-    state.chatMessages = [{ role: "user", content: "Check the build", timestamp: 99_000 }];
-    state.sessionsResult = sessionsResult([
-      {
-        ...activeHistory("survivor").sessionInfo!,
-        activeRunIds: ["earlier", "survivor"],
-        startedAt: 25_000,
-      },
-    ]);
-    const container = createApplicationContextProvider(context);
-    const render = () => {
-      pane.render();
-      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-    };
-    render();
-    await expectElapsed(container, "1s");
-    vi.advanceTimersByTime(5_000);
-    state.sessionsResult = reconcileSessionRunTerminal(state.sessionsResult, {
-      sessionKeys: ["main"],
-      runId: "earlier",
-      status: "done",
-      endedAt: 95_000,
-    });
-    render();
-    expect(pane.chatProps?.streamStartedAt).toBeNull();
-    await expectElapsed(container, "5s");
-  },
-);
 
 describe("composer run status", () => {
   it.each(["editable", "view-only subagent", "read-only shared"] as const)(

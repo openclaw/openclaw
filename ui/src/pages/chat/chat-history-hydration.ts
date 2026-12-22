@@ -62,10 +62,10 @@ import {
   publishChatSessionProjection,
   publishChatSessionProjectionMessages,
 } from "./history-merge.ts";
-import { soleActiveRunId } from "./run-lifecycle.ts";
+import { rosterClock } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
-import { retainPersistedStreamPrefix, validRunStart } from "./stream-causal-boundary.ts";
+import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
 import {
   historyReplacedVisibleStream,
   visibleAssistantStreamParts,
@@ -359,17 +359,15 @@ export async function hydrateChatHistory(
     if (!state.chatRunId && !run && row && !isSessionRunStateActive(row)) {
       clearWorkingProgress(sessionKey);
     }
-    if (
-      clock &&
-      (clock.sessionKey !== sessionKey ||
-        (state.chatRunId
-          ? clock.runId !== state.chatRunId
-          : !row?.activeRunIds?.includes(clock.runId)) ||
-        (clock.provisional &&
-          row &&
-          (soleActiveRunId(row) !== clock.runId || !validRunStart(row.startedAt))))
-    ) {
-      state.chatRunClock = null;
+    if (clock) {
+      const active = state.chatRunId
+        ? state.chatRunId === clock.runId
+        : row?.activeRunIds?.includes(clock.runId);
+      const invalid =
+        clock.provisional && row && rosterClock(sessionKey, row)?.runId !== clock.runId;
+      if (!active || invalid || clock.sessionKey !== sessionKey) {
+        state.chatRunClock = null;
+      }
     }
     const runProjectionsBeforeApply = readRuns();
     const applyRun = (

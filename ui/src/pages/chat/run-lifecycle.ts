@@ -54,7 +54,7 @@ import {
   setChatRunOwner,
 } from "./history-merge.ts";
 import { type ChatInputHistoryState, clearSubmittedChatInput } from "./input-history.ts";
-import { clearChatRunClock } from "./stream-causal-boundary.ts";
+import { clearChatRunClock, validRunStart } from "./stream-causal-boundary.ts";
 import {
   materializeVisibleStreamState,
   type ToolStreamReconciliationState,
@@ -192,11 +192,17 @@ export function soleActiveRunId(row?: GatewaySessionRow | null) {
   return row.activeRunIds?.length === 1 ? row.activeRunIds[0] : undefined;
 }
 
+export function rosterClock(sessionKey: string, row?: GatewaySessionRow | null) {
+  const runId = soleActiveRunId(row);
+  const startedAt = validRunStart(row?.startedAt);
+  return runId && startedAt ? { sessionKey, runId, startedAt, provisional: true } : null;
+}
+
 export function adoptStartedChatRun(
   host: RunLifecycleHost & Parameters<typeof reduceChatSessionProjection>[0],
   runId: string,
   startedAt?: number,
-  rowStart?: number,
+  rowStart?: number | null,
 ): void {
   if (host.chatRunStatus?.runId === runId || host.lastLocalTerminalReconcile?.runId === runId) {
     return;

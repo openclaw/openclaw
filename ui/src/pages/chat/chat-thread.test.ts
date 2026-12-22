@@ -765,9 +765,15 @@ describe("buildCachedChatItems working spark", () => {
     expect(admitted.startedAt).toBe(60_000);
     expect(admitted.runId).toBeUndefined();
     vi.setSystemTime(60_500);
-    expect(
-      indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
-    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
+    const runId = "second-run";
+    const second = { runId, stream: "", streamStartedAt: 60_500 };
+    const row = { key: admitted.key, runId };
+    expect(indicatorFor(second)).toMatchObject({ ...row, startedAt: 60_500 });
+    const streamSegments = [{ runId, text: "Checking", ts: 60_000 }];
+    expect(indicatorFor({ ...second, streamSegments })).toMatchObject({
+      ...row,
+      startedAt: 60_000,
+    });
   });
 
   it("yields to the initial-load skeleton on an empty thread", () => {

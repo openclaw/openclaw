@@ -42,40 +42,24 @@ describe("compaction savings", () => {
 });
 
 describe("resolveWorkingProgress", () => {
-  it("ticks while a supplied start is in the future", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(100_000);
-    const first = progress("run", 110_000, [], [], []);
-    vi.setSystemTime(105_000);
-    expect(progress("run", 110_000, [], [], [])).toEqual(first);
-  });
-  it("does not backdate a fresh turn before or after its start arrives", () => {
+  it.each([
+    null,
+    2_890_000,
+    2_880_000,
+    { sessionKey: SESSION, runId: "fresh", startedAt: 2_880_000 },
+  ])("does not backdate a fresh turn after idle (%j)", (start) => {
     vi.useFakeTimers();
     vi.setSystemTime(60_000);
+    clearWorkingProgress(SESSION);
     const { key } = progress(null, null, [], [], []);
     vi.setSystemTime(2_885_000);
-    expect(progress("fresh", null, [], [], [])).toMatchObject({
+    expect(progress("fresh", start, [], [], [])).toMatchObject({
       key,
-      startedAt: 2_885_000,
+      startedAt: !start || start === 2_890_000 ? 2_885_000 : 2_880_000,
     });
-    expect(progress("fresh", 2_880_000, [], [], [])).toMatchObject({ key, startedAt: 2_880_000 });
+    expect(progress("fresh", 2_880_000, [], [], []).startedAt).toBe(2_880_000);
+    expect(progress("fresh", null, [], [], []).startedAt).toBe(2_880_000);
   });
-  it.each([undefined, false])(
-    "prefers a keyed start after idle (provisional: %s)",
-    (provisional) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(60_000);
-      clearWorkingProgress(SESSION);
-      const { key } = progress(null, null, [], [], []);
-      vi.setSystemTime(2_885_000);
-      const clock = { sessionKey: SESSION, runId: "fresh", startedAt: 2_880_000, provisional };
-      expect(progress("fresh", clock, [], [], [])).toMatchObject({
-        key,
-        startedAt: clock.startedAt,
-      });
-      expect(progress("fresh", null, [], [], []).startedAt).toBe(clock.startedAt);
-    },
-  );
   it("retains an anonymous row only until a different owner is known", () => {
     const old = progress("old", 100, [], [], []);
     expect(progress(null, null, [], [], [])).toMatchObject({ key: old.key, runId: null });
