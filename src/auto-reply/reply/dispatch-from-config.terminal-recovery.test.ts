@@ -233,6 +233,34 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     );
   });
 
+  it.each([
+    { allow: ["tts"], mode: "automatic", delivered: true },
+    { allow: ["message"], mode: "message_tool_only", delivered: false },
+  ] as const)(
+    "uses $mode for a device notification with an exact grant",
+    async ({ allow, mode, delivered }) => {
+      const replyResolver = vi.fn<ReplyResolver>(async () => ({ text: "Download complete" }));
+      const params = createVisibleDispatchParams(replyResolver, {
+        cfg: { messages: { visibleReplies: "message_tool" } },
+        replyOptions: { toolsAllow: [...allow] },
+      });
+      params.ctx.InputProvenance = { kind: "internal_system", sourceTool: "device" };
+
+      await dispatchReplyFromConfig(params);
+
+      expect(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        expect(params.dispatcher.sendFinalReply).toHaveBeenCalledWith(
+          expect.objectContaining({ text: "Download complete" }),
+        );
+      }
+      expect(replyResolver.mock.calls[0]?.[1]).toMatchObject({
+        sourceReplyDeliveryMode: mode,
+        sessionPromptSourceReplyDeliveryMode: "message_tool_only",
+      });
+    },
+  );
+
   it("records a terminal agent failure before the first visible reply", async () => {
     const resolverError = new Error("provider failed before output");
     let replyOperation: ReturnType<typeof createReplyOperation> | undefined;

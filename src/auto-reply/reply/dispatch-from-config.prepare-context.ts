@@ -4,6 +4,7 @@ import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
@@ -221,15 +222,17 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     senderUsername: normalizeOptionalString(ctx.SenderUsername),
     senderE164: normalizeOptionalString(ctx.SenderE164),
   });
-  const messageToolAvailable = await withPreparedSessionCapabilityRead(() =>
-    resolveReplyMessageToolAvailability({
-      cfg,
-      sessionAgentId,
-      sessionKey: acpDispatchSessionKey,
-      groupPolicy,
-      prefersMessageToolDelivery,
-    }),
-  );
+  const messageToolAvailable =
+    isRuntimeToolAllowed("message", params.replyOptions?.toolsAllow) &&
+    (await withPreparedSessionCapabilityRead(() =>
+      resolveReplyMessageToolAvailability({
+        cfg,
+        sessionAgentId,
+        sessionKey: acpDispatchSessionKey,
+        groupPolicy,
+        prefersMessageToolDelivery,
+      }),
+    ));
   // The stable mode's tool-only downgrade must be sender-independent, or a
   // sender-scoped message denial hashes a different binding policy than the
   // sender-less synthetic turns on the same session. Only tool-only candidates

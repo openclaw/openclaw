@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { NODE_MESSAGE_PROVIDER_TOOLS } from "../agents/agent-tools.message-provider-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -111,6 +112,7 @@ export async function handleNodeNotificationEvent(
     opts?.assertSessionEventCurrent?.();
   };
   const expectedTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
+    producerPolicy: { toolsAllow: [...NODE_MESSAGE_PROVIDER_TOOLS] },
     assertCaptureCurrent: assertAcceptanceCurrent,
     assertCurrent: source?.assertCurrent,
   });
