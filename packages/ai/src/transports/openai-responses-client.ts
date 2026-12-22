@@ -349,7 +349,6 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
-          signal: options?.signal,
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
