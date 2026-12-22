@@ -161,6 +161,7 @@ function restartRecoveryCandidate(database: OpenClawAgentReadOnlyDatabase) {
     sql`${jsonType(database.db, sessionEntryJson, [field])} IS NOT NULL`;
   return /* kysely-allow-raw: Select restart candidates by member presence without materializing values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
     (${present("resumeAfterRestart")} OR ${present("mainRestartRecovery")}
+      OR ${present("pendingShellCalls")}
       OR (${present("lifecycleRunId")} AND NOT ${present("status")})) ELSE true END`;
 }
 
@@ -280,6 +281,7 @@ function readSessionEntryPage(
           memoryImport: { kind: true },
         },
         mainRestartRecovery: { cycleId: true, tombstone: true },
+        pendingShellCalls: { runId: true },
       } as const)
     : undefined;
   const fields =

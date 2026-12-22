@@ -3,6 +3,7 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import { pendingShellRuns } from "../config/sessions/session-restart-resume-scope.js";
 import {
   matchesProviderReviewWriter,
   projectLifecycleFailure,
@@ -35,6 +36,7 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
+import { chatAbortMessageKey } from "./chat-abort-message.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -73,9 +75,11 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   const runId = params.event.runId;
   const clientRunId = params.clientRunId ?? params.event.clientRunId;
   const sourceId = clientRunId ?? runId;
-  const background = sourceId ? getRpcSource(sourceId)?.adapter.background : undefined;
+  const adapter = sourceId ? getRpcSource(sourceId)?.adapter : undefined;
+  const background = adapter?.background;
+  const replyToId = adapter?.backgroundInput?.messageId;
   const guarded =
-    background && runId ? { ...params, background: { ...background, runId } } : params;
+    background && runId ? { ...params, background: { ...background, runId }, replyToId } : params;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
     !background &&
@@ -151,6 +155,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
 async function persistPreparedGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams & {
     background?: GatewaySessionLifecycleEventParams["expectedWriter"];
+    replyToId?: string;
   },
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
@@ -301,6 +306,44 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   let failedRun = effects?.failedRun;
   if (!failedRun && background && isSameSessionOccurrence(background, previousEntry)) {
     const { terminal, status } = resolveSessionLifecycleTerminal(params.event);
+    if (terminal?.reason === "cancelled" && terminal.stopReason !== "restart") {
+      const { appendInjectedAssistantMessageToTranscript } =
+        await import("./server-methods/chat-transcript-inject.js");
+      const { runId, sessionId } = background;
+      const result = await appendInjectedAssistantMessageToTranscript({
+        config,
+        agentId: sessionEntry.agentId,
+        storePath: sessionEntry.storePath,
+        sessionKey: sessionEntry.canonicalKey,
+        sessionId,
+        expectedSessionId: sessionId,
+        expectedLifecycleRevision: background.lifecycleRevision ?? null,
+        assertCurrent: params.assertCommitAllowed,
+        idempotencyKey: chatAbortMessageKey(runId),
+        message: "",
+        displayMessage: "",
+        stopReason: "aborted",
+        abortMeta: {
+          aborted: true,
+          origin: terminal.stopReason === "stop" ? "stop-command" : "rpc",
+          runId,
+          replyToId: params.replyToId,
+        },
+      });
+      if (!result.ok) {
+        throw new Error(result.error);
+      }
+      return;
+    }
+    if (
+      terminal?.reason === "cancelled" &&
+      terminal.stopReason === "restart" &&
+      pendingShellRuns(previousEntry.pendingShellCalls).some(
+        (run) => run.runId === background.runId,
+      )
+    ) {
+      return;
+    }
     failedRun =
       terminal?.reason === "cancelled" && terminal.stopReason === "restart"
         ? {

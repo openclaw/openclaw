@@ -381,6 +381,25 @@ it.each([
   },
 );
 
+it("links an interrupted reply to its original question after a newer question", () => {
+  const first = untimedMessage("user", "Run tests", { id: "prompt", idempotencyKey: "run:user" });
+  const next = userPrompt("next", "Check syntax", "alice", "Alice");
+  const stopped = {
+    role: "assistant",
+    content: [],
+    stopReason: "aborted",
+    openclawDelivery: { replyToId: "prompt" },
+  };
+  const { row, onOpenReply } = draw(first, [stopped], true, "group", {
+    runId: "run",
+    replyTurnSource: { key: "next", message: next },
+  });
+  expect(row).not.toBeNull();
+  expect(row.textContent).toContain("Run tests");
+  row.querySelector("button")!.click();
+  expect(onOpenReply).toHaveBeenCalledWith("prompt");
+});
+
 it("does not resolve a shared reply_to_current to a prompt without sender provenance", () => {
   const unattributed = { role: "user", content: "Question", __openclaw: { id: "current" } };
   draw(

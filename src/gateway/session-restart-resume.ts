@@ -23,12 +23,14 @@ import { readQueuedWriterInputForYieldedSession } from "../config/sessions/sessi
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
+  recordInterruptedShellNotice,
   resolveInterruptedShellNoticeRoute,
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
   isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
+  pendingShellRuns,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
   selectPendingRestartShellCalls,
@@ -677,10 +679,11 @@ async function resumeRestartStore(
         const resumed = await applySessionEntryReplacements<
           | {
               entry: InternalSessionEntry;
-              marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+              marker: InternalSessionEntry["resumeAfterRestart"];
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
+              backgroundShell: boolean;
             }
           | undefined
         >({
@@ -769,8 +772,17 @@ async function resumeRestartStore(
                   ? { status: "done" as const, abortedLastRun: false }
                   : {}),
             };
+            const backgroundShell =
+              !skip &&
+              !isRestartResumeEntryOutOfScope(selected) &&
+              selected.sessionId === snapshotEntry.sessionId &&
+              selected.lifecycleRevision === snapshotEntry.lifecycleRevision &&
+              pendingShellRuns(selected.pendingShellCalls).some((run) => run.background);
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result:
+                marker || backgroundShell
+                  ? { entry, marker, parked, skip, childResume, backgroundShell }
+                  : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -791,6 +803,35 @@ async function resumeRestartStore(
           return;
         }
         const { entry, marker, parked, skip, childResume } = resumed;
+        if (resumed.backgroundShell) {
+          const runs = pendingShellRuns(entry.pendingShellCalls);
+          for (const run of runs.toReversed()) {
+            if (
+              !run.background &&
+              (run.notice || !marker || (marker.sourceRunId && marker.sourceRunId !== run.runId))
+            ) {
+              continue;
+            }
+            const count = await recordInterruptedShellNotice({
+              target: { ...target, agentId, sessionKey },
+              entry,
+              marker: entry.resumeAfterRestart,
+              chatRunId: run.runId,
+              assertCurrent: assertRecoveryCurrent,
+              text: run.background
+                ? "A restart interrupted the background command. Check its result before trying again."
+                : "A restart interrupted the current command. Check its result before trying again.",
+            });
+            if (count && !run.background) {
+              summary.record(agentId, sessionKey, "interrupted", count);
+              return;
+            }
+          }
+        }
+        if (!marker) {
+          summary.record(agentId, sessionKey, skipReason);
+          return;
+        }
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {

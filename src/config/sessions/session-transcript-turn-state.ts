@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { ownsPendingShellCall } from "./session-restart-resume-scope.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -41,10 +42,7 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
     // Recovery clears this flag and a run start writes false; both mean "not aborted".
     (expectedState === undefined ||
       ("pendingShellCall" in expectedState
-        ? selected.entry.pendingShellCalls?.runId === expectedState.pendingShellCall.runId &&
-          selected.entry.pendingShellCalls.calls.some(
-            (call) => call.key === expectedState.pendingShellCall.key,
-          )
+        ? ownsPendingShellCall(selected.entry.pendingShellCalls, expectedState.pendingShellCall)
         : (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
           (expectedState.pendingFinalDelivery === undefined ||
             isDeepStrictEqual(

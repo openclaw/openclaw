@@ -984,6 +984,10 @@ describe("durable pre-reply run failure", () => {
     },
     { name: "suppressed failure", data: { suppressErrorNotice: true }, display: false },
     {
+      name: "manual stop",
+      data: { phase: "end", aborted: true, stopReason: "rpc", error: undefined },
+    },
+    {
       name: "restart interruption",
       data: { phase: "end", aborted: true, stopReason: "restart", error: undefined },
       content:
@@ -1006,6 +1010,7 @@ describe("durable pre-reply run failure", () => {
         moved,
         {
           kind: "chat-send",
+          backgroundInput: { messageId: "user-turn", label: () => "Please continue." },
           background: {
             sessionId: target.sessionId,
             lifecycleRevision: foreground.lifecycleRevision,
@@ -1019,9 +1024,25 @@ describe("durable pre-reply run failure", () => {
       };
       await persistGatewaySessionLifecycleEvent(failure);
       await persistGatewaySessionLifecycleEvent(failure);
-      expect(await reports()).toMatchObject([
-        { display, ...(content && { content }), details: { runId: moved, ...details } },
-      ]);
+      if (data.stopReason === "rpc") {
+        const history = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
+        );
+        expect(history).toMatchObject([
+          { role: "user" },
+          {
+            role: "assistant",
+            stopReason: "aborted",
+            content: [],
+            openclawAbort: { runId: moved },
+            openclawDelivery: { replyToId: "user-turn" },
+          },
+        ]);
+      } else {
+        expect(await reports()).toMatchObject([
+          { display, ...(content && { content }), details: { runId: moved, ...details } },
+        ]);
+      }
       expect(loadSessionEntry(target)).toMatchObject({
         activeWriterRunId: runId,
         lifecycleRunId: runId,

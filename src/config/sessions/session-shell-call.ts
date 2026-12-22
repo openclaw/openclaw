@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
-import type { PendingSessionShellCalls } from "./session-restart-resume-scope.js";
+import {
+  ownsPendingShellCall,
+  type PendingSessionShellCalls,
+} from "./session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
@@ -24,7 +27,6 @@ export async function admitSessionShellCall(params: {
   };
   fallbackFence?: SessionTranscriptWriteTarget;
   assertBackgroundOwner?: () => void;
-  backgroundRunIds?: readonly string[];
   runId: string;
   callId: string;
   captureNotice: () => Promise<PendingSessionShellCalls["notice"]>;
@@ -60,7 +62,7 @@ export async function admitSessionShellCall(params: {
     {
       kind: "shell-call",
       runId,
-      backgroundRunIds: params.backgroundRunIds,
+      background: params.assertBackgroundOwner ? true : undefined,
       call: { callId, key: receipt.key },
       notice: await captureNotice(),
       expected,
@@ -77,8 +79,7 @@ export async function admitSessionShellCall(params: {
     row?.sessionId !== expected.sessionId ||
     row.lifecycleRevision !== expected.lifecycleRevision ||
     (!params.assertBackgroundOwner && row.activeWriterRunId !== writer) ||
-    row.pendingShellCalls?.runId !== runId ||
-    !row.pendingShellCalls.calls.some((call) => call.key === receipt.key)
+    !ownsPendingShellCall(row.pendingShellCalls, receipt)
   ) {
     throw new Error(
       "The shell command was not started because its restart receipt could not be saved.",

@@ -52,6 +52,7 @@ function metadataSkip(sessionKey: string, entry: InternalSessionEntry): string |
     (entry.status === undefined && entry.lifecycleRunId) ||
     (entry.status === "interrupted" && entry.mainRestartRecovery) ||
     entry.pendingFinalDelivery ||
+    entry.pendingShellCalls ||
     hasSubagentCustody(sessionKey)
   ) {
     return undefined;

@@ -146,6 +146,7 @@ async function prepareRestartStore(
               return Boolean(
                 entry.resumeAfterRestart ||
                 entry.mainRestartRecovery ||
+                entry.pendingShellCalls?.runId ||
                 (entry.lifecycleRunId && entry.status === undefined) ||
                 hasPendingRequesterChild(sessionKey),
               );

@@ -3,6 +3,7 @@ import { getChildLogger } from "../../logging/logger.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js";
 import { preserveCreationStamp } from "./session-entry-provenance.js";
+import { packPendingShellRuns, pendingShellRuns } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export function applySessionEntryWritePolicy(
@@ -44,11 +45,18 @@ export function applySessionEntryWritePolicy(
     }
     if (!options.shellCallMutation) {
       const pending = canonicalPreviousEntry.pendingShellCalls;
-      if (
-        pending &&
-        !(normalizedEntry.status === "done" && normalizedEntry.lastRunId === pending.runId)
-      ) {
-        normalizedEntry = { ...normalizedEntry, pendingShellCalls: pending };
+      if (pending) {
+        normalizedEntry = {
+          ...normalizedEntry,
+          pendingShellCalls:
+            normalizedEntry.status === "done"
+              ? packPendingShellRuns(
+                  pendingShellRuns(pending).filter(
+                    (run) => run.runId !== normalizedEntry.lastRunId,
+                  ),
+                )
+              : pending,
+        };
       } else {
         delete normalizedEntry.pendingShellCalls;
       }

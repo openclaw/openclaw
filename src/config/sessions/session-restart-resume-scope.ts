@@ -63,7 +63,8 @@ export function restartResumeSelectionOwnsRetainedRun(
   );
 }
 
-export type PendingSessionShellCalls = {
+type PendingShellRun = {
+  background?: true;
   runId: string;
   calls: ({ key: string } & (
     | { callId: string; callIdDigest?: never }
@@ -78,6 +79,32 @@ export type PendingSessionShellCalls = {
     operatorSource?: RestartResumeMarker["operatorSource"];
   };
 };
+
+export type PendingSessionShellCalls = PendingShellRun & { otherRuns?: PendingShellRun[] };
+
+export function pendingShellRuns(pending: PendingSessionShellCalls | undefined): PendingShellRun[] {
+  if (!pending) {
+    return [];
+  }
+  const { otherRuns, ...first } = pending;
+  return otherRuns ? [first, ...otherRuns] : [first];
+}
+
+export function packPendingShellRuns(
+  runs: PendingShellRun[],
+): PendingSessionShellCalls | undefined {
+  const [first, ...otherRuns] = runs;
+  return first && otherRuns.length ? { ...first, otherRuns } : first;
+}
+
+export function ownsPendingShellCall(
+  pending: PendingSessionShellCalls | undefined,
+  call: { runId: string; key: string },
+): boolean {
+  return pendingShellRuns(pending).some(
+    (run) => run.runId === call.runId && run.calls.some((item) => item.key === call.key),
+  );
+}
 
 const GATEWAY_RESTART_RESUME_SCOPE_ENV = "OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE";
 
@@ -150,6 +177,7 @@ export function selectPendingRestartShellCalls(
 ) {
   return !marker.admittedSource &&
     marker.sourceRunId &&
+    !entry.pendingShellCalls?.background &&
     marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;

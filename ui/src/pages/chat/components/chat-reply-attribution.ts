@@ -90,7 +90,7 @@ function resolveTarget(
     context &&
     !context.replyShared &&
     ((context.replyTurnSource && persistedMessageEntryId(context.replyTurnSource.message) === id) ||
-      (context.runId && preview?.turnRunId === context.runId) ||
+      (!context.replyTurnSource && context.runId && preview?.turnRunId === context.runId) ||
       (!context.replyTurnSource && preview && !preview.sender && !preview.turnRunId));
   if (name && !ownPrompt) {
     return {

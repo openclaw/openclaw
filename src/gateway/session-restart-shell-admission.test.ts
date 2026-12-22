@@ -224,8 +224,12 @@ it("keeps a background command's receipt until its result is saved", () =>
       replyOperation,
       sessionTarget: { ...target, expectedWriterRunId: runId },
     })!;
-    await expect(admit("second")).rejects.toThrow("restart receipt could not be saved");
-    expect((await pendingShellCalls())?.calls).toEqual([{ callId: "first", key: pending.key }]);
+    const second = await admit("second");
+    expect(await pendingShellCalls()).toMatchObject({
+      runId,
+      calls: [{ callId: "second", key: second.key }],
+      otherRuns: [{ runId: "original", calls: [{ callId: "first", key: pending.key }] }],
+    });
     const sessions = await import("../config/sessions/session-accessor.js");
     const persist = sessions.persistSessionTranscriptTurn;
     using save = vi
@@ -236,8 +240,13 @@ it("keeps a background command's receipt until its result is saved", () =>
       });
     await pending.recordBackgroundOutcome!({ kind: "exited", exitCode: 0 });
     expect(save).toHaveBeenCalledOnce();
-    expect(await pendingShellCalls()).toBeUndefined();
-    await expect(admit("retry")).resolves.toMatchObject({ runId });
+    expect(await pendingShellCalls()).toEqual({
+      runId,
+      calls: [{ callId: "second", key: second.key }],
+    });
+    await second.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
+    const cleared = await applySessionEntryOperation(target, { kind: "shell-call", runId });
+    expect(cleared?.pendingShellCalls).toBeUndefined();
   }));
 
 it("admits a background command while the foreground writer changes", () =>

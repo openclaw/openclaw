@@ -24,6 +24,7 @@ import {
   applySessionEntryOperation,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
@@ -82,6 +83,59 @@ const restartConfig = () => ({
   agents: { entries: { main: {} } },
   commands: { ownerAllowFrom: ["discord:111"] },
 });
+
+it("reports interrupted chat commands once without restarting either request", ({ signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:commands",
+      sessionId: "commands",
+    };
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      activeWriterRunId: "current",
+    });
+    await applySessionEntryOperation(target, {
+      kind: "fields",
+      patch: {
+        resumeAfterRestart: { sourceRunId: "current", operatorSource: recordedRestartSource },
+      },
+    });
+    for (const runId of ["current", "background"]) {
+      await applySessionEntryOperation(target, {
+        kind: "shell-call",
+        runId,
+        background: runId === "background" ? true : undefined,
+        call: { callId: "same-call-id", key: runId },
+      });
+    }
+    const { resume } = spyOnResumeSources("restart-commands");
+    const boot = () =>
+      resumeMarkedSessions({
+        context: createContext([], () => cfg),
+        signal,
+        log: { warn: vi.fn() },
+      });
+    await boot();
+    const events = await loadSessionTranscriptEvents(target);
+    const replies = events
+      .map(readTranscriptEventMessage)
+      .filter((row) => row?.role === "assistant");
+    expect(replies).toHaveLength(2);
+    expect(replies).toMatchObject([
+      { content: [{ text: expect.stringContaining("background command") }] },
+      { content: [{ text: expect.stringContaining("current command") }] },
+    ]);
+    const entry = loadExactSessionEntry(target)?.entry;
+    expect(entry?.pendingShellCalls).toBeUndefined();
+    expect(entry?.resumeAfterRestart).toBeUndefined();
+    await boot();
+    expect(await loadSessionTranscriptEvents(target)).toEqual(events);
+    expect(resume).not.toHaveBeenCalled();
+  }));
 
 it("logs pendingShellCalls for resumed and early admission-failed turns, summing per agent without leaking call ids", ({
   signal,
