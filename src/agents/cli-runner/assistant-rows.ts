@@ -106,13 +106,17 @@ export function resolveCliAssistantRows(params: {
     params.finalMessageText === (output.rawFinalText ?? output.text).trimEnd() &&
     output.coveredNativeReplies
   ) {
-    const covered = new Map(output.coveredNativeReplies);
-    const matches = (reply: CliNativeReply) =>
-      reply.cliSessionId === terminal.cliSessionId && covered.has(reply.externalId);
+    const covered = new Map(
+      output.coveredNativeReplies.map(([externalId, text]) => [
+        cliNativeReplyKey({ cliSessionId: terminal.cliSessionId, externalId }),
+        text,
+      ]),
+    );
+    const matches = (reply: CliNativeReply) => covered.has(cliNativeReplyKey(reply));
     const parts = replies.filter(matches);
     if (
       (output.rawText !== undefined && output.rawText !== output.text) ||
-      parts.some((part) => part.text !== covered.get(part.externalId)?.trimEnd())
+      parts.some((part) => part.text !== covered.get(cliNativeReplyKey(part))?.trimEnd())
     ) {
       const [label, value] = parts;
       const plainLabel = /^\p{L}+:$/u;
@@ -120,9 +124,9 @@ export function resolveCliAssistantRows(params: {
         parts.length === 2 &&
         label &&
         value?.externalId === terminal.externalId &&
-        plainLabel.test(covered.get(label.externalId) ?? "") &&
+        plainLabel.test(covered.get(cliNativeReplyKey(label)) ?? "") &&
         plainLabel.test(label.text) &&
-        value.text === covered.get(value.externalId)?.trimEnd() &&
+        value.text === covered.get(cliNativeReplyKey(value))?.trimEnd() &&
         label.text + value.text === terminal.text &&
         isStandaloneVisibleText(terminal.text) &&
         isStandaloneVisibleText(value.text)

@@ -162,6 +162,7 @@ it.each([
   ["last block only", ["prefix", "saved"]],
   ["partial", ["prefix", "saved"]],
   ["another response", ["prefix", "saved"]],
+  ["another session", ["prefix", "answer", "saved"]],
   ["another answer", ["prefix", "saved"]],
 ] as const)(
   "reconciles the native prefix of a completed Claude answer: %s",
@@ -182,7 +183,10 @@ it.each([
           message: {
             ...saved.message,
             idempotencyKey: "cli-assistant:finished",
-            __openclaw: cliMeta(trailing ? "checkpoint" : "answer", fixture.nativeId),
+            __openclaw: cliMeta(
+              trailing ? "checkpoint" : "answer",
+              mode === "another session" ? "another-cli" : fixture.nativeId,
+            ),
           },
         },
       ]);

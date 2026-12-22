@@ -166,7 +166,7 @@ function extractComparableText(
   };
 }
 
-function resolveImportedExternalIdentityKey(
+export function resolveImportedExternalIdentityKey(
   meta: Record<string, unknown> | undefined,
 ): string | undefined {
   const externalId = normalizeOptionalString(meta?.externalId);

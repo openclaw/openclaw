@@ -22,7 +22,10 @@ import {
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
-import type { CliHistoryIndex } from "./cli-session-history-index-policy.js";
+import {
+  resolveImportedExternalIdentityKey,
+  type CliHistoryIndex,
+} from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
@@ -75,14 +78,14 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
-function nativeAnswerCoverage(cliSessionId: string) {
+function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
   let current:
     | {
         responseId: string;
-        uuid: string;
+        key: string;
         indices: number[];
         text: string;
         thinking: boolean;
@@ -93,7 +96,7 @@ function nativeAnswerCoverage(cliSessionId: string) {
     if (current && current.indices.length && current.indices[0]! < end) {
       const { indices, text, prefix } = current;
       const tail = hash(text.trimEnd()).digest("hex");
-      groups.set(current.uuid, {
+      groups.set(current.key, {
         indices,
         whole: prefix ? prefix.update(text.trimEnd(), "utf16le").digest("hex") : tail,
         tail: current.thinking ? undefined : tail,
@@ -105,8 +108,8 @@ function nativeAnswerCoverage(cliSessionId: string) {
     covered,
     flush,
     observe(message: Record<string, unknown>, responseId: string | undefined, index: number) {
-      const uuid = asOptionalRecord(message["__openclaw"])?.externalId;
-      if (!responseId || typeof uuid !== "string" || message.role !== "assistant") {
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(message["__openclaw"]));
+      if (!responseId || !key || message.role !== "assistant") {
         flush(index - 1);
         return;
       }
@@ -116,7 +119,7 @@ function nativeAnswerCoverage(cliSessionId: string) {
       }
       if (!supported || !text) {
         if (current && supported && thinking) {
-          current.uuid = uuid;
+          current.key = key;
         } else {
           flush(index - 1);
         }
@@ -124,11 +127,11 @@ function nativeAnswerCoverage(cliSessionId: string) {
       }
       if (current) {
         current.prefix = current.prefix?.update(current.text, "utf16le") ?? hash(current.text);
-        current.uuid = uuid;
+        current.key = key;
         current.text = text;
         current.thinking = thinking;
       } else {
-        current = { responseId, uuid, indices: [], text, thinking };
+        current = { responseId, key, indices: [], text, thinking };
       }
       if (!thinking) {
         current.indices.push(index);
@@ -139,16 +142,11 @@ function nativeAnswerCoverage(cliSessionId: string) {
         return;
       }
       const row = asOptionalRecord(message);
-      const meta = asOptionalRecord(row?.["__openclaw"]);
-      if (
-        row?.role !== "assistant" ||
-        meta?.importedFrom !== "claude-cli" ||
-        meta.cliSessionId !== cliSessionId ||
-        typeof meta.externalId !== "string"
-      ) {
+      if (row?.role !== "assistant") {
         return;
       }
-      const group = groups.get(meta.externalId);
+      const key = resolveImportedExternalIdentityKey(asOptionalRecord(row["__openclaw"]));
+      const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);
       if (!group || !source?.text || !source.supported || source.thinking) {
         return;
@@ -241,7 +239,7 @@ export async function prepareCliSessionHistoryReader(
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
-      const coverage = nativeAnswerCoverage(native.cliSessionId);
+      const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
