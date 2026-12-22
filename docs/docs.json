@@ -2855,7 +2855,8 @@
                       "tools/parallel-search",
                       "tools/perplexity-search",
                       "tools/searxng-search",
-                      "tools/tavily"
+                      "tools/tavily",
+                      "tools/tinyfish"
                     ]
                   }
                 ]
@@ -3954,6 +3955,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.17",
                   "releases/2026.12.16",
                   "releases/2026.12.15",
                   "releases/2026.12.14",

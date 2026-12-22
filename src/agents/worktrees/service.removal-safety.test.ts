@@ -25,6 +25,7 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
 import { ManagedWorktreeService } from "./service.js";
 import {
+  finishRetiredCheckoutForExpiryFixture,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
@@ -451,6 +452,7 @@ describe("managed removal custody", () => {
     expect(registry(created.id)?.removedAt).toBeLessThanOrEqual(Date.now());
     expect(registry(created.id)?.snapshotRef).toBeUndefined();
     expect(await git(repo, "rev-parse", pendingRef)).toBe(head);
+    await finishRetiredCheckoutForExpiryFixture(created);
 
     await updateRegistryWorktree(env, created.id, {
       removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,

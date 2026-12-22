@@ -384,7 +384,8 @@ Restore refuses sidecars; search and memory indexes rebuild after restore. Run
 `device_pairing_join_codes`, `device_pairing_paired`,
 `gateway_origin_device_tokens`, `mcp_oauth_pending_authorizations`,
 `mcp_oauth_stores`, `native_hook_relay_bridges`, `secret_store_entries`,
-`web_push_approval_deliveries`, `web_push_subscriptions`, and
+`web_push_approval_deliveries`, `web_push_subscription_openclaw_id_grants`,
+`web_push_subscriptions`, and
 `worker_environment_credentials`. It also omits `config_machine_state` keys starting `authProfiles.`,
 `nodeHost.`, or `webPush.vapidKeys`, agent `auth_profile_state`,
 `auth_profile_store`, and `session_suggestions`, model catalog API keys, and

@@ -129,9 +129,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId":
     "Experimental OpenClaw ID remote access (Labs). When enabled, the Gateway supervises a tunnel child that accepts iroh connections from admitted devices and proxies them to this Gateway. Off by default; while off the Gateway starts no child process, opens no tunnel sockets, and contacts no OpenClaw ID, Discovery or relay service.",
   "gateway.openclawId.enabled":
-    "Turns on experimental OpenClaw ID remote access (default: false). V1 changes apply without restarting the Gateway. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
+    "Turns on experimental OpenClaw ID remote access (default: false). Turning it on or off applies without a restart; changing protocols or editing other OpenClaw ID settings while it is enabled requires a Gateway restart. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
   "gateway.openclawId.protocol":
-    "Remote access protocol (default: v1). Opt in to v2 only with a new installation or matching v2 state and keys. V2 configuration changes require a Gateway restart. This does not enable remote access or migrate v1 state.",
+    "Protocol offered for new setups and upgrades (default: v1). Offering v2 keeps a linked v1 claw on v1 until the local owner upgrades it. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
   "gateway.openclawId.issuerUrl":
     "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":

@@ -246,12 +246,15 @@ async function invokeNodeRegistryCore(
   const authorizeDispatch = params.authorizeDispatch;
   const closedAuthority = () =>
     nodeInvokeError("APPROVAL_AUTHORITY_CLOSED", "runtime authority closed before node dispatch");
-  if (authorizeDispatch) {
+  const checkAuthority = async (
+    authorize: () => Promise<boolean>,
+    deadline: number | undefined,
+  ) => {
     let authorized: boolean | typeof ABSOLUTE_DEADLINE_EXPIRED;
     try {
       authorized = await awaitWithinDeadline(
-        () => racePromiseWithAbortSignal(authorizeDispatch(), params.signal),
-        deadlineAtMs,
+        () => racePromiseWithAbortSignal(authorize(), params.signal),
+        deadline,
         () => performance.now(),
       );
     } catch (error) {
@@ -263,8 +266,12 @@ async function invokeNodeRegistryCore(
     if (authorized === ABSOLUTE_DEADLINE_EXPIRED) {
       return nodeInvokeError("TIMEOUT", "node invoke timed out");
     }
-    if (!authorized) {
-      return closedAuthority();
+    return authorized ? undefined : closedAuthority();
+  };
+  if (authorizeDispatch) {
+    const refusal = await checkAuthority(authorizeDispatch, deadlineAtMs);
+    if (refusal) {
+      return refusal;
     }
   }
   const dispatchNode = node;
@@ -275,12 +282,20 @@ async function invokeNodeRegistryCore(
   if (systemRunEvent && source) {
     systemRunEvent.source = source;
   }
-  try {
-    const dispatched = await runWithSessionSourceScope(
+  let revalidate: (() => Promise<boolean>) | undefined;
+  const dispatch = () =>
+    runWithSessionSourceScope(
       params.isDispatchAuthorized,
       async () => {
         systemRunEvent?.source?.expectedTarget.assertCurrent?.();
-        if (params.isDispatchAuthorized?.() === false) {
+        if (
+          params.isDispatchAuthorized?.((retry) => {
+            revalidate = retry;
+          }) === false
+        ) {
+          if (revalidate) {
+            return undefined;
+          }
           return { result: closedAuthority() };
         }
         if (params.signal?.aborted) {
@@ -301,7 +316,9 @@ async function invokeNodeRegistryCore(
           };
         }
         if (!state.context.isCommandAllowed(params.nodeId, params.command)) {
-          return { result: nodeInvokeError("POLICY_CHANGED", "node command is no longer allowed") };
+          return {
+            result: nodeInvokeError("POLICY_CHANGED", "node command is no longer allowed"),
+          };
         }
         if (deadlineAtMs !== undefined) {
           timeoutMs = Math.max(0, deadlineAtMs - performance.now());
@@ -376,7 +393,20 @@ async function invokeNodeRegistryCore(
       },
       { checkAfter: false },
     );
-    return await dispatched.result;
+  try {
+    let dispatched = await dispatch();
+    if (!dispatched && revalidate) {
+      const refusal = await checkAuthority(
+        revalidate,
+        Math.min(deadlineAtMs ?? Infinity, performance.now() + 1_000),
+      );
+      if (refusal) {
+        return refusal;
+      }
+      revalidate = undefined;
+      dispatched = await dispatch();
+    }
+    return dispatched ? await dispatched.result : closedAuthority();
   } finally {
     source?.release();
   }

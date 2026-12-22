@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -36,7 +37,7 @@ import {
   isGoalContinuationPlacementCurrent,
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
-import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { refreshActiveGoalContext, refreshQueuedThreadStarter } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
@@ -316,6 +317,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
           modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
+          ...sessionModelFallbackSelection(activeEntry, run, params.defaults.opts?.modelOverride),
           ...(sessionRotated || lifecycleRevisionChanged
             ? {
                 cliSessionBindingFacts: undefined,
@@ -505,6 +507,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
         if (text) {
           turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
         }
+      }
+      const starter = queuedSource && turn.queued.turnAdoptionLifecycle?.queuedThreadStarter;
+      if (starter && turn.queued.currentInboundContext && !turn.preflightError) {
+        await refreshQueuedThreadStarter(
+          turn.queued.currentInboundContext,
+          starter,
+          operation.abortSignal,
+        );
+        assertAdmissionCurrent();
       }
       if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {
         const { participationAssessed, ...context } = turn.queued.currentInboundContext;

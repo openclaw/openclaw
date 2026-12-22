@@ -257,7 +257,9 @@ function* readSessionTranscriptSearch(
     const ranking = fullText.rank(textIndex, literalQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
     const foldedText = expression.fn<string>("lower", ["text"]);
-    const needles = substringTerms.map((term) => term.toLowerCase());
+    const needles = substringTerms.map((term) =>
+      postgres ? term.toLowerCase() : term.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+    );
     const substringPositions = needles.map((needle) =>
       engineStringPosition(database.db, foldedText, expression.val(needle)),
     );

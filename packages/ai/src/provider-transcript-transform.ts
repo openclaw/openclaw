@@ -1,6 +1,8 @@
 import type { AiTransportHost } from "./host.js";
+import { acceptsAudioBlocks } from "./provider-types.js";
 import type {
   Api,
+  AudioContent,
   AssistantHistoryMessage,
   ModelInputContent,
   ProviderMessage,
@@ -52,11 +54,20 @@ export function supportsResponsesAudioInput(
   );
 }
 
+export function invalidAudioReason(block: AudioContent): string | undefined {
+  return block.data.trim() &&
+    (block.mimeType === "audio/wav" ||
+      block.mimeType === "audio/mpeg" ||
+      block.mimeType === "audio/mp3")
+    ? undefined
+    : "(audio omitted: expected WAV or MP3 audio)";
+}
+
 export function projectProviderMessages(
   messages: ProviderMessage[],
   model: ProviderModel,
 ): Message[] {
-  const supportsAudio = supportsResponsesAudioInput(model.api, model.input);
+  const supportsAudio = acceptsAudioBlocks(model.api) && model.input.includes("audio");
   const supportsImages = model.input.includes("image");
   const supportsVideo =
     (model.api === "openai-completions" || model.api === "google-interactions") &&
@@ -68,10 +79,14 @@ export function projectProviderMessages(
     const content = message.content;
     const result: ModelInputContent[] = [];
     for (const block of content) {
+      if (supportsAudio && block.type === "audio") {
+        const reason = invalidAudioReason(block);
+        result.push(reason ? { type: "text", text: reason } : block);
+        continue;
+      }
       const supported =
         block.type === "text" ||
         (block.type === "image" && supportsImages) ||
-        (block.type === "audio" && supportsAudio) ||
         (block.type === "video" && supportsVideo);
       if (supported) {
         result.push(block);

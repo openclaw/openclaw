@@ -511,7 +511,12 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   expect(updated[2]).toMatchObject({ expectedRevision: 7 });
   persistence.stop();
   read.mockResolvedValue(
-    foundDraft("Updated Matrix draft", { ...updated[1], attachments, writeId: "replayed" }),
+    foundDraft("Updated Matrix draft", {
+      ...updated[1],
+      attachments,
+      goalAttachments: undefined,
+      writeId: "replayed",
+    }),
   );
   const reloaded = createState({ sessionKey });
   const replay = new ChatComposerPersistence(() => reloaded);

@@ -167,6 +167,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // Invoked directly by the Docker image-auth scenario.
   "test/e2e/qa-lab/runtime/openai-image-auth-docker-client.ts!",
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
+  // The Google Ultra live QA helper launches this isolated OAuth probe by path.
+  "scripts/qa/google-ultra-oauth-worker.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
   // The channel video transcript test loads this plugin by directory.
@@ -271,6 +273,8 @@ const workspaces = Object.fromEntries(
                     "test-fixtures/*/index.js!",
                     // The lifecycle test spawns this suite fixture as a separate Node process.
                     "src/suite-process-lifecycle.test-support.ts!",
+                    // The Google plan scenario passes this fixture through runtimePreloads.
+                    "src/test-support/google-ultra/google-plan-preload.mjs!",
                   ]
                 : []),
             ]),

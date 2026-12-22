@@ -40,6 +40,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { retainSessionListForegroundWork } from "../session-projection-work.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import * as sessionLists from "../session-utils-list.js";
@@ -258,14 +259,11 @@ test.each(["needle", "会"])(
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          sessions: { others: "none" },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const visible = ["recall-first", "recall-second"];
@@ -362,14 +360,11 @@ test("recall intersects tool visibility and sharing over mixed physical owners",
         defaults: { sandbox: { sessionToolsVisibility: "spawned" } },
       },
       tools: { sessions: { visibility: "all" }, agentToAgent: { enabled: true } },
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { sessions: { others: "invited" }, agents: "*", scopes: ["operator.read"] },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        sessions: { others: "invited" },
+        agents: "*",
+        scopes: ["operator.read"],
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const requester = "agent:main:requester";
@@ -1025,14 +1020,11 @@ test.each(["view", "invited"] as const)(
       const context = requestContext({
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
-        gateway: {
-          roles: {
-            default: "viewer",
-            definitions: {
-              viewer: { sessions: { others }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("viewer", {
+          sessions: { others },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       });
       setRuntimeConfigSnapshot(context.getRuntimeConfig());
       const client = identifiedClient(viewer);

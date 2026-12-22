@@ -325,6 +325,10 @@ export function resolveFailureAlert(
     mode === "announce" && primaryAnnounceRoute !== undefined && channel === primaryChannel;
   const configuredTo = normalizeOptionalString(route?.to);
   const to = configuredTo ?? (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
+  // The primary webhook already reports errors. Suppress only after resolving overrides.
+  if (mode === "webhook" && primaryRoute?.mode === "webhook" && to === primaryRoute.to) {
+    return null;
+  }
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
@@ -392,6 +396,25 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
+export function clearMovedFailureAlertAccount(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+): boolean {
+  const alert = next.failureAlert;
+  const unpinned = alert && { ...next, failureAlert: { ...alert, accountId: undefined } };
+  if (unpinned && hasFailureRepairOwner(next) && !hasJobFailureDestination(unpinned, "announce")) {
+    return false;
+  }
+  return clearRetargetedCronDeliveryAccount(
+    next.failureAlert,
+    {},
+    resolveFailureAlert(state, asAnnouncement(previous)),
+    resolveFailureAlert(state, asAnnouncement(next)),
+    true,
+  );
+}
+
 export function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
@@ -420,6 +443,23 @@ export function retargetFailureDelivery(
   const clearAlert = clearAccount("failureAlert");
   if (clearAlert) {
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
+  }
+  const alert = patch.failureAlert;
+  if (
+    alert &&
+    ("mode" in alert || "channel" in alert) &&
+    !("to" in alert) &&
+    previous.failureAlert &&
+    next.failureAlert &&
+    next.failureAlert.to
+  ) {
+    const before = previous.failureAlert.mode ?? resolveFailureAlert(state, previous)?.mode;
+    const after = next.failureAlert.mode ?? resolveFailureAlert(state, next)?.mode;
+    if (before !== after) {
+      const failureAlert = { ...alert, to: null };
+      next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
+      patch = { ...patch, failureAlert };
+    }
   }
   const direct =
     (clearNested || clearAlert) &&
@@ -454,8 +494,7 @@ export function retargetFailureDelivery(
   const before = resolveFailureAlert(state, asAnnouncement(previous));
   const after = resolveFailureAlert(state, announcement);
   if (
-    !after?.to ||
-    after.mode !== "announce" ||
+    after?.mode !== "announce" ||
     before?.mode === "webhook" ||
     (before && sameFailureAlertRecipient(before, after))
   ) {
@@ -948,7 +987,6 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const authRunEnded =
@@ -1137,13 +1175,16 @@ export function finalizeCronFailureNotifications(
   if (aborted && !params.result.hadPotentialSideEffects) {
     return;
   }
-  const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
-  const streakCount =
-    params.result.status === "error"
-      ? aborted || params.result.interruptedByRestart
-        ? 1
-        : recordErrorStreak(incident, params.job, params.result)
-      : undefined;
+  let streakCount: number | undefined;
+  if (params.result.status !== "skipped") {
+    const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+    if (params.result.status === "error") {
+      streakCount =
+        aborted || params.result.interruptedByRestart
+          ? 1
+          : recordErrorStreak(incident, params.job, params.result);
+    }
+  }
   if (params.replay) {
     return;
   }

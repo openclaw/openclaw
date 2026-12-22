@@ -5,9 +5,16 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  captureSessionEventTarget,
+  createSessionEventEnqueuer,
+} from "../plugins/runtime/runtime-session-events.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
+import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
   enableProofSessionOrchestrator,
   expectProofIdle,
@@ -22,6 +29,19 @@ import {
 } from "./gateway.sessions-send-provenance.test-support.js";
 
 enableProofSessionOrchestrator("research");
+
+it("keeps the agent named by the worker-messages startup option", async () => {
+  await expect(
+    gateway.client.request("agents.delete", { agentId: "research", deleteFiles: true }),
+  ).rejects.toThrow(
+    'Agent "research" is required by --dangerously-allow-worker-messages-as-user and cannot be deleted. Restart the Gateway without that option, then retry.',
+  );
+  expect(readAgentDeletionJournal("research")).toBeUndefined();
+  await expect(gateway.client.request("agents.list", {})).resolves.toMatchObject({
+    agents: expect.arrayContaining([expect.objectContaining({ id: "research" })]),
+  });
+  expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+});
 
 it("keeps only contained creation available after steering", async ({ signal }) => {
   const marker = "PROVENANCE_SOURCE_steered_creation";
@@ -215,7 +235,7 @@ it.each(["opening", "followup"])(
   },
 );
 
-it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
+it("limits owner attribution to direct assignments and reviews of the same worker", async ({
   signal,
 }) => {
   const marker = "PROVENANCE_SOURCE_orchestrator";
@@ -225,6 +245,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
   const prompts = new Map<string, string>();
+  let reviewStep = 0;
   const guidance = `${marker}_GUIDANCE`;
   using steering = await observeProofSteeringAdmission(guidance);
   registerProofModelScript(
@@ -256,8 +277,40 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       if (step === "BRIEF") {
         return { text: "NO_REPLY" };
       }
-      if (["CHECK", "UNRELATED", "GUIDANCE"].includes(step)) {
+      if (
+        [
+          "CHECK",
+          "UNRELATED",
+          "GUIDANCE",
+          "REVISION",
+          "ORDINARY",
+          "OTHERWORKER",
+          "STALE",
+          "AMEND",
+        ].includes(step)
+      ) {
         return { text: "Worker ready" };
+      }
+      if (step === "REVIEW" || step === "CREATEREVIEW") {
+        const opening = step === "CREATEREVIEW";
+        const actions = opening ? ["AMEND"] : ["ORDINARY", "OTHERWORKER", "REVISION", "STALE"];
+        const action = actions[reviewStep++];
+        if (!action) {
+          return { text: "Done" };
+        }
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: results.get(action === "OTHERWORKER" ? "EMPTY" : "CREATE")?.sessionKey,
+              mode: "followup",
+              message: `${marker}_${action}`,
+              ...(action !== "ORDINARY" && {
+                revisionOf: results.get(opening ? "CREATE" : "SEND")?.runId,
+              }),
+            },
+          },
+        };
       }
       if (issued.has(step)) {
         results.set(step, result ?? { error: output });
@@ -286,6 +339,9 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
           `${marker}_${own ? "BRIEF" : "UNRELATED"}`,
           "followup",
         );
+      }
+      if (step === "REPLAY") {
+        return { text: "Done" };
       }
       if (step === "SEND" || step === "RELAY") {
         const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;
@@ -342,15 +398,48 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
     mode: direct?.permissionMode,
     tools: tools.get("MANUAL")?.toSorted(),
   });
+  await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
+  const resultId = results.get("SEND")?.runId;
+  assert(typeof created?.runId === "string");
+  const openingId = created.runId;
+  assert(typeof resultId === "string");
+  await withPluginRuntimeGatewayRequestScope(
+    {
+      pluginId: "provenance-sink",
+      resolveGatewayContext: gatewayContext.resolveGatewayContext,
+      isWebchatConnect: () => false,
+    },
+    async () => {
+      const enqueue = createSessionEventEnqueuer(enqueueSessionEventForHost);
+      for (const step of ["CREATEREVIEW", "REVIEW", "REPLAY"]) {
+        reviewStep = 0;
+        const receipt = enqueue(`${marker}_${step}`, {
+          agentId: "research",
+          sessionKey: orchestrator,
+          expectedTarget: await captureSessionEventTarget("research", orchestrator),
+          presentation: "internal",
+          idempotencyKey: step,
+          workerRevisionAsUser: step === "CREATEREVIEW" ? openingId : resultId,
+        });
+        expect(await receipt.settled).toMatchObject({ status: "completed" });
+        await expectProofIdle();
+      }
+    },
+  );
+  for (const step of ["ORDINARY", "OTHERWORKER", "STALE"]) {
+    expect(prompts.get(step), step).toContain("[Inter-session message]");
+  }
+  expect(prompts.get("CREATEREVIEW")).toContain(`revisionOf="${openingId}"`);
+  expect(prompts.get("REVIEW")).toContain(`revisionOf="${resultId}"`);
+  expect(prompts.get("REPLAY")).not.toContain("revisionOf=");
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
   const busy = start(sessionKey, `${marker}_BUSY`);
   await busy;
   expect(results.get("STEER")).toMatchObject({ status: "accepted", targetDisposition: "steered" });
   expect(tools.get("GUIDANCE")?.toSorted()).toEqual(tools.get("BUSY")?.toSorted());
-  await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_ASSIGN`);
   expect(results.get("ASSIGN")).toMatchObject({
     status: "accepted",
@@ -360,7 +449,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
-  for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE"]) {
+  for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE", "REVISION", "AMEND"]) {
     expect.soft(prompts.get(step), step).toContain(`${marker}_${step}`);
     expect.soft(prompts.get(step), step).not.toContain("[Owner-delegated request]");
     expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
@@ -372,7 +461,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
     sessionKey,
   });
-  for (const step of ["OPEN", "CHECK", "GUIDANCE"]) {
+  for (const step of ["OPEN", "CHECK", "GUIDANCE", "REVISION", "AMEND"]) {
     const entry = history.messages.find(
       (message) =>
         isRecord(message) &&

@@ -1259,6 +1259,24 @@ describe("CronService failure alerts", () => {
     );
   });
 
+  it("suppresses a matching primary webhook without falling back to the global alert", () => {
+    const primary = { mode: "webhook", to: "https://example.test/report" } as const;
+    const failureAlert = { mode: "webhook", to: "https://example.test/alerts" } as const;
+    return withAlerts(
+      async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const matching = await addJob("matching", {
+          delivery: { ...primary, failureDestination: primary },
+        });
+        await runJob(matching, 0);
+
+        const inherited = await addJob("inherited", { delivery: primary });
+        await runJob(inherited, 1);
+        expectAlertFields(sendCronFailureAlert, failureAlert);
+      },
+      { failureAlert },
+    );
+  });
+
   it("threads failure alert mode/accountId and skips best-effort jobs", () =>
     withAlerts(
       async ({ sendCronFailureAlert, addJob, runJob }) => {

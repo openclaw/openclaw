@@ -30,6 +30,7 @@ import type {
   SourceDeliveryPlan,
 } from "../../infra/outbound/source-delivery-plan.types.js";
 import type { SystemEvent } from "../../infra/system-events.js";
+import type { ReplyRunLane } from "../../process/lanes.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
@@ -131,9 +132,15 @@ export type SessionEventOptions = {
   contextKey?: string;
   sourceTurnId?: string;
   internalPluginId?: string;
+  workerReview?: {
+    resultId: string;
+    assignment: import("../../gateway/session-send-delivery.js").WorkerAssignment;
+    consume: () => boolean;
+  };
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
+  handoffLane?: ReplyRunLane;
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */
   groupSpace?: string;
@@ -221,6 +228,8 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  handoffLane?: ReplyRunLane;
+  workerReview?: SessionEventOptions["workerReview"];
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
