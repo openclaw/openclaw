@@ -39,3 +39,27 @@ it("tells a transcription provider it is named, and not during automatic selecti
   expect(await select()).toBe("keyed");
   expect(await select("saved-only")).toBe("saved-only");
 });
+
+it("passes explicit model intent separately from voice defaults to the selected provider", async () => {
+  const resolveConfig = vi.fn(({ rawConfig }: { rawConfig: Record<string, unknown> }) => rawConfig);
+  const provider = mocks.providers[1]!;
+  provider.resolveConfig = resolveConfig;
+  try {
+    for (const requestedModel of [undefined, "chosen"]) {
+      await resolveConfiguredRealtimeTranscriptionProvider({
+        config: {},
+        configuredProviderId: provider.id,
+        providerConfigs: {},
+        defaultModel: "voice-default",
+        requestedModel,
+      });
+      expect(resolveConfig).toHaveBeenLastCalledWith({
+        cfg: {},
+        rawConfig: { model: requestedModel ?? "voice-default" },
+        ...(requestedModel ? { requestedModel } : {}),
+      });
+    }
+  } finally {
+    delete provider.resolveConfig;
+  }
+});

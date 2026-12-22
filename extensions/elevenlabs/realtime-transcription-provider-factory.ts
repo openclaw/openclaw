@@ -59,7 +59,10 @@ function normalizeMinimumDurationMs(value: unknown): number | undefined {
   return asSafeIntegerInRange(parsed, { min: 50, max: 2_000 });
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedElevenLabsConfig(config);
   return {
     apiKey: normalizeResolvedSecretInputString({
@@ -67,7 +70,7 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
       path: "plugins.entries.voice-call.config.streaming.providers.elevenlabs.apiKey",
     }),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    modelId: normalizeOptionalString(raw.modelId ?? raw.model ?? raw.sttModel),
+    modelId: requestedModel ?? normalizeOptionalString(raw.modelId ?? raw.model ?? raw.sttModel),
     audioFormat: normalizeOptionalString(raw.audioFormat ?? raw.audio_format ?? raw.encoding),
     sampleRate: normalizePositiveSafeInteger(raw.sampleRate ?? raw.sample_rate),
     languageCode: normalizeOptionalString(raw.languageCode ?? raw.language),
@@ -125,7 +128,13 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
     aliases: ["elevenlabs-realtime", "scribe-v2-realtime"],
     defaultModel: ELEVENLABS_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 40,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({
+      rawConfig,
+      requestedModel,
+    }: {
+      rawConfig: RealtimeTranscriptionProviderConfig;
+      requestedModel?: string;
+    }) => normalizeProviderConfig(rawConfig, requestedModel),
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     // A key saved for ElevenLabs (the store voice notes read) counts when the Voice Call config

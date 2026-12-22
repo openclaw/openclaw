@@ -262,3 +262,12 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
   expect(typeof last === "number" ? lastPartial.length : lastPartial).toBe(last);
   expect(onTranscript).not.toHaveBeenCalled();
 });
+
+it("retains an explicit session model over nested mistral settings", () => {
+  const context = {
+    cfg: {},
+    requestedModel: "chosen",
+    rawConfig: { providers: { mistral: { model: "saved" } } },
+  };
+  expect(provider.resolveConfig?.(context)?.model).toBe("chosen");
+});

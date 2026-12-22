@@ -628,3 +628,12 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
     });
   });
 });
+
+it("retains an explicit session model over nested openai settings", () => {
+  const context = {
+    cfg: {},
+    requestedModel: "chosen",
+    rawConfig: { providers: { openai: { model: "saved" } } },
+  };
+  expect(buildOpenAIRealtimeTranscriptionProvider().resolveConfig?.(context)?.model).toBe("chosen");
+});

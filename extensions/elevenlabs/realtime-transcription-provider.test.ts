@@ -210,3 +210,12 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     session.close();
   });
 });
+
+it("retains an explicit session model over nested elevenlabs settings", () => {
+  const context = {
+    cfg: {},
+    requestedModel: "chosen",
+    rawConfig: { providers: { elevenlabs: { modelId: "saved" } } },
+  };
+  expect(provider.resolveConfig?.(context)?.modelId).toBe("chosen");
+});

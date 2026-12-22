@@ -268,3 +268,12 @@ it("terminates instead of retaining an oversized utterance", async () => {
   );
   expect(session.isConnected()).toBe(false);
 });
+
+it("retains an explicit session model over nested deepgram settings", () => {
+  const context = {
+    cfg: {},
+    requestedModel: "chosen",
+    rawConfig: { providers: { deepgram: { model: "saved" } } },
+  };
+  expect(provider.resolveConfig?.(context)?.model).toBe("chosen");
+});

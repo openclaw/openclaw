@@ -92,12 +92,15 @@ function normalizeMistralRealtimeBaseUrl(value?: string): string {
   return url.toString().replace(/\/+$/, "");
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedMistralConfig(config);
   return {
     apiKey: normalizeMistralApiKey(raw.apiKey),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    model: normalizeOptionalString(raw.model ?? raw.sttModel),
+    model: requestedModel ?? normalizeOptionalString(raw.model ?? raw.sttModel),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeMistralEncoding(raw.encoding),
     targetStreamingDelayMs: readFiniteNumber(
@@ -151,7 +154,13 @@ export function buildMistralRealtimeTranscriptionProvider({
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({
+      rawConfig,
+      requestedModel,
+    }: {
+      rawConfig: RealtimeTranscriptionProviderConfig;
+      requestedModel?: string;
+    }) => normalizeProviderConfig(rawConfig, requestedModel),
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     // A Mistral key saved in Models counts when the Voice Call config
