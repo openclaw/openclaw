@@ -2897,6 +2897,9 @@ jobs:
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 10
     env:
+      RELEASE_STATE_TOOLING: |-
+        scripts
+        .github/actions/setup-pnpm-store-cache
       QUALIFICATION_VERIFIER_SUBDIR: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha != github.sha && 'qualification-verifier' || '.' }}
       OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
       NPM_PREPARATION_RESULT: *npm_preparation_result
@@ -2949,6 +2952,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: ${{ env.QUALIFICATION_VERIFIER_SUBDIR == 'qualification-verifier' && env.RELEASE_STATE_TOOLING || '' }}
           persist-credentials: false
 
       - name: Checkout admitted qualification verifier

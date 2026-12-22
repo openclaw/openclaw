@@ -10554,7 +10554,6 @@ describe("package artifact reuse", () => {
       ref: "${{ github.sha }}",
       "persist-credentials": false,
     });
-    expect(stateVerifier.with?.["sparse-checkout"]).toBeUndefined();
     expect(discovery.outputs?.state).toBe("${{ steps.discover.outputs.state }}");
     expect(workflowStep(discovery, "Discover trusted release candidate").run).toContain(
       "full-release-candidate-reuse.mjs discover",
