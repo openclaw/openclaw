@@ -41,8 +41,6 @@ export async function backupCreateCommand(
   const releaseExitGate = registerSignalExitGate(finished.promise, () => stopArchive?.());
   let failure: unknown;
   let namespace = opts.namespace;
-  // runCli routes console.log to stderr in JSON mode, so INFO progress stays
-  // out of stdout without being recorded as an error.
   const progressLogger = createBackupProgressLogger((message) => runtime.log(message));
   const onProgress = opts.onProgress ?? progressLogger;
   try {

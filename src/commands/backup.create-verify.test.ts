@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createInertRuntime } from "../cli/test-runtime-mock.js";
 import { makeBackupResult } from "../infra/backup-create.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { backupCreateCommand } from "./backup.js";
@@ -18,7 +19,6 @@ const { existsSync: nativeExistsSync } = await vi.importActual<typeof import("no
 
 const createBackupArchiveMock = vi.hoisted(() => vi.fn());
 const verifyBackupArchiveMock = vi.hoisted(() => vi.fn());
-const writeRuntimeJsonMock = vi.hoisted(() => vi.fn());
 const recordBackupRunOutcomeMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../infra/backup-create.js", () => ({
@@ -28,14 +28,6 @@ vi.mock("../infra/backup-create.js", () => ({
 vi.mock("./backup-verify.js", () => ({
   verifyBackupArchive: verifyBackupArchiveMock,
 }));
-
-vi.mock("../runtime.js", async () => {
-  const actual = await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
-  return {
-    ...actual,
-    writeRuntimeJson: writeRuntimeJsonMock,
-  };
-});
 
 // mock-isolation: Archive settlement uses a controlled outcome; routing has real-ledger coverage.
 vi.mock("../cli/local-state-owner.js", async (importOriginal) => ({
@@ -47,7 +39,6 @@ describe("backupCreateCommand verification", () => {
   beforeEach(() => {
     createBackupArchiveMock.mockReset();
     verifyBackupArchiveMock.mockReset();
-    writeRuntimeJsonMock.mockReset();
     recordBackupRunOutcomeMock.mockReset();
     const databasePath = resolveOpenClawStateSqlitePath();
     vi.mocked(existsSync)
@@ -128,19 +119,19 @@ describe("backupCreateCommand verification", () => {
     );
   });
 
-  it("keeps progress on stderr for JSON backups without exposing source paths", async () => {
+  it("logs JSON backup progress without reporting an error", async () => {
     createBackupArchiveMock.mockImplementation(async (options) => {
       options.onProgress({ stage: "sqlite-source-integrity", phase: "start", bytes: 4096 });
       return makeBackupResult({ verified: true });
     });
-    const runtime = createTestRuntime();
+    const runtime = createInertRuntime(vi);
     await backupCreateCommand(runtime, { json: true });
 
     expect(runtime.log).toHaveBeenCalledWith(
       "Backup progress: stage=sqlite-source-integrity phase=start bytes=4096",
     );
     expect(runtime.error).not.toHaveBeenCalled();
-    expect(writeRuntimeJsonMock).toHaveBeenCalledOnce();
+    expect(runtime.writeJson).toHaveBeenCalledOnce();
   });
 
   it("does not claim completion when both backup and outcome recording fail", async () => {

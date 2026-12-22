@@ -712,8 +712,6 @@ export async function backupVerifyCommand(
   runtime: RuntimeEnv,
   opts: { archive: string; json?: boolean },
 ): Promise<BackupVerifyResult> {
-  // runCli routes console.log to stderr in JSON mode, so INFO progress stays
-  // out of stdout without being recorded as an error.
   const onProgress = createBackupProgressLogger((message) => runtime.log(message));
   let result: BackupVerifyResult;
   try {
