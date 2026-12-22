@@ -202,7 +202,6 @@ const HistoryListInput = Type.Object(
   { additionalProperties: false },
 );
 const HistoryListOutput = Type.Object({
-  learnedIn: Type.Optional(Type.Pick(SessionActivityInput, ["sessionKey", "sessionId"])),
   git: GitStatus,
   entries: Type.Array(HistoryEntry, { maxItems: 50 }),
   mutations: Type.Array(Receipt, { maxItems: 50 }),

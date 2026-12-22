@@ -146,11 +146,8 @@ function mount(
   return { calls, release, gates, request, roster, host, registerAction, update };
 }
 
-const mountView = (
-  props: Record<string, string>,
-  actions: Record<string, unknown> = {},
-  sessions: unknown[] = [],
-) => mount([], [], props, { actions, page: { sessions, hasMore: false } });
+const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
+  mount([], [], props, { actions });
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
 const tab = (name: string) =>
@@ -837,21 +834,9 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     excerpt: "",
     excerptTruncated: false,
   };
-  const session = {
-    key: "agent:main:garden",
-    sessionId: "spring",
-    displayName: "Garden planning",
-    autoLabel: "Phone",
-  };
   mountView(
     { record: "synthetic_citation" },
     {
-      history: {
-        entries: [],
-        mutations: [],
-        nextOffset: null,
-        learnedIn: { sessionKey: session.key, sessionId: kind === "page" ? "spring" : "winter" },
-      },
       record_detail: {
         view: "content",
         record: {
@@ -859,7 +844,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
           kind,
           type: kind === "page" ? "meeting" : "decision",
           title: "Fictional garden notes",
-          assertionOrigin: "user_belief",
+          assertionOrigin: kind === "claim" ? "user_belief" : undefined,
           path: "fictional-garden.md",
           hash: "b".repeat(64),
           revision: 1,
@@ -874,16 +859,9 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
         sourceFiles: kind === "page" ? [{ evidence, citations: 0 }] : [],
       },
     },
-    [session],
   );
   await shows("Fictional garden notes");
-  const aside = $(".knowledge-entity-aside")!;
-  if (kind === "page") {
-    await shows("Garden planning");
-  } else {
-    await shows("Source page not recorded");
-  }
-  expect(aside.textContent?.includes("Learned in")).toBe(kind === "page");
+  expect($(".knowledge-content")?.textContent).not.toMatch(/Learned in|Session not recorded/);
   const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";
   const citation = $(".knowledge-evidence .knowledge-source-reference")?.closest("figure");
   expect([

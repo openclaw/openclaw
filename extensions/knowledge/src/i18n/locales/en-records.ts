@@ -237,7 +237,6 @@ export default {
     connections: "Connections",
     connectionsMoved: "Connections now appear on",
     connectionsMovedUnknown: "Connections now appear on the page this was merged into.",
-    learnedIn: "Learned in",
     passage: "{count} cited passage",
     passages: "{count} cited passages",
     downloadFromClaim: "Download this file from the claim that cites it.",

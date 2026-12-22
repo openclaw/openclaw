@@ -521,15 +521,14 @@ export async function showDetail(
     }
     connections.append(moved);
   }
-  aside.append(connections);
   const { files, filePanel, checkpointValue, historyList, technical } = fileDetails(ui, r, id, n);
+  aside.append(connections, files);
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);
     if (sources) {
-      aside.append(sources);
+      aside.insertBefore(sources, files);
     }
   }
-  aside.append(files);
   if (r.kind === "page" && result.evidence?.length) {
     const originals = el("details", undefined, "knowledge-retained-originals");
     originals.append(
@@ -646,7 +645,6 @@ export async function showDetail(
     knownFrom,
     merged,
     technical,
-    files,
     checkpointValue,
     historyList,
   });

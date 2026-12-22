@@ -71,8 +71,6 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
     return 0;
   }
   if (
-    (filePath === "extensions/knowledge/src/record-panels.ts" &&
-      line.trim() === "if (!live(n) || session?.sessionId !== sessionId) {") ||
     (filePath === "extensions/knowledge/recovery-api.ts" &&
       line.trim() === "after.generation === before.generation + 1 &&") ||
     (filePath === "src/gateway/openclaw-id/upgrade-switch.ts" &&

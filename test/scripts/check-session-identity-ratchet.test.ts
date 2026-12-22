@@ -166,13 +166,9 @@ it("distinguishes the file log revision error from session identity refusals", (
 });
 
 it.each([
-  [
-    "extensions/knowledge/src/record-panels.ts",
-    "if (!live(n) || session?.sessionId !== sessionId) {",
-  ],
   ["extensions/knowledge/recovery-api.ts", "after.generation === before.generation + 1 &&"],
   ["src/gateway/openclaw-id/upgrade-switch.ts", "plan.binding.generation !== generation ||"],
-])("distinguishes history and storage checks from live session pins in %s", (path, comparison) => {
+])("distinguishes vault and binding generations from session pins in %s", (path, comparison) => {
   expect(countSessionIdentityPins(`  ${comparison}`, path)).toBe(0);
   expect(countSessionIdentityPins(comparison, "src/gateway/other.ts")).toBe(2);
   expect(countSessionIdentityPins("session.generation !== generation", path)).toBe(2);

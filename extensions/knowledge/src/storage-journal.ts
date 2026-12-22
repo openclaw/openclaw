@@ -315,10 +315,7 @@ export class StorageJournal extends StorageBase {
       return this.sourceReceipt(db, scopeKey(access.scope), String(row.receipt));
     });
   }
-  history(
-    access: VaultAccess,
-    input: { offset?: number; limit?: number; id?: string; includeSession?: boolean },
-  ) {
+  history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {
     access.assertCurrent();
     return this.store.withDatabase((db) => {
       const pending = db
@@ -339,23 +336,7 @@ export class StorageJournal extends StorageBase {
         offset = input.offset ?? 0,
         limit = input.limit ?? 50;
       const id = input.id;
-      const sql = getNodeSqliteKysely<StorageTables>(db);
-      const learnedIn =
-        id && input.includeSession
-          ? executeSqliteQuerySync(
-              db,
-              sql
-                .selectFrom("session_activity")
-                .select(["session_key as sessionKey", "session_id as sessionId"])
-                .where("scope", "=", scope)
-                .where("agent_id", "=", access.agentId)
-                .where("record_id", "=", id)
-                .where("action", "=", "write")
-                .where("revision", "=", 1)
-                .limit(1),
-            ).rows[0]
-          : undefined;
-      let historyQuery = sql
+      let historyQuery = getNodeSqliteKysely<StorageTables>(db)
         .selectFrom("history")
         .select(["sequence", "id", "provenance", "at", "path", "revision", "hash"])
         .where("scope", "=", scope);
@@ -369,7 +350,10 @@ export class StorageJournal extends StorageBase {
           .limit(limit + 1)
           .offset(offset),
       ).rows;
-      let query = sql.selectFrom("mutations").select("receipt").where("scope", "=", scope);
+      let query = getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("mutations")
+        .select("receipt")
+        .where("scope", "=", scope);
       if (id !== undefined) {
         query = query.where((eb) =>
           eb.or([
@@ -392,7 +376,6 @@ export class StorageJournal extends StorageBase {
       access.assertCurrent();
       return {
         git: this.gitStatus(db, scope),
-        ...(learnedIn && { learnedIn }),
         entries: rows.slice(0, limit),
         mutations: mutations.slice(0, limit),
         nextOffset: rows.length > limit || mutations.length > limit ? offset + limit : null,

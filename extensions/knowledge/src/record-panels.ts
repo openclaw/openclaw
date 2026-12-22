@@ -1,4 +1,3 @@
-import type { ControlUiSession } from "openclaw/plugin-sdk/control-ui";
 import { claimCard, summaryLink } from "./claim-view.js";
 import { t } from "./i18n/index.js";
 import { confidenceView } from "./knowledge-presentation.js";
@@ -36,7 +35,6 @@ export type RecordPanels = {
   knownFrom: HTMLElement;
   merged: boolean;
   technical: HTMLElement;
-  files: HTMLElement;
   checkpointValue: HTMLElement;
   historyList: HTMLElement;
 };
@@ -388,7 +386,7 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
   pending.push(
     feature
       .invoke("history", { id, limit: 10 })
-      .then(async (history) => {
+      .then((history) => {
         if (!live(n)) {
           return;
         }
@@ -414,28 +412,6 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
         }
         if (history.nextOffset !== null) {
           historyList.append(el("p", t("knowledge.panels.historyLimit")));
-        }
-        if (!history.learnedIn) {
-          return;
-        }
-        const { sessionKey, sessionId } = history.learnedIn;
-        const { session } = await s.context.host
-          .request<{ session: ControlUiSession | null }>("sessions.describe", {
-            key: sessionKey,
-            agentId: ui.viewedAgent(),
-          })
-          .catch(() => ({ session: null }));
-        if (!live(n) || session?.sessionId !== sessionId) {
-          return;
-        }
-        const name = session.label?.trim() || session.displayName?.trim();
-        if (name && name !== session.key) {
-          const learned = el("section");
-          learned.append(
-            el("h3", t("knowledge.record.learnedIn")),
-            el("p", name, "knowledge-muted"),
-          );
-          view.files.before(learned);
         }
       })
       .catch((error: unknown) => {

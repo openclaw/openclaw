@@ -723,13 +723,12 @@ export function createKnowledgeService(
         ),
       revision: call("revision"),
       mutation: call("mutation"),
-      history: (input, context) =>
-        call("history", false, () => ({
-          entries: [],
-          mutations: [],
-          nextOffset: null,
-          git: { state: "idle" as const, pending: 0, message: "Nothing saved here yet." },
-        }))({ ...input, includeSession: context.source === "session-action" }, context),
+      history: call("history", false, () => ({
+        entries: [],
+        mutations: [],
+        nextOffset: null,
+        git: { state: "idle" as const, pending: 0, message: "Nothing saved here yet." },
+      })),
       status: async (_, context) => {
         const opened = await stores.open(
           featurePrincipal(
