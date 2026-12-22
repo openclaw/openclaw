@@ -49,7 +49,10 @@ import {
   type McporterRegistryReadOutcome,
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
-import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import {
+  listConfiguredOpenInboundPolicyPaths,
+  loadInboundPolicyMetadata,
+} from "./audit-open-inbound.js";
 import { collectToolPolicyFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
 import type {
   SecurityAuditFinding,
@@ -989,16 +992,11 @@ export async function runSecurityAuditCore(
   const { cfg, env, platform, stateDir, configPath } = context;
   copyConfigResolutionFacts(context.sourceConfig, cfg);
   const auditNonDeep = await import("./audit.nondeep.runtime.js");
-  const channelMetadata = cfg.channels
-    ? (await import("../plugins/plugin-registry.js"))
-        .loadPluginRegistrySnapshot({
-          config: cfg,
-          env,
-          stateDir,
-          workspaceDir: context.workspaceDir,
-        })
-        .plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
-    : [];
+  const channelMetadata = await loadInboundPolicyMetadata(cfg, {
+    env,
+    stateDir,
+    workspaceDir: context.workspaceDir,
+  });
   const openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata);
 
   findings.push(...collectNodeRuntimeSecurityFindings());
