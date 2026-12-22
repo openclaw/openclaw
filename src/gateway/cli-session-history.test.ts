@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import { latestRunCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
@@ -238,6 +239,34 @@ describe("cli session history", () => {
       ...cliMeta("image-b"),
       media: [{ kind: "image", contentType: "image/png", path: "/media/inbound/b.png" }],
     });
+  });
+
+  it.each([1, 2])("matches repeated uploads of %i native Claude images by turn", async (count) => {
+    const uploadCaption = "Same caption";
+    const { media, text: note } = buildInboundMediaNoteProjection({
+      media: Array.from({ length: count }, (_, index) => ({
+        kind: "image",
+        contentType: "image/png",
+        path: `/media/turn-input-test/media/inbound/openclaw-staged-test/shape-${index}.png`,
+        url: `media://inbound/shape-${index}.png`,
+        fileName: `shape-${index}.png`,
+        sizeBytes: 1024,
+        messageId: `upload-${index}`,
+      })),
+    });
+    const ids = ["first", "second"];
+    const local = ids.map((id, i) => user(uploadCaption, i + 1, { id, media }));
+    const entries = ids.map((id) => {
+      const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));
+      const text = `${note}\n${uploadCaption}\n\n${marker}`;
+      return claudeUser([{ type: "text", text }, ...media.map(() => nativeImage)], {
+        uuid: `native-${id}`,
+      });
+    });
+    const { messages } = await readBoundHistory(entries, local);
+    expect(messages).toMatchObject(
+      ids.map((id) => user(uploadCaption, undefined, { id, media, externalId: `native-${id}` })),
+    );
   });
 
   it("merges a path-referenced image turn whose local row has no media facts", () => {

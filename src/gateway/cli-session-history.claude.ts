@@ -386,12 +386,19 @@ export function parseClaudeCliHistoryEntry(
       }
     }
     const candidates = resolveClaudeCliPromptTextCandidates(entry, content);
-    const internalSourceTool =
-      candidates.length === 1 ? resolveClaudeCliInternalSourceTool(candidates[0]!.text) : undefined;
-    const cliImageTurnKey =
-      typeof content === "string" ? readCliImageTurnContext(content) : undefined;
-    if (cliImageTurnKey && typeof content === "string") {
-      content = stripCliImageTurnContext(content, cliImageTurnKey);
+    const prompt = candidates.length === 1 ? candidates[0] : undefined;
+    const internalSourceTool = prompt ? resolveClaudeCliInternalSourceTool(prompt.text) : undefined;
+    const cliImageTurnKey = prompt ? readCliImageTurnContext(prompt.text) : undefined;
+    if (prompt && cliImageTurnKey) {
+      const text = stripCliImageTurnContext(prompt.text, cliImageTurnKey);
+      if (typeof content === "string") {
+        content = text;
+      } else if (prompt.blockIndex !== undefined) {
+        const block = content[prompt.blockIndex];
+        if (isRecord(block)) {
+          block.text = text;
+        }
+      }
     }
     const sourceTool = isClaudeCliTaskNotification(entry, content)
       ? "claude_cli_task_notification"
