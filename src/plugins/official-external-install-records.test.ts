@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
   isOfficialCatalogLookupPluginIdReplacement as isReplacement,
+  isThirdPartyClawHubInstallRecord as isThirdPartyClawHub,
   isThirdPartyNpmInstallRecord as isThirdParty,
   isTrustedOfficialCatalogLookupDuplicate as isDuplicate,
   isTrustedOfficialPluginInstallRecord as isTrusted,
@@ -168,5 +169,60 @@ describe("trusted official npm install records", () => {
   it("never accepts the legacy Fish Audio id through ClawHub", () => {
     const record = clawhubInstall("@openclaw/fish-audio-speech");
     expect(resolveClawHub({ pluginId: "fish-audio", record })).toBeUndefined();
+  });
+});
+
+describe("third-party community ClawHub install trust", () => {
+  const pluginId = "claude-mem-lite";
+  const packageName = "@ajsai47/claude-mem-lite";
+  const communityRecord = (overrides: Partial<PluginInstallRecord> = {}): PluginInstallRecord =>
+    clawhubInstall(packageName, {
+      spec: `clawhub:${packageName}@0.19.1`,
+      clawhubChannel: "community",
+      artifactKind: "npm-pack",
+      ...overrides,
+    });
+
+  it.each<[string, Partial<PluginInstallRecord>]>([
+    ["npm-pack artifact", {}],
+    ["legacy-zip artifact", { artifactKind: "legacy-zip" }],
+    ["omitted artifactKind", { artifactKind: undefined }],
+    ["trailing slash ClawHub URL", { clawhubUrl: "https://clawhub.ai/" }],
+    [
+      "matching resolved ClawHub identities",
+      { resolvedName: packageName, resolvedSpec: `${packageName}@0.19.1` },
+    ],
+    ["spec-only without clawhubPackage", { clawhubPackage: undefined }],
+    ["clawhubPackage-only without spec", { spec: undefined }],
+  ])("accepts valid non-official community ClawHub provenance (%s)", (_name, overrides) => {
+    expect(isThirdPartyClawHub(pluginId, packageName, communityRecord(overrides))).toBe(true);
+  });
+
+  it.each<[string, { pluginId?: string; packageName?: string | undefined; overrides?: Partial<PluginInstallRecord> }]>([
+    ["missing packageName", { packageName: undefined }],
+    ["empty packageName", { packageName: "" }],
+    ["blank packageName", { packageName: "   " }],
+    ["official pluginId namesake", { pluginId: "acpx" }],
+    ["official packageName namesake", { packageName: "@openclaw/acpx", overrides: clawhubInstall("@openclaw/acpx", { clawhubChannel: "community" }) }],
+    ["non-clawhub source", { overrides: { source: "npm" } }],
+    ["official channel", { overrides: { clawhubChannel: "official" } }],
+    ["private channel", { overrides: { clawhubChannel: "private" } }],
+    ["missing channel", { overrides: { clawhubChannel: undefined } }],
+    ["local sourcePath", { overrides: { sourcePath: "/tmp/claude-mem-lite.tgz" } }],
+    ["missing clawhubUrl", { overrides: { clawhubUrl: undefined } }],
+    ["custom clawhubUrl", { overrides: { clawhubUrl: "https://example.invalid" } }],
+    ["http clawhubUrl", { overrides: { clawhubUrl: "http://clawhub.ai" } }],
+    ["missing both clawhubPackage and spec", { overrides: { clawhubPackage: undefined, spec: undefined, resolvedSpec: `${packageName}@0.19.1` } }],
+    ["conflicting clawhubPackage", { overrides: { clawhubPackage: "@vendor/other" } }],
+    ["conflicting spec", { overrides: { spec: "clawhub:@vendor/other@0.19.1" } }],
+    ["conflicting resolvedName", { overrides: { resolvedName: "@vendor/other" } }],
+    ["conflicting resolvedSpec", { overrides: { resolvedSpec: "@vendor/other@0.19.1" } }],
+    ["malformed clawhubPackage", { overrides: { clawhubPackage: `${packageName}@0.19.1` } }],
+    ["malformed spec", { overrides: { spec: "file:/tmp/plugin.tgz" } }],
+    ["malformed resolvedSpec", { overrides: { resolvedSpec: "file:/tmp/plugin.tgz" } }],
+  ])("rejects %s", (_name, scenario) => {
+    const id = scenario.pluginId ?? pluginId;
+    const pkg = "packageName" in scenario ? scenario.packageName : packageName;
+    expect(isThirdPartyClawHub(id, pkg, communityRecord(scenario.overrides))).toBe(false);
   });
 });

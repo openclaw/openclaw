@@ -7,6 +7,11 @@ import { handlePluginsCommand } from "../auto-reply/reply/commands-plugins.js";
 import { buildPluginsCommandParams } from "../auto-reply/reply/commands.test-harness.js";
 import { runPluginsDoctorCommand } from "../cli/plugins-cli.runtime.js";
 import { runPluginsInspectCommand } from "../cli/plugins-inspect-command.js";
+import type {
+  PluginAcceptedDeclaredSurface,
+  PluginInstallRecord,
+} from "../config/types.plugins.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { readConfigFileSnapshotForWrite, writeConfigFile } from "../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -24,6 +29,7 @@ import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snap
 import { getGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { selectInstallMutationWriteOptions } from "./install-config-mutation.js";
 import { persistPluginInstall } from "./install-persistence.js";
+import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-records.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { writeFixtureJson as writeJson } from "./loader-fixture-builders.test-support.js";
@@ -47,7 +53,12 @@ import {
 import { disposePluginRegistryInstances, getActivePluginRegistry } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import * as statusSnapshot from "./status-snapshot.js";
-import { withPluginDiagnosticsReportForInspection, withPluginDiagnosticsReport } from "./status.js";
+import {
+  withPluginDiagnosticsReportForInspection,
+  withPluginDiagnosticsReport,
+  buildPluginInspectReport,
+  buildPluginSnapshotReport,
+} from "./status.js";
 import { createDiagnosticsFixture } from "./status.runtime-inspection.test-helpers.js";
 import type { OpenClawPluginApi } from "./types.js";
 
@@ -595,6 +606,166 @@ if (api.registrationMode === "tool-discovery") {
       });
     });
   });
+
+  it.each([
+    {
+      name: "valid non-official community ClawHub install",
+      pluginId: "community-clawhub-demo",
+      packageName: "@vendor/community-clawhub-demo",
+      overrides: {},
+      expectedExitCode: 0,
+      expectedReason: "third-party-clawhub",
+    },
+    {
+      name: "missing ClawHub URL",
+      pluginId: "community-clawhub-demo",
+      packageName: "@vendor/community-clawhub-demo",
+      overrides: { clawhubUrl: undefined },
+      expectedExitCode: 1,
+      expectedReason: "provenance-invalid",
+    },
+    {
+      name: "local sourcePath on community ClawHub record",
+      pluginId: "community-clawhub-demo",
+      packageName: "@vendor/community-clawhub-demo",
+      overrides: { sourcePath: "/tmp/community-clawhub-demo.tgz" },
+      expectedExitCode: 1,
+      expectedReason: "provenance-invalid",
+    },
+    {
+      name: "conflicting resolvedName on community ClawHub record",
+      pluginId: "community-clawhub-demo",
+      packageName: "@vendor/community-clawhub-demo",
+      overrides: { resolvedName: "@vendor/other" },
+      expectedExitCode: 1,
+      expectedReason: "provenance-invalid",
+    },
+    {
+      name: "official namesake on community ClawHub channel",
+      pluginId: "acpx",
+      packageName: "@openclaw/acpx",
+      overrides: {},
+      expectedExitCode: 1,
+      expectedReason: "provenance-invalid",
+    },
+  ] satisfies Array<{
+    name: string;
+    pluginId: string;
+    packageName: string;
+    overrides: Partial<PluginInstallRecord>;
+    expectedExitCode: number;
+    expectedReason: string;
+  }>)(
+    "runs plugins doctor with expected exit code for $name",
+    async ({ pluginId, packageName, overrides, expectedExitCode, expectedReason }) => {
+      const previousExitCode = process.exitCode;
+      const output: string[] = [];
+      const writeStdout = vi.spyOn(defaultRuntime, "writeStdout").mockImplementation((value) => {
+        output.push(value);
+      });
+      try {
+        await withOpenClawTestState(
+          { label: "doctor-community-clawhub", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+          async (state) => {
+            useNoBundledPlugins();
+            const pluginDir = path.join(state.stateDir, "extensions", pluginId);
+            fs.mkdirSync(pluginDir, { recursive: true });
+            writeJson(pluginDir, "package.json", {
+              name: packageName,
+              version: "1.0.0",
+              openclaw: { extensions: ["./index.cjs"] },
+            });
+            writeJson(pluginDir, "openclaw.plugin.json", {
+              id: pluginId,
+              configSchema: { type: "object" },
+            });
+            fs.writeFileSync(
+              path.join(pluginDir, "index.cjs"),
+              `module.exports = { id: ${JSON.stringify(pluginId)}, register() {} };\n`,
+            );
+            const config = {
+              agents: {
+                defaults: { systemAgent: { agentId: "main" } },
+                entries: { main: { workspace: state.workspaceDir } },
+              },
+              plugins: {
+                allow: [pluginId],
+                entries: { [pluginId]: { enabled: true } },
+                slots: { memory: "none" },
+              },
+            };
+            await state.writeConfig(config);
+            setRuntimeConfigSnapshot(config, config);
+            const acceptedSurface: PluginAcceptedDeclaredSurface = {
+              channels: [],
+              providers: [],
+              tools: [],
+              contracts: [],
+              hooks: [],
+              mcpServers: [],
+              cliCommands: [],
+              cliBackends: [],
+              skills: [],
+              dangerousConfigFlags: [],
+            };
+            await refreshPersistedInstalledPluginIndex({
+              reason: "source-changed",
+              installRecords: {
+                [pluginId]: {
+                  source: "clawhub",
+                  spec: `clawhub:${packageName}@1.0.0`,
+                  clawhubPackage: packageName,
+                  clawhubUrl: "https://clawhub.ai",
+                  clawhubChannel: "community",
+                  artifactKind: "npm-pack",
+                  installPath: pluginDir,
+                  acceptedSurface,
+                  acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
+                  acceptedSurfaceAt: "2026-12-22T00:00:00.000Z",
+                  ...overrides,
+                },
+              },
+            });
+            const inspected = buildPluginInspectReport({
+              id: pluginId,
+              config,
+              report: buildPluginSnapshotReport({ config }),
+            })!.plugin;
+            expect(inspected.trust?.reason).toBe(expectedReason);
+            expect(inspected.trustedOfficialInstall).toBeUndefined();
+
+            process.exitCode = undefined;
+            await runPluginsDoctorCommand({ json: true });
+            const payload = JSON.parse(output[0] ?? "null");
+            if (expectedExitCode === 0) {
+              expect(payload).toMatchObject({
+                ok: true,
+                pluginErrors: [],
+                diagnostics: [],
+                configurationWarnings: [],
+              });
+            } else {
+              expect(payload).toMatchObject({
+                ok: false,
+                diagnostics: [
+                  expect.objectContaining({
+                    level: "warn",
+                    pluginId,
+                    message: expect.stringContaining(`reason=${expectedReason}`),
+                  }),
+                ],
+              });
+            }
+            expect(process.exitCode, output[0]).toBe(expectedExitCode);
+          },
+        );
+      } finally {
+        clearRuntimeConfigSnapshot();
+        writeStdout.mockRestore();
+        process.exitCode = previousExitCode;
+      }
+    },
+  );
 });
 
 it("retires runtime diagnostics after each actual chat inspect reply", async () => {

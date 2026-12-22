@@ -69,8 +69,24 @@ describe("formatPluginLine", () => {
         trust: { reason: "provenance-missing", registryPath: null, origin: "global" },
       }),
     );
+    const community = formatPluginLine(
+      createPluginRecord({
+        id: "community",
+        trust: { reason: "third-party-clawhub", registryPath: null, origin: "global" },
+      }),
+    );
+    const thirdPartyNpm = formatPluginLine(
+      createPluginRecord({
+        id: "npm-third-party",
+        trust: { reason: "third-party-npm", registryPath: null, origin: "global" },
+      }),
+    );
     expect(trusted).toMatch(/trust: .*trusted-official/);
     expect(untrusted).toMatch(/trust: .*provenance-missing/);
+    expect(community).toMatch(/trust: .*third-party-clawhub/);
+    expect(community.match(/trust: (.*)/)?.[1]).toBe(
+      thirdPartyNpm.match(/trust: (.*)/)?.[1]?.replace("third-party-npm", "third-party-clawhub"),
+    );
     expect(formatPluginLine(createPluginRecord({ id: "unknown" }))).not.toContain("trust:");
   });
 });

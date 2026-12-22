@@ -235,6 +235,84 @@ describe("recorded plugin trust diagnostics", () => {
       reason: "provenance-invalid",
       trusted: false,
     },
+    {
+      name: "consistent community ClawHub npm-pack install",
+      pluginId: "third-party-clawhub-demo",
+      packageName: "@vendor/third-party-clawhub-demo",
+      version: "1.0.0",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@vendor/third-party-clawhub-demo@1.0.0",
+        clawhubPackage: "@vendor/third-party-clawhub-demo",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community",
+        artifactKind: "npm-pack",
+      },
+      reason: "third-party-clawhub",
+      trusted: false,
+    },
+    {
+      name: "consistent community ClawHub legacy-zip install",
+      pluginId: "third-party-clawhub-zip",
+      packageName: "@vendor/third-party-clawhub-zip",
+      version: "1.0.0",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@vendor/third-party-clawhub-zip@1.0.0",
+        clawhubPackage: "@vendor/third-party-clawhub-zip",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community",
+        artifactKind: "legacy-zip",
+      },
+      reason: "third-party-clawhub",
+      trusted: false,
+    },
+    {
+      name: "community ClawHub install with missing URL",
+      pluginId: "third-party-clawhub-demo",
+      packageName: "@vendor/third-party-clawhub-demo",
+      version: "1.0.0",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@vendor/third-party-clawhub-demo@1.0.0",
+        clawhubPackage: "@vendor/third-party-clawhub-demo",
+        clawhubUrl: undefined,
+        clawhubChannel: "community",
+      },
+      reason: "provenance-invalid",
+      trusted: false,
+    },
+    {
+      name: "community ClawHub install with local sourcePath",
+      pluginId: "third-party-clawhub-demo",
+      packageName: "@vendor/third-party-clawhub-demo",
+      version: "1.0.0",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@vendor/third-party-clawhub-demo@1.0.0",
+        clawhubPackage: "@vendor/third-party-clawhub-demo",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community",
+        sourcePath: "/tmp/third-party-clawhub-demo.tgz",
+      },
+      reason: "provenance-invalid",
+      trusted: false,
+    },
+    {
+      name: "official AgentMail namesake on community ClawHub channel",
+      pluginId: "agentmail",
+      packageName: "@agentmail/agentmail",
+      version: "0.2.1",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@agentmail/agentmail@0.2.1",
+        clawhubPackage: "@agentmail/agentmail",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community",
+      },
+      reason: "provenance-invalid",
+      trusted: false,
+    },
   ] satisfies Array<{
     name: string;
     pluginId?: string;
@@ -330,7 +408,7 @@ describe("recorded plugin trust diagnostics", () => {
           origin: "global",
         });
         expect(loaded.status).toBe("loaded");
-        if (reason === "third-party-npm") {
+        if (reason === "third-party-npm" || reason === "third-party-clawhub") {
           const refusal = new PluginTrustRefusalError({
             pluginId,
             source: plugin.file,

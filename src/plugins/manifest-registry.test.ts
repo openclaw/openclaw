@@ -1385,4 +1385,121 @@ describe("loadPluginManifestRegistry", () => {
     expect(newerHost.plugins.map((plugin) => plugin.id)).toContain("synology-chat");
     expectNoRegistryDiagnosticContains(newerHost, "this host is 2026.3.21");
   });
+
+  it.each([
+    [
+      "valid community ClawHub npm-pack",
+      "community-demo",
+      "@vendor/community-demo",
+      {
+        spec: "clawhub:@vendor/community-demo@1.0.0",
+        clawhubPackage: "@vendor/community-demo",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community" as const,
+        artifactKind: "npm-pack" as const,
+      },
+      "third-party-clawhub",
+    ],
+    [
+      "valid community ClawHub legacy-zip",
+      "community-demo",
+      "@vendor/community-demo",
+      {
+        spec: "clawhub:@vendor/community-demo@1.0.0",
+        clawhubPackage: "@vendor/community-demo",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community" as const,
+        artifactKind: "legacy-zip" as const,
+      },
+      "third-party-clawhub",
+    ],
+    [
+      "community ClawHub missing clawhubUrl",
+      "community-demo",
+      "@vendor/community-demo",
+      {
+        spec: "clawhub:@vendor/community-demo@1.0.0",
+        clawhubPackage: "@vendor/community-demo",
+        clawhubChannel: "community" as const,
+      },
+      "provenance-invalid",
+    ],
+    [
+      "community ClawHub with local sourcePath",
+      "community-demo",
+      "@vendor/community-demo",
+      {
+        spec: "clawhub:@vendor/community-demo@1.0.0",
+        clawhubPackage: "@vendor/community-demo",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community" as const,
+        sourcePath: "/tmp/community-demo.tgz",
+      },
+      "provenance-invalid",
+    ],
+    [
+      "community ClawHub conflicting resolvedName",
+      "community-demo",
+      "@vendor/community-demo",
+      {
+        spec: "clawhub:@vendor/community-demo@1.0.0",
+        clawhubPackage: "@vendor/community-demo",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community" as const,
+        resolvedName: "@vendor/other",
+      },
+      "provenance-invalid",
+    ],
+    [
+      "official namesake on community channel",
+      "particle",
+      "@openclaw/particle-provider",
+      {
+        spec: "clawhub:@openclaw/particle-provider",
+        clawhubPackage: "@openclaw/particle-provider",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "community" as const,
+      },
+      "provenance-invalid",
+    ],
+  ])(
+    "classifies community ClawHub install trust for %s without granting official admission",
+    (_label, id, packageName, recordOverrides, expectedReason) => {
+      const dir = makePluginDir(id, {
+        providers: ["particle"],
+        modelCatalog: {
+          providers: {
+            particle: {
+              models: [{ id: "fixture-model", compat: { defaultThinkingLevel: "off" } }],
+            },
+          },
+        },
+      });
+      const candidate = createPluginCandidate(id, dir, "global", {
+        packageName,
+        installOwner: id,
+      });
+      const [plugin] = loadPluginManifestRegistryCore({
+        candidates: [candidate],
+        installRecords: {
+          [id]: {
+            source: "clawhub",
+            installPath: dir,
+            ...recordOverrides,
+          },
+        },
+      }).plugins;
+
+      expect(plugin).toMatchObject({
+        id,
+        origin: "global",
+        trust: { reason: expectedReason },
+      });
+      expect(plugin?.trustedOfficialInstall).toBeUndefined();
+      expect(plugin?.manifestModelDefaults).toBeUndefined();
+      expect(
+        hasProfileDefaultOrigin(plugin?.modelCatalog?.providers?.particle?.models[0]?.compat),
+      ).toBe(false);
+    },
+  );
 });

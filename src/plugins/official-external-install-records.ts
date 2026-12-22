@@ -64,11 +64,16 @@ function resolveRecordedClawHubPackageNames(record: PluginInstallRecord): string
   ]);
 }
 
-function isOfficialClawHubInstallRecord(record: PluginInstallRecord): boolean {
-  if (record.source !== "clawhub" || record.clawhubChannel !== "official") {
-    return false;
-  }
+function hasDefaultClawHubUrl(record: PluginInstallRecord): boolean {
   return (record.clawhubUrl ?? "").trim().replace(/\/+$/, "") === "https://clawhub.ai";
+}
+
+function isOfficialClawHubInstallRecord(record: PluginInstallRecord): boolean {
+  return (
+    record.source === "clawhub" &&
+    record.clawhubChannel === "official" &&
+    hasDefaultClawHubUrl(record)
+  );
 }
 
 export function resolveTrustedOfficialClawHubPackageName(
@@ -79,6 +84,32 @@ export function resolveTrustedOfficialClawHubPackageName(
   }
   const packageNames = resolveRecordedClawHubPackageNames(record);
   return packageNames && new Set(packageNames).size === 1 ? packageNames[0] : undefined;
+}
+
+export function isThirdPartyClawHubInstallRecord(
+  pluginId: string,
+  packageName: string | undefined,
+  record: PluginInstallRecord,
+): boolean {
+  if (
+    !packageName ||
+    getOfficialExternalPluginCatalogEntry(pluginId) ||
+    getOfficialExternalPluginCatalogEntryForPackage(packageName) ||
+    record.source !== "clawhub" ||
+    record.clawhubChannel !== "community" ||
+    record.sourcePath !== undefined ||
+    !hasDefaultClawHubUrl(record) ||
+    (record.clawhubPackage === undefined && record.spec === undefined)
+  ) {
+    return false;
+  }
+  const packageNames = resolveRecordedClawHubPackageNames(record);
+  return Boolean(
+    packageNames &&
+    packageNames.length > 0 &&
+    new Set(packageNames).size === 1 &&
+    packageNames[0] === packageName,
+  );
 }
 
 export function isThirdPartyNpmInstallRecord(
