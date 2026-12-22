@@ -346,6 +346,19 @@ refuses the backup. A hook that changes artifacts fails the run. With `--all`,
 removed agents are pruned, and a broken agent database is reported as degraded
 while others proceed. Restoring a PostgreSQL store needs the Gateway stopped.
 
+Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
+directly and cannot use LFS pointers. For paths that match an LFS rule, creation
+checks that Git stages the original bytes. A pointer, another change to the
+data, or a missing or failed required driver stops creation before files are
+replaced. An optional clean command can fail without blocking a backup if Git
+preserves the original bytes. Unrelated rules can stay in place.
+
+Edit or override the matching rule in the working tree, or use a separate
+backup repository. If you delete a committed `.gitattributes` file, commit its
+deletion before retrying. Staging the deletion alone leaves the rule visible
+in the private index OpenClaw builds from `HEAD`. Create and verify a new backup
+after changing the rule.
+
 Verification restores into scratch and checks row counts, hashes, and integrity.
 Restore refuses sidecars; search and memory indexes rebuild after restore. Run
 `openclaw doctor --fix` when adopting an older database. If `log` hits its
