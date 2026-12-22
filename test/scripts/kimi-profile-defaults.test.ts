@@ -42,7 +42,7 @@ const expectedDefaults = {
   "k3.1-pro": "high",
   "k3.1-pro-highspeed": "high",
   "k3.2-flash": "high",
-  "kimi-for-coding": undefined,
+  "kimi-for-coding": "high",
   "kimi-for-coding-highspeed": undefined,
 } as const;
 
@@ -52,10 +52,12 @@ const installedProfiles = {
   "k3.1-pro": "openclaw/kimi-k3-1-pro",
   "k3.1-pro-highspeed": "openclaw/kimi-k3-1-pro",
   "k3.2-flash": "openclaw/kimi-k3-2-flash",
+  "kimi-for-coding": "openclaw/kimi-k2-8-preview",
 };
 const enabledOnlyProfileFiles: Record<string, string> = {
   "openclaw/kimi-k3-1-pro": "model-profiles/k3-1-pro.yml",
   "openclaw/kimi-k3-2-flash": "model-profiles/k3-2-flash.yml",
+  "openclaw/kimi-k2-8-preview": "model-profiles/k2-8-preview.yml",
 };
 const leaves = Object.entries(installedProfiles);
 const ids = Object.keys(installedProfiles).toSorted();
@@ -190,7 +192,7 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             catalog.models.map(({ id, compat }) => [id, compat?.defaultThinkingLevel]),
           ),
         ).toStrictEqual(expectedDefaults);
-        for (const id of ["kimi-for-coding", "kimi-for-coding-highspeed"]) {
+        for (const id of ["kimi-for-coding-highspeed"]) {
           const coding = catalog.models.find((r) => r.id === id);
           assert(coding);
           expect(hasProfileDefaultOrigin(coding.compat)).toBe(false);
