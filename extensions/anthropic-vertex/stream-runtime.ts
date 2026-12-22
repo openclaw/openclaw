@@ -11,6 +11,7 @@ import {
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
+  supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicThinkingOptions,
@@ -107,9 +108,9 @@ export function createAnthropicVertexStreamFn(
     // Vertex does not inherit the direct API's optional defaults for other models.
     const reasoning =
       options?.reasoning ??
-      (adaptiveDefaultClaude5 && !claude56
+      (adaptiveDefaultClaude5 && !claude56 && !supportsClaudeAdaptiveThinking(transportModel)
         ? "high"
-        : requiresClaudeMandatoryAdaptiveThinking(transportModel)
+        : adaptiveDefaultClaude5 || requiresClaudeMandatoryAdaptiveThinking(transportModel)
           ? undefined
           : "off");
     const opts: AnthropicVertexTransportOptions = copyProviderAcceptanceObserver(options, {

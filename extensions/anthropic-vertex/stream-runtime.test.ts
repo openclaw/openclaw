@@ -290,6 +290,14 @@ describe("createAnthropicVertexStreamFn", () => {
       effort: "medium",
     },
     { id: "claude-mythos-5", effort: "high" },
+    { id: "claude-opus-5", effort: "high" },
+    { id: "claude-opus-5-5", effort: "medium" },
+    {
+      id: "production-opus",
+      params: { canonicalModelId: "claude-opus-5.5" },
+      reasoning: false,
+      effort: "medium",
+    },
     { id: "claude-opus-5-6", effort: "medium" },
     { id: "claude-sonnet-5-6", effort: "medium" },
   ])("sends the shared Vertex default for $id", async ({ effort, ...modelOptions }) => {
@@ -327,6 +335,17 @@ describe("createAnthropicVertexStreamFn", () => {
       }
     },
   );
+
+  it("preserves explicit Opus 5.5 effort on Vertex", async () => {
+    const payload = await capturePayload(
+      { id: "production-opus", params: { canonicalModelId: "claude-opus-5-5" } },
+      { reasoning: "xhigh" },
+    );
+    expect(payload).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "xhigh" },
+    });
+  });
 
   it("uses canonical Claude policy for Vertex deployment aliases", async () => {
     const payload = await capturePayload(
@@ -417,6 +436,32 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).toMatchObject({ thinking: { type: "enabled", budget_tokens: 16_384 } });
     expect(payload).not.toHaveProperty("output_config");
   });
+
+  it.each([
+    ["claude-sonnet-5", undefined],
+    ["claude-opus-5", undefined],
+    ["production-claude", "claude-opus-5.5"],
+  ] as const)(
+    "reserves a manual budget for %s when effort is omitted",
+    async (id, canonicalModelId) => {
+      const payload = await capturePayload(
+        {
+          id,
+          maxTokens: 128_000,
+          params: {
+            ...(canonicalModelId ? { canonicalModelId } : {}),
+            claudeCapabilities: { adaptiveThinking: false },
+          },
+        },
+        { maxTokens: 1024 },
+      );
+      expect(payload).toMatchObject({
+        thinking: { type: "enabled", budget_tokens: 16_384 },
+        max_tokens: 17_408,
+      });
+      expect(payload).not.toHaveProperty("output_config");
+    },
+  );
 
   it("honors explicit max opt-outs for Vertex aliases", async () => {
     const payload = await capturePayload(
