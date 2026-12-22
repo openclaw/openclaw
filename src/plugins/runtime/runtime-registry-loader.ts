@@ -4,6 +4,7 @@ import { CORE_SANDBOX_BACKEND_IDS } from "../../agents/sandbox/config-contract.j
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withActivatedPluginIds } from "../activation-context.js";
+import { markRegistryExplicitPluginScope } from "../active-runtime-registry.js";
 import {
   resolveChannelPluginIds,
   resolveConfiguredChannelPluginIdsAsync,
@@ -13,6 +14,10 @@ import { resolveEffectivePluginIdsAsync } from "../effective-plugin-ids.js";
 import { collectConfiguredMemoryEmbeddingProviderIds } from "../gateway-startup-plugin-ids.js";
 import { createInstalledPluginIndexScopeLookup } from "../installed-plugin-index-scope-lookup.js";
 import { loadAndActivateRootPluginRegistry } from "../loader.js";
+import {
+  resolveLocalAgentPluginIdsAsync,
+  type LocalAgentPluginScopeOptions,
+} from "../local-agent-plugin-ids.js";
 import { hasNonEmptyPluginIdScope } from "../plugin-scope.js";
 import { clearActivePluginRegistry } from "../runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./load-context.js";
@@ -21,6 +26,7 @@ import { resolvePluginRuntimeLoadContext } from "./load-context.resolve.js";
 export type PluginRegistryScope =
   | "configured-channels"
   | "channels"
+  | "local-agent"
   | "memory"
   | "sandbox-backends"
   | "all";
@@ -84,6 +90,7 @@ export async function ensurePluginRegistryLoaded(options?: {
   env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   persistedSandboxBackendIds?: readonly string[];
+  localAgent?: LocalAgentPluginScopeOptions;
 }): Promise<() => Promise<void>> {
   const scope = options?.scope ?? "all";
   const context = resolvePluginRuntimeLoadContext({
@@ -105,6 +112,17 @@ export async function ensurePluginRegistryLoaded(options?: {
         config: context.config,
         workspaceDir: context.workspaceDir,
         env: context.env,
+      });
+      break;
+    case "local-agent":
+      pluginIds = await resolveLocalAgentPluginIdsAsync({
+        config: context.config,
+        activationSourceConfig: context.activationSourceConfig,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+        metadataSnapshot: context.metadataSnapshot,
+        manifestRegistry: context.manifestRegistry,
+        localAgent: options?.localAgent,
       });
       break;
     case "memory":
@@ -130,20 +148,24 @@ export async function ensurePluginRegistryLoaded(options?: {
         pluginIds,
       }) ?? context.activationSourceConfig)
     : context.activationSourceConfig;
+  const hasExplicitOnlyPluginIds =
+    scope === "configured-channels" ||
+    scope === "local-agent" ||
+    scope === "memory" ||
+    scope === "sandbox-backends" ||
+    scope === "all" ||
+    hasNonEmptyPluginIdScope(pluginIds);
   const registry = await loadAndActivateRootPluginRegistry(
     buildPluginRuntimeLoadOptions(
       { ...context, config, activationSourceConfig },
       {
         throwOnLoadError: true,
-        ...(scope === "configured-channels" ||
-        scope === "memory" ||
-        scope === "sandbox-backends" ||
-        scope === "all" ||
-        hasNonEmptyPluginIdScope(pluginIds)
-          ? { onlyPluginIds: pluginIds }
-          : {}),
+        ...(hasExplicitOnlyPluginIds ? { onlyPluginIds: pluginIds } : {}),
       },
     ),
   );
+  if (hasExplicitOnlyPluginIds && registry) {
+    markRegistryExplicitPluginScope(registry);
+  }
   return () => clearActivePluginRegistry(registry);
 }

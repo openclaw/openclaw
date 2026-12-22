@@ -165,6 +165,21 @@ function sdkEvents(...events: Array<Record<string, unknown>>): SdkResponse {
   };
 }
 
+function sdkRateLimited(responseId: string): SdkResponse {
+  return sdkEvents(
+    { type: "response.created", response: { id: responseId, status: "in_progress", output: [] } },
+    {
+      type: "response.failed",
+      response: {
+        id: responseId,
+        status: "failed",
+        output: [],
+        error: { code: "rate_limit_exceeded", message: "Rate limit reached. Try again in 1s." },
+      },
+    },
+  );
+}
+
 const unoptedCustomEndpointModel = {
   ...model,
   provider: "omniroute",
@@ -1411,6 +1426,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "missing",
     "different account",
     "other model",
+    "rate limited",
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
@@ -1499,8 +1515,13 @@ describe("native OpenAI Responses SSE continuation", () => {
           ? results.slice(1)
           : results),
     ];
+    if (scenario === "rate limited") {
+      sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+      expect((await send(messages)).stopReason).toBe("error");
+      expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
+    }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (scenario !== "committed" && scenario !== "unstored") {
+    if (!["committed", "unstored", "rate limited"].includes(scenario)) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);
       return;
@@ -1533,9 +1554,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     { store: true, stored: true },
     { store: true, stored: false },
     { store: true, stored: true, maxTokens: 1024 },
+    { store: true, stored: true, interrupt: "degenerate_output" },
+    { store: false, stored: false, interrupt: "degenerate_output" },
+    { store: true, stored: true, interrupt: "cancelled" },
+    { store: true, stored: true, interrupt: "rate_limit_exceeded" },
+    { store: false, stored: false, interrupt: "rate_limit_exceeded" },
   ])(
     "checks Persistent tool continuation after Fast Auto expires: %o",
-    async ({ store, stored, maxTokens }) => {
+    async ({ store, stored, maxTokens, interrupt }) => {
       const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const call = { ...wireCall("lookup", "lookup"), status: "completed" };
       const timing = [
@@ -1568,7 +1594,11 @@ describe("native OpenAI Responses SSE continuation", () => {
         persistent: true,
         effectiveContextTokenBudget: 272_000,
       });
-      const send = async (overrides: { serviceTier?: "priority"; maxTokens?: number }) => {
+      const send = async (overrides: {
+        serviceTier?: "priority";
+        maxTokens?: number;
+        signal?: AbortSignal;
+      }) => {
         const options = {
           ...overrides,
           apiKey: "synthetic-key",
@@ -1600,15 +1630,32 @@ describe("native OpenAI Responses SSE continuation", () => {
         isError: false,
         timestamp: 2,
       });
+      if (interrupt === "rate_limit_exceeded") {
+        sseState.outcomes.unshift(sdkRateLimited("resp_failed"));
+        expect((await send({})).stopReason).toBe("error");
+      } else if (interrupt) {
+        const controller = new AbortController();
+        sseState.outcomes.unshift({
+          response: new Response(null, { status: 200 }),
+          data: (async function* () {
+            yield outputItem("added", { ...wireCall("partial", "lookup"), arguments: "" });
+            controller.abort(Object.assign(new Error("Interrupted"), { code: interrupt }));
+            throw controller.signal.reason;
+          })(),
+        });
+        expect((await send({ signal: controller.signal })).stopReason).toBe("aborted");
+        messages.push(userMessage("Continue from the saved results.", 3));
+      }
       const second = await send({ maxTokens });
       if (maxTokens) {
         expect(second.errorMessage).toContain("Persistent lost the response chain");
+        expect(second.errorCode).toBe("persistent_chain_lost");
         expect(sseState.requests).toHaveLength(1);
         return;
       }
       expect(second.errorMessage).toBeUndefined();
       expect(second.stopReason).toBe("stop");
-      expect(sseState.requests).toHaveLength(2);
+      expect(sseState.requests).toHaveLength(interrupt ? 3 : 2);
       expect(sseState.requests[1]).not.toHaveProperty("service_tier");
       for (const request of sseState.requests) {
         expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
@@ -1617,17 +1664,46 @@ describe("native OpenAI Responses SSE continuation", () => {
         expect(request).not.toHaveProperty("temperature");
         expect(request).not.toHaveProperty("top_p");
       }
-      const followup = sseState.requests[1];
+      const followup = sseState.requests.at(-1);
       const result = { type: "function_call_output", call_id: "call_lookup", output: "42" };
+      const tail =
+        interrupt && interrupt !== "rate_limit_exceeded" ? [result, { role: "user" }] : [result];
       if (stored) {
-        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: [result] });
+        expect(followup).toMatchObject({ previous_response_id: "resp_lookup", input: tail });
       } else {
         expect(followup).not.toHaveProperty("previous_response_id");
         expect(sseState.requests[0]?.include).toContain("reasoning.encrypted_content");
-        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, result]);
+        expect(followup?.input).toMatchObject([expect.anything(), ...timing, call, ...tail]);
       }
     },
   );
+
+  it("retries the first Persistent request after a rate limit", async () => {
+    sseState.outcomes.push(
+      sdkRateLimited("resp_failed"),
+      sdkUncitedCompletion("resp_answer", "finished"),
+    );
+    const stream = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      state: {},
+      persistent: true,
+      effectiveContextTokenBudget: 272_000,
+    });
+    const send = async () =>
+      (
+        await stream(
+          { ...astra, id: "gpt-6.3-astra", reasoning: true },
+          { messages: [userMessage("start", 1)] },
+          { apiKey: "synthetic-key" },
+        )
+      ).result();
+    expect((await send()).stopReason).toBe("error");
+    const answer = await send();
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+    expect(sseState.requests[1]?.input).toEqual(sseState.requests[0]?.input);
+  });
 
   it("continues after a hosted web search answer with sources through effort and tool turns", async () => {
     const search = completedEvent("resp_search", "searched answer");

@@ -31,7 +31,7 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
-import { clearMovedFailureAlertAccount, retargetFailureDelivery } from "./failure-alerts.js";
+import { prepareDeclaredFailureAlert, retargetFailureDelivery } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -256,9 +256,7 @@ export async function add(
       mutationSnapshot,
       (storedJob, nextJob) => {
         const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
-        if (clearMovedFailureAlertAccount(state, previousJob, nextJob)) {
-          mutation.options.clearFailureAlertAccount = true;
-        }
+        mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },
     )
       .then((prepared) => {
