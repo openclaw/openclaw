@@ -416,6 +416,9 @@ async function executeAgentRun(
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
                 freshChild: params.freshChild,
+                ...(params.client?.internal?.agentRunTracking === "native_subagent"
+                  ? { nativeSubagentLaunch: true }
+                  : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
               ingressOpts: {

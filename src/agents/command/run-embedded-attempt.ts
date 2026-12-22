@@ -103,7 +103,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     configuredDefaultAuthProfileId,
     hasExplicitRunOverride,
     storedProviderOverride,
-    hasStoredAutoFallbackProvenance,
     autoFallbackPrimaryProbe,
     immutableThinkLevel,
     sessionFile,
@@ -115,6 +114,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     sessionEntryForAttempt,
     storedModelOverride,
     storedModelOverrideSource,
+    hasStoredAutoFallbackProvenance,
     effectiveTurnThinkLevel,
   } = params.modelSelection;
   const thinkingCatalog = params.modelSelection.thinkingCatalog;
@@ -245,9 +245,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
             modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
             subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
-            hasAutoFallbackProvenance: hasExplicitRunOverride
-              ? false
-              : hasStoredAutoFallbackProvenance,
+            hasAutoFallbackProvenance:
+              (!hasExplicitRunOverride ||
+                params.prepared.commandRuntimeContext?.nativeSubagentLaunch) &&
+              hasStoredAutoFallbackProvenance,
           }));
 
       const fallbackRuntimeState: { originRuntime?: "cli" | "embedded" } = {};
@@ -637,6 +638,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           await deferredLifecycle.complete();
           throw new Error(retryLimitMessage, { cause: caught });
         }
+        hasStoredAutoFallbackProvenance = false;
         // The session writer already admitted this selection; retrying does not make a new choice.
         if (storedModelOverride || err.model !== model || err.provider !== provider) {
           storedModelOverride = err.model;

@@ -1,13 +1,14 @@
 import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
 import {
-  modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
+  resolveDefaultModelForAgent,
+  resolveSessionModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
+import { findNormalizedProviderValue } from "../../agents/model-selection-normalize.js";
 import {
-  findNormalizedProviderValue,
-  parseModelRef,
-} from "../../agents/model-selection-normalize.js";
-import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
+  buildModelAliasIndex,
+  resolveConfiguredModelPolicyAllow,
+  resolveModelRefFromString,
+} from "../../agents/model-selection-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -31,26 +32,34 @@ export function chatSendPreparationConfig(
   const agent = resolveAgentEntry(cfg, agentId);
   const selected = inheritedModel ?? resolveSessionModelRef(cfg, entry, agentId);
   const { refs, repairConfigPath } = resolveConfiguredModelPolicyAllow({ cfg, agentId });
-  const fallbacks =
-    modelFallbackOverrideFromAvailability(
-      resolveModelFallbackAvailability({
+  const availability = resolveSessionModelFallbackAvailability(
+    cfg,
+    agentId,
+    sessionKey,
+    entry,
+    selected,
+    "chat",
+  );
+  const modelRefs = [selected];
+  if (cfg.models?.providers && availability.kind === "active") {
+    const context = {
+      cfg,
+      agentId,
+      defaultProvider: resolveDefaultModelForAgent({
         cfg,
         agentId,
-        sessionKey,
-        selectedModel: selected,
-        hasSessionModelOverride: Boolean(entry?.modelOverride),
-        modelOverrideSource:
-          entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-        modelSelectionLocked: entry?.modelSelectionLocked,
-      }),
-    ) ?? [];
-  const modelRefs = [
-    selected,
-    ...fallbacks.flatMap((model) => {
-      const parsed = parseModelRef(model, selected.provider);
-      return parsed ? [parsed] : [];
-    }),
-  ];
+        allowPluginNormalization: false,
+      }).provider,
+      allowPluginNormalization: false,
+    };
+    const aliasIndex = buildModelAliasIndex(context);
+    for (const raw of availability.models) {
+      const resolved = resolveModelRefFromString({ ...context, raw, aliasIndex });
+      if (resolved) {
+        modelRefs.push(resolved.ref);
+      }
+    }
+  }
   const providers = Object.fromEntries(
     [...new Set(modelRefs.map(({ provider }) => provider))].map((id) => {
       const provider = findNormalizedProviderValue(cfg.models?.providers, id);

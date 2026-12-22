@@ -208,6 +208,13 @@ export async function resolveSubagentChildPlan(params: {
     };
   }
   const { resolvedModel } = modelPlan;
+  const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
+    config: params.cfg,
+    provider: modelPlan.modelRef.provider,
+    model: modelPlan.modelRef.model,
+    agentId: params.targetAgentId,
+    authProfileId: modelPlan.initialSessionPatch.authProfileOverride,
+  });
   // A sandbox-classified child must not dispatch to a host-executed CLI backend:
   // the CLI runs as the Gateway OS user outside the configured container while
   // the session would still be reported sandboxed. The spawn sandbox gate above
@@ -215,13 +222,6 @@ export async function resolveSubagentChildPlan(params: {
   // knowable, mirroring the cron seam guard. The run seam enforces the same
   // invariant for fallback candidates and post-spawn runtime overrides.
   if (childRuntimeSandboxed) {
-    const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
-      config: params.cfg,
-      provider: modelPlan.modelRef.provider,
-      model: modelPlan.modelRef.model,
-      agentId: params.targetAgentId,
-      authProfileId: modelPlan.initialSessionPatch.authProfileOverride,
-    });
     if (useCliExecution) {
       return rejectSubagentSpawnRequest(
         "forbidden",
@@ -252,6 +252,10 @@ export async function resolveSubagentChildPlan(params: {
   const launchAuthorization: SubagentLaunchAuthorization | undefined = params.request.model?.trim()
     ? { modelOverride: modelPlan.modelRef }
     : undefined;
+  if (launchAuthorization && !useCliExecution) {
+    modelPlan.initialSessionPatch.modelOverrideFallbackOriginProvider = modelPlan.modelRef.provider;
+    modelPlan.initialSessionPatch.modelOverrideFallbackOriginModel = modelPlan.modelRef.model;
+  }
   return {
     ok: true as const,
     resolved: {

@@ -165,6 +165,25 @@ describe("resolveAgentConfig", () => {
     });
   });
 
+  it("keeps direct chat backups without enabling them for host events or locked models", () => {
+    const cfg = agentConfig({
+      defaults: { model: modelConfig("openai/primary", ["backup/rescue"]) },
+      entries: { main: {} },
+    });
+    const selected = {
+      cfg,
+      agentId: "main",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user" as const,
+      selectedModel: { provider: "openai", model: "chosen" },
+    };
+    const chat = { ...selected, selectionContext: "chat" as const };
+    expect(resolveEffectiveModelFallbacks(chat)).toEqual(["backup/rescue"]);
+    expect(resolveEffectiveModelFallbacks(selected)).toEqual([]);
+    expect(resolveEffectiveModelFallbacks({ ...chat, modelSelectionLocked: true })).toEqual([]);
+    expect(resolveEffectiveModelFallbacks({ ...chat, modelFallbacksOverride: [] })).toEqual([]);
+  });
+
   describe("modelFallbackOverrideFromAvailability", () => {
     const projectionRows: Array<[string, ModelFallbackAvailability]> = [
       [

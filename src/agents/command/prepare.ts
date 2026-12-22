@@ -69,6 +69,7 @@ export type PreparedAgentCommandRuntimeContext = Readonly<{
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   /** One-shot creation fact from the isolated child's in-process launch owner. */
   freshChild?: boolean;
+  nativeSubagentLaunch?: boolean;
 }>;
 
 export async function prepareAgentCommandExecution(

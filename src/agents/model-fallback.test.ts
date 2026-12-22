@@ -48,6 +48,12 @@ import type { AgentHarness } from "./harness/types.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
+import {
+  cooldown,
+  apiKeyStore,
+  oauthCredential,
+  makeProviderOrderFallbackCfg,
+} from "./model-fallback-credentials.test-support.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
 import { runWithModelFallback as runWithModelFallbackBase } from "./model-fallback-runner.js";
 import { resolveEffectiveModelFallbacks } from "./model-selection-config.js";
@@ -230,56 +236,6 @@ function failInOrder(...errors: unknown[]) {
 
 function namedError(name: string, message: string, cause?: unknown) {
   return Object.assign(new Error(message, cause === undefined ? undefined : { cause }), { name });
-}
-
-function cooldown(cooldownUntil: number, cooldownModel: string) {
-  return {
-    cooldownUntil,
-    cooldownModel,
-    cooldownReason: "rate_limit" as const,
-    lastRateLimitAt: 1,
-  };
-}
-
-function apiKeyStore(
-  providers: string[],
-  usageStats?: AuthProfileStore["usageStats"],
-): AuthProfileStore {
-  return {
-    version: AUTH_STORE_VERSION,
-    profiles: Object.fromEntries(
-      providers.map((provider) => [
-        `${provider}:default`,
-        createApiKeyCredential(provider, "test-key"),
-      ]),
-    ),
-    usageStats,
-  };
-}
-
-function oauthCredential(provider: string) {
-  return {
-    type: "oauth" as const,
-    provider,
-    access: "expired-access",
-    refresh: "refresh-token",
-    expires: 1,
-  };
-}
-
-function makeProviderOrderFallbackCfg(
-  entries: Array<[provider: string, model: string]>,
-): OpenClawConfig {
-  return {
-    models: {
-      providers: Object.fromEntries(
-        entries.map(([provider, model]) => [
-          provider,
-          { baseUrl: `https://${provider}.example.test`, models: [{ id: model }] },
-        ]),
-      ),
-    },
-  } as unknown as OpenClawConfig;
 }
 
 function installAuthStore(store: AuthProfileStore): string {
@@ -896,6 +852,36 @@ describe("runWithModelFallback", () => {
       { isFinalFallbackAttempt: true },
     ]);
   });
+
+  it.each([{ backups: [] }, { backups: ["cheap/backup"] }])(
+    "limits an explicit worker launch to its configured backups ($backups)",
+    async ({ backups }) => {
+      const cfg = createModelFallbackConfig("expensive/primary", backups);
+      const selectedModel = { provider: "cheap", model: "mini" };
+      const calls: string[] = [];
+      await expect(
+        runWithModelFallback({
+          cfg,
+          ...selectedModel,
+          fallbacksOverride: resolveEffectiveModelFallbacks({
+            cfg,
+            agentId: "main",
+            sessionKey: "agent:main:subagent:worker",
+            selectedModel,
+            hasSessionModelOverride: true,
+            modelOverrideSource: "user",
+            hasAutoFallbackProvenance: true,
+            subagentSpawnLineage: true,
+          }),
+          run: async (provider, model) => {
+            calls.push(`${provider}/${model}`);
+            throw new FailoverError("rate limited", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow();
+      expect(calls).toEqual(["cheap/mini", ...backups]);
+    },
+  );
 
   it("tries inherited fallbacks before primary for override credential validation errors", async () => {
     const cfg = makeCfg();

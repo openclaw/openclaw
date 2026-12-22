@@ -67,6 +67,11 @@ export function resolveModelSelectionFallbackPolicy(
         run.hasSessionModelOverride === true &&
         run.modelOverrideSource === "user" &&
         isHostGeneratedInputProvenance(run.inputProvenance)),
+    selectionContext:
+      !isHostGeneratedInputProvenance(run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+        ? "chat"
+        : undefined,
     ...(automation
       ? {
           hasSessionModelOverride: false,

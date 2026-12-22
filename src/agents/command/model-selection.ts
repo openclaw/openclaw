@@ -257,8 +257,6 @@ export async function resolveEmbeddedModelSelection(params: {
     hasStoredOverride && sessionEntry?.modelOverrideSource !== "default"
       ? sessionEntry?.modelOverrideSource
       : undefined;
-  let hasStoredAutoFallbackProvenance =
-    hasStoredOverride && hasSessionAutoModelFallbackProvenance(sessionEntry);
   const hasLegacyAutoFallbackOverrideWithoutOrigin =
     hasStoredOverride &&
     !isModelSelectionLocked(sessionEntry) &&
@@ -295,7 +293,6 @@ export async function resolveEmbeddedModelSelection(params: {
       });
   if (effectiveStoredOverride?.source === "parent") {
     storedModelOverrideSource = undefined;
-    hasStoredAutoFallbackProvenance = false;
   }
   const canUseStoredOverrideFields = sessionEntry?.modelOverrideSource !== "default";
   const storedProviderOverride = hasLegacyAutoFallbackOverrideWithoutOrigin
@@ -689,7 +686,10 @@ export async function resolveEmbeddedModelSelection(params: {
     storedProviderOverride,
     storedModelOverride,
     storedModelOverrideSource,
-    hasStoredAutoFallbackProvenance,
+    hasStoredAutoFallbackProvenance:
+      hasStoredOverride &&
+      effectiveStoredOverride?.source !== "parent" &&
+      hasSessionAutoModelFallbackProvenance(sessionEntry, { provider, model }),
     autoFallbackPrimaryProbe,
     sessionEntryForAttempt,
     thinkingCatalog,

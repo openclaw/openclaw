@@ -3,16 +3,13 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeArrayBackedTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope-config.js";
 import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  hasSessionAutoModelFallbackProvenance,
-} from "../../agents/agent-scope.js";
-import {
   runWithCronCreatorAuthorityCapability,
   isFreshChannelCronAuthorityTurn,
 } from "../../agents/cron-creator-authority-context.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
@@ -156,17 +153,11 @@ export async function executePreparedReplyRun(
     elevatedAllowed,
   } = params;
 
-  const runModelOverrideSource = preparedSessionState.sessionEntry?.modelOverrideSource;
-  const runHasSessionModelOverride =
-    runModelOverrideSource !== "default" &&
-    Boolean(
-      normalizeOptionalString(preparedSessionState.sessionEntry?.modelOverride) ||
-      normalizeOptionalString(preparedSessionState.sessionEntry?.providerOverride),
-    ) &&
-    !hasLegacyAutoFallbackWithoutOrigin(preparedSessionState.sessionEntry);
-  const runHasAutoFallbackProvenance =
-    runHasSessionModelOverride &&
-    hasSessionAutoModelFallbackProvenance(preparedSessionState.sessionEntry);
+  const fallbackSelection = sessionModelFallbackSelection(
+    preparedSessionState.sessionEntry,
+    { provider, model },
+    opts?.modelOverride,
+  );
   const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   // Abort-signal attachment for queued followups:
   // - room_event: always inherit (source admission fence / ambient cancel).
@@ -555,12 +546,7 @@ export async function executePreparedReplyRun(
       model,
       requestedRouteResolution,
       modelSelectionLocked: preparedSessionState.sessionEntry?.modelSelectionLocked === true,
-      hasSessionModelOverride: runHasSessionModelOverride,
-      modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
-      hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,
-      // Visible spawn children keep dashboard keys; declared spawn lineage routes
-      // them to the subagent fallback ladder like hidden subagent sessions.
-      subagentSpawnLineage: (preparedSessionState.sessionEntry?.spawnDepth ?? 0) > 0,
+      ...fallbackSelection,
       autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
       authProfileId,
       authProfileIdSource,
