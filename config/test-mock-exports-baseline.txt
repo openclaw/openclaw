@@ -5554,7 +5554,6 @@
 ["src/plugins/management-service.install-compensation.test.ts","./slot-selection.js","e440c332bbb7a8e5627338e03d208edc91b51ca22844797a1dd1e858ba1ac8eb",1]
 ["src/plugins/management-service.install.test.ts","./clawhub.js","fb7ba5bf9ce9e993c131362151fc92768ee554b441bd7868d88912df73c6d29b",1]
 ["src/plugins/management-service.lifecycle-cache.test.ts","./install.js","aa713804db474b759a393e9f2dcb114d11018e507d3f7a545c465f59f33602b2",1]
-["src/plugins/management-service.test.ts","../config/config.js","ebc3b30a4f48efedf470b9f262a4a24b9c76e1cbf1c2b389672c96af7ec10180",1]
 ["src/plugins/management-service.test.ts","./install-record-commit.js","30e4da5bfc07b094aee13f07c3772d573fa87315e41fcb6a040aa3a60d5a37b1",1]
 ["src/plugins/management-service.test.ts","./plugin-metadata-snapshot.js","ef06aa6ba68b9bd67d31aff5de6af39244046c550afeab1c2726dd2fc6aeb4d4",1]
 ["src/plugins/management-service.test.ts","./registry-refresh.js","b1b9de79267f6d9c9bee2052c7d0cef2229163dc7c601bf93fbd1e8a681e10b5",1]
