@@ -347,7 +347,7 @@ export function createSessionManagedListRefresh(
       release(entry);
       if (!primaryRead && queuedPrimary) {
         const next = queuedPrimary;
-        if (next.intent !== "explicit" && !next.foreground) {
+        if (next.intent !== "explicit" && !needsForeground(next)) {
           void host.background(next, () => admitPrimary());
         } else {
           void admitPrimary();
@@ -476,6 +476,9 @@ export function createSessionManagedListRefresh(
     admit(open(prepared), undefined, undefined, consumer, acceptedBootstrap, acceptedErrorCurrent);
     return consumer.completion.promise;
   };
+  // Sends wait for confirmed settings to reconcile even when the open pane holds background reads.
+  const needsForeground = (next: QueuedSessionRefresh) =>
+    next.foreground || next.completions.some((waiter) => waiter.reconcile);
   const refreshPrimary = (
     options: SessionRefreshOptions,
     bootstrap = false,
@@ -506,7 +509,7 @@ export function createSessionManagedListRefresh(
         primary.retirePublication();
       }
       if (!primaryRead) {
-        if (queuedPrimary.foreground) {
+        if (needsForeground(queuedPrimary)) {
           void admitPrimary();
         } else {
           void host.background(queuedPrimary, () => admitPrimary());
