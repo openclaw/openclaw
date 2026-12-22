@@ -100,7 +100,7 @@ export function chatAttachmentFromDataUrl(
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
-  options?: Pick<ChatAttachment, "recordedAudio"> & {
+  options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision"> & {
     onSettled?: (attachment?: ChatAttachment) => void;
   },
 ): number {

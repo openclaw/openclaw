@@ -13,14 +13,13 @@ read_when:
 title: "iOS app"
 ---
 
-Availability: The official iPhone app is available on the [App Store](https://apps.apple.com/app/openclaw-ai-that-does-things/id6780396132). Local development builds can also run from source.
+Install the iPhone app from the [App Store](https://apps.apple.com/app/openclaw-ai-that-does-things/id6780396132).
 
 The app requires iOS 26.2 or iPadOS 26.2 or later.
 
 ## What it does
 
 - Connects to a Gateway over WebSocket (LAN or tailnet) and exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in [Health summaries](/platforms/ios-healthkit).
-- Receives `node.invoke` commands and reports node status events.
 - Provides native Chat, Sessions, Automations, approvals, agent questions, and a read-only workspace browser (**Agents → Files**). **Settings → Advanced** opens the embedded Dashboard for everything else.
 
 ## Requirements
@@ -202,15 +201,15 @@ If the Gateway answers with a plain-text or JSON HTTP error (for example with `g
 
 ## Share extension
 
-The share extension shows **Sent** only after the Gateway accepts the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 UTF-16 code units. It reuses the app's TLS pin and custom headers; reconnect the app after upgrading to refresh them.
+The share extension shows **Sent** once the Gateway accepts the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 characters. After an app upgrade, reconnect the app once so sharing keeps working.
 
-A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. The Gateway applies `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files`, and returns `unsupported_attachment_type` or `attachment_too_large`. The iOS share extension does not offer documents yet.
+A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files` set the limits. Errors are `unsupported_attachment_type` and `attachment_too_large`. The share extension does not offer documents yet.
 
 ## Voice wake + talk mode
 
-- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Voice Wake sends recognized commands to the active session.
+- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Each device starts and stops its own Talk, even in a shared conversation. Voice Wake sends recognized commands to the active session.
 - OpenAI realtime Talk uses client-owned WebRTC when `talk.realtime.transport` is `webrtc`; an explicit `gateway-relay` configuration stays Gateway-owned. See [Talk mode](/nodes/talk).
-- Talk-capable iOS nodes advertise the `talk` capability and can declare `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted Talk-capable nodes.
+- Talk-capable iOS nodes support `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted nodes. While a Gateway push-to-talk capture records, Chat shows the Talk bar with **Listening**, and its red end button cancels the capture.
 - iOS may suspend background audio; treat voice features as best-effort when the app is not active.
 
 ### Start live voice with Siri or Shortcuts
@@ -232,37 +231,22 @@ Pair the Watch with the iPhone in Apple's Watch app, install OpenClaw from **Wat
 
 The iPhone must stay available to relay messages, and both apps must be up to date. A **queued** label does not mean the Gateway processed the message. The spoken-reply wait expires after 90 seconds with **Spoken reply timed out. Check Chat on iPhone.**; the Gateway run continues. Messages expire 48 hours after submission.
 
-If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on iPhone. **Delivery uncertain** means the phone cannot tell whether a send arrived; check Chat before resending. **Needs review** and **Older copies to review** hold messages you can copy to Chat or discard. Delivery state lives in [app-local SQLite journals](/reference/database-schemas#apple-companion-delivery-journals).
+If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on iPhone. **Delivery uncertain** means the phone cannot tell whether a send arrived; check Chat before resending. **Needs review** and **Older copies to review** hold messages you can copy to Chat or discard.
 
 ### Standalone voice
 
-Standalone voice requires realtime [Talk mode](/nodes/talk), `operator.admin` on iPhone for setup, and a [secure Gateway URL reachable directly from the Watch](#optional-direct-apple-watch-node).
+Setup requires `operator.admin` on iPhone and a [secure Gateway URL the Watch can reach](#optional-direct-apple-watch-node).
 
-1. Configure a realtime voice provider. For the default direct path, use WebRTC with `gateway-control-v1` and an ICE-lite answer with UDP candidates. For **Gateway audio**, use a provider that supports `gateway-relay` with 24 kHz mono PCM16 input and output.
+1. Configure realtime [Talk mode](/nodes/talk). Direct audio uses WebRTC with `gateway-control-v1` and an ICE-lite answer with UDP candidates. **Gateway audio** requires `gateway-relay` with 24 kHz mono PCM16 input and output.
 2. On iPhone, open **Settings → Accessories → Apple Watch → Connect Apple Watch**.
-3. Before the code expires, open **Talk on Watch** in OpenClaw and wait for **Ready to talk**.
-4. If you want your paired Gateway to handle microphone and reply audio, turn on **Gateway audio** before starting the call. Leave it off to exchange audio directly with the voice provider.
-5. Tap **Start**. Allow microphone access, choose an agent if prompted, and keep OpenClaw onscreen until the call connects.
-6. Tap the microphone to mute or unmute. Tap the red phone to end the call.
+3. Before the code expires, open **Talk on Watch** and wait for **Ready to talk**.
+4. Choose direct audio (default) or **Gateway audio**. Tap **Start**, allow microphone access, choose an agent if prompted, and stay onscreen until connected.
 
-For a large Talk button under the time, open **Settings → Accessories → Apple Watch** on iPhone. The preview shows the finished **X-Large** face. Tap **Open red X-Large in Watch** and confirm in Apple's Watch app. You can also add **X-Large** directly from the Face Gallery.
+See [Watch controls](/nodes/talk/client-ui#apple-watch-ui) and [X-Large and Infograph shortcuts](/nodes/talk/client-ui#watch-face-shortcuts).
 
-On Apple Watch, touch and hold the face, tap **Edit**, swipe to **Complications**, and choose **OpenClaw → Lobster** in the middle slot. Press the Digital Crown to save, then tap the face. You can also use a circular slot on another face.
+The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. Direct audio uses Opus over UDP without TURN or TCP fallback. **Gateway audio** uses a secure WebSocket instead. Only enable it for a Gateway you trust with call audio.
 
-Tap the lobster to start **Talk on Watch** without tapping **Start** again. Adding the face never starts the microphone. The lobster stays still on the face and reacts to speech inside the app.
-
-For three shortcuts on one face, choose **Infograph** in the Face Gallery.
-Edit its corners on your watch and choose **OpenClaw** in each:
-
-- **Chat** (top left) opens the chat synced from your iPhone.
-- **Lobster** (top right) starts a separate Watch call. You can [star an agent](/nodes/talk/client-ui) to skip the picker.
-- **Dictate** (bottom right) opens the system message input for the synced chat. Use the microphone or keyboard and confirm the message to request a spoken reply.
-
-If Dictate asks you to refresh, open the chat in OpenClaw on iPhone, then tap **Refresh** in Chat on your watch.
-
-The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. By default, WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. If UDP is unavailable, you can choose **Gateway audio** to send audio through the secure WebSocket connection to your Gateway instead. Only enable it for a Gateway you trust with call audio.
-
-The setting applies to **Start** and **Lobster** for this pairing. You can change it between calls. The Watch never switches paths automatically, and pairing again restores direct audio. OpenAI calls show **Call unavailable** at the 30-minute limit; tap **Try Again** for a new call.
+At the 30-minute OpenAI call limit, tap **Try Again** to start a new call.
 
 ## Optional direct Apple Watch node
 
@@ -281,7 +265,7 @@ Setup:
 3. Open OpenClaw on the Watch before the setup code expires.
 4. Verify the separate Apple Watch row with `openclaw nodes status`.
 
-The setup code holds a short-lived bootstrap credential; treat it like a password. Companion chat, approvals, and `watch.*` notifications stay on the iPhone relay. A `watch.notify` receipt reports Watch delivery or queuing, not completion of the best-effort iPhone notification mirror; cancellation cannot recall work already handed to WatchConnectivity.
+The setup code holds a short-lived credential; treat it like a password. Companion chat, approvals, and `watch.*` notifications stay on the iPhone relay.
 
 | Surface       | Commands                       | Notes                                                   |
 | ------------- | ------------------------------ | ------------------------------------------------------- |
@@ -304,21 +288,17 @@ In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent
 
 Official iOS builds send push through an external relay, so the Gateway never receives the raw APNs token and needs no relay token or APNs key. App Store builds use the hosted relay at `https://ios-push-relay.openclaw.ai`, which is hardcoded.
 
-1. Install the official iOS app and pair it to the Gateway.
-2. The app publishes `push.apns.register` once it has an APNs token, the operator session is connected, and relay registration succeeds.
-3. `push.test`, reconnect wakes, and wake nudges then use the stored relay registration. Connecting to a different Gateway registers again.
+Install the official app and pair it. It registers for push by itself. Use `push.test` to check it. Connecting to a different Gateway registers again.
 
-Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The `OPENCLAW_PUSH_RELAY_BASE_URL` build-time env var affects only local and sandbox iOS builds.
+After `410 Unregistered`, reopen the iOS app with notifications enabled. Until it restarts, the Gateway offers at most one automatic renewal for that pairing and account. Verify delivery on the phone with `push.test`; registration alone is not proof.
+
+Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The build-time variable `OPENCLAW_PUSH_RELAY_BASE_URL` affects only local and sandbox iOS builds.
 
 ## Authentication and trust flow
 
-The relay ensures that only genuine OpenClaw iOS builds from Apple can use it, and that a Gateway can push only to devices paired with it.
+The relay accepts only genuine OpenClaw iOS builds from Apple, verified with App Attest and the App Store receipt. Each registration is tied to one Gateway, so another Gateway cannot push to your device. The relay holds the APNs credentials and raw token; your Gateway never stores them.
 
-1. `iOS app -> gateway`: the app pairs normally and calls `gateway.identity.get`.
-2. `iOS app -> relay`: the app registers with App Attest proof and a StoreKit app transaction JWS. Local Xcode builds cannot pass this check.
-3. `gateway identity delegation`: the relay returns a relay handle and a send grant bound to that Gateway identity.
-4. `gateway -> relay`: the Gateway stores them from `push.apns.register` and signs each send. Another Gateway cannot reuse the registration.
-5. `relay -> APNs`: the relay holds the APNs credentials and raw token; the Gateway never stores them.
+## Push for local builds
 
 Local and manual builds use direct APNs, so the Gateway host needs APNs credentials:
 
@@ -328,7 +308,7 @@ export OPENCLAW_APNS_KEY_ID="KEYID"
 export OPENCLAW_APNS_PRIVATE_KEY_P8="$(cat /path/to/AuthKey_KEYID.p8)"
 ```
 
-`apps/ios/fastlane/.env` only holds App Store Connect auth (`APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`). To store the key on the Gateway host:
+`apps/ios/fastlane/.env` is only for App Store Connect auth. To store the key on the Gateway host:
 
 ```bash
 mkdir -p ~/.openclaw/credentials/apns
@@ -342,12 +322,9 @@ Do not commit the `.p8` file or place it under the repo checkout.
 
 ## Background alive beacons
 
-When iOS wakes the app for a silent push, background refresh, or significant-location event, the app reconnects briefly and calls `node.event` with `event: "node.presence.alive"`. The Gateway records `lastSeenAtMs`/`lastSeenReason` for the paired node.
+When a silent push, background refresh, or significant-location event wakes the app, it reconnects briefly and calls `node.event` with `event: "node.presence.alive"`. The Gateway records `lastSeenAtMs` and `lastSeenReason`. Queued chat messages get up to 8 seconds to send during a push or refresh wake.
 
-- Queued chat messages get up to 8 seconds to send during a push or refresh wake.
-- A connected node skips the beacon if the last one is less than 10 minutes old. Significant-location wakes run only while disconnected, at most once every 3 minutes.
-- The app counts a beacon as recorded only when the response includes `handled: true`.
-- Turning off Background App Refresh for OpenClaw stops refresh wakes, not push or location wakes.
+Turning off Background App Refresh for OpenClaw stops refresh wakes, not push or location wakes.
 
 ## Computer Use relationship
 

@@ -93,36 +93,61 @@ describe("grouped chat rendering", () => {
       onRewind: vi.fn(),
     });
   it.each([
-    { tools: ["upload"], canSteer: true, label: "Waiting for the current step to finish" },
-    {
-      tools: [],
-      canSteer: false,
-      label: "Waiting for the current step to finish",
-      available: true,
-    },
-    { tools: [], canSteer: true, label: "Queued", queued: true },
+    { tools: ["upload"], canSteer: true },
+    { tools: [], canSteer: false, available: true },
+    { tools: [], canSteer: true },
+    { tools: [], canSteer: true, queued: true },
   ])(
-    "labels each waiting steer in its footer slot (%j)",
-    ({ tools, canSteer, label, available, queued }) => {
-      const status = available ? "available" : "blocked";
+    "marks the waiting bubble without a caption (%j)",
+    ({ tools, canSteer, queued, available }) => {
       renderSteer(
         {
-          ...steerInput({ status, tools }),
+          ...steerInput({ status: available ? "available" : "blocked", tools }),
           queued: queued || undefined,
           sendNow: available || undefined,
         },
         canSteer,
       );
-      expect(elementText(".chat-group-footer .chat-steer-now [role=status]")).toBe(label);
-      expectAbsent(".chat-steer-now button");
-      expectAbsent(".chat-group-footer-actions");
-      expectAbsent(".chat-group-footer__meta");
+      expectPresent('.chat-bubble[aria-busy="true"]');
+      expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
+      expectAbsent(".chat-group-footer [role=status], .chat-steer-now button");
+      const bubble = element(".chat-bubble");
+      renderGroupedMessage(
+        createUserMessage("Use the shorter approach.", {
+          __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
+        }),
+        "user",
+      );
+      expect(element(".chat-bubble")).toBe(bubble);
+      expectAbsent('.chat-bubble[aria-busy="true"], .chat-pending-description.sr-only');
     },
   );
   it("offers Send now only on the newest sendable steer", () => {
     renderSteer({ ...steerInput({ status: "available", tools: [] }), sendNow: true });
+    expectPresent('.chat-bubble[aria-busy="true"]');
     expectPresent(".chat-group-footer .chat-steer-now button");
     expectAbsent(".chat-steer-now [role=status]");
+  });
+  it("distinguishes a recovered correction from a queued turn opener", () => {
+    const input = (id: string) => ({
+      id,
+      runId: id,
+      state: "queued" as const,
+      acceptedAt: 1,
+      message: createUserMessage(id, {
+        __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}` },
+      }),
+    });
+    const first = input("current");
+    const correction = {
+      ...input("correction"),
+      steerNow: { status: "blocked" as const, tools: ["exec"] },
+    };
+    const next = input("next");
+    const lookup = createPendingSteerLookup([first, correction, next]);
+    expect(lookup?.(first.message)).toBeUndefined();
+    expect(lookup?.(correction.message)).toBe(correction);
+    expect(lookup?.(next.message)).toBeUndefined();
   });
   it("keeps the delivered user footer", () => {
     const delivered = createUserMessage("Use the shorter approach.", {
@@ -207,6 +232,35 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
+  it.each(["sending", "waiting-model"] as const)(
+    "keeps a turn-opening message optimistic while %s is delayed",
+    (state) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      renderGroupedMessage(
+        createUserMessage("Slow", {
+          timestamp: 1_000,
+          __openclaw: { id: "slow", kind: "pending-send", state },
+        }),
+        "user",
+      );
+      expectPresent(".chat-bubble");
+      expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
+      vi.advanceTimersByTime(5_000);
+      flush();
+      expectAbsent(
+        ".chat-send-status",
+        '.chat-bubble[aria-busy="true"]',
+        ".chat-pending-description",
+      );
+      expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
+        new Date(1_000).toISOString(),
+      );
+    },
+  );
+
   it("keeps a promptly acknowledged send quiet after the delay expires", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
@@ -219,12 +273,13 @@ describe("grouped chat rendering", () => {
       }),
       "user",
     );
-    expectAbsent(".chat-send-status, .chat-group-timestamp");
+    expectAbsent(".chat-send-status");
+    expectPresent(".chat-group-timestamp");
     const bubble = element(".chat-bubble");
     renderGroupedMessage(createUserMessage("Fast", { timestamp: 1_000 }), "user");
     vi.advanceTimersByTime(500);
     flush();
-    expectAbsent(".chat-send-status");
+    expectAbsent(".chat-send-status", '.chat-bubble[aria-busy="true"]');
     expectPresent(".chat-group-timestamp");
     expect(element(".chat-bubble")).toBe(bubble);
   });
@@ -252,17 +307,9 @@ describe("grouped chat rendering", () => {
       retry: false,
       discard: true,
     },
-    { state: "sending", label: "Sending…", actionLabel: undefined, retry: false, discard: false },
     {
       state: "waiting-reconnect",
       label: "Waiting to send",
-      actionLabel: undefined,
-      retry: false,
-      discard: false,
-    },
-    {
-      state: "waiting-model",
-      label: "Applying session settings",
       actionLabel: undefined,
       retry: false,
       discard: false,
@@ -304,10 +351,13 @@ describe("grouped chat rendering", () => {
         },
       );
 
-      if (label === "Waiting to send" || label === "Sending…") {
+      if (label === "Waiting to send") {
         expectAbsent(".chat-send-status, .chat-group-timestamp");
         vi.advanceTimersByTime(350);
         flush();
+      }
+      if (state === "failed" || state === "held") {
+        expectAbsent('.chat-bubble[aria-busy="true"]');
       }
       const status = element(".chat-send-status");
       expect(status?.textContent).not.toMatch(/^·/);
@@ -315,7 +365,6 @@ describe("grouped chat rendering", () => {
       expect(status?.title).toBe("Delivery diagnostic");
       const announcement = requireElement('.chat-send-status [role="status"]', HTMLSpanElement);
       expect(announcement.textContent).toBe(label);
-      expect(announcement.getAttribute("aria-live")).toBe(state === "waiting-model" ? "off" : null);
       expect(announcement.querySelector("button")).toBeNull();
       expect(status?.textContent).not.toContain("unconfirmed");
       expectAbsent(".chat-group-timestamp");
@@ -609,6 +658,29 @@ describe("grouped chat rendering", () => {
     expect(notice?.textContent).toContain("second line");
     expect(notice?.querySelector("script")).toBeNull();
     expect(notice?.querySelector("img[onerror]")).toBeNull();
+  });
+
+  it("keeps omitted history in a single collapsed disclosure on a local turn", async () => {
+    const host = createHost({ chatRunId: "run-bounded" });
+    applyNotice(
+      host,
+      1,
+      {
+        phase: "context_bounded",
+        message: "⚠️ Continuing with bounded recent context.",
+      },
+      "run-bounded",
+      "compaction",
+    );
+    await loadNoticeContent.preload();
+    renderNotices(host, "run-bounded", "bounded-render-test");
+    await waitForSolid(() => expect(elements("details")).toHaveLength(1));
+    const disclosure = element("details");
+    expect(disclosure?.hasAttribute("open")).toBe(false);
+    expect(disclosure?.querySelector("summary")?.textContent).toContain(
+      "Only recent messages were available",
+    );
+    expect(disclosure?.textContent).toContain("Your full history is saved");
   });
 
   it("renders Codex guardian decisions and warnings in the transcript", async () => {

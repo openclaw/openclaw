@@ -85,9 +85,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
       case "held":
         return t("chat.queue.states.needsReview");
       case "waiting-model":
-        return t("chat.queue.states.applyingSettings");
       case "submitting":
       case "waiting-idle":
+      case "sending":
         return t("chat.queue.states.waitingToSend");
       case "waiting-reconnect":
         return t(
@@ -95,22 +95,11 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
             ? "chat.queue.states.waitingForReconnect"
             : "chat.queue.states.waitingToSend",
         );
-      case "sending":
-        return t(
-          action()?.waitingForPlacement
-            ? "chat.queue.states.waitingToSend"
-            : "chat.queue.states.sending",
-        );
     }
     return state satisfies never;
   };
   return (
-    <Show
-      when={
-        (slow() || needsReview() || reconnecting() || props.status?.state === "waiting-model") &&
-        props.status
-      }
-    >
+    <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
       {(status) => (
         <span
           class="chat-send-status"
@@ -118,9 +107,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           data-send-state={status().state}
         >
           <span class="chat-send-status__part">
-            <span role="status" aria-live={status().state === "waiting-model" ? "off" : undefined}>
-              {label(status().state)}
-            </span>
+            <span role="status">{label(status().state)}</span>
           </span>
           <SendStatusAction
             kind="retry"
@@ -136,23 +123,16 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
 }
 
 export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
-  const sendNow = () => Boolean(props.onSend && props.input?.sendNow);
-  const queued = () => props.input?.queued && t("chat.queue.states.followup");
   return (
-    <Show when={props.input?.steerNow}>
+    <Show when={props.input?.sendNow && props.onSend}>
       <div class="chat-steer-now chat-message-source chat-send-status__part">
-        {sendNow() && queued() ? <span role="status">{queued()}</span> : null}
-        {sendNow() ? (
-          <button
-            class="chat-send-status__action"
-            type="button"
-            onClick={() => props.onSend?.(props.input!.runId!)}
-          >
-            {t("chat.pendingInputs.sendNow")}
-          </button>
-        ) : (
-          <span role="status">{queued() || t("chat.pendingInputs.steerBlocked")}</span>
-        )}
+        <button
+          class="chat-send-status__action"
+          type="button"
+          onClick={() => props.onSend?.(props.input!.runId!)}
+        >
+          {t("chat.pendingInputs.sendNow")}
+        </button>
       </div>
     </Show>
   );
@@ -160,7 +140,7 @@ export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: str
 
 export function ChatSteerRow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
   return (
-    <Show when={props.input}>
+    <Show when={props.input?.sendNow && props.onSend}>
       <div class="chat-message-actions-row chat-message-actions-row--steer">
         <ChatSteerNow input={props.input} onSend={props.onSend} />
       </div>

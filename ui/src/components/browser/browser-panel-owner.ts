@@ -7,6 +7,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { createPageRequestDelay } from "../../lib/page-request.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
 import {
   BrowserTextInsertionError,
@@ -76,7 +77,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
-      if (event === "plugin.browser.login_view_changed" && payload === host.sessionKey) {
+      if (
+        (event === "plugin.browser.login_requested" ||
+          event === "plugin.browser.login_view_changed") &&
+        typeof payload === "string" &&
+        areUiSessionKeysEquivalent(payload, host.sessionKey)
+      ) {
         panel.setState("noticeText", null);
         panel.checkLogin(true);
         void panel.refreshAll();
@@ -294,8 +300,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active || panel.login) {
-          control.probe(client, Boolean(panel.login));
+        if (active || panel.login || (host.sessionKey && !host.dashboardTarget)) {
+          control.probe(client, Boolean(panel.login || (active && panel.tabs.length === 0)));
         }
         panel.setState(
           "tabs",
@@ -564,7 +570,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         operations.resetRoute(route);
         panel.resetBrowserState();
-      } else if (targetId === panel.activeTargetId && !route && options?.focusBrowserTab !== true) {
+      } else if (
+        targetId === panel.activeTargetId &&
+        !route &&
+        options?.focusBrowserTab !== true &&
+        !panel.unavailableTabText
+      ) {
         return;
       } else if (
         options?.focusBrowserTab === false &&
@@ -581,12 +592,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("activeTargetId", route ? null : targetId);
       panel.setState("view", null);
       panel.exitCaptureModes();
-      if (!route && panel.clearUnavailableView()) {
-        return;
-      }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
         let missing = false;
-        if (route) {
+        if (
+          route ||
+          panel.tabs.some((tab) => tab.id === targetId && tab.urlUnavailableReason === "private")
+        ) {
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
           );
@@ -613,15 +624,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           missing = refreshed === "accepted" && !selected;
         }
         const selectedTargetId = panel.activeTargetId;
-        if (!selectedTargetId) {
+        if (!selectedTargetId || panel.clearUnavailableView()) {
           return;
         }
         control.probe(actionClient);
         if (missing) {
           throw new Error(t("browser.tabUnavailable"));
-        }
-        if (route && panel.clearUnavailableView()) {
-          return;
         }
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);

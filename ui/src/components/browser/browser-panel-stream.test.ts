@@ -768,10 +768,179 @@ describe("Browser panel streaming", () => {
   const status = { available: true, controlled: false, byYou: false, login: signIn };
   const ended = { type: "event" as const, event: "plugin.browser.login_ended", payload: signIn.id };
 
+  it.each([
+    { mode: "interact", sessionKey: "agent:main:chat" },
+    { mode: "annotate", sessionKey: "agent:main:chat" },
+    { mode: "interact", sessionKey: "agent:main:CHAT" },
+  ] as const)(
+    "pauses a $mode view for card sign-in ($sessionKey)",
+    async ({ mode, sessionKey }) => {
+      let pending = false;
+      const { controller, host } = setup(async ({ path }) =>
+        path === "/tabs"
+          ? {
+              running: true,
+              tabs: [
+                {
+                  ...createBrowserPanelTestTab("tab-a", pending ? "" : NEXT_URL, "Page"),
+                  ...(pending ? { urlUnavailableReason: "private" } : {}),
+                },
+              ],
+            }
+          : undefined,
+      );
+      host.sessionKey = sessionKey;
+      const socket = await start(controller);
+      controller.setMode(mode);
+      pending = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_requested",
+        payload: "agent:main:chat",
+      });
+      socket.disconnect(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.tabs[0]?.urlUnavailableReason).toBe("private");
+      expect(controller.mode).toBe("interact");
+      expect(controller.view).toBeNull();
+      expect(controller.errorText).toBeNull();
+
+      pending = false;
+      controller.handleGatewayEvent(ended);
+      await flush();
+      await receive(sockets.at(-1)!, screencastFrame(NEXT_URL));
+      expect(controller.view?.url).toBe(NEXT_URL);
+      expect(controller.unavailableTabText).toBeNull();
+      expect(controller.errorText).toBeNull();
+    },
+  );
+
+  it.each(["tab refresh", "audio refresh", "tab failure"])(
+    "reveals a cached private sign-in tab after %s",
+    async (refresh) => {
+      const tabs = createDeferred<unknown>();
+      const manualStatus = createDeferred<unknown>();
+      let manualTabRead = false;
+      let audible = true;
+      const login = {
+        id: "manual-request",
+        tab: { target: "host", profile: "openclaw", targetId: "raw-tab-b" },
+      } as const;
+      let pending = false;
+      let manual = false;
+      const visibleTabs = {
+        running: true,
+        tabs: [
+          createBrowserPanelTestTab("tab-a", PAGE_URL, "Page"),
+          { ...createBrowserPanelTestTab("tab-b", NEXT_URL, "Sign in"), muted: false, audible },
+        ],
+      };
+      const { controller, host, calls } = setup(async ({ path, body }) => {
+        if (path === "/control") {
+          return manual && refresh === "audio refresh"
+            ? manualStatus.promise
+            : { ...status, login: manual ? login : null };
+        }
+        if (path === "/tabs") {
+          if (manual && !manualTabRead) {
+            manualTabRead = true;
+            return tabs.promise;
+          }
+          return {
+            ...visibleTabs,
+            tabs: visibleTabs.tabs.map((tab) =>
+              tab.tabId === "tab-b"
+                ? {
+                    ...tab,
+                    audible,
+                    ...(pending && !manual ? { url: "", urlUnavailableReason: "private" } : {}),
+                  }
+                : tab,
+            ),
+          };
+        }
+        if (path === "/operator/input" && refresh === "tab failure") {
+          throw gatewayRequestError("INVALID_REQUEST", "browser navigation blocked by policy", {
+            details: { reason: "navigation_blocked" },
+          });
+        }
+        if (path === "/screencast" && body?.targetId === "tab-b") {
+          return { ...minted, targetId: login.tab.targetId, url: NEXT_URL };
+        }
+        return undefined;
+      });
+      host.sessionKey = "agent:main:chat";
+      const initialSocket = await start(controller);
+      pending = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_requested",
+        payload: host.sessionKey,
+      });
+      await flush();
+      expect(controller.activeTargetId).toBe("tab-a");
+      expect(controller.tabs[1]?.urlUnavailableReason).toBe("private");
+      expect(controller.login).toBeNull();
+
+      if (refresh === "tab failure") {
+        await vi.advanceTimersByTimeAsync(400);
+        controller.input.handleViewportKeydown(
+          new KeyboardEvent("keydown", { key: "a", cancelable: true }),
+        );
+        await flush();
+        expect(controller.errorText).toContain("Browser rules block this address.");
+      }
+      manual = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_view_changed",
+        payload: host.sessionKey,
+      });
+      await flush();
+      if (refresh === "audio refresh") {
+        audible = false;
+        await receive(initialSocket, JSON.stringify({ type: "audio" }));
+        expect(controller.tabs[1]?.audible).toBe(false);
+        manualStatus.resolve({ ...status, login });
+      }
+      if (refresh === "tab failure") {
+        tabs.reject(gatewayRequestError("UNAVAILABLE", "Tab list temporarily unavailable"));
+      } else {
+        tabs.resolve(visibleTabs);
+      }
+      await flush();
+      expect(controller.activeTargetId).toBe("tab-b");
+      expect(controller.unavailableTabText).toBeNull();
+      expect(controller.login?.id).toBe(login.id);
+      expect(controller.view).toBeNull();
+      const socket = sockets.at(-1)!;
+      await receive(
+        socket,
+        JSON.stringify({
+          type: "ready",
+          targetId: login.tab.targetId,
+          url: NEXT_URL,
+          title: "Sign in",
+        }),
+      );
+      await receive(socket, screencastFrame(NEXT_URL));
+      expect(controller.view?.url).toBe(NEXT_URL);
+      expect(controller.errorText).toBeNull();
+      await controller.finishLogin(false);
+      expect(calls("/login").map(([, request]) => request)).toMatchObject([
+        { method: "POST", body: { id: login.id } },
+      ]);
+      expect(controller.login).toBeNull();
+    },
+  );
+
   it("defers a sign-in from another profile until control is released", async () => {
     let releases = 0;
     const login = { ...signIn, tab: { ...otherRoute, targetId: "account" } };
     const { controller, host } = setup(async ({ path, method }) => {
+      if (path === "/tabs" && releases === 0) {
+        return { running: true, tabs: [] };
+      }
       if (path === "/control") {
         if (method === "DELETE") {
           releases++;

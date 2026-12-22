@@ -42,7 +42,10 @@ import {
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
-import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
+import {
+  listCanonicalUserChannelIdentities,
+  prepareUserChannelIdentityAuthority,
+} from "../state/user-channel-identity-operations.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { profileCatalogPath } from "../state/user-profile-identity.read.js";
 import {
@@ -67,10 +70,12 @@ import {
   isOpenClawIdBrowserDevice,
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
+import { resolveOpenClawIdOwnerAccount } from "./openclaw-id/owner-account.js";
 import {
+  admitRecordedOpenClawIdPrincipal,
   browserChannelGuard,
-  isOpenClawIdScheduledPrincipalCurrent,
-  isOpenClawIdTunnelPrincipalCurrent,
+  isOpenClawIdMembershipReady,
+  isOpenClawIdProfileMember,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
@@ -249,6 +254,38 @@ function admissionError(error: unknown, facts: Facts): never {
     throw new OperatorRefusalError("access-ended", { cause: error });
   }
   throw error;
+}
+
+/** A role alone must not outlive OpenClaw ID access that was the person's only way in. */
+export async function assertOpenClawIdAccessRemains(
+  identity: PreparedUserProfileIdentity,
+  config: OpenClawConfig,
+): Promise<void> {
+  const { profile } = identity.readCurrentFacts();
+  const accounts = profile.openclawIdAccountIds;
+  if (
+    !accounts?.length ||
+    profile.emails.length > 0 ||
+    profile.hasOtherIdentity ||
+    (await listCanonicalUserChannelIdentities(profile.profileId)).length > 0
+  ) {
+    return;
+  }
+  if (config.gateway?.openclawId?.enabled) {
+    await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
+      throw new GatewayOperatorAccessUnavailableError();
+    });
+    if (!isOpenClawIdMembershipReady()) {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
+  }
+  const ownerAccount = resolveOpenClawIdOwnerAccount();
+  if (
+    !isOpenClawIdProfileMember(accounts) &&
+    (ownerAccount === undefined || !accounts.includes(ownerAccount))
+  ) {
+    throw new OperatorRefusalError("sign-in-ended");
+  }
 }
 
 export async function prepareOperatorAdmission(
@@ -497,7 +534,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   const live = facts.kind === "live" ? facts.authority : undefined;
   const snapshot = facts.kind === "live" ? facts.authority : facts.snapshot;
   const gateway = facts.kind === "gateway" ? facts.snapshot : undefined;
-  const principal =
+  let principal =
     live?.openclawIdPrincipal ??
     (facts.kind === "recorded" ? facts.snapshot.openclawIdPrincipal : gateway?.openclawIdPrincipal);
   const device = gateway?.device ?? live?.device;
@@ -525,16 +562,15 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        const current =
-          facts.originStartGrant === "operator.cron"
-            ? isOpenClawIdScheduledPrincipalCurrent(principal)
-            : isOpenClawIdTunnelPrincipalCurrent(principal);
-        if (current === null) {
+        // The turn was admitted on its live channel; work it starts depends only on the grant.
+        const admitted = admitRecordedOpenClawIdPrincipal(principal);
+        if (admitted === null) {
           throw new GatewayOperatorAccessUnavailableError();
         }
-        if (!current) {
+        if (!admitted) {
           throw new OperatorRefusalError("sign-in-ended");
         }
+        principal = admitted;
       } catch (error) {
         if (
           error instanceof OperatorRefusalError ||

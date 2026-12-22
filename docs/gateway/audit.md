@@ -11,12 +11,10 @@ title: "Audit history"
 
 # Audit history
 
-The Gateway keeps a bounded, metadata-only audit ledger in its state database. It
-answers questions such as which agent ran, which tool actions a run executed, and how
-each one ended. With message auditing enabled, it also records whether an inbound message
-reached dispatch and whether an outbound message was delivered.
+The Gateway keeps a record of which agents ran, which tools they used, and how each
+action ended. It can also record whether messages were received and delivered.
 
-The ledger never stores prompts, message bodies, tool arguments, tool results,
+It never stores prompts, message bodies, tool arguments, tool results,
 attachments, filenames, URLs, command output, or raw error text.
 
 ## Choose the right audit view
@@ -40,12 +38,10 @@ that collection was enabled at the time.
 | Tool actions | `tool.action.started`, `tool.action.finished`                                      | on      |
 | Messages     | `message.inbound.processed`, `message.outbound.{queued,platform-started,finished}` | off     |
 
-Every record carries a stable event id, a sequence, a timestamp, actor, action, status,
-`schemaVersion: 1`, and `redaction: "metadata_only"`. See [Audit records](/cli/audit) for
-the full field reference and query filters.
+See [Audit records](/cli/audit) for the fields and query filters.
 
-Settings under [`logging.audit`](/gateway/config-observability#audit) apply to later
-events without restarting the Gateway:
+Settings under [`logging.audit`](/gateway/config-observability#audit) apply to new events
+without a Gateway restart:
 
 | Key                               | Default | Effect                                                     |
 | --------------------------------- | ------- | ---------------------------------------------------------- |
@@ -85,15 +81,9 @@ openclaw config set logging.audit.executionIdentity true
 Setting it to `false` stops new contexts at once. Retained contexts stay inspectable until
 their 30-day expiry. Enabling it does not backfill earlier activity.
 
-Each admitted turn gets a new `executionId` and an immutable `contextId`. A `runId` is only
-a correlation and can match several executions. A restart resume is a new turn with its own
-evidence. The result states the evidence for:
-
-- trust domain, invoker, and ingress;
-- agent principal, agent definition, and runtime instance;
-- represented subject and sponsor;
-- applicable grants and assurance evidence;
-- parent or child lineage when available.
+Each turn gets its own `executionId`. A `runId` can match several executions. The result
+shows who or what started the turn, how it arrived, which agent ran, on whose behalf, which
+grants applied, and any parent or child run.
 
 Query with `audit.run.inspect` or
 [`openclaw audit --execution <id> --explain`](/cli/audit). Diagnostic states:
@@ -125,10 +115,10 @@ Receipts explain recorded decisions. Their coverage says how strong the evidence
 | `attribution-only` | The result was observed. It does not prove authorization.       |
 | `unknown`          | Evidence is missing, mixed, or inconsistent.                    |
 
-- Run admission reports outcome `not-applicable`: it explains admission and enforces nothing. Cron lifecycle receipts are `attribution-only`.
+- Run admission reports outcome `not-applicable`. Cron receipts are `attribution-only`.
 - Channel admission is `enforced` only when every contributing decision checked the participant. Open or wildcard policy is `attribution-only`.
 - A `before_tool_call` block, and a hook error that blocks execution, are enforced plugin gates.
-- For plugin-owned node actions, the Gateway checks are enforced, but a node-reported success is attribution-only. If the plugin never calls the node callback, the action is unknown with `node.action_callback` missing.
+- For plugin-owned node actions, the Gateway checks are enforced, but a node-reported success is attribution-only.
 - Outbound delivery appears as `queued`, `platform-started`, `delivered`, `failed`, `unknown`, or `suppressed`.
 - Session-tool denials and results are shown as an unverified `decision.record`. A **Recorded authority subject** is a pseudonym, not proof of intent or approval.
 
@@ -208,17 +198,14 @@ directory. With a PostgreSQL `state` engine (`database.families.state.engine`, o
 | Terminal approvals (`operator_approvals`)           | 30 days   | -                                       |
 | Administrative change history                       | -         | Latest 50,000 entries per journal scope |
 
-Queries never return data past a 30-day limit, even before it is pruned. Administrative change history has no age limit. Pruning continues
-when collection is disabled. Just after expiry, a run can show as `unsupported`, then as
-`unknown` after cleanup.
+Queries never return data older than its limit. Old data is removed even when collection is
+off.
 
 Upgrade and downgrade:
 
-- Upgrading from the earlier run/tool-only ledger migrates the schema at startup (or with `openclaw doctor --fix`) and keeps existing rows.
-- The identity, progress, and decision tables are created on first use without a schema version bump. Older builds ignore them.
+- Upgrading migrates the ledger at startup, or with `openclaw doctor --fix`, and keeps existing rows.
 - Older readers show decision receipts that contain a recorded authority subject as corrupt or unknown. Upgrading again restores access.
 - An older build can still refuse to open a database with a newer schema version.
-- Task and flow lifecycle bindings are retired. Their existing rows are kept but no longer inspected. Cron runs stay linked through `cron_run_receipts`.
 
 See the [versioning contract](/reference/database-schemas/versioning).
 

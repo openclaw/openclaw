@@ -156,21 +156,6 @@ export function getWebPushEventBindings(
   );
 }
 
-export function withWebPushSubscriptions<T>(
-  stateDir: string | undefined,
-  prepare: (
-    subscriptions: WebPushWorkerOperations["webPush.listWebPushSubscriptions"]["output"],
-  ) => WebPushSnapshotAction<T> | undefined,
-) {
-  const captured = context(stateDir);
-  return useWebPushStoreSnapshot(
-    captured,
-    undefined,
-    () => executeWebPushCommand("webPush.listWebPushSubscriptions", undefined, captured),
-    prepare,
-  );
-}
-
 export function setWebPushSubscriptionPreferences(
   params: WebPushWorkerOperations["webPush.setWebPushSubscriptionPreferences"]["input"] & {
     stateDir?: string;
@@ -196,10 +181,6 @@ export function setWebPushSubscriptionPreferences(
         ? { ...previous, devicePreferences: normalizeWebPushDevicePreferences(input.preferences) }
         : previous,
   );
-}
-
-export function listWebPushSubscriptions(stateDir?: string) {
-  return executeWebPushCommand("webPush.listWebPushSubscriptions", undefined, stateDir);
 }
 
 export function hasBoundWebPushSubscriptions(stateDir?: string) {
