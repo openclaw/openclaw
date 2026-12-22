@@ -99,10 +99,10 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const providerRuntime = (provider: string) => {
     const options = providerOptions().get(provider)!;
     const selected = options.find((option) =>
-      isModelPickerOptionSelected(option, selectedModelValue(), selectedAgentRuntime()),
+      selectedModelValue() ? option.value === selectedModelValue() : option.isDefault,
     );
     if (selected) {
-      return modelRuntimeId(selected);
+      return selectedAgentRuntime() ?? modelRuntimeId(selected);
     }
     const overrides = runtimeOverrides();
     return provider in overrides ? overrides[provider]! : modelRuntimeId(options[0]!);
@@ -339,12 +339,14 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       event.preventDefault();
       return;
     }
-    void panel.params.onModelSelect(
-      entry.commitValue,
-      panel.params.sessionKey,
-      entry.runtimeOverride ??
-        (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
-    );
+    if (!isModelPickerOptionSelected(entry, selectedModelValue(), selectedAgentRuntime())) {
+      void panel.params.onModelSelect(
+        entry.commitValue,
+        panel.params.sessionKey,
+        entry.runtimeOverride ??
+          (entry.isDefault || entry.agentRuntime !== undefined ? null : undefined),
+      );
+    }
     searchView?.closeAfterSelection(event);
   };
   const selectTarget = (groupId: string, value: string, event: MouseEvent) => {
