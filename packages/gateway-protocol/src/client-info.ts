@@ -116,6 +116,7 @@ export const GATEWAY_CLIENT_CAPS = {
   PLUGIN_APPROVALS: "plugin-approvals",
   PRESENCE_DELTAS: "presence-deltas",
   PRESENCE_ON_DEMAND: "presence-on-demand",
+  PURGEABLE_DISK: "purgeable-disk-v1",
   TASK_SUGGESTIONS: "task-suggestions",
   TEMPLATE_GREETING_PENDING: "template-greeting-pending",
   TEMPLATE_SCRIPTS: "template-scripts",

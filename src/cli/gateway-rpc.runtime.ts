@@ -116,7 +116,10 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,
-        caps: extra?.caps ?? [GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS],
+        caps: extra?.caps ?? [
+          GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,
+          GATEWAY_CLIENT_CAPS.PURGEABLE_DISK,
+        ],
       }),
   );
 }

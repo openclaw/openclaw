@@ -41,6 +41,7 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_PERMISSION_ERRORS: "node-permission-errors",
   NODE_INVOKE_TRACEPARENT: "node-invoke-traceparent-v1",
   NODE_HOST_STATS_DETAILS: "node-host-stats-details-v1",
+  NODE_HOST_STATS_PURGEABLE_DISK: "node-host-stats-purgeable-disk-v1",
   NODE_WORKER_BUNDLE_PREFETCH: "node-worker-bundle-prefetch-v1",
   NODE_WORKER_BUNDLE_RETENTION: "node-worker-bundle-retention-v1",
   NODE_WORKER_BUNDLE_STATUS: "node-worker-bundle-status-v1",

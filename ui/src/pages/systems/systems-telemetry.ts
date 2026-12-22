@@ -22,6 +22,7 @@ export type HostMeasurements = Pick<
   | "memoryFreeBytes"
   | "diskTotalBytes"
   | "diskAvailableBytes"
+  | "diskAvailableWithPurgeableBytes"
   | "disks"
 > & { networkRxBytes?: number; networkTxBytes?: number };
 

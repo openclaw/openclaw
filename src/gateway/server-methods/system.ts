@@ -35,6 +35,7 @@ import { setLegacyHeartbeatsEnabled } from "../../infra/heartbeat-compat.js";
 import { getLastHeartbeatEvent } from "../../infra/heartbeat-events.js";
 import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import { getMachineDisplayName } from "../../infra/machine-name.js";
+import { tryReadDiskAvailableWithPurgeable } from "../../infra/macos-purgeable-disk.js";
 import { resolveRuntimeOsLabel } from "../../infra/os-summary.js";
 import { readSystemDisks } from "../../infra/system-disks.js";
 import {
@@ -57,6 +58,7 @@ import {
 } from "../presence-delivery.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
+import { supportsPurgeableDisk } from "../purgeable-disk-delivery.js";
 import { readPreparedCatalog } from "../server-model-catalog-auth.js";
 import { getPresenceVersion } from "../server/health-state.js";
 import { readGatewayProcessVitals } from "../server/process-vitals.js";
@@ -69,9 +71,15 @@ import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 let advertisedLanHostPromise: Promise<string | null> | null = null;
-let stateDiskSnapshot:
-  | { stateDir: string; expiresAt: number; disk: ReturnType<typeof tryReadDiskSpace> }
-  | undefined;
+const STATE_DISK_SNAPSHOT_MS = 30_000;
+const PURGEABLE_READING_MAX_AGE_MS = 120_000;
+type StateDiskSnapshot = {
+  stateDir: string;
+  expiresAt: number;
+  disk: ReturnType<typeof tryReadDiskSpace>;
+  withPurgeable?: { bytes: number; expiresAt: number };
+};
+let stateDiskSnapshot: StateDiskSnapshot | undefined;
 const cpuInfoSnapshot = (() => {
   const cpus = os.cpus();
   return { cpuCount: cpus.length, cpuModel: cpus[0]?.model.trim() || undefined };
@@ -82,26 +90,54 @@ function resolveCachedAdvertisedLanHost(): Promise<string | null> {
   return advertisedLanHostPromise;
 }
 
+function readStateDiskSnapshot(stateDir: string): StateDiskSnapshot {
+  const now = monotonicNow();
+  const previous = stateDiskSnapshot?.stateDir === stateDir ? stateDiskSnapshot : undefined;
+  if (previous && now < previous.expiresAt) {
+    return previous;
+  }
+  const disk = tryReadDiskSpace(stateDir);
+  const snapshot: StateDiskSnapshot = {
+    stateDir,
+    disk,
+    expiresAt: now + STATE_DISK_SNAPSHOT_MS,
+    withPurgeable: previous?.withPurgeable,
+  };
+  stateDiskSnapshot = snapshot;
+  if (disk?.totalBytes != null) {
+    void tryReadDiskAvailableWithPurgeable(stateDir, {
+      availableBytes: disk.availableBytes,
+      totalBytes: disk.totalBytes,
+    }).then((bytes) => {
+      snapshot.withPurgeable =
+        bytes === undefined
+          ? undefined
+          : { bytes, expiresAt: monotonicNow() + PURGEABLE_READING_MAX_AGE_MS };
+    });
+  }
+  return snapshot;
+}
+
+function completedPurgeableReading({ disk, withPurgeable }: StateDiskSnapshot): number | undefined {
+  return disk &&
+    withPurgeable &&
+    monotonicNow() < withPurgeable.expiresAt &&
+    withPurgeable.bytes > disk.availableBytes
+    ? withPurgeable.bytes
+    : undefined;
+}
+
 async function collectSystemInfo(
   context: GatewayRequestContext,
   includePaths: boolean,
+  includePurgeableDisk: boolean,
 ): Promise<SystemInfoResult> {
   const { cpuCount, cpuModel } = cpuInfoSnapshot;
   const [oneMinute = 0, fiveMinutes = 0, fifteenMinutes = 0] = os.loadavg();
   const loadAverage: [number, number, number] = [oneMinute, fiveMinutes, fifteenMinutes];
   const stateDir = resolveStateDir();
-  if (
-    !stateDiskSnapshot ||
-    stateDiskSnapshot.stateDir !== stateDir ||
-    monotonicNow() >= stateDiskSnapshot.expiresAt
-  ) {
-    stateDiskSnapshot = {
-      stateDir,
-      disk: tryReadDiskSpace(stateDir),
-      expiresAt: monotonicNow() + 30_000,
-    };
-  }
-  const { disk } = stateDiskSnapshot;
+  const stateDisk = readStateDiskSnapshot(stateDir);
+  const { disk } = stateDisk;
   const config = context.getRuntimeConfig();
   const port = resolveGatewayPort(config);
   const [lanAddress, disks] = await Promise.all([
@@ -162,8 +198,12 @@ async function collectSystemInfo(
       } as const;
     })();
 
+  const machineName = await getMachineDisplayName();
+  const diskAvailableWithPurgeableBytes = includePurgeableDisk
+    ? completedPurgeableReading(stateDisk)
+    : undefined;
   return {
-    machineName: await getMachineDisplayName(),
+    machineName,
     hostname: os.hostname(),
     platform: os.platform(),
     release: os.release(),
@@ -197,6 +237,9 @@ async function collectSystemInfo(
       ? {
           diskTotalBytes: disk.totalBytes,
           diskAvailableBytes: disk.availableBytes,
+          ...(diskAvailableWithPurgeableBytes !== undefined
+            ? { diskAvailableWithPurgeableBytes }
+            : {}),
           ...(includePaths ? { diskPath: stateDir } : {}),
         }
       : {}),
@@ -290,7 +333,15 @@ export const systemHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSystemInfoParams, "system.info", respond)) {
       return;
     }
-    respond(true, await collectSystemInfo(context, hasGatewayAdminScope(client)), undefined);
+    respond(
+      true,
+      await collectSystemInfo(
+        context,
+        hasGatewayAdminScope(client),
+        supportsPurgeableDisk(client?.connect?.caps),
+      ),
+      undefined,
+    );
   },
   "systems.history": ({ params, respond, context }) => {
     if (!assertValidParams(params, validateSystemsHistoryParams, "systems.history", respond)) {

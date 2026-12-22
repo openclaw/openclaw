@@ -246,7 +246,7 @@ button.systems-card:hover {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 0 10px;
   font-size: var(--control-ui-text-xs);
   color: var(--muted);
 }
@@ -266,6 +266,12 @@ button.systems-card:hover {
   color: var(--text);
   white-space: nowrap;
 }
+.systems-meter__detail {
+  grid-column: 1 / -1;
+  min-height: 14px;
+  line-height: 14px;
+  text-align: end;
+}
 .systems-card__foot {
   display: flex;
   align-items: center;
@@ -279,6 +285,9 @@ button.systems-card:hover {
     width: 13px;
     height: 13px;
   }
+}
+.systems-card__meters + .systems-card__foot {
+  margin-top: 4px;
 }
 .systems-card--add {
   align-items: flex-start;

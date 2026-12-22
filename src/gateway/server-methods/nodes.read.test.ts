@@ -290,6 +290,29 @@ it("retains received stats after replacement and rejects the retired connection"
   });
 });
 
+it("sends purgeable disk space only to clients that declared it", async () => {
+  const pairedNode = createPairedNode("mac");
+  const { connId } = registerNode(pairedNode);
+  publishPairing([pairedNode]);
+  const plain = { ...sampleStats, diskTotalBytes: 500, diskAvailableBytes: 16 };
+  const stats = { ...plain, diskAvailableWithPurgeableBytes: 485 };
+  registry.updateHostStats({ nodeId: "mac", connId, stats, observedAtMs: 100 });
+  const read = async (caps?: string[]) => {
+    const client = {
+      connect: { scopes: ["operator.read"], caps },
+    } as unknown as GatewayRequestHandlerOptions["client"];
+    return [
+      (await request("node.list", {}, client)).nodes[0].hostStats,
+      (await request("node.describe", { nodeId: "mac" }, client)).hostStats,
+    ];
+  };
+  const released = { ...plain, updatedAtMs: 100 };
+  const current = { ...stats, updatedAtMs: 100 };
+  expect(await read()).toEqual([released, released]);
+  expect(await read(["purgeable-disk-v1"])).toEqual([current, current]);
+  expect(await read(["personal-session-pins"])).toEqual([released, released]);
+});
+
 it("preserves Gateway-local ownership across list and describe", async () => {
   const localNodeId = "local-node",
     remoteNodeId = "remote-node";

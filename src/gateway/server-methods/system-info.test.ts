@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { validateSystemInfoResult } from "../../../packages/gateway-protocol/src/index.js";
 import * as diskSpace from "../../infra/disk-space.js";
+import * as purgeableDisk from "../../infra/macos-purgeable-disk.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -95,6 +96,80 @@ describe("system.info", () => {
     sampleElapsed = Math.max(sampleElapsed, performance.now());
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  describe("purgeable disk space", () => {
+    const currentClient = {
+      connect: { scopes: ["operator.admin"], caps: ["purgeable-disk-v1"] },
+    };
+    const elapse = (ms: number) => vi.spyOn(performance, "now").mockReturnValue(sampleElapsed + ms);
+    const read = async (client = currentClient) => {
+      const respond = vi.fn();
+      await requestSystemInfo(respond, {}, client);
+      const payload = respond.mock.calls[0]?.[1];
+      expect(validateSystemInfoResult(payload)).toBe(true);
+      return payload;
+    };
+    beforeEach(() => {
+      vi.spyOn(diskSpace, "tryReadDiskSpace").mockImplementation((targetPath) => ({
+        targetPath,
+        checkedPath: targetPath,
+        totalBytes: 500,
+        availableBytes: 16,
+      }));
+    });
+
+    it("answers while the read is pending and adds the figure once it completes", async () => {
+      let complete!: (bytes: number) => void;
+      const probe = vi.spyOn(purgeableDisk, "tryReadDiskAvailableWithPurgeable").mockReturnValue(
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+      );
+
+      const pending = await Promise.all([read(), read(), read()]);
+      for (const payload of pending) {
+        expect(payload).toMatchObject({ diskTotalBytes: 500, diskAvailableBytes: 16 });
+        expect(payload).not.toHaveProperty("diskAvailableWithPurgeableBytes");
+      }
+      expect(probe).toHaveBeenCalledOnce();
+
+      complete(485);
+      await Promise.resolve();
+      expect(await read()).toMatchObject({
+        diskAvailableBytes: 16,
+        diskAvailableWithPurgeableBytes: 485,
+      });
+      expect(await read(adminClient as typeof currentClient)).not.toHaveProperty(
+        "diskAvailableWithPurgeableBytes",
+      );
+      expect(probe).toHaveBeenCalledOnce();
+    });
+
+    it("gives a once-a-minute poller the last figure until it fails or is two minutes old", async () => {
+      const completed = async (bytes: number | undefined, elapsed: number) => {
+        elapse(elapsed);
+        const probe = vi
+          .spyOn(purgeableDisk, "tryReadDiskAvailableWithPurgeable")
+          .mockResolvedValue(bytes);
+        await read();
+        await Promise.resolve();
+        expect(probe).toHaveBeenCalled();
+        return (await read()).diskAvailableWithPurgeableBytes;
+      };
+      const whilePending = async (elapsed: number) => {
+        elapse(elapsed);
+        vi.spyOn(purgeableDisk, "tryReadDiskAvailableWithPurgeable").mockReturnValue(
+          new Promise(() => {}),
+        );
+        return (await read()).diskAvailableWithPurgeableBytes;
+      };
+      expect(await completed(485, 0)).toBe(485);
+      expect(await whilePending(60_050)).toBe(485);
+      expect(await whilePending(120_000)).toBeUndefined();
+      expect(await completed(485, 180_000)).toBe(485);
+      expect(await completed(undefined, 240_000)).toBeUndefined();
+    });
   });
 
   it("returns a schema-valid host resource snapshot", async () => {

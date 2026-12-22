@@ -308,6 +308,34 @@ describe("Systems workspace", () => {
     await waitForContent(page, "h1", "Command center");
   });
 
+  it("shows disk space including purgeable space as text on the machine card", async () => {
+    const mac = environment("node:mac", "node", "Mac");
+    const { controller } = harness(
+      async () => [host, mac],
+      () => [
+        {
+          nodeId: "mac",
+          connected: true,
+          paired: true,
+          hostStats: nodeStats({
+            diskAvailableBytes: 16 * GIB,
+            diskAvailableWithPurgeableBytes: 452 * GIB,
+          }),
+        },
+      ],
+    );
+    const { page } = await mount(controller);
+    const disk = (index: number) => {
+      const card = page.querySelectorAll(".systems-card")[index];
+      const meter = card?.querySelectorAll(".systems-meter")[1];
+      return [".systems-meter__value", ".systems-meter__detail"].map(
+        (part) => meter && text(meter, part),
+      );
+    };
+    await waitForSolid(() => expect(disk(1)).toEqual(["16 GB free", "452 GB with purgeable"]));
+    expect(disk(0)[1]).toBe("");
+  });
+
   it("shows SSH machines on demand without counting them as online or paired", async () => {
     const { controller } = harness(
       async () => [host, environment("node:ssh:Cedar", "node", "Cedar")],
