@@ -265,13 +265,36 @@ it("retries dependency preparation after startup pressure and a failed idle pass
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(options.log.warn).toHaveBeenCalledWith(expect.stringContaining("fixture failure"));
 
   await vi.advanceTimersByTimeAsync(60_000);
   expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledTimes(2);
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+});
+
+it("retries dependency preparation promptly after the idle pass hits I/O pressure", async () => {
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  const hasIoPressure = vi.fn(async () => true);
+  vi.spyOn(hostIo, "createHostIoPressureProbe").mockReturnValue(hasIoPressure);
+  const observed: boolean[] = [];
+  mocks.prewarmLocalWorkspaceTemplates.mockImplementation(async ({ shouldDefer }) => {
+    observed.push((await shouldDefer?.()) ?? false);
+  });
+  scheduleDependencyPreparation();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.dynamicImportSettled();
+  expect(observed).toEqual([true]);
+
+  hasIoPressure.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(observed).toEqual([true, false]);
+
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(observed).toEqual([true, false]);
+  await vi.advanceTimersByTimeAsync(58_000);
+  expect(observed).toEqual([true, false, false]);
 });
 
 it.each(["close", "restart"] as const)(
@@ -322,7 +345,7 @@ it("skips handler warmups when readiness arrives under pressure and retries temp
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();

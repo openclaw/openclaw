@@ -10,6 +10,7 @@ import {
   resolveCodeModeConfig,
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import { createParticipationToolGate } from "../participation-ceiling.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
@@ -69,6 +70,7 @@ type PreparedPlan = Pick<
         typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
       >["toolSearchProfileDefaults"]
     | undefined;
+  exactGrantDisabledControls?: boolean;
 };
 
 export function prepareAgentHarnessToolSurface(
@@ -197,9 +199,11 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         })
       : [];
     const controls =
-      gateParticipation && !codeModeControlsEnabled
-        ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
-        : createdControls;
+      params.toolsAllow === undefined && params.runtimeToolAllowlist?.length === 0
+        ? gateEmbeddedAttemptToolsAllow(createdControls, [])
+        : gateParticipation && !codeModeControlsEnabled
+          ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
+          : createdControls;
     const compacted = applyAgentToolSurfaceCatalog({
       ...params,
       tools: [...controls, ...effectiveTools],

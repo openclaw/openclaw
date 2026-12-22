@@ -15,6 +15,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { sessionWorktreeSetupConsent } from "../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -348,6 +349,8 @@ export function projectPreparedSessionWorkspace(
     projectId?: string;
     pendingProjectGitUrl?: string;
     pendingWorktree?: SessionEntry["pendingWorktree"];
+    setupDatabaseIdentity?: string;
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
     spawnedCwd?: string;
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
   },
@@ -355,13 +358,28 @@ export function projectPreparedSessionWorkspace(
   const { pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } = params;
   const projectId = params.projectId ?? preparedLifecycle?.projectId;
   const createdNewEntry = existingEntry === undefined;
+  const setupConsent =
+    pendingWorktree &&
+    sessionWorktreeSetupConsent(
+      preparedLifecycle?.worktreeSetupSource,
+      params.setupDatabaseIdentity,
+      {
+        sessionId: params.entry.sessionId,
+        lifecycleRevision: params.entry.lifecycleRevision,
+        projectId,
+        pendingProjectGitUrl,
+      },
+      pendingWorktree,
+    );
   const recovered =
     preparedLifecycle?.worktree &&
     (existingEntry?.pendingWorktree || existingEntry?.pendingProjectGitUrl);
   return {
     ...(createdNewEntry && projectId ? { projectId } : {}),
     ...(createdNewEntry && pendingProjectGitUrl ? { pendingProjectGitUrl } : {}),
-    ...(createdNewEntry && pendingWorktree ? { pendingWorktree } : {}),
+    ...(createdNewEntry && pendingWorktree
+      ? { pendingWorktree: { ...pendingWorktree, setupConsent } }
+      : {}),
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(preparedLifecycle?.worktree ? { worktree: preparedLifecycle.worktree } : {}),
     ...(preparedLifecycle?.repositoryWorkspaceId

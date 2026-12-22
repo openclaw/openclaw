@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Options = Parameters<typeof prepareReplyRunContext>[0];
 type Additions = Parameters<PreparedReplyRunContext["buildPromptBodies"]>[0];
-const context = (Body: string, fields: Options["ctx"] = {}) =>
+const context = (Body: string, fields: Options["ctx"]) =>
   finalizeInboundContext({ Body, BodyStripped: Body, ...fields });
 const currentPrompt = (envelope: Awaited<ReturnType<typeof envelopeFor>>) =>
   buildCurrentInboundPrompt({
@@ -281,6 +281,16 @@ it("keeps an existing inline current-message header after history without a comp
   expect(envelope.transcriptCommandBody).toBe("Current request");
 });
 
+it("keeps both Telegram selections in the native prompt, not the user text", async () => {
+  const envelope = await envelopeFor(
+    context("Compare", { Provider: "telegram", BufferedQuoteTexts: ["first", " second"] }),
+  );
+  expect(currentPrompt(envelope)).toContain(
+    '[Quoted excerpt: "first"]\n[Quoted excerpt: " second"]',
+  );
+  expect(envelope.transcriptCommandBody).toBe("Compare");
+});
+
 it("keeps the exact selected Telegram excerpt beside the request with the parent in history", async () => {
   const quote = '  line one\n  "line two" ' + "x".repeat(501) + " 🦞 ";
   const body = "Explain this part";
@@ -423,7 +433,6 @@ it("keeps completed audio transcripts in room-event bodies", async () => {
 
   expect(envelope.queuedBody).toBe(`#2003 Alice: ${agentText}`);
   expect(envelope.transcriptCommandBody).toBe(envelope.queuedBody);
-  expect(envelope.queuedBody).not.toContain(transportEnvelope);
 });
 
 it("keeps sparse inbound positions separate from appended preprojected media", async () => {

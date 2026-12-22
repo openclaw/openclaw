@@ -193,12 +193,12 @@ export async function buildTelegramInboundContextPayload(
     executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
+    Transcript,
     commandAuthorized,
     locationData,
     originatingTo: telegramTo,
   } = params.bodyResult;
   const messageTimestamp = msg.date ? msg.date * 1000 : undefined;
-  const replyTarget = describeReplyTarget(msg);
   const bufferedMessages = options?.bufferedMessages ?? [];
   const hasMultiMessageBatch = bufferedMessages.length > 1;
   const shouldRenderBufferedBody = hasMultiMessageBatch && options?.ingressBuffer !== "text-batch";
@@ -237,7 +237,10 @@ export async function buildTelegramInboundContextPayload(
     return { ...target, forwardedFrom: resolveVisibleForwardOrigin(target.forwardedFrom) };
   };
   const visibleForwardOrigin = resolveVisibleForwardOrigin(forwardOrigin);
-  let visibleReplyTarget = resolveVisibleReplyTarget(replyTarget);
+  const replies = (hasMultiMessageBatch ? bufferedMessages : [msg]).map((message) =>
+    resolveVisibleReplyTarget(describeReplyTarget(message)),
+  );
+  let visibleReplyTarget = replies[0];
   const firstReplyEntry = visibleReplyTarget
     ? replyTargetToChainEntry(
         visibleReplyTarget,
@@ -270,7 +273,7 @@ export async function buildTelegramInboundContextPayload(
     if (!bufferedMessage) {
       continue;
     }
-    const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
+    const visible = replies[index];
     const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
     if (entry && rawReplyChain.length === 1) {
       visibleReplyTarget = visible;
@@ -625,6 +628,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      Transcript,
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
@@ -641,6 +645,9 @@ export async function buildTelegramInboundContextPayload(
       ReplyChain: visibleReplyChain.length > 0 ? visibleReplyChain : undefined,
       ReplyToIsExternal: visibleReplyTarget?.source === "external_reply" ? true : undefined,
       ReplyToQuoteText: visibleReplyTarget?.quoteText,
+      BufferedQuoteTexts: hasMultiMessageBatch
+        ? replies.flatMap((reply) => (reply?.quoteText ? [reply.quoteText] : []))
+        : undefined,
       ReplyToQuotePosition: visibleReplyTarget?.quotePosition,
       ReplyToQuoteEntities: visibleReplyTarget?.quoteEntities,
       ReplyToQuoteSourceText: visibleReplyTarget?.quoteSourceText,

@@ -41,6 +41,10 @@ if [ ! -x "$git" ]; then
     exit 127
   fi
 fi
+is_full_object_id() {
+  case $1 in *[!0-9a-fA-F]*) return 1 ;; esac
+  case \${#1} in 40|64) return 0 ;; *) return 1 ;; esac
+}
 is_probe() {
   command=
   prepare_history=
@@ -49,7 +53,7 @@ is_probe() {
   filter_fetch=
   projection_fetch=
   fetch_stdin=
-  fetch_ref_update=
+  fetch_history=
   ref_walk=
   multiple_fetch=
   explicit_filter=
@@ -84,7 +88,12 @@ is_probe() {
               if [ -z "$fetch_remote" ]; then
                 fetch_remote=$arg
               else
-                case $arg in tag|*:?*) fetch_ref_update=1 ;; esac
+                case $arg in
+                  tag|*:?*) fetch_history=1 ;;
+                  *)
+                    source_oid=\${arg#+}
+                    if is_full_object_id "\${source_oid%:}"; then fetch_history=1; fi ;;
+                esac
               fi
               continue ;;
           esac
@@ -1124,10 +1133,9 @@ zero_context_show() {
     case $arg in
       -U0|--unified=0) show_zero=1 ;;
       --format=*|--pretty=*|--no-color|-p|--patch) ;;
-      *[!0-9a-fA-F]*) return 1 ;;
       *)
-        [ -z "$show_oid" ] || return 1
-        case \${#arg} in 40|64) show_oid=1 ;; *) return 1 ;; esac ;;
+        [ -z "$show_oid" ] && is_full_object_id "$arg" || return 1
+        show_oid=1 ;;
     esac
   done
   [ "$show_zero$show_oid" = 11 ]
@@ -1136,8 +1144,8 @@ detached_target() {
   shift "$global_count"
   [ "$#" = 3 ] || return 1
   case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) return 1 ;; esac
-  case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
-  case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
+  is_full_object_id "$3" || return 1
+  checkout_target=$3
 }
 branch_start() {
   shift "$global_count"
@@ -1173,8 +1181,8 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
-    # Git can inherit the promisor filter when a refspec updates a local ref.
-    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_ref_update" ] &&
+    # Git can walk all refs for an object ID or a ref update even with an inherited filter.
+    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_history" ] &&
         [ -z "$fetch_stdin$ref_walk" ]; then
       ref_walk=1
     fi

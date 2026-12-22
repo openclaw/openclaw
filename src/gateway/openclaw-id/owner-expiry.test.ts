@@ -14,6 +14,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   linkedClaw,
@@ -277,13 +278,7 @@ describe("owner certificate expiry at the Gateway", () => {
       });
       const claw = await linkedClaw();
       const memberKey = formatIrohEndpointKey(randomBytes(32));
-      const add = await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [memberKey],
-        invite_id: null,
-      });
+      const add = await claw.sign(memberAddition("member", "operator", [memberKey], null));
       expect(await claw.authority.submit(add, "tunnel")).toMatchObject({ ok: true });
       const ownerSource = (await claw.authority.resolvePeer(claw.w1))!;
       const memberSource = (await claw.authority.resolvePeer(memberKey))!;

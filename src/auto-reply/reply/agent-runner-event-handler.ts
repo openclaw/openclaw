@@ -267,11 +267,7 @@ export function createAgentRunEventHandler(params: {
       if (!noticePhase) {
         return;
       }
-      if (
-        noticePhase === "degraded" ||
-        noticePhase === "context_bounded" ||
-        params.notifyUserAboutCompaction
-      ) {
+      if (noticePhase === "context_bounded" || params.notifyUserAboutCompaction) {
         await deliverCompactionNoticePayload(
           createCompactionNoticePayload({
             phase: noticePhase,

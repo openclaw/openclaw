@@ -70,6 +70,7 @@ export async function prepareSessionsSendCommunication(params: {
   dispatchMessage?: string;
   senderPermissionLabel?: string;
   allowWorkerMessage?: boolean;
+  revisionOf?: string;
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
@@ -524,16 +525,23 @@ export async function prepareSessionsSendCommunication(params: {
               expectedParentSessionId: params.source.entry?.sessionId,
             },
             context,
+            {
+              source: params.source,
+              target: currentTarget,
+              caller,
+              revisionOf: params.revisionOf,
+            },
           )
         : undefined;
     const ownerRequest =
       run &&
       grant?.matchesCaller(caller) &&
-      grant.isOriginalInput() &&
+      grant.isEligibleInput() &&
       worker &&
       sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
       (!worker.owner ||
-        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
+        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId)) &&
+      (!grant.consumeReview || grant.consumeReview())
         ? grant.commitGuard(run.runId, params.signal)
         : undefined;
     const inputProvenance: InputProvenance | undefined = ownerRequest

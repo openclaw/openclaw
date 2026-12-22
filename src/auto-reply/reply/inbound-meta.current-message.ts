@@ -19,9 +19,13 @@ export function formatTelegramReply(
   if (!isTelegramInboundContext(ctx)) {
     return undefined;
   }
-  const selected = ctx.ReplyToIsQuote ? sanitizePromptBody(ctx.ReplyToQuoteText) : undefined;
-  if (selected?.trim()) {
-    return `[Quoted excerpt: ${formatContextJson(selected)}]`;
+  const selections = ctx.BufferedQuoteTexts ?? (ctx.ReplyToIsQuote ? [ctx.ReplyToQuoteText] : []);
+  const excerpts = selections.flatMap((text) => {
+    const selected = sanitizePromptBody(text);
+    return selected?.trim() ? [`[Quoted excerpt: ${formatContextJson(selected)}]`] : [];
+  });
+  if (excerpts.length) {
+    return excerpts.join("\n");
   }
   if (mode === "excerpt-only") {
     return undefined;

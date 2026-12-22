@@ -680,31 +680,27 @@ describe("Telegram prompt composition", () => {
   });
 
   it.each([
-    [90, true],
-    [91, true],
-    [90, false],
-  ] as const)("uses the newest reply to %i in a batch (selected: %s)", async (id, selected) => {
-    const first = {
-      ...message(1, "first ask"),
-      reply_to_message: { ...message(90, "first or second"), reply_to_message: undefined },
-      quote: { text: "first", position: 0 },
-    };
-    const last = {
-      ...message(2, "second ask"),
-      reply_to_message: { ...message(id, "first or second"), reply_to_message: undefined },
-      quote: selected ? { text: " second", position: 8 } : undefined,
-    };
+    [undefined, " second", 91],
+    ["first", undefined, 91],
+    ["first", " second", 90],
+    ["first", " second", 91],
+  ] as const)("keeps selections in order (%s then %s, last target %i)", async (a, b, id) => {
+    const reply = (n: number, target: number, text?: string) => ({
+      ...message(n, "ask"),
+      reply_to_message: { ...message(target, "first or second"), reply_to_message: undefined },
+      quote: text ? { text, position: text === "first" ? 0 : 8 } : undefined,
+    });
+    const first = reply(1, 90, a);
+    const last = reply(2, id, b);
     const context = await buildTelegramMessageContextForTest({
-      message: { ...first, text: "first ask\nsecond ask" },
+      message: { ...first, text: "ask\nask" },
       options: { bufferedMessages: [first, last] },
     });
-    expect(context?.ctxPayload).toMatchObject({
-      ReplyToId: String(id),
-      ReplyToBody: selected ? "second" : "first or second",
-    });
-    expect(context?.ctxPayload.ReplyToIsQuote).toBe(selected || undefined);
-    expect(context?.ctxPayload.ReplyToQuoteText).toBe(last.quote?.text);
-    expect(context?.ctxPayload.ReplyToQuotePosition).toBe(last.quote?.position);
+    const ctx = context?.ctxPayload;
+    expect(ctx?.ReplyToId).toBe(String(id));
+    expect(ctx?.ReplyToQuoteText).toBe(b);
+    expect(ctx?.ReplyToQuotePosition).toBe(last.quote?.position);
+    expect(ctx?.BufferedQuoteTexts).toEqual([a, b].filter(Boolean));
   });
 
   it("keeps authenticated cached ancestry behind an unknown quote-only follow-up", async () => {

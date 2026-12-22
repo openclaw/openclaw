@@ -142,6 +142,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ReplyToIdFull?: string;
   ReplyToBody?: string;
   ReplyToQuoteText?: string;
+  BufferedQuoteTexts?: string[];
   ReplyToSender?: string;
   ReplyChain?: Array<{
     messageId?: string;

@@ -201,14 +201,14 @@ export async function resolveSubagentChildPlan(params: {
     };
   }
   const { resolvedModel } = modelPlan;
+  const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
+    config: params.cfg,
+    provider: modelPlan.modelRef.provider,
+    model: modelPlan.modelRef.model,
+    agentId: params.targetAgentId,
+    authProfileId: modelPlan.initialSessionPatch.authProfileOverride,
+  });
   if (childRuntimeSandboxed || params.operatorAuthority?.participationCeiling) {
-    const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
-      config: params.cfg,
-      provider: modelPlan.modelRef.provider,
-      model: modelPlan.modelRef.model,
-      agentId: params.targetAgentId,
-      authProfileId: modelPlan.initialSessionPatch.authProfileOverride,
-    });
     if (useCliExecution) {
       return rejectSubagentSpawnRequest(
         "forbidden",
@@ -259,6 +259,10 @@ export async function resolveSubagentChildPlan(params: {
   const launchAuthorization: SubagentLaunchAuthorization | undefined = params.request.model?.trim()
     ? { modelOverride: modelPlan.modelRef }
     : undefined;
+  if (launchAuthorization && !useCliExecution) {
+    modelPlan.initialSessionPatch.modelOverrideFallbackOriginProvider = modelPlan.modelRef.provider;
+    modelPlan.initialSessionPatch.modelOverrideFallbackOriginModel = modelPlan.modelRef.model;
+  }
   return {
     ok: true as const,
     resolved: {
