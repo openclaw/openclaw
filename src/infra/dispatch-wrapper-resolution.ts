@@ -394,10 +394,10 @@ const DISPATCH_WRAPPER_SPEC_BY_NAME = new Map(
   DISPATCH_WRAPPER_SPECS.map((spec) => [spec.name, spec] as const),
 );
 
-type DispatchWrapperUnwrapResult =
+export type WrapperUnwrapResult =
   | { kind: "not-wrapper" }
   | { kind: "blocked"; wrapper: string; ambiguousUtility?: true }
-  | { kind: "unwrapped"; wrapper: string; argv: string[]; writesOutput?: true };
+  | { kind: "unwrapped"; wrapper: string; argv: string[]; policyBlocked?: true };
 
 type DispatchWrapperTrustPlan = {
   dispatchChainComplete: boolean;
@@ -417,13 +417,12 @@ export function isDispatchWrapperExecutable(token: string): boolean {
 export function unwrapKnownDispatchWrapperInvocation(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
-): DispatchWrapperUnwrapResult {
+): WrapperUnwrapResult {
   const token0 = argv[0];
   if (!token0) {
     return { kind: "not-wrapper" };
   }
-  const wrapper =
-    platform === "win32" ? normalizeExecutableToken(token0) : path.posix.basename(token0);
+  const wrapper = normalizeExecutableToken(token0);
   const spec = DISPATCH_WRAPPER_SPEC_BY_NAME.get(wrapper);
   if (!spec) {
     return { kind: "not-wrapper" };
@@ -437,9 +436,20 @@ export function unwrapKnownDispatchWrapperInvocation(
   if (unwrapped === "ambiguous") {
     return { kind: "blocked", wrapper, ambiguousUtility: true };
   }
-  return unwrapped
-    ? { kind: "unwrapped", wrapper, argv: unwrapped, ...(writesOutput ? { writesOutput } : {}) }
-    : { kind: "blocked", wrapper };
+  if (!unwrapped) {
+    return { kind: "blocked", wrapper };
+  }
+  const transparent = spec.transparentUsage;
+  const policyBlocked =
+    writesOutput ||
+    (platform !== "win32" && path.posix.basename(token0) !== wrapper) ||
+    !(typeof transparent === "function" ? transparent(argv, platform) : transparent);
+  return {
+    kind: "unwrapped",
+    wrapper,
+    argv: unwrapped,
+    ...(policyBlocked ? { policyBlocked } : {}),
+  };
 }
 
 export function unwrapDispatchWrappersForResolution(argv: string[]): string[] {
@@ -473,11 +483,7 @@ export function resolveDispatchWrapperTrustPlan(
     }
     wrappers.push(unwrap.wrapper);
     wrapperInvocations.push({ wrapper: unwrap.wrapper, sourceArgv: [...current] });
-    const transparent = DISPATCH_WRAPPER_SPEC_BY_NAME.get(unwrap.wrapper)?.transparentUsage;
-    if (
-      unwrap.writesOutput ||
-      !(typeof transparent === "function" ? transparent(current, platform) : transparent)
-    ) {
+    if (unwrap.policyBlocked) {
       return blocked(unwrap.wrapper);
     }
     current = unwrap.argv;

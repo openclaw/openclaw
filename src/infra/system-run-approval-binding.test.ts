@@ -1285,6 +1285,27 @@ describe("mutable file operand binding", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "refuses a single-file binding when Node also loads a relative preload",
+    async () => {
+      await withTempDir("openclaw-node-import-", async (cwd) => {
+        fs.mkdirSync(path.join(cwd, "dir", "child"), { recursive: true });
+        fs.symlinkSync("dir/child", path.join(cwd, "link"));
+        fs.writeFileSync(path.join(cwd, "preload.mjs"), "");
+        fs.writeFileSync(path.join(cwd, "main.mjs"), "");
+        const preload = "./link/../preload.mjs";
+        for (const runtime of ["node", "node24"]) {
+          for (const flags of [[`--import=${preload}`], ["--import", preload]]) {
+            const argv = [runtime, ...flags, "./main.mjs"];
+            await expect(
+              prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
+            ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+          }
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "pins a literal dollar script before later shell flags",
     async () => {
       await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {

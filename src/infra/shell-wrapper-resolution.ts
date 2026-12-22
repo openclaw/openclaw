@@ -2,6 +2,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
+  type WrapperUnwrapResult,
   hasDispatchEnvManipulation,
   unwrapKnownDispatchWrapperInvocation,
 } from "./dispatch-wrapper-resolution.js";
@@ -103,9 +104,11 @@ function resolveShellWrapperCandidate(
   argv: string[];
   token0: string;
   hasEnvManipulation: boolean;
+  policyBlocked: boolean;
 } | null {
   let argv = inputArgv;
   let hasEnvManipulation = false;
+  let policyBlocked = false;
   for (let depth = 0; depth <= MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
     const token0 = argv[0]?.trim();
     if (!token0) {
@@ -121,10 +124,11 @@ function resolveShellWrapperCandidate(
       return null;
     }
     if (wrapper.kind === "unwrapped") {
+      policyBlocked ||= wrapper.policyBlocked === true;
       argv = wrapper.argv;
       continue;
     }
-    return { argv, token0, hasEnvManipulation };
+    return { argv, token0, hasEnvManipulation, policyBlocked };
   }
   return null;
 }
@@ -140,6 +144,7 @@ function resolveShellWrapperPayload(
   keywordMode: boolean;
   baseExecutable: string;
   hasEnvManipulation: boolean;
+  policyBlocked: boolean;
 } | null {
   const candidate = resolveShellWrapperCandidate(argv, inspectEnv);
   if (!candidate) {
@@ -214,15 +219,11 @@ function findShellWrapperKind(baseExecutable: string): ShellWrapperKind | null {
   return POWERSHELL_WRAPPER_CANONICAL.has(baseExecutable) ? "powershell" : null;
 }
 
-type ShellMultiplexerUnwrapResult =
-  | { kind: "not-wrapper" }
-  | { kind: "blocked"; wrapper: string }
-  | { kind: "unwrapped"; wrapper: string; argv: string[] };
-
 export function unwrapKnownShellMultiplexerInvocation(
   argv: string[],
-): ShellMultiplexerUnwrapResult {
-  const token0 = argv[0]?.trim();
+  platform: NodeJS.Platform = process.platform,
+): WrapperUnwrapResult {
+  const token0 = argv[0];
   if (!token0) {
     return { kind: "not-wrapper" };
   }
@@ -240,7 +241,13 @@ export function unwrapKnownShellMultiplexerInvocation(
     return { kind: "blocked", wrapper };
   }
 
-  return { kind: "unwrapped", wrapper, argv: argv.slice(appletIndex) };
+  const policyBlocked = platform !== "win32" && path.posix.basename(token0) !== wrapper;
+  return {
+    kind: "unwrapped",
+    wrapper,
+    argv: argv.slice(appletIndex),
+    ...(policyBlocked ? { policyBlocked } : {}),
+  };
 }
 
 function extractNushellInlineCommand(argv: string[]): string | null {
@@ -419,6 +426,7 @@ export function extractShellWrapperCommand(
     isLegacyShLoginInlineForm(candidate.argv, baseExecutable) &&
     (rawMatchesPayload || rawMatchesCanonicalArgv);
   if (
+    (process.platform !== "win32" && candidate.policyBlocked) ||
     !isLiteralShellWrapperExecutable(candidate.argv[0] ?? "") ||
     (baseExecutable === "fish" &&
       (hasFishAttachedCommandOption(candidate.argv) || hasFishInitCommandOption(candidate.argv))) ||

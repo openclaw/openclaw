@@ -237,6 +237,11 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   optionsWithValue?: ReadonlySet<string>;
   node: boolean;
 }): Promise<number | null> {
+  const exists = (token: string) =>
+    resolvesToExistingFile(
+      params.node ? path.resolve(params.cwd ?? ".", token) : token,
+      params.cwd,
+    );
   let afterDoubleDash = false;
   const hits: number[] = [];
   for (let i = 1; i < params.argv.length; i += 1) {
@@ -265,20 +270,15 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       }
       const option = parseInlineOptionToken(token);
       const flag = option.name;
-      const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
       if (params.node && NODE_OPTIONS_WITH_FILE_VALUE.has(normalizeLowercaseStringOrEmpty(flag))) {
-        if (inlineValue && (await resolvesToExistingFile(inlineValue, params.cwd))) {
-          return null;
-        }
-        const nextToken = params.argv[i + 1];
-        if (!inlineValue && nextToken && (await resolvesToExistingFile(nextToken, params.cwd))) {
+        const value = option.hasInlineValue ? option.inlineValue : params.argv[i + 1];
+        if (value && (await exists(value))) {
           return null;
         }
       }
       continue;
     }
-    const file = params.node ? path.resolve(params.cwd ?? ".", token) : token;
-    if (await resolvesToExistingFile(file, params.cwd)) {
+    if (await exists(token)) {
       hits.push(i);
     }
   }

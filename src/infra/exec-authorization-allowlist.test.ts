@@ -347,6 +347,22 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  it("checks expansion after -- before matching an exact shell argument grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "sh");
+    for (const args of [["*.sh"], ["job.sh", "*.txt"]]) {
+      const argPattern = buildCwdBoundHashedArgPattern(
+        [pattern, "--", ...args],
+        cwd,
+        process.platform,
+      );
+      const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern, argPattern }] };
+      const literal = args.map((word) => `'${word}'`).join(" ");
+      expect((await evaluate("sh -- " + args.join(" "), options)).allowlistSatisfied).toBe(false);
+      expect((await evaluate("sh -- " + literal, options)).allowlistSatisfied).toBe(true);
+    }
+  });
+
   it("checks expansion before reducing a wrapper and in its decoded payload", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");

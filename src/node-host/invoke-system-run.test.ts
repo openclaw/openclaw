@@ -2561,6 +2561,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       { command: ["/bin/sh", "-c", "--", "python3 -c pass"] },
       { command: ["/bin/dash", "-c", "-e", "python3 -c pass"] },
       { command: ["/tmp/BASH", "-c", "python3 -c pass"] },
+      { command: ["/usr/bin/NICE", "python3", "-c", "pass"] },
       { command: ["/usr/bin/env", "-i", "/tmp/BASH", "-c", "python3 -c pass"] },
       { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "python3 -c pass"] },
       { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "X=1 python3 -c pass"] },
@@ -2596,6 +2597,30 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expect((await run(wrapper)).runCommand).not.toHaveBeenCalled();
       }
       expectOk((await run(`'${time}' -f ''`)).sendInvokeResult);
+      const shell = ["/bin/sh", "-c", "true"];
+      const wrapped = (prefix: string[]) => runLocal({ cwd, command: [...prefix, ...shell] });
+      for (const prefix of [
+        [time, "-f", "", "-o", "./report"],
+        [env],
+        [executable(cwd, "busybox ")],
+      ]) {
+        expect((await wrapped(prefix)).runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await wrapped([time, "-f", ""])).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["busybox", "toybox"])(
+    "only delegates a script grant to the literal %s applet host",
+    async (name) => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-applet-"));
+      const pattern = executable(cwd, "job");
+      const agents = { main: { allowlist: [{ pattern }] } };
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents }));
+      const run = (bin: string) =>
+        runLocal({ cwd, command: ["/bin/sh", "-c", `'${bin}' sh '${pattern}'`] });
+      expect((await run(executable(cwd, name + " "))).runCommand).not.toHaveBeenCalled();
+      expectOk((await run(executable(cwd, name))).sendInvokeResult);
     },
   );
 

@@ -82,7 +82,7 @@ describe("node command service identity", () => {
   );
 
   it.runIf(process.platform !== "win32")(
-    "rejects shell startup files assigned through env -S before spawning",
+    "rejects shell startup files assigned through env before spawning",
     async () => {
       const dir = tempDirs.make("node-env-split-");
       const marker = path.join(dir, "sourced");
@@ -93,6 +93,7 @@ describe("node command service identity", () => {
       });
       onTestFinished(() => config.mockRestore());
       for (const command of [
+        ["/usr/bin/ENV", `BASH_ENV=${payload}`, "bash", "-c", "echo main"],
         ["env", `-SBASH_ENV=${payload}`, "bash", "-c", "echo main"],
         ["env", `--split-string=ENV=${payload} sh`, "-c", "echo main"],
       ]) {

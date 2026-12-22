@@ -1,6 +1,7 @@
 import { resolveCarrierCommandArgv } from "./command-carriers.js";
 import {
   type DispatchWrapperInvocation,
+  type WrapperUnwrapResult,
   MAX_DISPATCH_WRAPPER_DEPTH,
   resolveDispatchWrapperTrustPlan,
   unwrapKnownDispatchWrapperInvocation,
@@ -27,11 +28,6 @@ type ExecWrapperTrustPlan = {
 
 const TRANSPARENT_SHELL_ARGV_CARRIERS = new Set(["builtin", "command", "exec"]);
 
-type ShellArgvCarrierUnwrapResult =
-  | { kind: "not-wrapper" }
-  | { kind: "blocked"; wrapper: string }
-  | { kind: "unwrapped"; wrapper: string; argv: string[] };
-
 function commandCarrierUsesDefaultPathSearch(argv: string[]): boolean {
   if (argv[0]?.trim() !== "command") {
     return false;
@@ -51,7 +47,7 @@ function commandCarrierUsesDefaultPathSearch(argv: string[]): boolean {
 function unwrapTransparentShellArgvCarrierInvocation(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
-): ShellArgvCarrierUnwrapResult {
+): WrapperUnwrapResult {
   if (platform === "win32") {
     return { kind: "not-wrapper" };
   }
@@ -126,12 +122,14 @@ export function resolveExecWrapperTrustPlan(
 
     const carrier = unwrapTransparentShellArgvCarrierInvocation(current, platform);
     const isMultiplexer = carrier.kind === "not-wrapper";
-    const shellWrapper = isMultiplexer ? unwrapKnownShellMultiplexerInvocation(current) : carrier;
-    if (shellWrapper.kind === "blocked") {
-      return blocked(shellWrapper.wrapper);
-    }
+    const shellWrapper = isMultiplexer
+      ? unwrapKnownShellMultiplexerInvocation(current, platform)
+      : carrier;
     if (shellWrapper.kind === "not-wrapper") {
       break;
+    }
+    if (shellWrapper.kind === "blocked" || shellWrapper.policyBlocked) {
+      return blocked(shellWrapper.wrapper);
     }
     dispatchChainComplete = false;
     wrapperChain.push(shellWrapper.wrapper);
