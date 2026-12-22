@@ -290,6 +290,7 @@ describe("ModelRegistry generated catalog description", () => {
       });
       expect(registry.find(provider, "same-region-class")).toMatchObject({
         baseUrl: regionalUrl,
+        input: ["text", "image"],
         parameterCount: 4_000_000_000,
         family: "meta",
       });

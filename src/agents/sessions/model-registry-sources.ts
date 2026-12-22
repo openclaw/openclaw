@@ -290,13 +290,16 @@ export function readGeneratedPluginModelCatalogProviders<
               ? { ...row.inference, chat: row.inference?.chat ?? true, audioInput: false }
               : row.inference;
         const routeApi = model.api ?? provider.api;
-        let input = samePhysicalRoute ? metadata.input : (discovered.input ?? metadata.input);
+        let input = metadata.input;
         if (input) {
-          if (audioDenied && input.includes("audio")) {
+          const shouldStripAudio =
+            audioDenied ||
+            discoveredInference?.chat === false ||
+            (!samePhysicalRoute && !discovered.input?.includes("audio"));
+          if (shouldStripAudio && input.includes("audio")) {
             const filtered = input.filter((modality) => modality !== "audio");
             input = filtered.length > 0 ? filtered : ["text"];
           } else if (
-            samePhysicalRoute &&
             !audioDenied &&
             discoveredInference?.chat !== false &&
             routeApi !== "anthropic-messages" &&
@@ -304,9 +307,6 @@ export function readGeneratedPluginModelCatalogProviders<
             !input.includes("audio")
           ) {
             input = [...input, "audio"];
-          } else if (!samePhysicalRoute && !discovered.input && input.includes("audio")) {
-            const filtered = input.filter((modality) => modality !== "audio");
-            input = filtered.length > 0 ? filtered : ["text"];
           }
         }
         return {

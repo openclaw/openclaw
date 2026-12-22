@@ -548,6 +548,24 @@ export function applyAudioInputModality(
   return base;
 }
 
+function reconcileModelAudioInference(
+  base: ModelDefinitionConfig["inference"],
+  chat: boolean,
+  options: { deny: boolean; clearDenial: boolean },
+): ModelDefinitionConfig["inference"] {
+  if (options.deny) {
+    return { ...base, chat, audioInput: false };
+  }
+  if (options.clearDenial && base?.audioInput === false) {
+    const { audioInput: _audioInput, ...rest } = base;
+    if (chat && rest.chatEvidence === undefined && rest.decision === undefined) {
+      return undefined;
+    }
+    return { ...rest, chat };
+  }
+  return base;
+}
+
 export function resolveListedModelDefaults(id: string, record: Record<string, unknown>) {
   const defaults = resolveOpenAICompatibleModelDefaults(id);
   if (!defaults) {
@@ -637,31 +655,37 @@ function buildOpenAICompatibleLiveModel(
         : exact.input
       : undefined;
     const audioDenied = exactRouteMatches && chat && audioDecision === false;
+    const clearExactAudioDenial =
+      exactRouteMatches && allowExactAudio && exact.inference?.audioInput === false;
+    const chatChanged = chat !== (exact.inference?.chat ?? true);
     const inferenceChanged =
-      chat !== (exact.inference?.chat ?? true) ||
-      (audioDenied && exact.inference?.audioInput !== false);
+      chatChanged ||
+      (audioDenied && exact.inference?.audioInput !== false) ||
+      clearExactAudioDenial;
+    const nextExactInference = inferenceChanged
+      ? reconcileModelAudioInference(
+          chatChanged ? { ...exact.inference, chat } : exact.inference,
+          chat,
+          { deny: audioDenied, clearDenial: clearExactAudioDenial },
+        )
+      : exact.inference;
     const classified =
       inferenceChanged ||
       contextWindow !== exact.contextWindow ||
       resolvedParameterCount !== exact.parameterCount ||
       exactInput !== exact.input
-        ? {
-            ...exact,
-            ...(exactInput !== undefined ? { input: exactInput } : {}),
-            ...(inferenceChanged
-              ? {
-                  inference: {
-                    ...exact.inference,
-                    chat,
-                    ...(audioDenied ? { audioInput: false } : {}),
-                  },
-                }
-              : {}),
-            ...(contextWindow !== undefined ? { contextWindow } : {}),
-            ...(resolvedParameterCount !== undefined
-              ? { parameterCount: resolvedParameterCount }
-              : {}),
-          }
+        ? (() => {
+            const { inference: _existingInference, ...exactWithoutInference } = exact;
+            return {
+              ...exactWithoutInference,
+              ...(exactInput !== undefined ? { input: exactInput } : {}),
+              ...(nextExactInference ? { inference: nextExactInference } : {}),
+              ...(contextWindow !== undefined ? { contextWindow } : {}),
+              ...(resolvedParameterCount !== undefined
+                ? { parameterCount: resolvedParameterCount }
+                : {}),
+            };
+          })()
         : exact;
     if (metadataPolicy !== "configured") {
       return classified;
@@ -749,10 +773,10 @@ function buildOpenAICompatibleLiveModel(
       : unlikely
         ? UNLIKELY_CHAT_INFERENCE
         : exact?.inference;
-  const inference =
-    effectiveRouteMatches && chat && audioDecision === false
-      ? { ...baseInference, chat, audioInput: false }
-      : baseInference;
+  const inference = reconcileModelAudioInference(baseInference, chat, {
+    deny: effectiveRouteMatches && chat && audioDecision === false,
+    clearDenial: effectiveRouteMatches && allowListedAudio,
+  });
 
   const discovered = {
     reasoning: configured?.reasoning ?? reasoning,
@@ -768,8 +792,9 @@ function buildOpenAICompatibleLiveModel(
     return { ...configured, ...discovered };
   }
 
+  const { inference: _exactInference, ...exactWithoutInference } = exact ?? {};
   return {
-    ...exact,
+    ...exactWithoutInference,
     ...(reasoning && defaults
       ? { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap }
       : {}),
@@ -875,10 +900,20 @@ export function buildOpenAICompatibleLiveModels(
         input: applyAudioInputModality(model.input, false, true),
         inference: { ...model.inference, chat: true, audioInput: false },
       });
-    } else if (decision && routeAllowsAudio && !model.input.includes("audio")) {
+    } else if (
+      decision &&
+      routeAllowsAudio &&
+      (!model.input.includes("audio") || model.inference?.audioInput === false)
+    ) {
+      const nextInference = reconcileModelAudioInference(model.inference, true, {
+        deny: false,
+        clearDenial: true,
+      });
+      const { inference: _existingInference, ...modelWithoutInference } = model;
       reconciled.set(id, {
-        ...model,
+        ...modelWithoutInference,
         input: applyAudioInputModality(model.input, true),
+        ...(nextInference ? { inference: nextInference } : {}),
       });
     } else {
       reconciled.set(id, model);

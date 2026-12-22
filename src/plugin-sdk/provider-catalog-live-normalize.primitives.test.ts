@@ -188,6 +188,84 @@ describe("live model catalog primitive fields", () => {
     expect(prefixById.get("vendor/match-v2")?.input).toEqual(["text", "audio"]);
     expect(prefixById.get("vendor/match-v3")?.input).toEqual(["text"]);
 
+    for (const policy of [undefined, "account"] as const) {
+      const [recovered] = buildOpenAICompatibleLiveModels(
+        [{ id: "re-enabled-audio", input_modalities: ["text", "audio"] }],
+        {
+          api: "openai-completions",
+          baseUrl: "https://api.example.com/v1",
+          models: [
+            {
+              id: "re-enabled-audio",
+              name: "Re-enabled Audio",
+              reasoning: false,
+              input: ["text"],
+              inference: { chat: true, audioInput: false },
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+          ],
+        },
+        undefined,
+        undefined,
+        policy,
+      );
+      expect(recovered?.input).toEqual(["text", "audio"]);
+      expect(recovered?.inference?.audioInput).toBeUndefined();
+
+      const [recoveredUnlikely] = buildOpenAICompatibleLiveModels(
+        [{ id: "re-enabled-unlikely", input_modalities: ["text", "audio"] }],
+        {
+          api: "openai-completions",
+          baseUrl: "https://api.example.com/v1",
+          models: [
+            {
+              id: "re-enabled-unlikely",
+              name: "Re-enabled Unlikely",
+              reasoning: false,
+              input: ["text"],
+              inference: { chat: true, chatEvidence: "unlikely", audioInput: false },
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+          ],
+        },
+        undefined,
+        undefined,
+        policy,
+      );
+      expect(recoveredUnlikely?.input).toEqual(["text", "audio"]);
+      expect(recoveredUnlikely?.inference).toEqual({ chat: true, chatEvidence: "unlikely" });
+
+      const [mismatchedStaysDenied] = buildOpenAICompatibleLiveModels(
+        [{ id: "other-route-denied", input_modalities: ["text", "audio"] }],
+        {
+          api: "openai-completions",
+          baseUrl: "https://a.example/v1",
+          models: [
+            {
+              id: "other-route-denied",
+              name: "Other Route Denied",
+              baseUrl: "https://b.example/v1",
+              reasoning: false,
+              input: ["text"],
+              inference: { chat: true, audioInput: false },
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+          ],
+        },
+        undefined,
+        undefined,
+        policy,
+      );
+      expect(mismatchedStaysDenied?.input).toEqual(["text"]);
+      expect(mismatchedStaysDenied?.inference).toEqual({ chat: true, audioInput: false });
+    }
+
     const [exactModalityDenied] = buildOpenAICompatibleLiveModels(
       [{ id: "seeded-text-image", input_modalities: ["text"] }],
       {

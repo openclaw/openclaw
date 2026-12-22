@@ -1324,4 +1324,36 @@ it("resolves attempt audio denial from the matching physical route variant even 
       },
     ),
   ).toBeUndefined();
+
+  const [reGrantedFromDenied] = buildOpenAICompatibleLiveModels(
+    [{ id: "vendor/denied-audio", input_modalities: ["text", "audio"] }],
+    {
+      api: "openai-completions",
+      baseUrl: "https://llm.chutes.ai/v1",
+      models: [exactSeedDenied],
+    },
+  );
+  assert(reGrantedFromDenied);
+  const reGrantedAdmitted = {
+    ...reGrantedFromDenied,
+    provider: "chutes",
+    api: "openai-completions" as const,
+    baseUrl: "https://llm.chutes.ai/v1",
+  };
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "chutes",
+        id: "vendor/denied-audio",
+        api: "openai-completions",
+        baseUrl: "https://llm.chutes.ai/v1",
+        input: ["text"],
+      },
+      undefined,
+      {
+        entries: [reGrantedAdmitted],
+        routeVariants: [reGrantedAdmitted],
+      },
+    ),
+  ).toEqual(["text", "audio"]);
 });
