@@ -9,7 +9,7 @@ import { registerModelsCli } from "./models-cli.js";
 const mocks = vi.hoisted(() => ({
   domain: vi.fn(async () => undefined),
   getRuntimeConfig: vi.fn(() => ({})),
-  gateway: vi.fn(async (_opts: CallGatewayOptions) => ({
+  gateway: vi.fn(async (_opts: CallGatewayOptions): Promise<unknown> => ({
     provider: "openai",
     profileId: "openai:manual",
   })),
@@ -126,6 +126,19 @@ it.each([
   },
 );
 
+it.each([
+  ["list", { profiles: [] }],
+  ["order get", { order: null }],
+] as const)("honors models --json for Gateway-owned auth %s", async (action, expected) => {
+  mocks.gateway.mockResolvedValueOnce({ ts: Date.now(), providers: [] });
+  const write = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+
+  await runAuth(`--json auth ${action} --provider openrouter`);
+
+  expect(write.mock.calls[0]?.[0]).toEqual({ agentId: null, provider: "openrouter", ...expected });
+  expectNoLocalAdmission();
+});
+
 it("delegates models auth list to the live owner via models.authStatus without local admission", async () => {
   const blockedUntil = Date.parse("2026-12-10T12:00:00.000Z");
   const cooldownUntil = Date.parse("2026-12-10T11:30:00.000Z");
@@ -160,7 +173,7 @@ it("delegates models auth list to the live owner via models.authStatus without l
         apiKey: { source: "env", envVar: "OPENROUTER_API_KEY", shadowedByProfiles: true },
       },
     ],
-  } as never);
+  });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth list --provider openrouter");
@@ -204,7 +217,7 @@ it("does not report env shadowing when models.authStatus omits shadowedByProfile
         apiKey: { source: "env", envVar: "OPENROUTER_API_KEY" },
       },
     ],
-  } as never);
+  });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth list --provider openrouter");
@@ -231,7 +244,7 @@ it("delegates models auth order get to the live owner via models.authStatus with
         effectiveProfileOrder: ["openrouter:zeta", "openrouter:alpha"],
       },
     ],
-  } as never);
+  });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth order get --provider openrouter");
@@ -252,7 +265,7 @@ it("delegates paste-api-key --profile-id to the live owner with profile-id capab
   mocks.gateway.mockResolvedValueOnce({
     provider: "openrouter",
     profileId: "openrouter:default",
-  } as never);
+  });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth paste-api-key --provider openrouter --profile-id openrouter:default");
@@ -302,7 +315,7 @@ it("prints the live owner's billing-route notices once beside its profile line",
     provider: "openai",
     profileId: "openai:manual",
     billingRouteWarnings: [notice],
-  } as never);
+  });
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
