@@ -65,10 +65,12 @@ import { checkpointText } from "../../sessions/compaction/checkpoint.test-suppor
 import { prepareAgentCompactionWork } from "../../sessions/compaction/preparation.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import {
   createToolResultPromptProjectionState,
@@ -837,9 +839,9 @@ describe("history guard compaction at the request boundary", () => {
       replayCurrentTranscript: true,
       initialHistoryGuard: true,
     });
-    first.onModelRequest.mockImplementation((active, context) =>
-      resolvePersistedRequestAnchor(context.messages, active),
-    );
+    first.onModelRequest.mockImplementation((active, context) => ({
+      previousRequest: resolvePersistedRequestAnchor(context.messages, active),
+    }));
     replies = ["summary"];
     await first.submit(message.content);
     expect(first.events.filter((event) => event.type === "compaction_end")).toMatchObject([
@@ -885,6 +887,26 @@ describe("history guard compaction at the request boundary", () => {
             entry.message.idempotencyKey === message.idempotencyKey,
         ),
     ).toHaveLength(1);
+  });
+
+  it("checks for a trailing boundary error without copying loaded history", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 1);
+    await appendTurn(writer, 2);
+    const manager = await open(scope);
+    const messages = () =>
+      manager[sessionManagerReadTranscriptBranch]().flatMap((entry) =>
+        entry.type === "message" ? [entry.message] : [],
+      );
+    const loaded = messages();
+    expect(loaded).toHaveLength(4);
+    await removeTrailingRequestBoundaryCompactedMessage({
+      activeSession: { agent: { state: { messages: [] } } },
+      sessionManager: guardSessionManager(manager),
+    });
+    const checked = messages();
+    expect(checked).toHaveLength(4);
+    expect(checked.filter((message, index) => message !== loaded[index])).toEqual([]);
   });
 
   it("refreshes pressure after a same-leaf rewrite and an intentional reset", async () => {
@@ -995,9 +1017,9 @@ describe("warm text compaction at the request boundary", () => {
         replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
       });
       if (retry === "measured") {
-        f.onModelRequest.mockImplementationOnce((active, context) =>
-          resolvePersistedRequestAnchor(context.messages, active),
-        );
+        f.onModelRequest.mockImplementationOnce((active, context) => ({
+          previousRequest: resolvePersistedRequestAnchor(context.messages, active),
+        }));
       }
       const description = "Read a record. ".repeat(1_400);
       f.session.agent.state.tools[0]!.description = description;
@@ -1316,6 +1338,35 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(JSON.stringify(requests[0]?.messages)).toContain("Keep the codeword copper.");
     expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
+  it("labels warm and cold checkpoint requests without changing the following tool turn", async () => {
+    const f = await fixture();
+    const policy = vi.fn((_event: unknown) => {});
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_model_request", handler: policy }]),
+    );
+    try {
+      f.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
+        f.session.agent.streamFn!,
+        { sessionId: f.session.sessionId },
+        "turn",
+      );
+      replies = ["length", "summary", "tool", "done"];
+      await f.submit();
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      await f.submit();
+      expect(f.session.getLastAssistantText()).toBe("done");
+      expect(requests.map(isSummaryRequest)).toEqual([true, true, false, false]);
+      expect(policy.mock.calls.map(([event]) => event)).toMatchObject([
+        { requestKind: "compaction" },
+        { requestKind: "compaction" },
+        { requestKind: "turn" },
+        { requestKind: "turn" },
+      ]);
+    } finally {
+      resetGlobalHookRunner();
+    }
   });
 
   it("sends the cached prefix unchanged plus one unmarked summarize item", async () => {

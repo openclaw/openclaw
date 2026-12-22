@@ -5,7 +5,10 @@ import { expect, it } from "vitest";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { parseModelRef } from "../../agents/model-selection-normalize.js";
 import { resolveCatalogOwnedModelCompat } from "../../agents/model-thinking-compat.js";
-import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
+import {
+  resolveThinkingProfile,
+  resolveThinkingSelectionForModel,
+} from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { modelKey } from "../../shared/model-key.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
@@ -25,6 +28,7 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
+  "kimi/k3.2-flash": kimiK3(false),
   "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
@@ -468,3 +472,83 @@ it("adds no provider thinking hook where catalog rows can own the profile", asyn
     "Put the thinking profile on manifest rows (compat.defaultThinkingLevel / compat.thinkingLevels; src/plugins/AGENTS.md). A hook needs a reason rows cannot express; then update this list.",
   ).toEqual([...PLUGINS_WITH_THINKING_HOOKS].toSorted((a, b) => a.localeCompare(b)));
 }, 120_000);
+
+it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptive on level-based models", () => {
+  const manifest = loadPluginManifest(path.join(repoRoot, "extensions/google"));
+  if (!manifest.ok) {
+    throw new Error(`failed to load google manifest: ${manifest.error}`);
+  }
+  const catalog: ThinkingCatalogEntry[] = [
+    { provider: "google", id: "gemma-4-26b-a4b-it", reasoning: true },
+  ];
+  for (const model of manifest.manifest.modelCatalog?.providers?.google?.models ?? []) {
+    catalog.push({ ...model, provider: "google" });
+  }
+
+  for (const modelId of ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]) {
+    const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
+    expect(profile.levels.map(({ id }) => id)).toContain("adaptive");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "google",
+        model: modelId,
+        catalog,
+        level: "adaptive",
+      }),
+    ).toEqual({
+      requestedLevel: "adaptive",
+      level: "adaptive",
+      supported: true,
+    });
+  }
+
+  for (const [modelId, fallbackLevel] of [
+    ["gemini-4-carbon", "medium"],
+    ["gemini-4-hydrogen", "high"],
+    ["gemini-4-neon", "medium"],
+    ["gemini-4-argon", "medium"],
+    ["gemini-helium", "high"],
+    ["gemini-flash-lite-latest", "medium"],
+    ["gemini-3-flash-preview", "medium"],
+    ["gemini-3.1-pro-preview", "medium"],
+    ["gemini-3.1-flash-lite", "medium"],
+    ["gemini-3.5-flash", "medium"],
+    ["gemini-3.5-flash-lite", "medium"],
+    ["gemini-3.6-flash", "medium"],
+    ["gemini-3.7-flash", "medium"],
+    ["gemini-3.8-flash", "medium"],
+    ["gemma-4-26b-a4b-it", "medium"],
+  ] as const) {
+    const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
+    expect(profile.levels.map(({ id }) => id)).not.toContain("adaptive");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "google",
+        model: modelId,
+        catalog,
+        level: "adaptive",
+      }),
+    ).toEqual({
+      requestedLevel: "adaptive",
+      level: fallbackLevel,
+      supported: false,
+    });
+  }
+
+  for (const provider of ["google", "google-vertex", "google-gemini-cli"] as const) {
+    const providerCatalog = Array.from(catalog, (entry) => Object.assign({}, entry, { provider }));
+    for (const [modelId, expectedDefault] of [
+      ["gemini-4-hydrogen", "high"],
+      ["gemini-helium", "high"],
+      ["gemini-4-neon", "medium"],
+    ] as const) {
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: modelId,
+          catalog: providerCatalog,
+        }).level,
+      ).toBe(expectedDefault);
+    }
+  }
+});

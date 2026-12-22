@@ -136,8 +136,7 @@ export function createSessionRowProvenance() {
       const older = newer === offered ? current : offered;
       let observation = observations.get(newer);
       const olderValues: Record<string, unknown> = older;
-      const next = { ...newer, key: current.key };
-      const nextValues: Record<string, unknown> = next;
+      let next = newer === current ? undefined : { ...newer, key: current.key };
       const projectedFields =
         newer.rowMode === "dashboard"
           ? SESSION_DASHBOARD_ROW_FIELDS
@@ -153,9 +152,11 @@ export function createSessionRowProvenance() {
         const value = olderValues[field];
         if (
           value !== undefined &&
-          !Object.hasOwn(next, field) &&
+          !Object.hasOwn(next ?? current, field) &&
           !observation?.cleared?.has(field)
         ) {
+          next ??= { ...current };
+          const nextValues: Record<string, unknown> = next;
           nextValues[field] = value;
         }
       }
@@ -165,6 +166,7 @@ export function createSessionRowProvenance() {
         const fromOffer = !different && newerThan(incoming.children, held.children);
         const links = fromOffer ? offered : current;
         if (links !== newer) {
+          next ??= { ...current };
           if (links.childSessions) {
             next.childSessions = links.childSessions;
           } else {
@@ -182,19 +184,27 @@ export function createSessionRowProvenance() {
           };
         }
       }
-      if (next.swarm && older.swarm) {
-        next.swarm = {
-          ...next.swarm,
-          groups: next.swarm.groups.map((group) => {
-            const previous = older.swarm?.groups.find((item) => item.groupId === group.groupId);
-            return group.children === undefined &&
-              previous?.children &&
-              JSON.stringify({ ...group, children: undefined }) ===
-                JSON.stringify({ ...previous, children: undefined })
-              ? { ...group, children: previous.children }
-              : group;
-          }),
-        };
+      const swarm = (next ?? current).swarm;
+      if (swarm && older.swarm) {
+        const groups = swarm.groups.slice();
+        for (const [index, group] of swarm.groups.entries()) {
+          if (group.children !== undefined) {
+            continue;
+          }
+          const previous = older.swarm.groups.find((item) => item.groupId === group.groupId);
+          if (
+            previous?.children &&
+            JSON.stringify({ ...group, children: undefined }) ===
+              JSON.stringify({ ...previous, children: undefined })
+          ) {
+            groups[index] = { ...group, children: previous.children };
+          }
+        }
+        next ??= { ...current };
+        next.swarm = { ...swarm, groups };
+      }
+      if (!next) {
+        return current;
       }
       const result =
         (different || next.snapshotAt === current.snapshotAt) &&

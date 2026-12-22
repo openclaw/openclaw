@@ -1,6 +1,7 @@
 import type { AudioResource } from "@discordjs/voice";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, onTestFinished, vi } from "vitest";
+import type { DiscordAudioCommand } from "./audio-worker-protocol.js";
 import { createRealtimePlaybackFixture } from "./realtime-playback.integration.test-support.js";
 
 function pcmTone(audioMs: number, amplitude = 4_000): Buffer {
@@ -231,6 +232,65 @@ it.each(["queued", "backlogged"] as const)(
     expect(lane.onTerminalError).not.toHaveBeenCalled();
   },
 );
+
+it("bounds queued continuous silence without dropping accepted pauses or successor speech", async () => {
+  const fixture = createRealtimePlaybackFixture(undefined, { outputAudioMode: "continuous" });
+  const next = fixture.createLane();
+  const playbackComplete = createDeferred<void>();
+  const heard: string[] = [];
+  const pauses: number[] = [];
+  const resources = new Set<AudioResource>();
+  const audio = fixture.roomPlayer.audio;
+  const send = audio.send.bind(audio);
+  const commands: DiscordAudioCommand[] = [];
+  audio.send({ type: "output-hold", hold: true });
+  const deferred = vi.spyOn(audio, "send").mockImplementation((command) => {
+    commands.push(command);
+  });
+  fixture.player.on("stateChange", (_previous, state) => {
+    if (state.status !== fixture.voiceSdk.AudioPlayerStatus.Idle) {
+      resources.add(state.resource);
+    }
+  });
+  onTestFinished(() => {
+    deferred.mockRestore();
+    fixture.player.off("error", playbackComplete.reject);
+    fixture.close();
+  });
+  fixture.player.once("error", playbackComplete.reject);
+  fixture.onTerminalError.mockImplementation(playbackComplete.reject);
+  next.onTerminalError.mockImplementation(playbackComplete.reject);
+  const record = (speaker: string) => {
+    heard.push(speaker);
+    if (heard.length === 3) {
+      playbackComplete.resolve();
+    }
+  };
+  fixture.callbacks.onAudio(pcmTone(100));
+  fixture.callbacks.onMark?.("first", () => record("first"));
+  fixture.callbacks.onAudio(Buffer.alloc(2_400 * 48));
+  fixture.callbacks.onMark?.("pause", () => {
+    pauses.push(fixture.requireActiveState("expected accepted pause").resource.playbackDuration);
+  });
+  for (let frame = 0; frame < 100; frame += 1) {
+    fixture.callbacks.onAudio(Buffer.alloc(20 * 48));
+  }
+  next.callbacks.onAudio(pcmTone(100));
+  next.callbacks.onMark?.("next", () => record("next"));
+  fixture.callbacks.onAudio(pcmTone(100));
+  fixture.callbacks.onMark?.("last", () => record("last"));
+  deferred.mockRestore();
+  commands.forEach((command) => send(command));
+  audio.send({ type: "output-hold", hold: false });
+  await playbackComplete.promise;
+  expect(heard).toEqual(["first", "next", "last"]);
+  expect(pauses).toEqual([2_500]);
+  expect(
+    Array.from(resources).reduce((total, resource) => total + resource.playbackDuration, 0),
+  ).toBe(2_700);
+  expect(fixture.onTerminalError).not.toHaveBeenCalled();
+  expect(next.onTerminalError).not.toHaveBeenCalled();
+}, 10_000);
 
 it("keeps PCM marks truthful across repeated partial-frame underflows", async () => {
   const fixture = createRealtimePlaybackFixture();

@@ -46,6 +46,7 @@ import {
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { readUpdateRunStatusWithOwedSteps } from "../infra/update-run-status.js";
+import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
@@ -346,23 +347,41 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
   },
 );
 
-it.each(["timestamps", "gitCommit"] as const)(
+it.each(["timestamps", "gitCommit", "npmSelector", "clawhubSelector"] as const)(
   "reloads a boot-maintained plugin only when its artifact changes (%s)",
   async (change) => {
     const state = await useState("openclaw-boot-plugin-identity-");
+    const source =
+      change === "npmSelector"
+        ? {
+            source: "npm" as const,
+            spec: "@example/plugin@1.0.0",
+            resolvedSpec: "@example/plugin@1.0.0",
+          }
+        : change === "clawhubSelector"
+          ? {
+              source: "clawhub" as const,
+              spec: "clawhub:@example/plugin@1.0.0",
+              clawhubPackage: "@example/plugin",
+            }
+          : {
+              source: "git" as const,
+              spec: "git+https://example.com/example.git",
+              gitCommit: "a".repeat(40),
+            };
     const previous = {
-      source: "git" as const,
-      spec: "git+https://example.com/example.git",
+      ...source,
       installPath: path.join(state, "plugins", "example"),
       version: "1.0.0",
-      gitCommit: "a".repeat(40),
       resolvedAt: "2026-11-27T00:00:00.000Z",
       installedAt: "2026-11-27T00:00:00.000Z",
       acceptedSurfaceAt: "2026-11-27T00:00:00.000Z",
     };
     const current = {
       ...previous,
-      gitCommit: change === "gitCommit" ? "b".repeat(40) : previous.gitCommit,
+      ...(change === "gitCommit" ? { gitCommit: "b".repeat(40) } : {}),
+      ...(change === "npmSelector" ? { spec: "@example/plugin" } : {}),
+      ...(change === "clawhubSelector" ? { spec: "clawhub:@example/plugin" } : {}),
       resolvedAt: "2026-11-29T00:00:00.000Z",
       installedAt: "2026-11-29T00:00:00.000Z",
       acceptedSurfaceAt: "2026-11-29T00:00:00.000Z",
@@ -404,7 +423,7 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
-it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
+it.each(["queued", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
@@ -435,14 +454,12 @@ it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
     if (outcome !== "uncertain") {
       retainGatewayResponsePayload(refusal, undefined);
     }
-    const reload = vi
-      .fn(async () => ({
-        operationId: "reload",
-        generation: 2,
-        pluginIds: outcome === "partial" ? ["other"] : ["example"],
-      }))
-      .mockRejectedValueOnce(refusal);
-    if (outcome === "still draining") {
+    const reload = vi.fn(async () => ({
+      operationId: "reload",
+      generation: 2,
+      pluginIds: outcome === "partial" ? ["other"] : ["example"],
+    }));
+    if (outcome !== "partial") {
       reload.mockRejectedValueOnce(refusal);
     }
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
@@ -456,24 +473,21 @@ it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
       steps: expect.arrayContaining([
         expect.objectContaining({
           step: "plugins",
-          status: outcome === "recovers" || outcome === "partial" ? "completed" : "failed",
+          status: outcome === "uncertain" ? "failed" : "completed",
+          ...(outcome === "queued"
+            ? { detail: expect.stringContaining("example replacement waits for running turns") }
+            : {}),
         }),
       ]),
     });
-    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
-      outcome === "recovers"
-        ? []
-        : [
-            expect.objectContaining({
-              id: "plugin-convergence",
-              runId: outcome === "partial" ? prior.runId : run.runId,
-            }),
-          ],
-    );
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual([
+      expect.objectContaining({
+        id: "plugin-convergence",
+        runId: outcome === "uncertain" ? run.runId : prior.runId,
+      }),
+    ]);
     expect(runCommandWithTimeout).toHaveBeenCalledOnce();
-    expect(reload.mock.calls).toEqual(
-      outcome === "uncertain" ? [[targets]] : [[targets], [targets]],
-    );
+    expect(reload.mock.calls).toEqual([[targets]]);
     expect(notices).toEqual([]);
   },
 );
@@ -732,6 +746,26 @@ it("leaves an unmeasured restart start unknown", async () => {
   const restarting = settled?.steps.find((step) => step.step === "restarting");
   expect(restarting?.endedAtMs).toBe(at);
   expect(restarting?.startedAtMs).toBeUndefined();
+});
+
+it("includes old Gateway shutdown in a locally prepared update's downtime", async () => {
+  await useState("openclaw-trial-");
+  openOpenClawStateDatabase({ env: process.env });
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+  await writes.recordUpdateRunPhaseAsync(run.runId, "activating");
+  const trial = trialFor(run.runId, "pending");
+  await writeTrial(trial);
+  const fence = Date.now();
+  await recordUpdateRestartFence(undefined, fence);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(fence));
+  const settled = await settleTrialHistory({
+    ...trial,
+    phase: "committed",
+    outcome: { status: "succeeded", at: fence + 675_970, downtimeMs: 346_577 },
+  });
+  expect(settled?.downtimeMs).toBe(675_970);
+  expect(settled?.steps.find((step) => step.step === "activating")?.endedAtMs).toBe(fence);
+  expect(settled?.steps.find((step) => step.step === "restarting")?.startedAtMs).toBe(fence);
 });
 
 it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
@@ -1385,7 +1419,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     },
     prefix,
   );
-  await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+  const finished = await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
   for (const release of [obsolete, blocked, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
@@ -1402,10 +1436,19 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     { timeout: 10_000 },
   );
   expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
-  await vi.waitFor(() =>
-    expect(maintenanceWarning).toHaveBeenCalledWith(
-      expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
-    ),
+  await vi.waitFor(async () => {
+    const { lastRun } = await getUpdateRunStatusAsync();
+    expect(lastRun).toMatchObject({
+      runId: run.runId,
+      status: "succeeded",
+      finishedAtMs: finished.finishedAtMs,
+    });
+    expect(updateRunWarningMessages(lastRun?.steps ?? [])).toEqual([
+      expect.stringContaining("remove an old version"),
+    ]);
+  });
+  expect(maintenanceWarning).toHaveBeenCalledWith(
+    expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
   );
   for (const kept of [previous, selected]) {
     expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
@@ -1413,11 +1456,12 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
 });
 
 it.each([
-  { service: "the release launcher", owed: false },
-  { service: "another installation", owed: true },
+  { service: "the release launcher", finished: false, owed: false },
+  { service: "the release launcher", finished: true, owed: false },
+  { service: "another installation", finished: false, owed: true },
 ])(
-  "a committed release update settles an earlier owed service definition only when $service serves it",
-  async ({ owed }) => {
+  "checks the owed service definition at readiness with $service (run already finished: $finished)",
+  async ({ finished, owed }) => {
     const state = await fs.realpath(await useState("openclaw-owed-service-"));
     vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: state });
     for (const key of [
@@ -1459,6 +1503,9 @@ it.each([
     const denied = "Scheduled Task definition upgrade failed: ERROR: Access is denied.";
     recordUpdateRunOwedStep(earlier.runId, "service-definition", denied);
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    if (finished) {
+      await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+    }
     await writeTrial({
       ...trialFor(run.runId, "committed"),
       outcome: { status: "succeeded", at: Date.now() },

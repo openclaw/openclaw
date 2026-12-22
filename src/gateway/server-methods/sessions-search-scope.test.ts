@@ -40,6 +40,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { retainSessionListForegroundWork } from "../session-projection-work.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import * as sessionLists from "../session-utils-list.js";
@@ -51,7 +52,6 @@ import {
   sessionReadHandlers,
   disposeSessionReadContexts,
 } from "./sessions-read-cache.test-support.js";
-import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -135,16 +135,48 @@ async function seed(
   return sessionKey;
 }
 
-test("rejects an agentId that only selects a configured agent after rewriting", () => {
-  const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+test("rejects rewritten agent selectors without changing search scope defaults", async () => {
+  await withSearchState(async () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const owner = ensureProfileForEmail("search-selector@example.test").id;
+    const main = await seed("main", "main", owner, "needle");
+    const work = await seed("work", "main", owner, "needle");
+    const context = requestContext(cfg);
+    const client = identifiedClient(owner);
 
-  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "work 中文" })).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message: 'Unknown agent id "work 中文"' },
-  });
-  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "WORK" })).toMatchObject({
-    ok: true,
-    agentId: "work",
+    for (const params of [
+      { agentId: "work 中文", sessionKeys: [work] },
+      { scope: { agentId: "work 中文" } },
+      { scope: { agentId: "" } },
+    ]) {
+      expect(await search(context, client, { query: "needle", ...params })).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST" },
+      });
+    }
+    for (const [params, keys] of [
+      [{ agentId: "WORK", sessionKeys: [work] }, [work]],
+      [{ scope: { agentId: "work" } }, [work]],
+      [{ scope: { agentId: " WORK " } }, [work]],
+      [{ scope: { agentId: "main" } }, [main]],
+      [{ scope: { agentId: "missing-agent" } }, []],
+      [{ scope: { agentId: "   " } }, [main]],
+      [{ scope: {} }, [main, work]],
+      [{}, [main]],
+    ] as const) {
+      const result = await search(context, client, { query: "needle", ...params });
+      expect(result.ok, result.error?.message).toBe(true);
+      expect(
+        result.payload?.results.map((hit) => hit.sessionKey).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(keys.toSorted((a, b) => a.localeCompare(b)));
+    }
   });
 });
 
@@ -227,14 +259,11 @@ test.each(["needle", "会"])(
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          sessions: { others: "none" },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const visible = ["recall-first", "recall-second"];
@@ -331,14 +360,11 @@ test("recall intersects tool visibility and sharing over mixed physical owners",
         defaults: { sandbox: { sessionToolsVisibility: "spawned" } },
       },
       tools: { sessions: { visibility: "all" }, agentToAgent: { enabled: true } },
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { sessions: { others: "invited" }, agents: "*", scopes: ["operator.read"] },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        sessions: { others: "invited" },
+        agents: "*",
+        scopes: ["operator.read"],
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const requester = "agent:main:requester";
@@ -994,14 +1020,11 @@ test.each(["view", "invited"] as const)(
       const context = requestContext({
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
-        gateway: {
-          roles: {
-            default: "viewer",
-            definitions: {
-              viewer: { sessions: { others }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("viewer", {
+          sessions: { others },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       });
       setRuntimeConfigSnapshot(context.getRuntimeConfig());
       const client = identifiedClient(viewer);

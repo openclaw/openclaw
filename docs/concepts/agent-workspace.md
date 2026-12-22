@@ -66,9 +66,8 @@ If you already manage the workspace files yourself, disable bootstrap file creat
 
 ## Sharing generated memory files
 
-The bundled Dreaming writer that used `agents.defaults.workspaceFileMode` and
-`agents.entries.<agentId>.workspaceFileMode` was retired. OpenClaw still accepts
-these settings but bundled memory no longer uses them. Existing files keep their
+Bundled memory ignores `agents.defaults.workspaceFileMode` and
+`agents.entries.<agentId>.workspaceFileMode`. Existing files keep their
 permissions. New session imports are private (`0600`), even in a workspace that
 previously used `0660` for shared reports. Review excerpts before sharing them.
 

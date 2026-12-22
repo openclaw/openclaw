@@ -12,6 +12,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function commitBase(root: string) {
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "base"]]) {
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  }
+}
+
 it("distinguishes ID presence and type checks from identity comparisons", () => {
   const cases: [string, number][] = [
     ["target.sessionId !== undefined", 0],
@@ -43,6 +53,44 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
   }
 });
 
+it("blocks new session comparisons on main while reporting inherited pins", () => {
+  const root = tempDirs.make("openclaw-session-ci-");
+  const { file, read, write } = fixtureFiles(root);
+  const source = "src/gateway/server-methods/sessions-read-by-key.ts";
+  const inherited = "src/gateway/other.ts";
+  const baseline = "config/session-identity-allowlist.txt";
+  const comparison = "stored.sessionId === entry.sessionId;\n";
+  const original = comparison.repeat(3);
+  write(source, original);
+  write(inherited, comparison);
+  write(baseline, `${source}\t6\n`);
+  commitBase(root);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", file("summary.md"));
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const check = () => main(root, ["--base", "HEAD", "--no-merge-base"]);
+
+  expect(check()).toBe(0);
+  expect(read("summary.md")).toContain(`${inherited}: 2 &gt; 0`);
+  write(
+    source,
+    original +
+      "stored.sessionId === entry.sessionId && stored.lifecycleRevision === entry.lifecycleRevision;\n",
+  );
+  expect(check()).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${source}: 10 > 6`));
+  write(baseline, `${source}\t10\n`);
+  expect(check()).toBe(1);
+  write(baseline, `${source}\t6\n`);
+  write(source, original);
+  write(inherited, comparison.repeat(2));
+  expect(check()).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${inherited}: 4 > 2`));
+});
+
 it.each([
   {
     kind: "retrospective QA evidence",
@@ -63,13 +111,7 @@ it.each([
   write(excludedFile, "export {};\n");
   write(adjacentFile, "export {};\n");
   write("config/session-identity-allowlist.txt", "");
-  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
-      cwd: root,
-      env: createNestedGitEnv(),
-      stdio: "ignore",
-    });
-  }
+  commitBase(root);
   write(excludedFile, comparison);
   vi.spyOn(console, "log").mockImplementation(() => {});
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -77,6 +119,19 @@ it.each([
   write(adjacentFile, comparison);
   expect(main(root, ["--base", "HEAD"])).toBe(1);
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
+});
+
+it("distinguishes the file log revision error from session identity refusals", () => {
+  const path = "src/logging/logger-file-transport.ts";
+  const failure = 'throw new Error("File log changed before its replacement");';
+  expect(countSessionIdentityPins(failure, path)).toBe(0);
+  expect(countSessionIdentityPins(failure, "src/logging/other.ts")).toBe(1);
+  expect(
+    countSessionIdentityPins('throw new Error("Session changed before replacement");', path),
+  ).toBe(1);
+  expect(
+    countSessionIdentityPins(`if (entry.sessionId === target.sessionId) ${failure}`, path),
+  ).toBe(3);
 });
 
 it("distinguishes the updater rollback trial from chat session identity", () => {
@@ -133,13 +188,7 @@ it("accepts a presence guard without allowing additional identity comparisons", 
   const comparison = "previous.sessionId === target.sessionId";
   write(sourcePath, "export const matches = " + comparison + ";\n");
   write("config/session-identity-allowlist.txt", sourcePath + "\t2\n");
-  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
-      cwd: root,
-      env: createNestedGitEnv(),
-      stdio: "ignore",
-    });
-  }
+  commitBase(root);
   vi.spyOn(console, "log").mockImplementation(() => {});
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   write(
@@ -171,13 +220,7 @@ it.each([30, 10])("funds the capped custody transfer from %s actual base pins", 
   write(owner, "export {};\n");
   write(unrelated, "export {};\n");
   write(baseline, `${caller}\t30\n`);
-  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
-      cwd: root,
-      env: createNestedGitEnv(),
-      stdio: "ignore",
-    });
-  }
+  commitBase(root);
   vi.spyOn(console, "log").mockImplementation(() => {});
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   write(caller, comparison.repeat(5));
@@ -241,7 +284,7 @@ it("funds transfers only from pins removed at verified rename destinations", () 
   write(caller, comparison.repeat(5));
   write(unchanged, comparison.repeat(3));
   write(owner, "export {};\n");
-  write(baseline, `${caller}\t10\n${unchanged}\t6\n`);
+  write(baseline, `${caller}\t10\n${unchanged}\t6\nsrc/feature/deleted.ts\t4\n`);
   git("init");
   git("add", ".");
   git("commit", "-m", "fixture");

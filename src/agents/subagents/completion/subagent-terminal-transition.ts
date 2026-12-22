@@ -56,7 +56,6 @@ function resolveTerminalRequest(
   entry: SubagentRunRecord,
   completeParams: SubagentCompletionRequest,
   now: number,
-  liveStructuredOutput: SubagentRunRecord["structuredOutput"],
 ) {
   let completionReason = completeParams.reason;
   let requestedEndedAt = completeParams.endedAt ?? now;
@@ -80,14 +79,6 @@ function resolveTerminalRequest(
     shouldDrainExistingTerminal && entry.execution.outcome
       ? entry.execution.outcome
       : completeParams.outcome;
-  if (
-    liveStructuredOutput?.structured !== undefined &&
-    completionOutcome.status === "error" &&
-    completionOutcome.error === "completed"
-  ) {
-    completionOutcome = { status: "ok" };
-    completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
-  }
   const observedStartedAt =
     !shouldDrainExistingTerminal &&
     typeof completeParams.startedAt === "number" &&
@@ -124,9 +115,8 @@ function prepareTerminalCompletion(
   entry: SubagentRunRecord,
   request: SubagentCompletionRequest,
   now: number,
-  structuredOutput: SubagentRunRecord["structuredOutput"],
 ) {
-  const terminal = resolveTerminalRequest(entry, request, now, structuredOutput);
+  const terminal = resolveTerminalRequest(entry, request, now);
   return {
     captureOutcome: withSubagentOutcomeTiming(terminal.completionOutcome, {
       startedAt: terminal.observedStartedAt ?? entry.execution.startedAt,
@@ -237,7 +227,7 @@ function planTerminalCompletion(
     terminalReply,
     missingRequiredReply,
     ...terminal
-  } = resolveTerminalRequest(entry, completeParams, prepared.now, liveStructuredOutput);
+  } = resolveTerminalRequest(entry, completeParams, prepared.now);
   let { completionOutcome, completionReason } = terminal;
   const killIntent = entry.killIntent;
   if (killIntent) {

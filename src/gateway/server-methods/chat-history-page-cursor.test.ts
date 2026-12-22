@@ -431,3 +431,57 @@ it("keeps recovery context when an older cursor excludes the successful boundary
     ]);
   });
 });
+
+it("pages incognito history by cursor and session-bound message", async () => {
+  await withHistoryState(async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const seedIncognito = async (name: string) => {
+      const incognito = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:incognito-${name}`,
+        sessionId: `incognito-${name}`,
+      };
+      await upsertSessionEntryCore(incognito, {
+        sessionId: incognito.sessionId,
+        updatedAt: 1,
+        incognito: true,
+      });
+      for (let index = 0; index < 4; index += 1) {
+        await appendTranscriptMessage(incognito, {
+          eventId: `${name}-${index}`,
+          message: makeMessage(`Message ${index}`, {
+            role: index % 2 ? "assistant" : "user",
+          }),
+        });
+      }
+      return incognito;
+    };
+    const current = await seedIncognito("cursor");
+    const other = await seedIncognito("other");
+    const context = await createHistoryReadContext();
+    const request = historyRpc(context, current.sessionKey);
+
+    const tail = historyPayload(await request("chat.history", { limit: 2 }));
+    expect(messageIds(tail)).toEqual(["cursor-2", "cursor-3"]);
+    expect(tail.olderCursor).toEqual(expect.any(String));
+    const older = historyPayload(
+      await request("chat.history", { cursor: tail.olderCursor, limit: 2 }),
+    );
+    expect(messageIds(older)).toEqual(["cursor-0", "cursor-1"]);
+    const anchored = historyPayload(
+      await request("chat.history", {
+        sessionId: current.sessionId,
+        messageId: "cursor-1",
+        limit: 2,
+      }),
+    );
+    expect(messageIds(anchored)).toContain("cursor-1");
+
+    expectHistoryError(
+      await historyRpc(context, other.sessionKey)("chat.history", {
+        cursor: tail.olderCursor,
+      }),
+      { code: "INVALID_REQUEST", message: "sessionId does not belong to sessionKey" },
+    );
+  });
+});

@@ -24,7 +24,7 @@ openclaw browser dialog --accept
 openclaw browser dialog --dismiss --dialog-id d1
 ```
 
-Managed Chrome profiles save ordinary click-triggered downloads into the OpenClaw downloads directory (`/tmp/openclaw/downloads` by default, or the configured temp root). Use `waitfordownload` or `download` when the agent needs to wait for a specific file and return its path. Those explicit waiters own the next download. Uploads accept files from the OpenClaw temp uploads root and OpenClaw-managed inbound media, including `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved path inside the managed inbound media directory. Nested media refs, traversal, and arbitrary local paths are rejected. Upload waiters belong to the selected tab; a new upload on that tab replaces its previous waiter. Cancelling a pending locator click, typing, or upload leaves other tabs connected.
+Managed Chrome profiles save ordinary click-triggered downloads into the OpenClaw downloads directory (`/tmp/openclaw/downloads` by default, or the configured temp root). Use `waitfordownload` to recover an export that starts after the click returns. It returns the oldest pending download of that kind from the tab, or waits for the next one. Downloads already returned by a browser action are not returned again. Use `download` with a ref and path to wait for a new download triggered by that click. Uploads accept files from the OpenClaw temp uploads root and OpenClaw-managed inbound media, including `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved path inside the managed inbound media directory. Nested media refs, traversal, and arbitrary local paths are rejected. Upload waiters belong to the selected tab; a new upload on that tab replaces its previous waiter. Cancelling a pending locator click, typing, or upload leaves other tabs connected.
 
 Pass the trigger `--ref` with `upload` so OpenClaw arms the chooser and clicks
 in one request. Paths-only `upload` still works when a later trigger is
@@ -47,7 +47,11 @@ the existing timeout and cancellation still apply.
 
 Explicit download paths and `trace stop --out` preserve filename whitespace where the filesystem supports it. Quote these paths, for example `openclaw browser download <ref> " report.pdf "`. Output paths must stay inside their managed download or trace directory.
 
-If saving a download fails, OpenClaw requests cancellation of the transfer and reports the original save error. Correct the output path or filesystem problem before starting a new download.
+If saving a new download fails, OpenClaw requests cancellation of the transfer and reports the original save error. Correct the output path or filesystem problem before starting a new download.
+
+When reusing a saved path, `waitfordownload` reports an error if that file was moved or deleted. It skips that entry, so you can run it again to check for another download. When another destination is requested, OpenClaw copies from the browser's retained download and checks the new file instead.
+
+Files collected by an action that fails are not available to `waitfordownload`.
 
 If a page closes before its next download starts, the pending download wait rejects
 immediately. Accepted downloads keep their existing save and cancellation behavior.

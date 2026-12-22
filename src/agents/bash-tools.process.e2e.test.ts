@@ -283,20 +283,22 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
   }
 });
 
-test("pastes multiline JSON unchanged into piped stdin", async () => {
+test("pastes multiline JSON unchanged and submits it with LF on piped stdin", async () => {
   const scopeKey = "agent:main:paste-json";
   const run = await runSandboxProcess({
     command: "read-json",
-    child: 'console.log(JSON.parse(require("node:fs").readFileSync(0, "utf8")).answer)',
+    child: 'console.log(JSON.stringify(require("node:fs").readFileSync(0, "utf8")))',
     stdinMode: "pipe-open",
     finalizeExec: async () => {},
     scopeKey,
   });
   markBackgrounded(run.session);
   const { checkRunning } = processActions(scopeKey, run.session.id);
-  await checkRunning("paste", { text: '{\n\t"answer": 42\n}\n' });
+  const text = '{\n\t"answer": 42\n}';
+  await checkRunning("paste", { text });
+  await checkRunning("submit");
   await checkRunning("write", { eof: true });
-  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: "42" });
+  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: JSON.stringify(`${text}\n`) });
 });
 
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");

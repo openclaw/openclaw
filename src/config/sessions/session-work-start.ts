@@ -7,6 +7,7 @@ import {
   isIncognitoSessionKey,
 } from "../../shared/incognito-session-key.js";
 import type { InternalSessionEntry } from "./types.js";
+import { formatSessionWorkStartChange } from "./work-start-error.js";
 
 type SessionWorkStartEntry = Pick<
   InternalSessionEntry,
@@ -85,7 +86,7 @@ export function resolveSessionWorkStartBlock(
   if (options?.expectedSessionId && !matchesWorkTarget(entry, options.expectedSessionId)) {
     return new SessionWorkStartError(
       "changed",
-      `Session "${sessionKey}" changed while starting work. Retry.`,
+      formatSessionWorkStartChange(sessionKey, "session replaced"),
     );
   }
   const incognitoExpiresAt = entry ? resolveIncognitoSessionExpiresAt(entry) : undefined;

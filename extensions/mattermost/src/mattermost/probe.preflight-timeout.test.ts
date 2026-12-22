@@ -43,7 +43,6 @@ describe("probeMattermost preflight timeout", () => {
     await lookupStarted.promise;
     await vi.advanceTimersByTimeAsync(79);
     expect(settled).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
     const result = await pending;

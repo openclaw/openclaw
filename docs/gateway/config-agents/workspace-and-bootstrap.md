@@ -31,8 +31,8 @@ The bundled Dreaming writer is removed after stable `2026.12.15` and beta
 the removal, this setting is retained for compatibility. See
 [Dreaming release applicability and guides](/concepts/memory#existing-dreaming-data).
 
-In builds with the removal, this setting does not control `MEMORY.md` or make
-session imports shared. New files under `memory/session-backfill/` are private (`0600`), even if
+Plugins can still read this setting and the per-agent override. After the removal,
+bundled memory ignores both. New files under `memory/session-backfill/` are private (`0600`), even if
 this setting is `"0660"`. Doctor reports the change without removing the setting
 or changing permissions on existing files.
 

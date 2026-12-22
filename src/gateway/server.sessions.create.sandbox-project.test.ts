@@ -22,6 +22,7 @@ import {
   syncGitHubIdentity,
 } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import {
   projectRequesterForClient,
@@ -175,19 +176,12 @@ test.each(["all", "off"] as const)(
           other: { workspace: outside },
         },
       },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
-              agents: ["main"],
-              sessions: { others: "none" as const },
-              sandbox: requireSandbox ? ("required" as const) : undefined,
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
+        agents: ["main"],
+        sessions: { others: "none" as const },
+        sandbox: requireSandbox ? ("required" as const) : undefined,
+      }),
     });
     const cfg = makeConfig();
     let activeCfg: ReturnType<typeof getRuntimeConfig> = cfg;
@@ -337,19 +331,12 @@ test("role project grants open private projects only in isolated worktrees", asy
   const baseCfg = getRuntimeConfig();
   const makeConfig = (projects?: "*" | string[]) => ({
     ...baseCfg,
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
-            agents: ["main"],
-            sessions: { others: "none" as const },
-            ...(projects ? { projects } : {}),
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      scopes: ["operator.sessions.read" as const, "operator.sessions.write" as const],
+      agents: ["main"],
+      sessions: { others: "none" as const },
+      ...(projects ? { projects } : {}),
+    }),
   });
   let context!: ReturnType<typeof createDirectChatContext>;
   const useConfig = async (projects?: "*" | string[]) => {

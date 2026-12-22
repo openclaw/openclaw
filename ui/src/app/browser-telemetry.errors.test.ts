@@ -3,6 +3,7 @@ import { faro } from "@grafana/faro-web-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { traceGatewayRequest } from "../api/gateway-request-trace.ts";
 import { startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
+import { BROWSER_TELEMETRY_EXPORT_METHOD } from "./browser-telemetry.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 
 const stops: Array<() => void> = [];
@@ -20,6 +21,10 @@ it("keeps errors on their click and stops SDK event capture", async () => {
     snapshot: {
       phase: "connected",
       client: { request: async (_method: string, batch: unknown) => batches.push(batch) },
+      hello: {
+        features: { methods: [BROWSER_TELEMETRY_EXPORT_METHOD] },
+        auth: { role: "operator", scopes: ["operator.write"] },
+      },
     },
     subscribe: () => () => {},
   } as unknown as ApplicationGateway;

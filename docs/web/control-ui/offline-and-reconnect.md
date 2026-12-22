@@ -64,6 +64,10 @@ after acceptance. For long operations such as downloads or workspace restores,
 older Gateways use only the silence check. Ordinary chat sends still use the
 60-second limit.
 
+If the Gateway takes at least five seconds to acknowledge a send and the visible
+chat stays quiet, the chat checks the run status sooner than usual. If the run
+has finished, the chat loads the saved reply without resending your message.
+
 The browser does not automatically replay a one-time approval command sent
 during another turn. Its reply deadline is 60 seconds, or five minutes on an
 older Gateway, including when you attach audio. If the command times out, check
@@ -176,6 +180,9 @@ history.
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
 | **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
 
+- If the chat resets while **Retry** is waiting, or the browser can't confirm
+  it's still the same conversation, the message stays **Not sent**. Your draft
+  stays in the composer. Check the current chat before choosing **Retry** again.
 - **Retry** on a message with an unknown conversation binds it to the
   conversation you are viewing. If an older Gateway could not verify an earlier
   send, **Retry** keeps the original ID.

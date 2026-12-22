@@ -6,6 +6,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -249,7 +250,10 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     );
   };
   const workerNodeDesktopStreamBroker = params.nodeDesktopStreamBroker;
-  const workerNodePortalCarrier = createWorkerNodePortalCarrier({ store: params.startup.store });
+  const workerNodePortalCarrier =
+    gatewaySubsystems.portals && gatewaySubsystems.nodes
+      ? createWorkerNodePortalCarrier({ store: params.startup.store })
+      : undefined;
   const workerNodeDesktopCarrier = workerNodeDesktopStreamBroker
     ? createWorkerNodeDesktopCarrier({
         store: params.startup.store,
@@ -282,19 +286,33 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   const nodeWorkspaceTransfer = createNodeWorkspaceTransferService({
     getOwner: (environmentId) => params.startup.store.getTransferOwner(environmentId),
   });
-  await nodeWorkspaceTransfer.initialize();
-  params.startup.store.onCredentialRevoked((environmentId) => {
-    nodeWorkspaceTransfer.fenceEnvironment(environmentId);
-  });
+  if (gatewaySubsystems.nodes) {
+    await nodeWorkspaceTransfer.initialize();
+    params.startup.store.onCredentialRevoked((environmentId) => {
+      nodeWorkspaceTransfer.fenceEnvironment(environmentId);
+    });
+  }
   const gatewayDeviceId = (await loadOrCreateProcessDeviceIdentityAsync()).deviceId;
   const nodeWorkerGatewayNamespace = resolveNodeWorkerGatewayNamespace(gatewayDeviceId);
-  const nodeWorkerTunnelManager = createNodeWorkerTunnelManager({
-    gatewayDeviceId,
-    getEnvironment: (environmentId) => params.startup.store.get(environmentId),
-    listEnvironments: () => params.startup.store.list(),
-    getTransport: () => deviceRuntime.getNodeTransport(),
-    workspaceTransfer: nodeWorkspaceTransfer,
-  });
+  const nodeWorkerTunnelManager = gatewaySubsystems.nodes
+    ? createNodeWorkerTunnelManager({
+        gatewayDeviceId,
+        getEnvironment: (environmentId) => params.startup.store.get(environmentId),
+        listEnvironments: () => params.startup.store.list(),
+        getTransport: () => deviceRuntime.getNodeTransport(),
+        workspaceTransfer: nodeWorkspaceTransfer,
+      })
+    : undefined;
+  if (
+    !nodeWorkerTunnelManager &&
+    params.startup.store
+      .list()
+      .some((worker) => worker.nodeDeviceId && worker.attachedSessionIds.length > 0)
+  ) {
+    workerEnvironmentLog.warn(
+      "Paired nodes disabled: remote workspace cleanup for attached node workers is deferred.",
+    );
+  }
   const isEnvironmentOwnedNode = (nodeId: string) =>
     params.startup.store.hasNodeEnrollmentOwner(nodeId);
   const installProgress = createWorkerRuntimeInstallProgressPublisher({
@@ -457,7 +475,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     placements: params.startup.placementStore,
     resolveGatewayContext: params.resolveGatewayContext,
     getNodeTransport: () => deviceRuntime.getNodeTransport(),
-    cleanupSignal: nodeWorkerTunnelManager.cleanupSignal,
+    cleanupSignal: nodeWorkerTunnelManager?.cleanupSignal,
     desktopRegistry: params.desktopSessionRegistry,
     warn: (message) => workerEnvironmentLog.warn(message),
   });
@@ -595,8 +613,9 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     },
     tunnelManager: workerTunnelManager,
     nodeTunnelManager: nodeWorkerTunnelManager,
-    runSessionEnvironmentCommand: (binding, command) =>
-      nodeWorkerTunnelManager.runSessionCommand(binding, command),
+    runSessionEnvironmentCommand: nodeWorkerTunnelManager
+      ? (binding, command) => nodeWorkerTunnelManager.runSessionCommand(binding, command)
+      : undefined,
     nodeDesktopCarrier: workerNodeDesktopCarrier,
     nodePortalCarrier: workerNodePortalCarrier,
     closeWorkerPortals: async (environmentId, ownerEpoch) => {
@@ -685,7 +704,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         : [];
     }),
   );
-  if (nodeInstalls.size > 0) {
+  if (gatewaySubsystems.nodes && nodeInstalls.size > 0) {
     artifactWarmup = scheduleGatewayIdleTask({
       id: "workers:runtime-artifacts",
       scheduler: params.scheduler,
@@ -711,7 +730,9 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       errorMessage: "Cloud runtime prewarm failed. Start a session to retry preparation",
     });
   }
-  bindDeviceWorkerAvailability(workerEnvironmentService, deviceRuntime.resolveAvailability);
+  if (gatewaySubsystems.nodes) {
+    bindDeviceWorkerAvailability(workerEnvironmentService, deviceRuntime.resolveAvailability);
+  }
   bindDeviceWorkerReconciliation(workerEnvironmentService, async (deviceId) => {
     const environmentIds = params.startup.store
       .listForReconcile()
@@ -779,20 +800,25 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     bindDeviceNodeControl: (transport) => {
       deviceRuntime.bindNodeTransport(transport);
       if (workerNodeDesktopStreamBroker) {
-        workerNodePortalCarrier.bindRuntime({
+        workerNodePortalCarrier?.bindRuntime({
           transport,
           streamBroker: workerNodeDesktopStreamBroker,
         });
       }
     },
     ...(bindWorkerNodeDesktopControl ? { bindWorkerNodeDesktopControl } : {}),
-    bindNodeWorkspaceBindingResolver: (resolver) =>
-      nodeWorkerTunnelManager.bindWorkspaceBindingResolver(resolver),
-    handleNodeWorkerBundleTransferRequest:
-      createArtifactTransferHttpCallback(nodeWorkerBundleTransfer),
-    handleWorkerBootstrapArtifactTransferRequest:
-      createArtifactTransferHttpCallback(nodeBootstrapTransfer),
-    handleNodeWorkspaceTransferRequest:
-      createNodeWorkspaceTransferHttpCallback(nodeWorkspaceTransfer),
+    bindNodeWorkspaceBindingResolver: nodeWorkerTunnelManager
+      ? (resolver) => nodeWorkerTunnelManager.bindWorkspaceBindingResolver(resolver)
+      : undefined,
+    ...(gatewaySubsystems.nodes
+      ? {
+          handleNodeWorkerBundleTransferRequest:
+            createArtifactTransferHttpCallback(nodeWorkerBundleTransfer),
+          handleWorkerBootstrapArtifactTransferRequest:
+            createArtifactTransferHttpCallback(nodeBootstrapTransfer),
+          handleNodeWorkspaceTransferRequest:
+            createNodeWorkspaceTransferHttpCallback(nodeWorkspaceTransfer),
+        }
+      : {}),
   };
 }
