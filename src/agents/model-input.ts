@@ -208,33 +208,32 @@ export async function recordingMatchesAttempt(
   );
 }
 
-type AccountInput = { profileId?: string; outcomes?: ModelCatalogSnapshot["providerOutcomes"] };
+type AccountInput = {
+  profileId?: string;
+  outcomes?: ModelCatalogSnapshot["providerOutcomes"];
+  privateOutcomes?: ModelCatalogSnapshot["providerOutcomes"];
+};
 
 export function accountAudioInput(
   provider: string,
   id: string,
   route: RecordingRoute,
-  account?: AccountInput,
+  account: AccountInput,
 ): boolean | undefined {
-  if (!account?.profileId || !route.api || !route.baseUrl) {
+  if (!account.profileId || !route.api || !route.baseUrl) {
     return undefined;
   }
-  let scoped = false;
-  for (const outcome of account.outcomes ?? []) {
-    const listing = outcome.modelAudioInput;
-    if (
-      outcome.provider !== provider ||
-      !listing ||
-      !modelTransportRoutesPhysicallyMatch(route, listing)
-    ) {
-      continue;
-    }
-    scoped = true;
-    if (outcome.profileId === account.profileId) {
-      return outcome.status === "ready" && listing.byModel[id] === true;
-    }
+  const matches = (outcome: NonNullable<AccountInput["outcomes"]>[number]) =>
+    outcome.provider === provider &&
+    outcome.modelAudioInput &&
+    modelTransportRoutesPhysicallyMatch(route, outcome.modelAudioInput);
+  const selected = (account.privateOutcomes ?? account.outcomes)?.find(
+    (outcome) => outcome.profileId === account.profileId && matches(outcome),
+  );
+  if (selected) {
+    return selected.status === "ready" && selected.modelAudioInput?.byModel[id] === true;
   }
-  return scoped ? false : undefined;
+  return account.outcomes?.some(matches) ? false : undefined;
 }
 
 export function supportsRecordingInput(
@@ -249,14 +248,14 @@ export function supportsRecordingInput(
     cfg?: OpenClawConfig;
     authoredInput?: boolean;
     lookup?: typeof configuredInput;
-    account?: AccountInput;
+    accountAudio?: boolean;
     manifestRegistry?: { plugins: readonly PluginManifestRecord[] };
   },
 ): boolean {
   if (!route.api || !acceptsAudioBlocks(route.api)) {
     return false;
   }
-  const selected = accountAudioInput(model.provider, model.id, route, options?.account);
+  const selected = options?.accountAudio;
   if (selected === false || (selected === undefined && model.inference?.audioInput === false)) {
     return false;
   }
@@ -308,6 +307,7 @@ export function resolveAttemptProviderInput(
   admitted?: ModelCatalogSnapshot,
   manifestRegistry?: { plugins: readonly PluginManifestRecord[] },
   profileId?: string,
+  privateOutcomes?: ModelCatalogSnapshot["providerOutcomes"],
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
@@ -353,7 +353,11 @@ export function resolveAttemptProviderInput(
     if (
       supportsRecordingInput({ ...model, input: modalities, inference }, model, {
         authoredInput: authoredInput && !modalities?.includes("audio"),
-        account: { profileId, outcomes: admitted?.providerOutcomes },
+        accountAudio: accountAudioInput(model.provider, model.id, model, {
+          profileId,
+          privateOutcomes,
+          outcomes: admitted?.providerOutcomes,
+        }),
         manifestRegistry,
       })
     ) {

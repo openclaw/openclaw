@@ -13,6 +13,7 @@ import type {
   ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
+  asOptionalRecord,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -104,21 +105,12 @@ function resolveCodexModelFallback(modelId: string): ModelDefinitionConfig | und
 }
 
 function buildOpenAICodexModelFromLiveRow(
+  modelId: string,
   row: unknown,
+  audioDecision: boolean | undefined,
   readers: OpenAILiveModelReaders,
-): ModelDefinitionConfig | undefined {
+): ModelDefinitionConfig {
   const { readLiveModelCatalogStringField, readLiveModelCatalogPositiveSafeIntegerField } = readers;
-  if (!shouldIncludeCodexModelRow(row, readers)) {
-    return undefined;
-  }
-  const modelId =
-    readLiveModelCatalogStringField(row, "slug") ?? readLiveModelCatalogStringField(row, "id");
-  if (!modelId) {
-    return undefined;
-  }
-  if (isOpenAIPlatformOnlyRouteModelId(modelId)) {
-    return undefined;
-  }
   const normalizedModelId = normalizeLowercaseStringOrEmpty(modelId);
   const fallback = resolveCodexModelFallback(modelId);
   const reasoningLevels = readCodexReasoningLevels(row);
@@ -168,14 +160,13 @@ function buildOpenAICodexModelFromLiveRow(
     ...(reasoningLevels?.includes("max") ? { max: "max" as const } : {}),
   };
 
-  const audioDecision = readers.readLiveModelAudioInputDecision(row);
   return normalizeOpenAICodexCatalogModel({
     id: modelId,
     name: readLiveModelCatalogStringField(row, "display_name") ?? fallback?.name ?? modelId,
     api: "openai-chatgpt-responses",
     baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
     reasoning: (reasoningLevels?.length ?? 0) > 0 || fallback?.reasoning || false,
-    input: resolveCodexModelInput(row, fallback),
+    input: resolveCodexModelInput(row, fallback, audioDecision),
     ...(audioDecision === false ? { inference: { chat: true, audioInput: false } } : {}),
     cost: fallback?.cost ?? OPENAI_UNKNOWN_MODEL_COST,
     contextWindow,
@@ -244,9 +235,20 @@ async function buildOpenAICodexLiveProviderConfig(params: {
         if (rows.length === 0) {
           throw new Error("OpenAI Codex model discovery returned no models");
         }
-        const models = rows
-          .map((row) => buildOpenAICodexModelFromLiveRow(row, catalogRuntime))
-          .filter((model): model is ModelDefinitionConfig => Boolean(model));
+        const visible = rows.flatMap((row) => {
+          const id = catalogRuntime.readLiveModelCatalogStringField(row, ["slug", "id"]);
+          return id &&
+            !isOpenAIPlatformOnlyRouteModelId(id) &&
+            shouldIncludeCodexModelRow(row, catalogRuntime)
+            ? [{ ...asOptionalRecord(row), id }]
+            : [];
+        });
+        const eligible = catalogRuntime.collectEligibleLiveModelCapabilities(visible, (row) =>
+          catalogRuntime.readLiveModelCatalogStringField(row, "id"),
+        );
+        const models = Array.from(eligible, ([id, { representative, audioDecision }]) =>
+          buildOpenAICodexModelFromLiveRow(id, representative, audioDecision, catalogRuntime),
+        );
         return {
           provider: {
             baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,

@@ -883,14 +883,28 @@ describe("streamOpenAICodexResponses transport", () => {
         ],
       }),
     };
-    const payload = await simplePayload(options, {
+    for (const baseUrl of ["https://chatgpt.com/backend-api/codex", ""]) {
+      const payload = await simplePayload(options, {
+        ...model,
+        baseUrl,
+      });
+      expect(payload.input).toMatchObject([
+        {
+          role: "user",
+          content: [{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" }],
+        },
+      ]);
+    }
+    const relay = await simplePayload(options, {
       ...model,
-      baseUrl: "https://chatgpt.com/backend-api/codex",
+      baseUrl: "https://proxy.example/backend-api/codex",
     });
-    expect(payload.input).toMatchObject([
+    expect(relay.input).toMatchObject([
       {
         role: "user",
-        content: [{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" }],
+        content: [
+          { type: "input_audio", input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" } },
+        ],
       },
     ]);
   });

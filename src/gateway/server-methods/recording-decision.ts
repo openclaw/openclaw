@@ -204,14 +204,22 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
-  const account = {
-    profileId: evaluation?.selectedProfileId ?? profile,
-    outcomes: chosen?.snapshot.providerOutcomes,
-  };
+  const profileId = evaluation?.selectedProfileId ?? profile;
+  const credential = profileId && chosen?.authStore.profiles[profileId];
+  const accountAudio = entry
+    ? accountAudioInput(provider, model, evaluation?.selectedRoute ?? entry, {
+        profileId,
+        privateOutcomes:
+          profileId && credential && acceptsAudioBlocks(entry.api)
+            ? chosen?.accountCatalog?.readPublishedOutcomes(profileId, credential)
+            : undefined,
+        outcomes: chosen?.snapshot.providerOutcomes,
+      })
+    : undefined;
   const supported = entry
     ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
         cfg,
-        account,
+        accountAudio,
         manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
       })
     : choice.input?.includes("audio") === true;
@@ -219,9 +227,7 @@ export function recordingDecision(input: {
     const discovered = input.discovered;
     const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
-      (entry &&
-        accountAudioInput(provider, model, evaluation?.selectedRoute ?? entry, account) ===
-          false) ||
+      accountAudio === false ||
       entry?.inference?.audioInput === false ||
       (entry &&
         hasAuthoredInputWithoutAudio({
@@ -243,7 +249,7 @@ export function recordingDecision(input: {
     provider,
     model,
     runtime: choice.agentRuntime?.id ?? "openclaw",
-    profileId: evaluation?.selectedProfileId ?? profile,
+    profileId,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });

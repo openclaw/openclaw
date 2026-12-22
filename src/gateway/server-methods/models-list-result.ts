@@ -25,7 +25,11 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { createConfiguredInputLookup, supportsRecordingInput } from "../../agents/model-input.js";
+import {
+  accountAudioInput,
+  createConfiguredInputLookup,
+  supportsRecordingInput,
+} from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -574,21 +578,22 @@ export async function prepareModelsListResult({
               })
             : undefined;
         const pinnedProfileId = decisions.pinnedProfileForEntry(entry);
+        const accountAudio = accountAudioInput(entry.provider, entry.id, route ?? entry, {
+          profileId: evaluation.selectedProfileId,
+          outcomes: decisions.snapshot.providerOutcomes,
+        });
         const recording =
           runtimeId === "openclaw" &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
           supportsRecordingInput(entry, route, {
             cfg,
             lookup,
-            account: {
-              profileId: evaluation.selectedProfileId,
-              outcomes: decisions.snapshot.providerOutcomes,
-            },
+            accountAudio,
             manifestRegistry: metadataSnapshot?.manifestRegistry,
           });
         const deniedInput =
           !recording &&
-          entry.inference?.audioInput === false &&
+          (accountAudio === false || entry.inference?.audioInput === false) &&
           preparedEntry.input?.includes("audio")
             ? preparedEntry.input.filter((modality) => modality !== "audio")
             : undefined;

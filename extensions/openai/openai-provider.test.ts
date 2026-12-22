@@ -348,6 +348,30 @@ describe("buildOpenAIProvider", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "keeps a subscription audio denial across duplicates (grant first: %s)",
+    async (grantFirst) => {
+      const slug = "synthetic-duplicate";
+      const grant = { slug, input_modalities: ["text", "audio"] };
+      const denial = { slug, input_modalities: ["text"] };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-duplicate-${grantFirst}`,
+          profileId: "openai:duplicate",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({ models: grantFirst ? [grant, denial] : [denial, grant] }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.outcomes).toMatchObject([{ modelAudioInput: { byModel: { [slug]: false } } }]);
+      expect(result.provider.models.map((model) => model.input)).toEqual([["text"]]);
+    },
+  );
+
   registerOpenAIServiceTierCatalogTests({
     runCatalogWithFetchGuard,
   });

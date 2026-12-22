@@ -318,17 +318,34 @@ it.each([true, false])(
       cfg,
       "openai:b",
     );
-    const response = await buildModelsListResult({
-      ...preloaded(cfg, snapshot, projector, false),
-      agentId: "main",
-    });
-    expect(response.models.find((m) => m.id === model.id)?.input?.includes("audio") ?? false).toBe(
-      advertised,
-    );
+    const request = preloaded(cfg, snapshot, projector, false);
+    for (const includeDetails of [false, true]) {
+      const response = await buildModelsListResult({
+        ...request,
+        params: { ...request.params, includeDetails },
+        agentId: "main",
+      });
+      const choice = response.models.find((m) => m.id === model.id);
+      expect(choice).toBeDefined();
+      expect(choice?.input?.includes("audio") ?? false).toBe(advertised);
+    }
     expect(
       resolveAttemptProviderInput(model, cfg, snapshot, undefined, "openai:b")?.includes("audio") ??
         false,
     ).toBe(advertised);
+    const unavailable = [
+      { provider: "openai", profileId: "openai:b", status: "unavailable" as const },
+    ];
+    expect(
+      resolveAttemptProviderInput(
+        model,
+        cfg,
+        snapshot,
+        undefined,
+        "openai:b",
+        unavailable,
+      )?.includes("audio") ?? false,
+    ).toBe(false);
   },
 );
 
@@ -602,6 +619,68 @@ it("previews the selected draft account rather than the default under a shared l
     { prepareProfileCatalog: true },
   );
 });
+
+it.each([false, true])(
+  "uses the named fallback's private audio decision (%s)",
+  async (advertised) => {
+    const { createPreparedAccountCatalogAccess } =
+      await import("../../agents/prepared-model-runtime.catalog-auth.js");
+    const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+    const profileId = "openai:backup";
+    const credential = oauth("backup");
+    const route = {
+      api: "openai-chatgpt-responses" as const,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    };
+    const outcome = (accountId: string, audio: boolean) => ({
+      provider: "openai",
+      profileId: accountId,
+      status: "ready" as const,
+      listedModelIds: [openaiModel.id],
+      modelAudioInput: { ...route, byModel: { [openaiModel.id]: audio } },
+    });
+    await accountCatalog.acquire({
+      profileId,
+      credential,
+      allowDiscovery: true,
+      load: async () => [outcome(profileId, advertised)],
+    });
+    const context = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: {
+          defaults: {
+            model: { primary: "text/plain", fallbacks: [`openai/${openaiModel.id}@${profileId}`] },
+            models: {
+              "text/plain": {},
+              [`openai/${openaiModel.id}`]: { agentRuntime: { id: "openclaw" } },
+            },
+          },
+        },
+        auth: { order: { openai: ["openai:default"] } },
+      },
+      catalog: [
+        { provider: "text", id: "plain", name: "Plain", api: "openai-responses", input: ["text"] },
+        { ...openaiModel, ...route, input: advertised ? ["text"] : ["text", "audio"] },
+      ],
+      catalogComplete: true,
+      catalogDiagnostics: {
+        accountCatalog,
+        providerOutcomes: [outcome("openai:default", !advertised)],
+      },
+      preparedAuthStore: modelAuthStore(
+        {
+          "text:primary": apiKey("text"),
+          "openai:default": oauth("default"),
+          [profileId]: credential,
+        },
+        { "text:primary": { cooldownReason: "rate_limit", cooldownUntil: Date.now() + 300_000 } },
+      ),
+    });
+    const response = await requestModelsList(context, { agentId: "main", view: "configured" });
+    expect(response.mock.calls[0]?.[1]).toMatchObject({ recording: { supported: advertised } });
+  },
+);
 
 it.each(["default", "backup"] as const)(
   "checks the named recording fallback when the %s account is rejected",
