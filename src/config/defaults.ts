@@ -208,10 +208,10 @@ function buildManifestCatalogModelLookup(
           for (const model of provider.models) {
             const key = keyFor(catalogProviderId, model.id);
             if (!index.has(key)) {
-              // SAFETY: ModelCatalogModel's seed fields are a structural subset of ModelDefinitionConfig; only the picked metadata fields are read from this entry.
-              const metadata = model as Partial<CatalogSeedModel>;
               index.set(key, {
-                ...metadata,
+                ...model,
+                input: model.input?.filter((item) => item !== "document"),
+                cost: model.cost && resolveModelCost(model.cost),
                 api: model.api ?? provider.api,
                 baseUrl: model.baseUrl ?? provider.baseUrl,
               });
