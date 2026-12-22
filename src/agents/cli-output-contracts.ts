@@ -50,6 +50,7 @@ export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
   textParts?: string[];
+  streamedTextParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;
   rawText?: string;
@@ -149,6 +150,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  omitPreToolText?: boolean;
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;

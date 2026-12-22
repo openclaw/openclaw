@@ -249,6 +249,7 @@ export async function executeCliProcess(params: {
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
+        omitPreToolText: runParams.omitPreToolText,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
