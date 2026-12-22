@@ -16,6 +16,7 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { traceStarts } from "../infra/git-worker-lifecycle.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   getUpdateRunAsync,
@@ -166,11 +167,14 @@ describe("release preparation", () => {
     const base = await git(checkout, "rev-parse", "HEAD");
     await git(source, "commit", "--allow-empty", "-m", "upstream");
     const upstream = await git(source, "rev-parse", "HEAD");
+    const trace = path.join(root, "pin.trace");
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
     await expect(pin(upstream)).resolves.toMatchObject({ sha: upstream });
     expect(await git(checkout, "merge-base", "main", upstream)).toBe(base);
 
     await expect(pin(sha)).resolves.toMatchObject({ sha });
     expect(await git(checkout, "rev-list", sha)).toBe(sha);
+    expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
   });
 
   it("ignores Git column formatting when selecting release tags", async () => {
@@ -184,6 +188,8 @@ describe("release preparation", () => {
     const head = await git(checkout, "rev-parse", "HEAD");
     await git(checkout, "remote", "set-url", "origin", source);
     await git(checkout, "config", "column.tag", "always");
+    const trace = path.join(root, "tags.trace");
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
     vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always'");
     vi.stubEnv("COLUMNS", "80");
     try {
@@ -198,6 +204,7 @@ describe("release preparation", () => {
           timeoutMs: 15_000,
         }),
       ).resolves.toMatchObject({ tag: "v2026.11.21", sha });
+      expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
       await git(checkout, "config", "tag.sort", "openclaw-unknown-sort");
       await expect(resolveTarget({ kind: "git", channel: "stable", checkout })).rejects.toThrow(
         /git tag failed: .*openclaw-unknown-sort/su,
