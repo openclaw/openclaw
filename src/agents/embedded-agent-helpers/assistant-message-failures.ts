@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { AssistantMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
 import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
@@ -33,6 +34,31 @@ export function buildAssistantFailoverSignal(
     details: extractFailoverSignalDetails(msg.errorBody),
   };
 }
+function isNvidiaDegradedFunctionError(
+  signal: FailoverSignal,
+  errorBody: string | undefined,
+): boolean {
+  if (
+    signal.provider !== "nvidia" ||
+    signal.status !== 400 ||
+    (signal.code !== undefined && signal.code !== "400") ||
+    signal.errorType?.trim().toLowerCase() === "invalid_request_error"
+  ) {
+    return false;
+  }
+  const body = signal.message?.match(
+    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
+  )?.[1];
+  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  const response = safeParseJsonRecord(errorBody ?? "");
+  return (
+    typeof detail === "string" &&
+    response?.detail === detail &&
+    (response?.param === undefined || response.param === null) &&
+    /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
+  );
+}
+
 export function classifyAssistantFailoverReason(
   msg: AssistantMessage | undefined,
   opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
@@ -43,11 +69,15 @@ export function classifyAssistantFailoverReason(
   // Runtime preparation carries the resolved owner here so packaged runs do
   // not rediscover provider policy through a source-relative loader.
   const providerOwner = opts?.providerOwner;
-  const classification = classifyFailoverSignal(
-    buildAssistantFailoverSignal(msg, { provider: providerOwner?.id ?? opts?.provider }),
-    { providerPlugin: providerOwner },
+  const signal = buildAssistantFailoverSignal(msg, {
+    provider: providerOwner?.id ?? opts?.provider,
+  });
+  const reason = failoverReasonFromClassification(
+    classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
-  return failoverReasonFromClassification(classification);
+  return reason === "format" && isNvidiaDegradedFunctionError(signal, msg.errorBody)
+    ? "server_error"
+    : reason;
 }
 export function isRateLimitAssistantError(msg: AssistantMessage | undefined): boolean {
   return msg?.stopReason === "error" && isRateLimitErrorMessage(msg.errorMessage ?? "");
