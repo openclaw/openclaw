@@ -4998,6 +4998,8 @@ jobs:
     if: needs.preflight.outputs.run_check_docs == 'true'
     runs-on: *ubuntu_linux_runner
     timeout-minutes: 20
+    env:
+      CHECKOUT_BASE_SHA: ${{ needs.preflight.outputs.checkout_base_revision }}
     steps:
       - *linux_node_checkout_step
       - *linux_node_setup_step
