@@ -3,6 +3,8 @@ import { DEFAULT_MAIN_KEY } from "./session-key.js";
 
 export { DEFAULT_MAIN_KEY };
 
+export const SESSION_UUID_SUFFIX_RE =
+  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
 const SHORT_SESSION_REF_RE = /^(?:.*-)?([0-9a-f]{8,32})$/iu;
 const FIXED_RESERVED_SESSION_RESTS = new Set(["main", "global", "boot", "sessions"]);
 const SESSION_SLUG_MAX_LENGTH = 48;
@@ -39,10 +41,12 @@ export function isReservedSessionRest(rest: string, mainKey?: string): boolean {
 export function parseShortSessionRef(
   sessionRef: string,
 ): { shortId: string; slugHint?: string } | null {
-  const shortId = sessionRef.match(SHORT_SESSION_REF_RE)?.[1]?.toLowerCase();
-  if (!shortId) {
+  const id =
+    sessionRef.match(SESSION_UUID_SUFFIX_RE)?.[1] ?? sessionRef.match(SHORT_SESSION_REF_RE)?.[1];
+  if (!id) {
     return null;
   }
-  const slugHint = trimTrailingChar(sessionRef.slice(0, sessionRef.length - shortId.length), "-");
+  const shortId = id.toLowerCase().replaceAll("-", "");
+  const slugHint = trimTrailingChar(sessionRef.slice(0, -id.length), "-");
   return slugHint ? { shortId, slugHint } : { shortId };
 }

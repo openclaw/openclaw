@@ -6,10 +6,11 @@ import {
   isReservedSessionRest,
   normalizeControlUiBasePath,
   parseShortSessionRef,
+  SESSION_UUID_SUFFIX_RE,
 } from "./grammar.js";
 import { isIncognitoSessionKey, parseAgentSessionKeyParts } from "./session-key.js";
 
-export { controlUiSessionSlug, normalizeControlUiBasePath };
+export { controlUiSessionSlug, normalizeControlUiBasePath, SESSION_UUID_SUFFIX_RE };
 export {
   buildAgentMainSessionKey,
   DEFAULT_MAIN_KEY,
@@ -29,8 +30,6 @@ export {
 
 export type ControlUiSessionNamespace = "chat" | "dashboard";
 
-export const SESSION_UUID_SUFFIX_RE =
-  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
 export const SHORT_SESSION_ID_RE = /^[0-9a-f]{8,32}$/iu;
 
 function agentSessionKeyParts(sessionKey: string): { agentId: string; rest: string } | null {

@@ -215,6 +215,10 @@ describe("Control UI session URLs", () => {
     ],
     ["/dashboard/main/12345678", { namespace: "dashboard", ...short("12345678") }],
     [
+      `/chat/main/team-notes-${UUID}`,
+      { namespace: "chat", ...short(UUID.replaceAll("-", ""), `team-notes-${UUID}`, "team-notes") },
+    ],
+    [
       "/chat/main/a-1234567890AB",
       { namespace: "chat", ...short("1234567890ab", "a-1234567890AB", "a") },
     ],

@@ -47,11 +47,13 @@ it("resolves only current public instances before choosing a URL candidate", asy
     const resolve = resolver(projection, true);
     for (const path of [
       "12345678",
+      "12345678aaaa40008000000000000001",
+      "12345678-aaaa-4000-8000-000000000001",
       "stale-title-12345678aaaa40008000000000000001",
       "dashboard/12345678-aaaa-4000-8000-000000000001",
       "public-notes",
     ]) {
-      expect(await resolve(path)).toMatchObject({ key, agentId: "main" });
+      expect(await resolve(path), path).toMatchObject({ key, agentId: "main" });
     }
     for (const path of [
       "private-title",

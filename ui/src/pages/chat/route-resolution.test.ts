@@ -413,7 +413,8 @@ describe("gateway-backed session route resolution", () => {
 
   it("uses forced-literal URLs to avoid a colliding short session reference", async () => {
     const collidingUuid = "567890ab-cdef-4321-8765-43210fedcba9";
-    const literal = literalRow();
+    const shortId = "567890abcdef";
+    const literal = literalRow(shortId);
     const shortMatch = literalRow(collidingUuid, "thread:");
     const { context } = contextFor();
     const request = installShortResolver(context, [literal, shortMatch], {
@@ -430,21 +431,18 @@ describe("gateway-backed session route resolution", () => {
       exactKey: true,
     });
 
-    expect(chipTarget.options.pathname).toBe(`/chat/main/~key/${uuid}`);
+    expect(chipTarget.options.pathname).toBe(`/chat/main/~key/${shortId}`);
 
     await expect(loadRoute(context, targetLocation(chipTarget))).resolves.toMatchObject({
       kind: "session",
       sessionKey: literal.key,
     });
 
-    await expect(loadRoute(context, `/chat/main/${uuid}`)).resolves.toMatchObject({
+    await expect(loadRoute(context, `/chat/main/${shortId}`)).resolves.toMatchObject({
       kind: "session",
       sessionKey: shortMatch.key,
     });
-    expect(request).toHaveBeenCalledWith(
-      "sessions.resolve",
-      expect.objectContaining({ shortId: "567890abcdef" }),
-    );
+    expect(request).toHaveBeenCalledWith("sessions.resolve", expect.objectContaining({ shortId }));
   });
 
   it.each(["response", "error"] as const)(

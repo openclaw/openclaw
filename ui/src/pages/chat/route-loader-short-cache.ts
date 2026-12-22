@@ -28,19 +28,14 @@ export function sessionKeyUuid(sessionKey: string): string | null {
 
 export async function findSnapshotSessionReference(
   context: ApplicationContext,
-  target: Extract<SessionPathTarget, { kind: "short" }>,
+  { shortId, agentId }: Extract<SessionPathTarget, { kind: "short" }>,
 ): Promise<{ key: string; agentId: string } | undefined> {
-  const reference =
-    target.shortId.length === 32
-      ? target.shortId
-      : (parseAgentSessionKey(target.literalSessionKey)?.rest ?? target.shortId);
-  const uuid = reference.toLowerCase().replaceAll("-", "");
   const entry = peekPrewarmedChatSnapshot();
-  if (!/^[0-9a-f]{32}$/u.test(uuid) || !entry) {
+  if (shortId.length !== 32 || !entry) {
     return undefined;
   }
   const key = entry.cacheKey.slice(entry.cacheKey.indexOf("\u0000") + 1);
-  if (sessionKeyUuid(key) !== uuid || parseAgentSessionKey(key)?.agentId !== target.agentId) {
+  if (sessionKeyUuid(key) !== shortId || parseAgentSessionKey(key)?.agentId !== agentId) {
     return undefined;
   }
   const scopeKey = () =>
@@ -62,7 +57,7 @@ export async function findSnapshotSessionReference(
   return admitted &&
     scopeKey() === entry.cacheKey &&
     context.gateway.connectionRevision === revision
-    ? { key, agentId: target.agentId }
+    ? { key, agentId }
     : undefined;
 }
 
