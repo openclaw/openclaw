@@ -30,13 +30,18 @@ import { defaultCodexAppInventoryCache } from "./app-inventory-cache.js";
 import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
 import type { AssistantTranscriptMessage } from "./assistant-transcript-preparer.test-support.js";
 import * as attemptStartup from "./attempt-startup.js";
+import { createPairedAttemptRuntime } from "./attempt-startup.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { TURN_FINALIZE_DRAIN_ABORT_GRACE_MS } from "./attempt-timeouts.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerFallbackApiKeyCacheKey } from "./auth-cache-key.js";
 import { releaseCodexAppServerLiveThread } from "./client-runtime.js";
 import { CodexAppServerRpcError, CodexAppServerClient } from "./client.js";
-import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./config.js";
+import {
+  type CodexPluginConfig,
+  readCodexPluginConfig,
+  resolveCodexAppServerRuntimeOptions,
+} from "./config.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { flattenSpecsWithNamespace } from "./dynamic-tools.test-support.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
@@ -743,6 +748,94 @@ describe("runCodexAppServerAttempt", () => {
     });
     expect(authProfileStore.profiles[authProfileId]).toHaveProperty("keyRef");
   });
+  it.each(["read-only", "workspace-write", "named profile"] as const)(
+    "keeps %s permissions on the node when starting and resuming",
+    async (policy) => {
+      const { params, workspaceDir } = createRunFixture();
+      const cwd = "/workspace";
+      const profile = "restricted-egress";
+      const sandbox = policy === "read-only" ? "read-only" : "workspace-write";
+      enableRuntimeTools(params);
+      if (policy !== "read-only") {
+        params.permissionMode = "guarded";
+        params.sessionRoot = workspaceDir;
+      }
+      params.authProfileId = "openai:fixture";
+      params.authProfileStore.profiles[params.authProfileId] = {
+        type: "api_key",
+        provider: "openai",
+        key: "test-fixture",
+      };
+      const nodePlacement = {
+        ...createSandboxContext({}),
+        backendId: "node",
+        backend: undefined,
+        fsBridge: undefined,
+        placementExecutionMode: "remote-exec",
+        placementNodeId: "node-1",
+        placementEnvironmentId: "environment-1",
+        placementSessionId: params.sessionId,
+        placementOwnerEpoch: 1,
+        workspaceDir,
+        containerWorkdir: cwd,
+      };
+      params.sandbox = nodePlacement;
+      const pluginConfig = {
+        appServer: {
+          sandbox,
+          ...(policy === "named profile"
+            ? {
+                networkProxy: {
+                  enabled: true,
+                  profileName: profile,
+                  domains: { "example.test": "deny" },
+                },
+              }
+            : {}),
+        },
+      } satisfies CodexPluginConfig;
+      for (const resume of [false, true]) {
+        const harness = resume
+          ? createResumeHarness("thread-1")
+          : createStartedThreadHarness(undefined, { persistedThreads: [] });
+        const run = runCodexAppServerAttempt(params, {
+          pluginConfig,
+          runtime: createPairedAttemptRuntime().runtime,
+        });
+        await run.waitForTurnAccepted();
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+        await run;
+        harness.close();
+        const { requests } = harness;
+        const registration = getRequestParams(requests, "environment/add");
+        assert(registration?.environmentId);
+        expect(registration.environmentId).toMatch(/^openclaw-node-/u);
+        const environments = [{ environmentId: registration.environmentId, cwd }];
+        const thread = getRequestParams(requests, resume ? "thread/resume" : "thread/start");
+        const turn = getRequestParams(requests, "turn/start");
+        expect(thread).toMatchObject(
+          resume ? { cwd, threadId: "thread-1" } : { cwd, environments },
+        );
+        expect(turn).toMatchObject({ threadId: "thread-1", cwd, environments });
+        if (params.permissionMode) {
+          expect(thread).toMatchObject({ runtimeWorkspaceRoots: [cwd] });
+          expect(turn).toMatchObject({ runtimeWorkspaceRoots: [cwd] });
+        }
+        if (policy === "named profile") {
+          expect(thread).toMatchObject({ config: { default_permissions: profile } });
+          expect(thread).not.toHaveProperty("sandbox");
+          expect(turn).not.toHaveProperty("sandboxPolicy");
+        } else {
+          expect(thread).toMatchObject({ sandbox });
+          expect(turn?.sandboxPolicy).toMatchObject(
+            policy === "read-only"
+              ? { type: "readOnly", networkAccess: false }
+              : { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false },
+          );
+        }
+      }
+    },
+  );
   it.each([false, true])(
     "routes sandbox execution through exec-server only when opted in: %s",
     async (execServer) => {
