@@ -99,6 +99,13 @@ Control UI message searches match the final word as a prefix while requiring the
 preceding words in full. For example, `session communi` finds **session
 communication**. The agent-facing `sessions_search` tool keeps exact-word matching.
 
+In the command palette, exact titles come first. Recent chats follow, with room
+for a short title that might otherwise fall off the list. If no active chat or
+message matches, try two or three distinctive words, such as `tram deposit`.
+The palette checks a limited set of titles and message excerpts for words in
+separate messages in the same chat. It can also recognize some typos when the
+first few letters are correct. Choose an excerpt to jump to that message.
+
 The command palette also finds agent-created conversations assigned to a custom
 sidebar group, by title or transcript, after you switch to another conversation.
 Ungrouped spawned sessions and subagent runs remain excluded from the palette.

@@ -439,11 +439,7 @@ describe("CommandPalette search", () => {
         count: sessions.length,
         sessions,
       };
-      const list = vi
-        .fn<ApplicationContext["sessions"]["list"]>()
-        .mockResolvedValueOnce(roster)
-        .mockResolvedValueOnce({ ...roster, sessions: [], count: 0 })
-        .mockResolvedValue(roster);
+      const list = vi.fn<ApplicationContext["sessions"]["list"]>().mockResolvedValue(roster);
       const { palette, query, setConnected } = await mountSearch({}, list);
       await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
@@ -456,9 +452,10 @@ describe("CommandPalette search", () => {
       expect(findPaletteOption(palette, "Agent QA 9")).toBe(session);
       const input = paletteInput(palette);
       expectActive(palette, session);
+      list.mockResolvedValue({ ...roster, sessions: [], count: 0 });
       setConnected(true);
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(3);
       expect(findPaletteOption(palette, "Agent QA 9")).toBeUndefined();
       const first = query('[role="option"]');
       expectActive(palette, first);
@@ -469,10 +466,11 @@ describe("CommandPalette search", () => {
       const fallbackSelection = query('[role="option"][aria-selected="true"]')?.textContent;
 
       setConnected(false);
+      list.mockResolvedValue(roster);
       setConnected(true);
       await palette.updateComplete;
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(list).toHaveBeenCalledTimes(4);
       const active = query('[role="option"][aria-selected="true"]');
       expect(active?.textContent).toEqual(
         interaction === "retain" ? sessionText : fallbackSelection,

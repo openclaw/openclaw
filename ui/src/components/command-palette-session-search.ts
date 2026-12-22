@@ -13,6 +13,7 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
+const SESSION_CANDIDATE_LIMIT = 25;
 const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
@@ -31,15 +32,89 @@ export function listCommandPaletteSessions(
     ...SESSION_SEARCH_SCOPE,
     source: "command-palette",
     search,
-    limit: SESSION_SEARCH_LIMIT,
+    limit: SESSION_CANDIDATE_LIMIT,
   } as const;
   return {
     live: list("live", options),
+    titles: (prefix: string) =>
+      list("live", { ...options, search: prefix, searchTitlesOnly: true }),
     archived: list("archived", {
       ...options,
+      limit: SESSION_SEARCH_LIMIT,
       archivedFilter: "archived",
       searchTitlesOnly: true,
     }).catch(() => null),
+  };
+}
+
+type TranscriptPage = SessionsSearchResult & { sessions: readonly GatewaySessionRow[] };
+
+function matchesWord(word: string, term: string) {
+  if (word.startsWith(term)) {
+    return true;
+  }
+  if (term.length < 5 || Math.abs(word.length - term.length) > 1) {
+    return false;
+  }
+  let i = 0;
+  while (word[i] === term[i]) {
+    i++;
+  }
+  if (word.length !== term.length) {
+    return word.length > term.length
+      ? word.slice(i + 1) === term.slice(i)
+      : word.slice(i) === term.slice(i + 1);
+  }
+  return (
+    word.slice(i + 1) === term.slice(i + 1) ||
+    (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
+  );
+}
+
+export async function searchPaletteWords(
+  search: string,
+  titles: ReturnType<typeof listCommandPaletteSessions>["titles"],
+  messages: (query: string) => Promise<TranscriptPage>,
+) {
+  const terms = [...new Set(normalizeSessionSearchText(search).split(" "))];
+  if (
+    terms.length > 3 ||
+    terms.some((term) => !/^\p{L}{3,}$/u.test(term)) ||
+    (terms.length === 1 && terms[0]!.length < 5)
+  ) {
+    return;
+  }
+  const prefixes = [
+    ...new Set(
+      terms.map((term) => (term.length < 5 ? term : term.slice(0, Math.ceil(term.length / 2)))),
+    ),
+  ];
+  const [listed, ...pages] = await Promise.all([titles(prefixes[0]!), ...prefixes.map(messages)]);
+  const matches = (text: string, term: string) =>
+    normalizeSessionSearchText(text)
+      .split(" ")
+      .some((word) => matchesWord(word, term));
+  const visibleRows =
+    listed?.sessions.filter((row) =>
+      terms.every((term) => matches(resolveSessionDisplayName(row.key, row), term)),
+    ) ?? [];
+  const hits = Map.groupBy(
+    pages.flatMap((page) => page.results),
+    (hit) => JSON.stringify([hit.sessionKey, hit.sessionId]),
+  );
+  const results = [...hits.values()].flatMap((group) => {
+    const clues = terms.map((term) => group.find((hit) => matches(hit.snippet, term)));
+    return clues.every((hit) => hit !== undefined) ? [clues[0]!] : [];
+  });
+  const keys = new Set(results.map((hit) => hit.sessionKey));
+  return {
+    visibleRows,
+    transcriptResult: {
+      results,
+      sessions: pages.flatMap((page) => page.sessions ?? []).filter((row) => keys.has(row.key)),
+      indexing: pages.some((page) => page.indexing),
+      truncated: results.length > 0 && pages.some((page) => page.truncated),
+    },
   };
 }
 
@@ -48,7 +123,7 @@ type SessionItem = CommandPaletteItem & { titleMatch?: boolean };
 export function buildCommandPaletteSessionItems(params: {
   visibleRows: readonly GatewaySessionRow[];
   visibleKeys: ReadonlySet<string>;
-  transcriptResult: (SessionsSearchResult & { sessions: readonly GatewaySessionRow[] }) | null;
+  transcriptResult: TranscriptPage | null;
   activeId?: string | null;
   archivedRows?: readonly GatewaySessionRow[];
   search: string;
@@ -132,6 +207,25 @@ export function buildCommandPaletteSessionItems(params: {
           : 0) ||
         exactThenRecent(left, right),
     );
+  if (titleSearch && visibleRows.length > SESSION_SEARCH_LIMIT) {
+    let best = -1;
+    let fewestWords = Infinity;
+    const newest = ranked.findIndex((item) => !item.exact);
+    for (const [index, item] of ranked.entries()) {
+      if (item.exact || !item.titleMatch) {
+        continue;
+      }
+      const title = normalizeSessionSearchText(item.label);
+      const words = title.split(" ").length;
+      if (words < fewestWords && ` ${title} `.includes(` ${titleSearch} `)) {
+        best = index;
+        fewestWords = words;
+      }
+    }
+    if (best >= SESSION_SEARCH_LIMIT && newest + 1 < SESSION_SEARCH_LIMIT) {
+      ranked.splice(newest + 1, 0, ...ranked.splice(best, 1));
+    }
+  }
   if (params.activeId && ranked.length > SESSION_SEARCH_LIMIT) {
     const selected = ranked.findIndex(
       ({ row, titleMatch }) =>
