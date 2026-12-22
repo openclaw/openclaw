@@ -37,7 +37,10 @@ import {
 } from "./replay-dispatch.js";
 import { startBuzzRoomMembershipNotifications } from "./room-membership-notification.js";
 import { queryBuzzRoomMemberships } from "./room-membership-query.js";
-import { createBuzzRoomMembershipTracker } from "./room-membership-tracker.js";
+import {
+  BuzzRoomArchivedError,
+  createBuzzRoomMembershipTracker,
+} from "./room-membership-tracker.js";
 import { resolveBuzzSubscriptionBudget } from "./subscription-budget.js";
 import { decodeBuzzPrivateKey, resolveBuzzPublicKey } from "./types.js";
 
@@ -263,6 +266,9 @@ export async function startBuzzBus(options: {
   });
   const dispatchQueue = createBuzzReplayDispatchQueue({
     onTaskError: (error) => {
+      if (error instanceof BuzzRoomArchivedError) {
+        return;
+      }
       options.onMessageError?.(error instanceof Error ? error : new Error(String(error)));
     },
   });
@@ -497,11 +503,13 @@ export async function startBuzzBus(options: {
       relay,
       relayPublicKey,
       state: directory,
-      subscribedRoomIds: new Set(activeChannelIds),
       signal,
       onError: options.onDirectoryError,
       onFatalError: reportFatalError,
-      onRoomChanged: options.onRoomDirectoryChanged,
+      onRoomChanged: (channelId) => {
+        membershipTracker?.setArchived(channelId, directory.isRoomArchived(channelId));
+        options.onRoomDirectoryChanged?.();
+      },
     });
     startBuzzRoomMembershipNotifications({
       relay,
@@ -515,7 +523,7 @@ export async function startBuzzBus(options: {
       onFatalError: reportFatalError,
     });
     membershipTracker =
-      activeChannelIds.length > 0
+      options.channelIds.length > 0
         ? await createBuzzRoomMembershipTracker({
             relay,
             relayPublicKey,
@@ -523,12 +531,12 @@ export async function startBuzzBus(options: {
             botPublicKey: publicKey,
             since: sessionStartedAt,
             messageSince: (channelId) => options.since?.(channelId) ?? sessionStartedAt,
-            messageLimit: resolveBuzzRoomHistoryLimit(activeChannelIds.length),
+            messageLimit: resolveBuzzRoomHistoryLimit(options.channelIds.length),
             reserveDispatchCapacity: (slots) => dispatchQueue.reserveCapacity(slots),
             onHistoryError: options.onHistoryError,
             onRoomUnavailable: options.onRoomUnavailable,
-            onMessageEvent: (event, isMember, reservation) => {
-              if (signal.aborted) {
+            onMessageEvent: (event, isMember, roomSignal, reservation) => {
+              if (roomSignal.aborted) {
                 return;
               }
               if (event.pubkey === publicKey) {
@@ -540,16 +548,27 @@ export async function startBuzzBus(options: {
                 return;
               }
               const admission = (reservation ?? dispatchQueue).enqueue(async () => {
-                await replayGuard.processGuarded(event, async () => {
+                const deliver = async () => {
                   const assertCurrent = () => {
-                    signal.throwIfAborted();
+                    roomSignal.throwIfAborted();
                     if (!isMember(message.channelId, event.pubkey)) {
                       throw new Error("Buzz sender is no longer a room member");
                     }
                   };
                   assertCurrent();
-                  await options.onMessage(message, bus, signal, assertCurrent);
-                });
+                  await options.onMessage(message, bus, roomSignal, assertCurrent);
+                };
+                const processGuardedMessage = () => replayGuard.processGuarded(event, deliver);
+                const result = await processGuardedMessage();
+                if (reservation && result.kind === "inflight") {
+                  try {
+                    await result.pending;
+                  } catch (error) {
+                    if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
+                      await processGuardedMessage();
+                    }
+                  }
+                }
               });
               if (admission !== "overflow") {
                 return;
@@ -570,20 +589,12 @@ export async function startBuzzBus(options: {
                 directoryRelay?.replaceProfilePublicKeys(directory.profilePublicKeys());
               }
             },
-            onRoomMetadataChanged: (channelId) => {
-              void directoryRelay?.refreshRooms([channelId]).catch((error: unknown) => {
-                if (!signal.aborted) {
-                  options.onDirectoryError?.(
-                    error instanceof Error
-                      ? error
-                      : new Error("Buzz room directory refresh failed", { cause: error }),
-                  );
-                }
-              });
-            },
+            onRoomMetadataChanged: async (channelId) => directoryRelay?.refreshRooms([channelId]),
+            onDirectoryError: options.onDirectoryError,
             signal,
           })
         : undefined;
+    await membershipTracker?.start();
     directory.replaceMemberships(membershipTracker?.memberships() ?? new Map());
     directoryRelay.replaceProfilePublicKeys(directory.profilePublicKeys());
     droppedEvents.start();

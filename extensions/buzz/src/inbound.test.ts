@@ -254,6 +254,25 @@ it("bounds stored UTF-8 entries and rendered context independently", async () =>
   expect(firstDispatch().ctxPayload.InboundHistory).toBeUndefined();
 });
 
+it("commits a normally returning archived turn without dropping its replay claim", async () => {
+  const room = new AbortController();
+  const archived = new Error("archived");
+  const dispatch = vi.mocked(runtime.channel.inbound.dispatch);
+  const original = dispatch.getMockImplementation()!;
+  dispatch.mockImplementationOnce(async (plan) => {
+    const result = await original(plan);
+    room.abort(archived);
+    await expect(plan.delivery.deliver({ text: "late answer" }, { kind: "final" })).rejects.toBe(
+      archived,
+    );
+    await expect(plan.replyPipeline.typing.start()).rejects.toBe(archived);
+    return result;
+  });
+  await expect(
+    receive(trigger("question", "/new"), { signal: room.signal }),
+  ).resolves.toBeUndefined();
+});
+
 it("preserves passive arrivals while an earlier reply is in flight", async () => {
   const params = createHistoryParams();
   const finished = createDeferred<void>();

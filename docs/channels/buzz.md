@@ -152,7 +152,14 @@ openclaw directory groups members \
   --group-id buzz:<ROOM_UUID>
 ```
 
-Archived rooms are omitted. One account can configure up to 1,020 rooms; near
+Archived rooms are omitted. When you archive a Buzz room, OpenClaw stops work
+in that room, removes it from the directory, and closes its subscription while
+replies in other rooms continue on the same connection. When you restore the
+room, OpenClaw checks the relay's signed roster for the Bot role before
+subscribing again (waiting for any in-flight history load to close, honoring
+relay retry delays, and retrying up to four times before logging a warning and
+leaving that room offline). A missing end-of-history signal still triggers the
+10-second connection timeout. One account can configure up to 1,020 rooms; near
 that limit, some members show as public keys instead of names and need an
 explicit `nostr:npub...` mention.
 
@@ -226,10 +233,11 @@ Membership follows Buzz's room roster live. Removing a member drops their queued
 messages but does not cancel a running turn. Losing the bot's own Bot role stops
 output.
 
-After a restart or reconnect, OpenClaw recovers eligible messages from the last
-24 hours, but never from before the room's first activation. Completed messages
-never run twice. If a relay rate limit persists, OpenClaw warns that history
-recovery is incomplete and keeps live delivery running.
+After a restart, reconnect, or room restoration, OpenClaw recovers eligible
+messages from the last 24 hours, but never from before the room's first
+activation. Completed messages never run twice. If a relay rate limit persists,
+OpenClaw warns that history recovery is incomplete and keeps live delivery
+running.
 
 These controls decide who can start a run, not what the agent can do. Treat room
 messages as untrusted input and configure the agent's

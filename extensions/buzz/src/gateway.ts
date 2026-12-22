@@ -11,6 +11,7 @@ import { resolveBuzzAccountConfig } from "./account-config.js";
 import { sendBuzzTextOneShot, startBuzzBus, type BuzzBus } from "./buzz-bus.js";
 import { handleBuzzInbound } from "./inbound.js";
 import { openBuzzRecoveryWatermarkStore, resolveBuzzRecoverySince } from "./recovery-watermark.js";
+import { BUZZ_RECOVERY_LOOKBACK_SECONDS } from "./replay-dispatch.js";
 import { getBuzzRuntime } from "./runtime.js";
 import { buildBuzzTarget, isConfiguredBuzzChannel, parseBuzzTarget } from "./target.js";
 import {
@@ -27,7 +28,6 @@ const RECONNECT_BACKOFF = {
   jitter: 0.2,
 } as const;
 const RECONNECT_STABLE_MS = 60_000;
-const RECONNECT_LOOKBACK_SECONDS = 24 * 60 * 60;
 
 export function getActiveBuzzBus(accountId: string): BuzzBus | undefined {
   return activeBuses.get(accountId);
@@ -99,7 +99,7 @@ export async function startBuzzGatewayAccount(ctx: ChannelGatewayContextV2<Resol
         store: watermarkStore,
         channelIds,
         nowSeconds,
-        lookbackSeconds: RECONNECT_LOOKBACK_SECONDS,
+        lookbackSeconds: BUZZ_RECOVERY_LOOKBACK_SECONDS,
       });
       bus = await startBuzzBus({
         scheduler: ctx.scheduler,

@@ -40,7 +40,7 @@ function createProfileRelay(relayClose?: ReturnType<typeof vi.fn>) {
   return {
     subscriptions,
     start: (onFatalError?: (error: Error) => void) =>
-      startBuzzDirectoryRelay({ ...params, subscribedRoomIds: new Set(), onFatalError }),
+      startBuzzDirectoryRelay({ ...params, onFatalError }),
     query: (signal?: AbortSignal) =>
       queryBuzzDirectoryRooms({ ...params, channelIds: ROOM_IDS, signal }),
   };

@@ -16,6 +16,7 @@ export async function queryBuzzRoomMemberships(params: {
   relayPublicKey: string;
   channelIds: string[];
   signal?: AbortSignal;
+  onTimeout?: (error: Error) => void;
 }): Promise<Map<string, BuzzRoomMembership>> {
   const memberships = new Map<string, BuzzRoomMembership>();
   for (const channelIds of chunkItems(params.channelIds, RELAY_QUERY_EVENT_LIMIT)) {
@@ -31,6 +32,7 @@ export async function queryBuzzRoomMemberships(params: {
         },
       ],
       signal: params.signal,
+      onTimeout: params.onTimeout,
       timeoutMessage: "Timed out loading Buzz room membership snapshot",
       abortMessage: "Buzz room membership query aborted",
       failureMessage: "Buzz room membership query failed",
