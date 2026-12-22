@@ -332,12 +332,13 @@ async function runDelegatedPostCore(input: DecodedUpdatePostCoreInput): Promise<
         const requesterAuthority = input.requester
           ? await createDelegatedUpdateRequesterAuthority(input.requester, input.runId, fence)
           : undefined;
-        const { updateCommand } = await import("../cli/update-cli/update-command.js");
+        const { resumeDelegatedPostCoreUpdate } =
+          await import("../cli/update-cli/update-command-post-core-resume.js");
         fence.assertCurrent();
         if (requesterAuthority?.isCurrent() === false) {
           throw new UpdateRequesterRevokedError();
         }
-        await updateCommand({
+        await resumeDelegatedPostCoreUpdate({
           ...input.opts,
           run: {
             runId: input.runId,

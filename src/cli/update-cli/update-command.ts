@@ -86,17 +86,12 @@ async function updateCommandWithRuntime(
     withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
   );
   if (prepared.postCoreUpdateResume) {
-    return await withUpdateAdmissionReporting(inputOpts, () =>
-      withUpdateDatabaseEngine(recoveryState.triageTarget.env, () =>
-        withUpdateInProgressEnv(invocationCwd, async () =>
-          (await import("./update-execution.runtime.js")).resumePostCoreUpdate({
-            root: prepared.discoveredRoot,
-            channel: prepared.postCoreUpdateChannel,
-            opts: inputOpts,
-            timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
-          }),
-        ),
-      ),
+    const { resumePreparedPostCoreUpdate } = await import("./update-command-post-core-resume.js");
+    return await resumePreparedPostCoreUpdate(
+      inputOpts,
+      prepared,
+      invocationCwd,
+      recoveryState.triageTarget.env,
     );
   }
   return await withUpdateAdmissionReporting(
