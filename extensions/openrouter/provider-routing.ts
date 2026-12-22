@@ -1,6 +1,7 @@
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { normalizeOpenRouterApiModelId } from "./models.js";
 
 type OpenRouterModelParamsContext = { config?: OpenClawConfig; agentId?: string; modelId: string };
@@ -53,7 +54,9 @@ export function resolveOpenRouterExtraParamsForTransport(
     model?: Pick<NonNullable<OpenRouterTransportContext["model"]>, "params">;
   },
 ): { patch?: Record<string, unknown> } | undefined {
-  const providerConfigParams = readRecord(ctx.config?.models?.providers?.[ctx.provider]?.params);
+  const providerConfigParams = readRecord(
+    resolveMergedModelProviderConfig(ctx.config, ctx.provider)?.params,
+  );
   const modelParams = readRecord(ctx.model?.params);
   const providerRouting = mergeOpenRouterProviderRouting(
     providerConfigParams,
