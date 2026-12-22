@@ -94,7 +94,7 @@ already applied the exact saved source before the managed notification arrives, 
 RPC acknowledges that completed application without resolving secrets or scanning
 skills again. Shutdown,
 supersession by different content, or failed application returns `UNAVAILABLE`
-with recovery guidance. `config.set` acknowledges persistence only. With
+with recovery guidance. With
 `gateway.reload.mode: "off"`, a write that needs no restart is acknowledged once
 persisted and applies at the next restart; a write that needs a restart schedules one,
 except a `config.patch` from a CLI client (`openclaw config set/patch/unset` routed
@@ -121,9 +121,11 @@ active work to finish and refresh status. These diagnostics describe deferred
 channel reloads, not every persisted-but-unapplied configuration state.
 
 Once a reload has committed, it finishes its model and channel work before a
-newer config is applied. If that work needs restart recovery, the RPC returns
-`UNAVAILABLE`; wait for the Gateway to restart, then use `config.get` to verify
-the active revision.
+newer config is applied. If `config.patch`, `config.apply`, or `config.set` returns
+`UNAVAILABLE` saying the Gateway was updated but still needs a recovery restart,
+the write was saved. A later edit can cancel a deferred restart. If no restart
+is scheduled, restart the Gateway manually. After restart, run `config.get` and
+check that `appliedConfigHash` matches `configRevisionHash`.
 
 `config.patch` also accepts `replacePaths`, an array of config paths whose array
 replacement or deletion is intentional. If a patch removes existing array entries

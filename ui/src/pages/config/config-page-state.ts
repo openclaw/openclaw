@@ -28,10 +28,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { resolveControlUiServerQueueMode } from "../../lib/chat/follow-up-mode.ts";
 import { configRawForDisplay } from "../../lib/config/config-draft-model.ts";
-import {
-  configSecretFields,
-  type ConfigSecretFields,
-} from "../../lib/config/config-secret-fields.ts";
+import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import {
   currentConfigRead,
   currentDisplayRuntimeConfig,
@@ -486,7 +483,7 @@ export function createConfigPage(
         invalidate();
       },
       onViewStateChange: () => invalidate(),
-      secretFields: configSecretFields(context) as ConfigSecretFields | undefined,
+      secretFields: configSecretFields(context),
       onFormPatch: withConfigMutation((path: Array<string | number>, value: unknown) =>
         runtimeConfig.patchForm(path, value),
       ),

@@ -13,11 +13,10 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { createSessionIdentityProjection } from "./session-identity-projection.js";
 import * as records from "./session-row-projection-record.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
-import type { SessionChildLink } from "./session-utils-core.js";
 import {
   buildProjectedSubagentActivity,
   buildSessionListRowMetadataContext,
-  projectSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
 } from "./session-utils-projection.js";
 import { refreshSessionRowProfiles, replaceSessionRowFacts } from "./session-utils-row.js";
 
@@ -146,6 +145,9 @@ export function createSessionRowProjectionContext(
     get current(): SessionListRowContext {
       return current;
     },
+    get runLinkRevision() {
+      return subagentIndex.revision;
+    },
     subagentInputs,
     get configuredAgentIds() {
       return configuredAgentIds;
@@ -264,7 +266,7 @@ export function createSessionRowProjectionContext(
     },
     preparePresentation(
       row: records.MaterializedRow,
-      readChildLinks: (row: records.Row, residentOnly?: boolean) => readonly SessionChildLink[],
+      readChildLinks: (row: records.Row, residentOnly?: boolean) => ProjectedSessionRowChildLinks,
     ) {
       if (row.profileRevision !== profileRevision) {
         row.materialized = refreshSessionRowProfiles(row.materialized);
@@ -285,9 +287,7 @@ export function createSessionRowProjectionContext(
           row.materialized = replaceSessionRowFacts(
             previous,
             swarmChanged ? { swarm } : undefined,
-            childrenChanged
-              ? { childLinks: projectSessionRowChildLinks(links, previous.source.childLinks) }
-              : undefined,
+            childrenChanged ? { childLinks: links } : undefined,
           );
         }
         row.subagentRevision = subagentRevision;

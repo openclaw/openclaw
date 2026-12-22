@@ -56,7 +56,7 @@ const NOTIFICATION_CONTEXT = {
 };
 
 const RUNNING_OUTPUT =
-  "Command still running (session lucky-slug, pid 3128). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
+  "Command still running (session lucky-slug, pid 3128), times out in 30m. Use process (list/poll/log/write/send-keys/submit/paste/kill/clear) to control it. New output while it runs does not start another turn.";
 const EXIT_ZERO = "\n\nProcess exited with code 0.";
 
 function expectStage(payload: unknown, phase: string, text: string) {

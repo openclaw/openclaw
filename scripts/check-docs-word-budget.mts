@@ -70,7 +70,9 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
     return counts;
   }
 
-  return runPerFileCountRatchet(root, argv, {
+  const base = process.env.GITHUB_ACTIONS === "true" && process.env.CHECKOUT_BASE_SHA;
+  const args = base && argv.length === 0 ? ["--base", base, "--no-merge-base"] : argv;
+  return runPerFileCountRatchet(root, args, {
     baselinePath: BASELINE_PATH,
     baselineHeader: BASELINE_HEADER,
     renameSourceRoots: ["docs"],

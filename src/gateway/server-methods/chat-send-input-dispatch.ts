@@ -34,7 +34,7 @@ import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
   captureChatRunRecoveryStart,
-  captureQueuedOperatorRecoverySource,
+  captureOrdinaryOperatorRecoverySource,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -255,6 +255,7 @@ export async function handleChatSendWithStorage(
       ...setup,
       client,
       commitInitialInput,
+      recordingRevision: preparedAttachments.value.recordingRevision,
       transcript: options?.transcript,
       startedAt: admissionStartedAt,
       warn: (message) => context.logGateway.warn(message),
@@ -417,7 +418,7 @@ export async function handleChatSendWithStorage(
           ...pendingAdmission,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
             ? undefined
-            : captureQueuedOperatorRecoverySource(admission.operatorAuthority),
+            : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
         }),
       );
       stagePhase?.finish();

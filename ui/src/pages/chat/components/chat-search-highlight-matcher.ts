@@ -1,18 +1,13 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
 import { mathSearchLabel } from "../../../components/markdown-visible-text.ts";
-
-type SearchTarget = Text | HTMLElement;
-type BlockText = {
-  text: string;
-  nodes: SearchTarget[];
-  starts: number[];
-  ends: number[];
-  hasMathLabel: boolean;
-};
-export type HighlightViewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
-type Match = { from: number; to: number; range?: Range };
-type NodeMatches = { node: SearchTarget; matches: Match[]; clip: Element | null };
-export type HighlightBlockMatches = { content: BlockText; nodes: NodeMatches[] };
+import { createHighlightPane } from "./chat-search-highlight-pane.ts";
+import type {
+  BlockText,
+  HighlightBlockMatches,
+  HighlightViewport,
+  NodeMatches,
+  SearchTarget,
+} from "./chat-search-highlight.types.ts";
 
 const BLOCK_SELECTOR =
   "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
@@ -253,6 +248,9 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
 export function createSearchHighlightMatcher(pattern: RegExp) {
   let pendingMatch: (() => void) | undefined;
   return {
+    createPane(root: HTMLElement, blocks: ReadonlySet<HTMLElement>) {
+      return createHighlightPane(root, blocks, this);
+    },
     onNextMatch(callback: () => void) {
       pendingMatch = callback;
     },

@@ -97,10 +97,10 @@ resume the child, start a new one, or ignore it. A deleted requester receives
 nothing.
 
 If no requester turn is running, the Control UI also shows a **System** row for an
-undelivered result, a failed child, or a paused child that needs input. The row
-does not include the result. For known AI service failures it gives a plain
-reason, for example `because the AI service reached its usage limit`. The raw
-error is in the Gateway log entry `Subagent status appended to requester history`.
+undelivered result or failure ("Task update saved.") or a paused child that needs
+input ("A task needs your input."). The row does not include the task prompt,
+result, or delivery error. It is not added for results the requester has already
+consumed or that were already delivered.
 
 A completion turn that fails before it starts still gives the user an outcome:
 one failure notice in the requester's channel, or, for a direct-message

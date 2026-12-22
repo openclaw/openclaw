@@ -8,165 +8,67 @@ title: "Codex app-server transport"
 sidebarTitle: "App-server transport"
 ---
 
-How OpenClaw starts and reaches the Codex app-server. Field defaults are in [Codex plugin config fields](/plugins/codex-harness/config-fields). Part of the [Codex harness](/plugins/codex-harness) guide.
+How OpenClaw starts and reaches the Codex app-server. Every `appServer` field and default is in [Codex plugin config fields](/plugins/codex-harness/config-fields). Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## App-server transport
 
-For ordinary harness turns, OpenClaw starts a managed Codex binary: a newer
-Codex you installed yourself, or the one shipped with the official plugin
-(currently `@openai/codex` `0.179.0`):
+| `appServer.transport` | Connection                                       | Use                                                                                                               |
+| --------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `"stdio"` (default)   | OpenClaw starts `codex app-server` locally       | Production                                                                                                        |
+| `"unix"`              | An app-server already running on this host       | [Existing local Codex login and threads](/plugins/codex-harness/native-features#use-an-existing-local-configtoml) |
+| `"websocket"`         | An app-server already running at `appServer.url` | Non-production testing. Codex classifies it as experimental and unsupported                                       |
 
-```bash
-codex app-server --listen stdio://
-```
+With stdio, OpenClaw runs `codex app-server --listen stdio://` from the binary shipped with the plugin (`@openai/codex` `0.179.0`) or from a [newer Codex you installed](#newer-installed-codex). Set `appServer.command` only to run a different executable.
 
-OpenClaw resolves the shipped `@openai/codex/bin/codex.js` from the
-loader-selected plugin root using Node package resolution, including
-npm-hoisted and pnpm-linked dependencies. On Windows, Node runs the same package
-entrypoint without requiring a `codex.cmd` shim. Set `appServer.command` only
-when you intentionally want a different executable.
+Custom, remote, and macOS desktop-owned app-servers must report a semantic version of `0.149.0` or newer. Older, malformed, and unversioned servers are rejected; newer ones log a compatibility warning and continue.
+
+Restart the Gateway after another process changes the native Codex plugin config. Work already running finishes with the executable and configuration it started with.
 
 ### Newer installed Codex
 
-New OpenAI models can require a newer Codex version than your OpenClaw release
-bundles. [GPT-6.3 Astra](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json#L4-L80)
-requires Codex `0.177.0` or newer. The bundled version meets that minimum.
+New OpenAI models can need a newer Codex than your OpenClaw release bundles. [GPT-6.3 Astra](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json#L4-L80) needs `0.177.0` or newer, which the bundled version meets.
 
-To get a newer compatible Codex between OpenClaw releases, install it on the
-Gateway host:
+To update between OpenClaw releases, install Codex on the Gateway host, make sure `codex` is on the Gateway's `PATH`, and restart the Gateway:
 
 ```bash
 npm i -g @openai/codex
 ```
 
-Make sure the installed `codex` is on the Gateway's `PATH`, then restart the
-Gateway so it repeats binary selection. This is the supported between-release
-upgrade path, subject to the selection checks below.
+Then check that `/status` shows `Runtime: OpenAI Codex` and use `/codex models` to see your account's catalog. Installing Codex does not change automatic routing or grant access to a model.
 
-With a ChatGPT/Codex login, select the **Codex** runtime for your session.
-Check that `/status` shows `Runtime: OpenAI Codex`, then use `/codex models`
-to inspect the live catalog for your account. Installing Codex alone does not
-fix automatic routing or grant account access to a model.
+Once per Gateway process, OpenClaw checks the first `codex` on `PATH` and uses it only when all of these hold:
 
-ChatGPT gates new models on the Codex version that runs the turn, so OpenClaw
-uses a newer Codex from `PATH` (for example `npm i -g @openai/codex`, a Bun
-global install, Homebrew, or the standalone installer) when it is safe, and the
-shipped binary otherwise. Once per Gateway process it checks the first `codex`
-on `PATH` and uses it only when all of these hold:
+- It is a native executable or the official `@openai/codex` npm launcher. Other wrappers, such as pnpm global shims, and links to a macOS desktop-owned binary are skipped.
+- `codex --version` reports a stable version newer than the shipped one, with the same major version.
+- It completes a test handshake with a temporary Codex home. The version check and handshake share four seconds.
+- The host has no Codex system requirements file, managed preferences, or legacy managed configuration.
 
-- It is a native executable or the official `@openai/codex` npm launcher.
-  Other wrapper scripts, such as pnpm global shims, are skipped. A `PATH`
-  symlink to a macOS desktop-owned binary is also skipped; desktop startup
-  keeps its separate permission and auth rules.
-- `codex --version` answers with a stable version newer than the shipped one.
-  The version check and selection handshake share a four-second budget. A
-  managed request with a shorter remaining deadline spends at most half of it
-  on selection, reserving the rest for bundled startup. When that budget runs
-  out, this process keeps the bundled pin and ignores any late probe success.
-  Equal, older, unparseable, and prerelease versions are skipped.
-- It has the same major version as the shipped binary. The app-server protocol
-  has no negotiated version, so a new major is treated as incompatible. A newer
-  release with the same major can still change a request that OpenClaw uses
-  after `initialize`; these checks do not detect that. If a newer Codex
-  misbehaves, set `appServer.command` to a specific binary or remove the newer
-  `codex` from the Gateway's `PATH`.
-- A real app-server `initialize` handshake against a throwaway `CODEX_HOME`
-  succeeds within the remaining selection budget and reports the same version.
-  Its SQLite location is forced into that temporary home through both environment
-  and CLI configuration. The presence of system requirements files, managed
-  preferences, or legacy managed configuration disables installed selection
-  because those sources can override this location. An absent macOS preferences
-  domain is not a restriction. No auth or turn is involved.
+Otherwise the shipped binary runs. The Gateway logs its choice and the reason:
 
-Otherwise OpenClaw uses the shipped binary. The Gateway logs one line with the
-chosen binary, its version, and the reason, for example
-`Codex app-server: using installed /usr/local/bin/codex 0.180.0 (newer than bundled 0.179.0)`
-or `Codex app-server: using bundled 0.179.0 (installed /usr/local/bin/codex 0.159.0 is not newer)`.
+```text
+Codex app-server: using installed /usr/local/bin/codex 0.180.0 (newer than bundled 0.179.0)
+Codex app-server: using bundled 0.179.0 (installed /usr/local/bin/codex 0.159.0 is not newer)
+```
 
-If the selected Codex later fails to start, fails `initialize`, or reports
-another version (for example after an in-place upgrade), OpenClaw starts the
-shipped binary for that request before any thread or turn exists, logs one
-warning, and keeps using the shipped binary until the Gateway restarts. A start
-that stops because its request was cancelled or became stale, such as a session
-change during a background activity recap, is not a failure and keeps the
-selected Codex. A
-Gateway restart repeats the selection, which picks up Codex installs, upgrades,
-and removals.
+If the installed Codex later fails to start, OpenClaw logs a warning and uses the shipped binary until the Gateway restarts. A newer release with the same major version can still change behavior OpenClaw relies on. If one misbehaves, set `appServer.command` to a specific binary or take that `codex` off the Gateway's `PATH`.
 
-The binary selection does not decide which OpenAI models the picker shows. The
-ChatGPT subscription model list reports the OpenClaw version, with a `99.0.0`
-fallback when it is unavailable or not a calendar version with a four-digit
-year of 2026 or later (see
-[Model discovery](/plugins/codex-harness/model-discovery)), so it can
-list a model that the selected Codex binary is too old to run. A Codex-harness
-turn on such a model fails with a message that names the running Codex version
-and asks you to update your global Codex and restart the Gateway. OpenClaw does
-not switch that turn to another harness. In Control UI, the failure offers
-**Start a new session**: a new session on the OpenClaw harness, with the same
-agent and model, that asks the agent to update Codex for you. OpenClaw itself
-never installs or updates Codex.
+The model picker can list a model that the running Codex is too old for. The turn then fails, names the running version, and asks you to update your global Codex and restart the Gateway. In Control UI, **Start a new session** opens a session on the OpenClaw harness that asks the agent to update Codex. OpenClaw never updates Codex itself.
 
-`appServer.command`, `OPENCLAW_CODEX_APP_SERVER_BIN`, and remote app-servers
-always win. Login-status checks, node exec-servers, and the Doctor package check
-always use the shipped binary.
+`appServer.command`, `OPENCLAW_CODEX_APP_SERVER_BIN`, and remote app-servers always override this selection. Login checks, node exec-servers, and the Doctor package check always use the shipped binary.
 
-Verified setup and repair inference also fingerprints the selected local runtime.
-For standalone packages, this includes the installer-created `codex -> bin/codex`
-link and the regular target inside the same package. Other package symlinks remain
-unsupported, and a changed link or target invalidates the captured artifact.
+### macOS desktop binary
 
-Ordinary managed turns with the default isolated agent home prefer this package
-selection even when a macOS desktop bundle is installed. When
-[Computer Use](/plugins/codex-computer-use) is enabled, or when `homeScope` is
-`"user"` and can load native Computer Use state, managed startup instead prefers
-the desktop app binary that owns the required macOS permissions. The same
-desktop-first rule applies when an isolated agent home's effective Codex config
-enables native Computer Use. If no desktop app bundle is installed, OpenClaw
-falls back to the package selection. A desktop-first start that finds the
-desktop app does not check `PATH`: the shipped binary is its fallback.
+When [Computer Use](/plugins/codex-computer-use) is enabled, or the selected Codex home enables native Computer Use, OpenClaw prefers the Codex desktop app's binary, because the app holds the macOS permissions. The shipped binary is the fallback, and `PATH` is checked only when no desktop app is installed. Other turns with the default agent home use the package selection above.
 
-Before cutting over a staged OpenClaw package, run the opt-in managed-binary
-check against the candidate installation:
+### Check a staged package
+
+Before you switch to a staged OpenClaw package, run this read-only check against it. It exits nonzero when the plugin's own Codex binary is missing or has the wrong version. Custom commands, remote app-servers, and desktop binaries are outside the check:
 
 ```bash
 openclaw doctor --lint --only codex/managed-app-server --json
 ```
 
-The check is read-only. For every configured Codex agent it applies the same
-final command selection as a live harness turn, without a newer installed
-Codex, then verifies that a selected package-owned native binary exists and
-reports the plugin's exact pinned version. A selected Codex Desktop binary, an
-explicit custom command, and a remote app-server are outside this package check.
-The command exits nonzero on an error-level finding, so a deployer can reject
-the candidate before cutover without changing Codex state or app-server
-settings.
-
-In-flight work can finish with the executable and native configuration it
-started with; concurrent changes are best effort. New client acquisitions use
-the current executable selection. Restart the Gateway after another process
-changes the native Codex plugin config.
-
-Supervision resolves a separate connection. With no explicit
-`appServer` connection settings, it uses managed stdio with `homeScope: "user"`;
-the ordinary harness remains managed stdio with `homeScope: "agent"`. Explicit
-connection settings are honored by both paths. Set `homeScope: "user"`
-explicitly when the ordinary harness should share `$CODEX_HOME` (or `~/.codex`)
-with native clients. A private supervised binding uses the supervision
-connection regardless of the ordinary harness default. Independent App Server
-processes retain separate live status and approval state.
-
-For managed local app-servers with an agent home, OpenClaw sets
-`thread_unload_delay_secs=0`, overriding native post-unsubscribe retention.
-OpenClaw keeps warm subscriptions and protects active child work itself. When a
-conversation needs new configuration, it waits up to ten seconds for that
-thread's unload notification before resuming its history, so a failed thread can
-recover while a sibling continues. If unloading is not confirmed, the binding is
-preserved; failed-thread recovery can replace the client only when no sibling
-work would be interrupted. User homes, stdio proxies, and external socket
-connections keep their native retention settings.
-
-For non-production testing against an already-running app-server, WebSocket
-transport is available:
+### WebSocket
 
 ```json5
 {
@@ -188,30 +90,21 @@ transport is available:
 }
 ```
 
-Codex classifies WebSocket transport as experimental and unsupported. Prefer
-managed stdio or the local Unix control socket for production workloads.
+- A non-loopback URL needs `appServer.authToken` or an `Authorization` header. Both accept SecretInput values. An unresolved SecretRef fails before anything is sent.
+- Connect only to an app-server you trust to accept plugin installs and inventory refreshes.
+- The opening handshake is limited to 10 seconds. OpenClaw pings an idle connection every 20 seconds and closes it after five missed pongs. It reconnects after transient failures. Authentication failures and unsupported versions stop reconnection and need your action.
+- Losing the connection does not stop work on the remote app-server, and OpenClaw does not replay requests that were already sent. Check the outcome before you retry.
+- If a saved thread is in a system-error state, OpenClaw waits for the server to unload it. The server's `thread_unload_delay_secs` controls the delay: 60 seconds in Codex 0.177.3, 30 minutes in 0.164.0. Retry after the unload is confirmed. If the thread stays loaded, check for other clients that are subscribed to it.
 
-During configuration handoff for a saved WebSocket thread in a system-error
-state, OpenClaw releases its subscription and waits for the app-server to unload
-the failed runtime. Retry your message after OpenClaw confirms the unload to
-continue the saved conversation.
-After the last subscriber leaves an idle thread, the server waits for
-`thread_unload_delay_secs`. Codex 0.177.3 defaults to 60 seconds and 0.164.0 to
-30 minutes. The server can outlast OpenClaw’s check even with no other clients.
-If the thread stays loaded, check for other subscribers and confirm the previous
-turn’s outcome before retrying.
+### Shared state
 
-Every `appServer` field and its default is listed in [Codex plugin config fields](/plugins/codex-harness/config-fields).
+Supervision uses its own connection. Without explicit `appServer` connection settings it runs managed stdio with `homeScope: "user"`, while ordinary chats keep `homeScope: "agent"`. Explicit connection settings apply to both. Set `homeScope: "user"` when ordinary chats should also share `$CODEX_HOME` (or `~/.codex`) with native clients. See [Share threads with Codex Desktop and CLI](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
 
-`appServer.args` accepts an array (recommended) or a quoted argument string.
-`OPENCLAW_CODEX_APP_SERVER_ARGS` uses the same string parsing on every platform:
-single and double quotes group words, backslashes and `#` stay literal, and an
-unfinished quote groups the remaining text. This preserves the string grammar
-shipped in `v2026.9.1`; strings do not use shell escaping.
+### Arguments
 
-Use array entries for values containing embedded quotes, such as
-`'model="gpt-5.6-luna"'`. For a directory containing a literal backslash, both
-forms below pass the same path to Codex:
+`appServer.args` accepts an array (recommended) or a string. In a string, and in `OPENCLAW_CODEX_APP_SERVER_ARGS`, single and double quotes group words, and backslashes and `#` are literal. There is no shell escaping.
+
+Use an array for values with embedded quotes, such as `'model="gpt-5.6-luna"'`. Array entries are trimmed, and both forms omit empty arguments. These two forms pass the same path; `\\` in JSON5 is one backslash:
 
 ```json5 validate=false
 args: "app-server --listen stdio:// -c log_dir=/tmp/openclaw\\logs"
@@ -221,160 +114,20 @@ args: "app-server --listen stdio:// -c log_dir=/tmp/openclaw\\logs"
 args: ["app-server", "--listen", "stdio://", "-c", "log_dir=/tmp/openclaw\\logs"]
 ```
 
-The `\\` in JSON5 encodes one backslash. Array entries preserve embedded quotes
-and backslashes, but surrounding whitespace is trimmed and empty entries are
-omitted. Strings also omit empty quoted arguments. Account for these limits
-before converting existing strings to arrays.
+### Service tiers and networking
 
-`appServer.serviceTier` is used only when no shared Fast-mode run control is
-supplied. On Codex harness turns, shared Fast on starts from `priority`, Fast off
-sends `null` to clear the OpenClaw-owned tier, and auto decides for each model
-call. `/codex fast off` is separate: it persists `flex` in the bound native
-conversation preference for later conversation-bound turns and does not change
-the shared OpenClaw session policy. These values describe native configuration
-and preference state, not observed provider routing.
-
-Ultrafast requires an effective shared Fast-mode selection of `"ultrafast"`.
-Select it in the Control UI, use `/fast ultrafast`, supply `fastMode: "ultrafast"`
-in a session or run control, or author `fastModeDefault: "ultrafast"` in config.
-An unset `appServer.enableUltrafast` or `true` allows this explicit selection.
-Set `appServer.enableUltrafast: false` to hide Ultrafast for the Codex runtime in
-the picker. Even a saved or explicit Ultrafast selection then sends ordinary Fast
-(`priority`) and skips the Ultrafast catalog check.
-
-Only an explicit Ultrafast selection with the switch enabled checks the selected
-native model's `serviceTiers` through that turn's authenticated Codex app-server
-connection. Models whose catalog does not advertise the tier, custom model
-providers, and unavailable catalogs fall back to Fast (`priority`). The native
-catalog can contain offline fallback metadata, so this turn-time check does not
-establish account entitlement. The Control UI requires separate authenticated
-account-discovery evidence before showing Ultrafast. The saved preference is not
-a guarantee of the upstream tier honored for the request.
-
-Fast (`true`), active Auto, and unspecified shared run controls never automatically
-upgrade or perform an Ultrafast catalog lookup. They keep their baseline tier
-(`priority` for Fast or active Auto); a native `serviceTier: "ultrafast"` also
-starts from `priority` until the shared selection explicitly requests Ultrafast.
-Standard (`false`) and inactive Auto remain off.
-
-`appServer.networkProxy` is explicit because it changes the Codex sandbox
-contract. When enabled, OpenClaw also sets `features.network_proxy.enabled` and
-`default_permissions` in the Codex thread config so the generated permission
-profile can start Codex-managed networking. OpenClaw generates a
-collision-resistant `openclaw-network-<fingerprint>` profile name from the
-profile body by default; use `profileName` only when a stable local name is
-required.
-
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        config: {
-          appServer: {
-            approvalPolicy: "never",
-            sandbox: "workspace-write",
-            networkProxy: {
-              enabled: true,
-              domains: {
-                "api.openai.com": "allow",
-                "blocked.example.com": "deny",
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-Hosts absent from the effective native allowlist are denied. The example's
-`approvalPolicy: "never"` prevents approval-based exceptions; native system
-requirements can still contribute allowed domains. These restrictions apply to
-Codex sandbox commands. See the [network proxy configuration reference](/plugins/codex-harness/config-fields)
-for matching, policy inheritance, scope, and explicit Doctor repair of blank optional fields after updates.
-
-If the normal app-server runtime would be `danger-full-access`, enabling
-`networkProxy` uses workspace-style filesystem access for the generated
-permission profile instead. Codex-managed network enforcement is sandboxed
-networking, so a full-access profile would not protect outbound traffic.
-
-The plugin ships stable Codex app-server `0.179.0` and prefers a newer
-installed Codex only under the rules in
-[Newer installed Codex](#newer-installed-codex). Explicit custom
-executables, remote app-servers, and macOS desktop binaries must report a
-parseable semantic version of `0.149.0` or newer. Older, malformed, and
-unversioned handshakes are rejected. Newer versions log a compatibility warning
-and continue through normal runtime and capability validation.
-
-OpenClaw treats non-loopback WebSocket app-server URLs as remote and requires
-identity-bearing WebSocket auth through `appServer.authToken` or an
-`Authorization` header. `appServer.authToken` and each `appServer.headers.*`
-value can be a SecretInput; the secrets runtime resolves SecretRefs and env
-shorthand before OpenClaw builds app-server start options, and unresolved
-structured SecretRefs fail before any token or header is sent.
-
-When native Codex plugins are configured, OpenClaw caches one
-runtime-and-workspace-scoped `plugin/installed` snapshot. This snapshot covers
-installed plugins from Codex-discovered marketplaces, including disabled ownership;
-`plugin/read` resolves only exact configured plugin identities. Failed or
-incomplete installed snapshots are never cached. `/codex plugins available`
-queries `plugin/list` for the current conversation workspace, while
-`/codex plugins install <plugin>@<marketplace>` installs only after an owner or
-`operator.admin` explicitly authorizes that plugin. Existing explicitly
-configured curated plugins retain their automatic recovery path. The model's
-plugin-discovery tool cannot install, enable, or authenticate a plugin.
-
-`app/installed` reports installed app runtime state, and `app/read` returns
-authenticated metadata for at most 100 requested app IDs per call. OpenClaw
-force-refreshes the first cold installed snapshot and consolidates successful
-curated installations into one app-inventory refresh. Later cached reads do
-not force repeated connector refreshes.
-
-Deny-by-default Codex app policy is evaluated per thread, so an explicitly
-allowed app can be installed and authenticated before it becomes callable.
-OpenClaw provisionally admits only ownership-proven, policy-approved apps,
-creates the thread with `_default.enabled = false` and explicit app overrides,
-then calls `app/installed` once with that thread's ID and `forceRefresh: false`.
-If that snapshot reports missing, disabled, or non-callable apps, OpenClaw logs
-one warning and continues with the remaining tools. Codex still enforces
-managed restrictions, workspace policy, and app/tool permissions; unavailable
-apps gain no access.
-
-The check completes before OpenClaw injects history, starts a turn, or
-persists the native thread binding. If the snapshot request fails, OpenClaw deletes a persistent
-provisional thread with `thread/delete` or unsubscribes an ephemeral thread
-with `thread/unsubscribe`. If safe cleanup cannot be confirmed, it retires the
-owning app-server connection. Supervised branches also clean up their temporary
-check and retain recovery state when cleanup fails.
-
-With `allow_all_plugins`, an explicitly disabled configured workspace plugin
-still denies its owned apps. When `app/read` does not expose that ownership,
-OpenClaw uses its `plugin/installed` snapshot and reads only the exact
-configured plugin's details to reserve the denied app IDs. It does not scan
-unrelated marketplaces or install, enable, or authenticate the disabled plugin;
-missing ownership blocks account-wide access.
-
-Only connect OpenClaw to a `0.149.0` or newer remote app-server trusted to accept
-configured marketplace plugin installs and inventory refreshes. Missing modern
-inventory methods and server, authentication, or transport failures block the request.
+For `appServer.serviceTier` and `appServer.enableUltrafast`, see [Shared Fast mode and Codex fast mode](/plugins/codex-harness/commands#shared-fast-mode-and-codex-fast-mode). For `appServer.networkProxy`, see [Network proxy](/plugins/codex-harness/config-fields#network-proxy).
 
 ## Environment overrides
 
-Environment overrides remain available for local testing:
+Use these for local testing. Prefer config for repeatable deployments.
 
-- `OPENCLAW_CODEX_APP_SERVER_BIN`
-- `OPENCLAW_CODEX_APP_SERVER_ARGS`
-- `OPENCLAW_CODEX_APP_SERVER_MODE=yolo|guardian`
-- `OPENCLAW_CODEX_APP_SERVER_APPROVAL_POLICY`
-- `OPENCLAW_CODEX_APP_SERVER_SANDBOX`
+| Variable                                    | Effect                                                          |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| `OPENCLAW_CODEX_APP_SERVER_BIN`             | Replaces the managed binary when `appServer.command` is unset   |
+| `OPENCLAW_CODEX_APP_SERVER_ARGS`            | Argument string, parsed as described in [Arguments](#arguments) |
+| `OPENCLAW_CODEX_APP_SERVER_MODE`            | `yolo` or `guardian`                                            |
+| `OPENCLAW_CODEX_APP_SERVER_APPROVAL_POLICY` | Same values as `appServer.approvalPolicy`                       |
+| `OPENCLAW_CODEX_APP_SERVER_SANDBOX`         | Same values as `appServer.sandbox`                              |
 
-`OPENCLAW_CODEX_APP_SERVER_BIN` bypasses the managed binary when
-`appServer.command` is unset.
-
-`OPENCLAW_CODEX_APP_SERVER_GUARDIAN=1` was removed in 2026.4.22. Use
-`plugins.entries.codex.config.appServer.mode: "guardian"` instead, or
-`OPENCLAW_CODEX_APP_SERVER_MODE=guardian` for one-off local testing. Config is
-preferred for repeatable deployments because it keeps the plugin behavior in
-the same reviewed file as the rest of the Codex harness setup.
+`OPENCLAW_CODEX_APP_SERVER_GUARDIAN=1` was removed in 2026.4.22. Use `plugins.entries.codex.config.appServer.mode: "guardian"`, or `OPENCLAW_CODEX_APP_SERVER_MODE=guardian` for one-off testing.
