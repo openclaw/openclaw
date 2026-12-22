@@ -31,6 +31,16 @@ describe("maybeHandleQueueDirective", () => {
     );
   });
 
+  it("reports the Slack DM default on a bare queue command", () => {
+    const reply = maybeHandleQueueDirective({
+      directives: parseInlineSessionDirectives("/queue"),
+      cfg: {},
+      channel: "slack",
+      chatType: "direct",
+    });
+    expect(reply?.text).toContain("Current queue settings: mode=followup");
+  });
+
   it("rejects a numeric-looking cap that is not a decimal integer", () => {
     expect(queue("/queue collect cap:1e3")).toContain("Invalid cap");
   });

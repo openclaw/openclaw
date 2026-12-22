@@ -27,7 +27,10 @@ import {
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
 } from "../agents/model-selection.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionSpeedModelRef,
+} from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import {
@@ -49,7 +52,11 @@ import {
   buildSessionCreationStamp,
   type SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
-import { createAgentPatchedSessionModelFallback } from "../config/sessions/session-model-fallback.js";
+import {
+  advancePendingModelFallback,
+  createAgentPatchedSessionModelFallback,
+  realignModelFallbackPreferences,
+} from "../config/sessions/session-model-fallback.js";
 import { normalizeSessionToolOverrides } from "../config/sessions/session-tool-overrides.js";
 import { projectCanonicalSessionEntryShape } from "../config/sessions/store-entry-shape.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
@@ -71,7 +78,9 @@ import {
   sessionAgentStatusExpiresAt,
   SESSION_AGENT_STATUS_MAX_TTL_MINUTES,
 } from "../sessions/session-agent-status.js";
+import { sameModelRoute } from "../shared/model-key.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { resolveActiveFallbackModel } from "../status/fallback-notice-state.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
   createSessionAccessProgramValidation,
@@ -84,6 +93,7 @@ import {
   isSessionStatusModelPatchOrigin,
 } from "./session-model-patch-origin.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
+import { shouldClearSessionModelPin } from "./session-utils-model-selection.js";
 import { validateSessionPatchAdmission } from "./sessions-patch-admission.js";
 import { applySessionContextWindowPatch } from "./sessions-patch-context-window.js";
 import { applySessionsPatchDisplayMetadata } from "./sessions-patch-display-metadata.js";
@@ -102,17 +112,14 @@ type SessionPatchProjectionParams = {
   storeKey: string;
   agentId?: string;
   patch: SessionsPatchParams;
-  /** Canonical root prepared by the trusted create path; never accepted from public patches. */
+  recordFullAccessConsent?: boolean;
   preparedSessionRoot?: string;
-  /** Trusted catalog runtime must own selection checks before the new row is persisted. */
   preparedAgentRuntime?: string;
   archivedBy?: SessionEntry["archivedBy"];
   deferredSelfSnooze?: ChatRef;
-  /** Exact harness owner authorized to project its new reserved session row. */
   authorizedAgentHarnessId?: string;
   personalModelSelection?: UserModelAccountSelection;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Resolved spawn identity supplied only by the trusted creation owner. */
   preparedModelSelection?: ModelRef;
 };
 
@@ -127,7 +134,6 @@ type SessionPatchPreparation =
       finish: (catalog: ModelCatalogSnapshot | undefined) => SessionPatchProjectionResult;
     };
 
-/** Stop at the first actual catalog use without committing or acquiring runtime effects. */
 export async function prepareSessionsPatchEntry(
   params: SessionPatchProjectionParams,
 ): Promise<SessionPatchPreparation> {
@@ -212,8 +218,6 @@ function* projectSessionPatchSteps(
     model: string,
     entry?: SessionEntry,
   ): string => {
-    // ACP metadata can own canonical agent keys (for example agent:main:main),
-    // so key shape alone cannot identify the runtime that validates thinking.
     return (
       params.preparedAgentRuntime ??
       acpMeta?.backend ??
@@ -257,19 +261,15 @@ function* projectSessionPatchSteps(
   }
 
   const existing = params.existingEntry && projectCanonicalSessionEntryShape(params.existingEntry);
-  // Cold storage and sidebar ordering both consume updatedAt. An archive has its own clock.
   const nextUpdatedAt = preservesSessionRecency(patch)
     ? (existing?.updatedAt ?? now)
     : Math.max(existing?.updatedAt ?? 0, now);
-  // Existing entries without session ids are placeholder aliases; assigning an id makes them real.
   const next: SessionEntry = {
     ...existing,
     sessionId: existing?.sessionId || randomUUID(),
-    // Reset retains sessionId, so rollback also needs the original lifecycle revision.
     ...(existing?.sessionId ? {} : { lifecycleRevision: randomUUID() }),
     updatedAt: nextUpdatedAt,
     ...(params.preparedSessionRoot ? { sessionRoot: params.preparedSessionRoot } : {}),
-    // Stamp only genuinely new rows; existing placeholder aliases must not be restamped.
     ...(creation && params.existingEntry === undefined ? buildSessionCreationStamp(creation) : {}),
   };
   if (existing && !existing.sessionId) {
@@ -367,6 +367,10 @@ function* projectSessionPatchSteps(
     return { ok: false, error: lifecycleFlagsError };
   }
 
+  const thinkingFallback = (selectedProvider: string, selectedModel: string) =>
+    "model" in patch
+      ? undefined
+      : resolveActiveFallbackModel({ selectedProvider, selectedModel, config: cfg, entry: next });
   const rawThinking = patch.thinkingLevel;
   if (rawThinking === null) {
     delete next.thinkingLevel;
@@ -380,7 +384,12 @@ function* projectSessionPatchSteps(
       if (!hintProvider || !hintModel) {
         return invalid(NO_MODEL_CONFIGURED_MESSAGE);
       }
-      const profile = yield* loadThinkingProfileForPatch(hintProvider, hintModel, existing);
+      const fallback = thinkingFallback(hintProvider, hintModel);
+      const profile = yield* loadThinkingProfileForPatch(
+        fallback?.provider ?? hintProvider,
+        fallback?.model ?? hintModel,
+        existing,
+      );
       return invalid(
         `invalid thinkingLevel (use ${profile.levels.map(({ label }) => label).join("|")})`,
       );
@@ -408,7 +417,6 @@ function* projectSessionPatchSteps(
     if (raw === null) {
       delete next.toolOverrides;
     } else if (raw !== undefined) {
-      // Session patches replace this sparse overlay atomically; they never deep-merge old policy.
       const normalized = normalizeSessionToolOverrides(raw);
       if (normalized) {
         next.toolOverrides = normalized;
@@ -440,7 +448,6 @@ function* projectSessionPatchSteps(
     }
   }
 
-  // Explicit "off" values remain stored so session preferences override defaults.
   const preferenceError =
     applyNormalizedPreference(
       "verboseLevel",
@@ -476,7 +483,7 @@ function* projectSessionPatchSteps(
     return invalid(preferenceError);
   }
 
-  const executionError = applySessionExecutionSettings(next, patch);
+  const executionError = applySessionExecutionSettings(next, patch, params.recordFullAccessConsent);
   if (executionError) {
     return invalid(executionError);
   }
@@ -493,12 +500,16 @@ function* projectSessionPatchSteps(
   if ("model" in patch) {
     const statusModelPatch = isSessionStatusModelPatchOrigin();
     const previousModel = resolveSessionModelRef(cfg, next, sessionAgentId);
-    // A session with no previous model has nothing to revert to.
+    const speedModel = resolveSessionSpeedModelRef(cfg, existing, sessionAgentId);
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
-        ? { ...next.modelFallback, ts: Math.max(now, next.modelFallback.ts + 1) }
+        ? advancePendingModelFallback(next.modelFallback, existing?.fastMode, now)
         : previousModel &&
-          createAgentPatchedSessionModelFallback({ ...previousModel, entry: next, ts: now })
+          createAgentPatchedSessionModelFallback({
+            ...previousModel,
+            entry: { ...next, fastMode: existing?.fastMode },
+            ts: now,
+          })
       : undefined;
     if (!statusModelPatch) {
       delete next.modelFallback;
@@ -509,7 +520,6 @@ function* projectSessionPatchSteps(
     if (clearedToDefault) {
       selection = { ...clearedToDefault, isDefault: true };
     } else if (raw === null) {
-      // No configured model to return to: clearing the override leaves the session without one.
       applyModelOverrideToSessionEntry({ entry: next, selection: { isDefault: true } });
     } else if (raw !== undefined) {
       const trimmed = normalizeOptionalString(raw) ?? "";
@@ -545,6 +555,11 @@ function* projectSessionPatchSteps(
         return invalid(resolved.error);
       }
       selection = resolved;
+      selection.isDefault = shouldClearSessionModelPin(selection, next, {
+        cfg,
+        agentId: sessionAgentId,
+        sessionKey: storeKey,
+      });
     }
     if (selection) {
       const prepared = prepareSessionPatchModelSelection({
@@ -597,9 +612,6 @@ function* projectSessionPatchSteps(
         }
         params.personalModelSelection.assertCurrent();
       }
-      // Catalog membership does not guarantee an activatable harness. Reject before
-      // committing the session so sticky defaults cannot retain an unusable selection.
-      // Use the execution decision: a turn runs an unavailable implicit harness on OpenClaw.
       const harnessSelection = {
         provider: selection.provider,
         modelId: selection.model,
@@ -645,6 +657,14 @@ function* projectSessionPatchSteps(
         delete next.liveModelSwitchPending;
       }
     }
+    if (
+      raw !== undefined &&
+      patch.fastMode === undefined &&
+      speedModel &&
+      !sameModelRoute(speedModel, selection)
+    ) {
+      delete next.fastMode;
+    }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
     }
@@ -656,11 +676,18 @@ function* projectSessionPatchSteps(
     if (!effectiveProvider || !effectiveModel) {
       return invalid(NO_MODEL_CONFIGURED_MESSAGE);
     }
-    const profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
-    if (!profile.levels.some(({ id }) => id === next.thinkingLevel)) {
-      return invalid(
-        `thinkingLevel "${next.thinkingLevel}" is not supported for ${effectiveProvider}/${effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,
-      );
+    let profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
+    const supportsLevel = () => profile.levels.some(({ id }) => id === next.thinkingLevel);
+    if (!supportsLevel()) {
+      const fallback = thinkingFallback(effectiveProvider, effectiveModel);
+      if (fallback) {
+        profile = yield* loadThinkingProfileForPatch(fallback.provider, fallback.model, next);
+      }
+      if (!fallback || !supportsLevel()) {
+        return invalid(
+          `thinkingLevel "${next.thinkingLevel}" is not supported for ${fallback?.provider ?? effectiveProvider}/${fallback?.model ?? effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,
+        );
+      }
     }
   }
 
@@ -676,18 +703,8 @@ function* projectSessionPatchSteps(
     return invalid(contextWindowPatch.error);
   }
 
-  // Independent preference changes must survive a later model rollback. Copy
-  // the marker so previews and prepared patches keep their input snapshot intact.
-  if (
-    next.modelFallback?.source === "agent-patch" &&
-    !("model" in patch) &&
-    ("thinkingLevel" in patch || "contextWindow" in patch)
-  ) {
-    next.modelFallback = {
-      ...next.modelFallback,
-      ...("thinkingLevel" in patch ? { prevThinkingLevel: next.thinkingLevel } : {}),
-      ...("contextWindow" in patch ? { prevContextWindow: next.contextWindow } : {}),
-    };
+  if (!("model" in patch)) {
+    realignModelFallbackPreferences(next, Object.keys(patch));
   }
 
   const deliveryPreferenceError =
@@ -709,11 +726,10 @@ function* projectSessionPatchSteps(
     delete next.contextTokens;
     delete next.contextTokensSource;
     delete next.contextBudgetStatus;
+    delete next.promptCacheExpiresAt;
     next.liveModelSwitchPending = true;
   }
 
-  // Fresh rows and placeholder aliases have no running model to replace. Model
-  // and context-window initialization must not queue a switch on their first turn.
   if (!existing?.sessionId) {
     delete next.liveModelSwitchPending;
   }
@@ -725,6 +741,8 @@ function* projectSessionPatchSteps(
     validateModelSelection = createSessionAccessProgramValidation({
       operatorAuthority: params.operatorAuthority,
       entry: next,
+      accessContext:
+        "model" in patch && patch.cyberAccessProgram === undefined ? "model-change" : undefined,
       validateModelSelection,
     });
     const error = validateModelSelection();

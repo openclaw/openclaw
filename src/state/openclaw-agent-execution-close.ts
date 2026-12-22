@@ -16,7 +16,7 @@ import {
 } from "../infra/sqlite-worker-contract.js";
 import { stopAgentDatabaseWalMaintenance } from "./openclaw-agent-db-close.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
-import { closeOpenClawAgentDatabaseByPath } from "./openclaw-agent-db-lifecycle.js";
+import { closeAgentDatabaseByPathWithReceipt } from "./openclaw-agent-db-lifecycle.js";
 import type {
   AgentDatabaseFileExecutionIdentity,
   AgentDatabaseOperations,
@@ -30,7 +30,6 @@ type AgentDatabaseExecutionCloseState = {
   releaseBorrow: (() => void) | undefined;
 };
 
-/** Keep the native receipt and both cleanup modes with the same retirement owner. */
 export function createAgentDatabaseExecutionCloser(
   capture: () => AgentDatabaseExecutionCloseState & {
     sharedBorrow: { release(): void; releaseAsync(): Promise<void> } | undefined;
@@ -80,6 +79,7 @@ function closeAgentDatabaseExecution({
   releaseSharedBorrow: () => void;
 }): SqliteWorkerCloseReceipt | undefined {
   let checkpoint: SqliteWalCheckpointSnapshot | undefined;
+  let checkpointIncomplete = false;
   const errors = collectSynchronousErrors(
     [
       ...releasePreparations,
@@ -99,7 +99,9 @@ function closeAgentDatabaseExecution({
           }
         });
         try {
-          closeOpenClawAgentDatabaseByPath(database.path, database.agentId);
+          checkpointIncomplete =
+            closeAgentDatabaseByPathWithReceipt(database.path, database.agentId) ===
+            "checkpoint-incomplete";
         } finally {
           stopObserving();
         }
@@ -117,13 +119,13 @@ function closeAgentDatabaseExecution({
         canonicalPath: identity.nativeLocation,
       },
       incarnation: identity.incarnation,
+      ...(checkpointIncomplete ? { checkpointIncomplete: true } : {}),
       ...(checkpoint ? { checkpoint } : {}),
     };
   }
   return undefined;
 }
 
-/** Creation owns failed-open cleanup until the prepared native backend is handed off. */
 export function prepareCreatedAgentDatabaseBackend(
   backend: SqliteWorkerPreparedBackend<AgentDatabaseOperations> & { closeAfterFailedOpen(): void },
 ): SqliteWorkerPreparedBackend<AgentDatabaseOperations> {

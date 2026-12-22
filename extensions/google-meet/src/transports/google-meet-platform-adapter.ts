@@ -1,4 +1,3 @@
-// Google Meet adapter: platform URL, DOM, wire-value, and manual-action ownership.
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   MeetingPlatformAdapter,
@@ -91,7 +90,6 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
           ? "signed-in Google Chrome profile on a paired node"
           : "signed-in Google Chrome profile",
   },
-  // Paired nodes install this exact command name; core injects it, never renames it.
   nodeCommandName: GOOGLE_MEET_NODE_COMMAND,
   nodeConfigPath: "plugins.entries.google-meet.config.chromeNode.node",
   urls: {
@@ -138,8 +136,6 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     }),
     buildLeaveScript: meetLeaveScript,
     captions: {
-      // Durable notes observe the caption stream in every mode; live transcript
-      // visibility remains gated by MeetingSessionRuntime.
       enabled: (_mode) => true,
       buildTranscriptScript: ({ finalize, meetingSessionId, meetingUrl }) =>
         meetTranscriptScript(meetingUrl, meetingSessionId, finalize),

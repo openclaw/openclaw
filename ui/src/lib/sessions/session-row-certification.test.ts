@@ -1,7 +1,8 @@
 // @vitest-environment node
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -41,10 +42,7 @@ describe("descriptor refresh pacing", () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0);
   });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ realTimers: true });
   it("publishes rows immediately and paces both registrations in the same tick", async () => {
     const invalidated = vi.fn(() => Date.now());
     const h = await descriptorOwner(invalidated);

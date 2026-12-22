@@ -18,7 +18,6 @@ export type SlackFile = Partial<Pick<SlackFileSource, SlackFileField>> & {
 type SlackHistoryMessage = NonNullable<ConversationsHistoryResponse["messages"]>[number];
 type SlackHistoryAttachment = NonNullable<SlackHistoryMessage["attachments"]>[number];
 
-// Events and history reads use different SDK block shapes; block-text validates either input.
 export type SlackAttachment = Partial<MessageAttachment | SlackHistoryAttachment> & {
   author_id?: string;
   from_url?: string;
@@ -38,7 +37,10 @@ type SlackMessageBase = Omit<
 > &
   Pick<GenericMessageEvent, "type" | "channel">;
 
+export const slackBatch = Symbol("slack.batch");
+
 export interface SlackMessageEvent extends SlackMessageBase {
+  [slackBatch]?: Pick<SlackMessageEvent, "text" | "attachments">[];
   channel_type?: "im" | "mpim" | "channel" | "group";
   subtype?: string;
   root?: Pick<ThreadBroadcastMessageEvent["root"], "user" | "bot_id">;
@@ -46,7 +48,6 @@ export interface SlackMessageEvent extends SlackMessageBase {
   files?: SlackFile[];
   attachments?: SlackAttachment[];
   app_context?: SlackAppContext;
-  /** Set when Slack supplied parent_user_id but the parent thread timestamp was unavailable. */
   _ambiguousThreadReply?: boolean;
 }
 

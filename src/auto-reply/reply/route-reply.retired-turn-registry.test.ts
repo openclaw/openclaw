@@ -107,7 +107,6 @@ async function setupRetiredTurnRegistry(cleanup: AsyncDisposableStack) {
     await gateway.close();
   });
   const buildResources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
-  // A turn admitted by the Gateway borrows the Gateway's channel instance.
   const turnRegistry: PluginRegistry = await withPluginRuntimeRegistryScope(
     gateway.registry,
     async () => {
@@ -125,7 +124,6 @@ async function setupRetiredTurnRegistry(cleanup: AsyncDisposableStack) {
       return expectDefined(prepared.runtimePluginRegistry, "prepared turn registry");
     },
   );
-  // A secrets or config reload releases the turn's generation before it routes its reply.
   await buildResources[Symbol.asyncDispose]();
   expect(isPluginRegistryRetired(turnRegistry)).toBe(true);
   return { config, gateway, turnRegistry, sent };

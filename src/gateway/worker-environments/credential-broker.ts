@@ -40,6 +40,7 @@ type WorkerCredentialBrokerOptions = {
   now: () => number;
   isStopping: () => boolean;
   cancelInferenceEnvironment: (environmentId: string) => Promise<void>;
+  onSessionAttached: (previous: WorkerEnvironmentRecord, attached: WorkerEnvironmentRecord) => void;
   move: (
     record: WorkerEnvironmentRecord,
     to: WorkerEnvironmentState,
@@ -137,8 +138,6 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
     assertCurrent?: () => void,
   ) => {
     const material = credentialMaterial();
-    // Receipt, owner epoch, and credential hash commit together. A failed write leaves the
-    // durable lease retryable without ever admitting a partial identity.
     const ready = await move(
       record,
       "ready",
@@ -261,7 +260,7 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
       }
       const material = credentialMaterial();
       try {
-        await store.transition({
+        const attached = await store.transition({
           environmentId: request.environmentId,
           from: current.state,
           to: "attached",
@@ -278,13 +277,13 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
             },
           },
         });
+        options.onSessionAttached(current, attached);
       } catch (error) {
         if (error instanceof WorkerSessionAlreadyAttachedError) {
           throw serviceError("invalid_state", error.message);
         }
         throw error;
       }
-      // Commit transfers custody: caller closure cannot undo attachment or skip exact cleanup.
       pendingCredentials.delete(request.environmentId);
       await tunnels?.stop(request.environmentId, current.ownerEpoch);
       return stageCredential(

@@ -1,4 +1,3 @@
-// Vitest live config wires the live test shard.
 import { defineConfig } from "vitest/config";
 import { BUNDLED_PLUGIN_LIVE_TEST_GLOB } from "./vitest.bundled-plugin-paths.ts";
 import baseConfig from "./vitest.config.ts";
@@ -19,12 +18,7 @@ export default defineConfig({
   ...base,
   test: {
     ...baseTest,
-    // Live suites need immediate provider/gateway progress output rather than
-    // Vitest's buffered per-test console capture.
     disableConsoleIntercept: true,
-    // Live Gateway suites exercise host-owned shared-state SQLite workers.
-    // A thread pool turns the in-process Gateway into an application worker,
-    // where shared-state admission correctly requires an unavailable host broker.
     pool: "forks",
     maxWorkers: 1,
     setupFiles: [

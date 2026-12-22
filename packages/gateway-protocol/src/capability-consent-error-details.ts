@@ -41,7 +41,6 @@ export function buildCapabilityConsentErrorDetails(
   return { capabilityConsentCode: PLUGIN_CAPABILITY_CONSENT_REQUIRED, ...details };
 }
 
-/** Keep the startup-path reader registry-free and preserve wire-significant whitespace. */
 export function readCapabilityConsentErrorDetails(
   value: unknown,
 ): CapabilityConsentErrorDetails | undefined {

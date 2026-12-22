@@ -41,6 +41,22 @@ struct DashboardBrowserSessionTests {
             expiresAt: expiresAt)
     }
 
+    @Test func `temporary storage signal survives dashboard script refresh`() throws {
+        let store = DashboardBrowserSessionStore(dataStore: .nonPersistent())
+        let lease = try store.lease(for: self.session("temporary-store"))
+        let url = try #require(URL(string: "https://gateway.example/control/"))
+        let controller = self.controller(url: url, store: store, lease: lease)
+        defer { controller.closeDashboard() }
+        controller.refreshNativeScripts()
+        let scripts = controller.webView.configuration.userContentController.userScripts
+            .filter { $0.source.contains("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__") }
+        #expect(scripts.count == 1)
+        let script = try #require(scripts.first)
+        #expect(script.isForMainFrameOnly)
+        #expect(script.injectionTime == .atDocumentStart)
+        #expect(script.source.contains("gateway.example"))
+    }
+
     @Test func `browser sign-in cookie is installed before the first dashboard navigation`() async throws {
         let session = try self.session("first-session")
         let store = DashboardBrowserSessionStore(dataStore: .nonPersistent())

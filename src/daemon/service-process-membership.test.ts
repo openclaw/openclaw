@@ -166,7 +166,6 @@ describe("launchd process membership", () => {
 });
 
 describe("launchd process membership when launchctl denies PID domains", () => {
-  // macOS 12 answers `launchctl print pid/<pid>` with exit 1 (EPERM) for most processes.
   const denied = {
     status: 1,
     stdout: "",
@@ -214,9 +213,6 @@ describe("launchd process membership when launchctl denies PID domains", () => {
 });
 
 describe("launchd process membership when launchctl omits the resource coalition header", () => {
-  // macOS 15 can answer `launchctl print pid/<pid>` successfully with a valid PID-domain
-  // record that omits the "resource coalition" section. The native coalition reader
-  // must be consulted as a fallback rather than treating the coalition as absent.
   const omitted = uncontained;
   const nativeRow = (id: number, name?: string) => ({ id: BigInt(id), name });
   const observe = (caller: object | null, gateway: object | null) => {

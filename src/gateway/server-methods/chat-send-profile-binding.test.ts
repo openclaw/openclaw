@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   listSessionPendingInputs,
@@ -108,7 +109,7 @@ it.each([true, false])(
 it("rejects caller replacement during initial authorization without an expected profile", async () => {
   await using fixture = await createFixture();
   const { successor: replacement } = bindProfile(fixture);
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const acquire = sessionSharingFacts.createSessionSharingFactAcquisition;
   let held = false;
@@ -132,11 +133,7 @@ it("rejects caller replacement during initial authorization without an expected 
     });
   const request = fixture.send(undefined, {});
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      request,
-      "chat.send settled before its initial authorization read",
-    );
+    await entered.waitBefore(request, "chat.send settled before its initial authorization read");
     expect(fixture.context.dedupe.size).toBe(0);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     setClientProfile(fixture.client, replacement);

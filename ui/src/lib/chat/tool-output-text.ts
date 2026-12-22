@@ -7,8 +7,6 @@ import type { ToolCard } from "./chat-types.ts";
 registerChatToolLabelsEnglish();
 
 export function isLegacyToolOutputUnavailable(card: ToolCard): boolean {
-  // New records carry the producer's loss fact. Only older records need the
-  // historical suffix; literal process text must never impersonate capture loss.
   return (
     !card.outputTruncated &&
     (card.toolOutput?.captureTruncated === true ||
@@ -19,7 +17,6 @@ export function isLegacyToolOutputUnavailable(card: ToolCard): boolean {
   );
 }
 
-/** Unwrap native response envelopes without changing the captured text. */
 export function readToolOutputText(
   card: ToolCard,
   formatText?: (text: string) => string,

@@ -15,7 +15,6 @@ export const CONTROL_UI_PLUGIN_MAX_ASSETS = 128;
 
 export type PluginControlUiAsset = { body: Buffer; contentType: string };
 
-/** Identity of the complete immutable browser generation produced by the CLI. */
 export function pluginControlUiGenerationHash(
   files: readonly { name: string; contents: Uint8Array }[],
 ): string {
@@ -26,7 +25,6 @@ export function pluginControlUiGenerationHash(
   return digest.digest("hex");
 }
 
-/** Shared by the live catalog and the packaged UI inventory; keep this byte contract stable. */
 export function pluginControlUiRevision(
   declaration: PluginManifestControlUi,
   uiCapabilities: readonly PluginUiCapability[] | undefined,
@@ -34,7 +32,6 @@ export function pluginControlUiRevision(
   panelIcon?: string,
   navigationIcon?: string,
 ): string {
-  // An absent navigation icon serializes exactly as before, keeping existing revisions stable.
   const digest = createHash("sha256").update(
     JSON.stringify({ declaration, uiCapabilities, panelIcon, navigationIcon }),
   );
@@ -46,14 +43,10 @@ export function pluginControlUiRevision(
   return digest.digest("hex");
 }
 
-/** Files admitted from a plugin's dedicated browser build directory. */
 export function isPluginControlUiAssetPath(relativePath: string): boolean {
   return /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:m?js|css)$/u.test(relativePath);
 }
 
-// Serving and packing must capture the same bounded browser directory, including
-// dependent chunks, without exposing package sources or unrelated files.
-// CLI packing stays strict; Gateway callers supply the owning plugin's hardlink policy.
 export async function readPluginControlUiAssets(
   rootDir: string,
   declaration: PluginManifestControlUi,
@@ -106,10 +99,7 @@ export async function readPluginControlUiAssets(
         bytes += body.length;
         return { path: iconPath, body, dataUrl };
       }
-    } catch {
-      // Optional artwork never disables a healthy browser module. The root owner
-      // rejects symlinks, escaping paths, disallowed hardlinks, and oversized files.
-    }
+    } catch {}
     return undefined;
   };
   const panelIcon = await readIcon(declaration.panelIcon);

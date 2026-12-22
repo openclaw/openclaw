@@ -10,6 +10,7 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
@@ -184,6 +185,32 @@ const sendThroughCore = (
     ...(onPlatformSendDispatch ? { onPlatformSendDispatch } : {}),
   });
 };
+
+it.each([
+  [{ text: "Your message is queued.", isStatusNotice: true }, "sent"],
+  [{ text: "[[x_success]] Provider failed.", isError: true }, "failed"],
+  [{ text: "[[x_success]] Provider failed.", isError: true, isStatusNotice: true }, "failed"],
+] satisfies [ReplyPayload, string][])(
+  "preserves reply flags through core mention delivery: %j",
+  async (payload, status) => {
+    const test = await mediaFixture();
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "x", plugin: xPlugin, source: "test" }]),
+    );
+    const result = await sendDurableMessageBatch({
+      cfg: config,
+      channel: "x",
+      to: "x:501",
+      session: { key: "agent:maintainer:x:group:500" },
+      payloads: [payload],
+      skipQueue: true,
+    });
+    expect(result.status).toBe(status);
+    expect(test.posts()).toEqual(
+      status === "sent" ? [{ text: payload.text, reply: { in_reply_to_tweet_id: "501" } }] : [],
+    );
+  },
+);
 
 it.each([
   ["text", 0, [{ text: "Proof.", reply: { in_reply_to_tweet_id: "501" } }]],

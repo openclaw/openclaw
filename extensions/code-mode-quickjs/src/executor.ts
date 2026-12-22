@@ -31,7 +31,6 @@ const getQuickJsModules = createLazyRuntimeModule(async () => {
   const resolve = createRequire(import.meta.url).resolve;
   const sourceExecution = /\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
   const compile = async (asset: string, sourceSpecifier: string) => {
-    // Packaged JavaScript includes the engine; its WASM assets belong to the plugin.
     const binary = sourceExecution
       ? resolve(sourceSpecifier)
       : new URL(`../assets/${asset}`, codeModeWorkerUrl());
@@ -41,7 +40,6 @@ const getQuickJsModules = createLazyRuntimeModule(async () => {
     compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),
     compile("encoding.so", "quickjs-wasi/encoding.so"),
   ]).catch((error: unknown) => {
-    // A failed asset load must not poison later cells in this process.
     getQuickJsModules.clear();
     throw error;
   });
@@ -119,7 +117,6 @@ async function runQuickJsWorker(
     const message = await getCodeModePool().run(
       async () => {
         const modules = await getQuickJsModules();
-        // Queueing and initialization consume the same budget as guest execution.
         admittedTimeoutMs = Math.max(
           0,
           workerData.config.timeoutMs - (performance.now() - startedAt),

@@ -7,6 +7,7 @@ import {
   isIncognitoSessionKey,
 } from "../../shared/incognito-session-key.js";
 import type { InternalSessionEntry } from "./types.js";
+import { formatSessionWorkStartChange } from "./work-start-error.js";
 
 type SessionWorkStartEntry = Pick<
   InternalSessionEntry,
@@ -23,17 +24,15 @@ type SessionWorkStartEntry = Pick<
 > &
   Partial<Pick<InternalSessionEntry, "updatedAt">>;
 
-type SessionWorkStartOptions = {
-  /** Already-accepted transcript/delivery results settle without dispatching new model work. */
-  purpose?: "accepted-result-settlement";
-  expectedSessionId?: string;
-  /** Only workspace preparers and lifecycle cancellation may enter pending sessions. */
+export type SessionWorkTargetOptions = { expectedSessionId?: string };
+
+type SessionWorkStartOptions = SessionWorkTargetOptions & {
+  purpose?: "accepted-result-settlement" | "lifecycle-reset";
   allowPendingWorkspace?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   runId?: string;
 };
 
-/** Stable Gateway error detail for stale session lifecycle requests. */
 export const SESSION_LIFECYCLE_CHANGED_ERROR_REASON = "session-changed";
 
 type SessionWorkStartBlockReason =
@@ -63,19 +62,29 @@ function matchesWorkTarget(entry: WorkTargetEntry, expectedSessionId: string) {
   return entry?.sessionId === expectedSessionId;
 }
 
-/** An explicit caller target binds retries, row checks and cancellation to the same session. */
-export function captureSessionWorkTarget({ expectedSessionId }: { expectedSessionId?: string }) {
-  if (expectedSessionId === undefined) {
+export function sessionWorkTargetFromEntry(entry: WorkTargetEntry) {
+  const expectedSessionId = entry?.sessionId.trim();
+  return expectedSessionId ? { expectedSessionId } : undefined;
+}
+
+export function captureSessionWorkTarget({ expectedSessionId }: SessionWorkTargetOptions) {
+  if (!expectedSessionId) {
     return undefined;
   }
+  const requestIdentity = { expectedSessionId };
   return {
-    requestIdentity: { expectedSessionId },
+    requestIdentity,
     requiredSessionId: expectedSessionId,
     matches: (entry: WorkTargetEntry) => matchesWorkTarget(entry, expectedSessionId),
+    assertAvailable(sessionKey: string, entry: SessionWorkStartEntry | null | undefined) {
+      const block = resolveSessionWorkStartBlock(sessionKey, entry, requestIdentity);
+      if (block) {
+        throw block;
+      }
+    },
   };
 }
 
-/** One work-start policy gates ordinary new work. */
 export function resolveSessionWorkStartBlock(
   sessionKey: string,
   entry: SessionWorkStartEntry | null | undefined,
@@ -90,7 +99,7 @@ export function resolveSessionWorkStartBlock(
   if (options?.expectedSessionId && !matchesWorkTarget(entry, options.expectedSessionId)) {
     return new SessionWorkStartError(
       "changed",
-      `Session "${sessionKey}" changed while starting work. Retry.`,
+      formatSessionWorkStartChange(sessionKey, "session replaced"),
     );
   }
   const incognitoExpiresAt = entry ? resolveIncognitoSessionExpiresAt(entry) : undefined;
@@ -111,12 +120,12 @@ export function resolveSessionWorkStartBlock(
       true,
     );
   }
-  if (entry?.providerReview && options?.purpose !== "accepted-result-settlement") {
+  if (entry?.providerReview && !options?.purpose) {
     try {
       if (!options?.providerReviewAcknowledgment) {
         return new SessionWorkStartError(
           "provider_review",
-          `Session "${sessionKey}" is paused as a precaution. Review the provider findings in chat before continuing.`,
+          `Session "${sessionKey}" is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).`,
         );
       }
       assertProviderReviewAcknowledgment(options.providerReviewAcknowledgment, {

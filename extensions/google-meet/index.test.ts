@@ -728,6 +728,9 @@ describe("google-meet plugin", () => {
 
   it("requires explicit Meet URLs", () => {
     expect(normalizeMeetUrl(MEET_URL)).toBe(MEET_URL);
+    expect(normalizeMeetUrl("https://meet.google.com/meet/abc-defg-hij?authuser=1&hl=en")).toBe(
+      "https://meet.google.com/abc-defg-hij?authuser=1&hl=en",
+    );
     expect(() => normalizeMeetUrl("https://example.com/abc-defg-hij")).toThrow("meet.google.com");
     expect(() => normalizeMeetUrl("https://user@meet.google.com/abc-defg-hij")).toThrow(
       "meet.google.com",
@@ -1398,7 +1401,6 @@ describe("google-meet plugin", () => {
       joined: GoogleMeetJoinResult;
     }) => Promise<T>,
   ): Promise<T> {
-    // Durable state workers must observe the same native OS identity as their owner.
     const callGatewayFromCli = mockLocalMeetBrowserRequestWithTabState(options);
     const { methods } = setup({ defaultMode: "transcribe", defaultTransport: "chrome" });
     const joined = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.join", {
@@ -1601,8 +1603,6 @@ describe("google-meet plugin", () => {
     const runDisabled = new Script(`(${leaveScript})()`).runInContext(context) as string;
     expect(JSON.parse(runDisabled)).toEqual({ departed: false, urlMatched: true });
 
-    // Localized UI: no English label anywhere, but the Material Symbols
-    // "call_end" icon ligature identifies the leave control in any language.
     const localizedLeave = makeButton("Anruf verlassen", false, "call_end");
     document.querySelectorAll.mockImplementation((selector: string) =>
       selector === "button"
@@ -2721,4 +2721,3 @@ describe("google-meet plugin", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

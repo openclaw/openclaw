@@ -27,7 +27,7 @@ scenario:
     - The runtime retries the same prompt without injecting the visible-answer continuation instruction.
     - The final visible reply contains the exact recovery marker.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts

@@ -122,6 +122,11 @@ export function renderSidebarSessionGroupMenuForMenus(
     attributes: { title: actionDisabledReasons()[action] },
     content: <span class="session-menu__text">{label}</span>,
   });
+  const separator: MenuEntry = {
+    kind: "content",
+    id: "separator",
+    content: <div class="session-menu__separator" role="separator" />,
+  };
   const items = createMemo<MenuEntry[]>(() => [
     renderAction(
       "group-defaults",
@@ -132,11 +137,7 @@ export function renderSidebarSessionGroupMenuForMenus(
     ),
     renderAction("rename-group", t("sessionsView.renameGroupMenu"), <Icon name="edit" />),
     renderAction("new-group", t("sessionsView.newGroup"), <Icon name="folder" />),
-    {
-      kind: "content",
-      id: "separator",
-      content: <div class="session-menu__separator" role="separator" />,
-    },
+    separator,
     renderAction(
       "archive-group",
       t("sessionsView.archiveGroupMenu"),
@@ -200,15 +201,9 @@ function hidePersonalSidebarCatalog(host: SidebarMenusOwner, catalogId: string):
     host.sessionData.sessionCatalogs.find((catalog) => catalog.id === catalogId)?.label ??
     catalogId;
   setStoredSessionCatalogHidden(catalogId, true);
-  // Reuse the settings-search destination for the Sidebar preferences block so the
-  // toast opens the same place the rest of the app calls "Appearance > Sidebar".
   const recovery = SETTINGS_ROUTE_TARGETS.appearanceSidebar;
   const recoveryHref =
     pathForRoute(recovery.routeId, host.basePath) + recovery.search + recovery.hash;
-  // The section disappears instantly and its only standing recovery lives on another
-  // page, so the outcome is announced where the action happened: undo here, plus a
-  // link that opens the re-enable block for after the toast is gone. Longer than the
-  // 6s default because that text is a recovery instruction, not an acknowledgement.
   const message = host.ownerDocument.createDocumentFragment();
   const recoveryLink = host.ownerDocument.createElement("a");
   recoveryLink.className = "session-link";
@@ -339,7 +334,6 @@ export function renderSidebarSessionSortMenuForMenus(
   const rosterMode = () => host.sidebarAgentsMode === "roster";
   const grouping = () => host.effectiveSessionsGrouping();
   const peopleSortAvailable = () => host.sessionPeopleSortAvailable();
-  // Reset covers the panel; the toolbar dot counts only Status.
   const settingsChanged = createMemo(
     () =>
       countSidebarSessionFilters(host) > 0 ||
@@ -350,7 +344,6 @@ export function renderSidebarSessionSortMenuForMenus(
       (!rosterMode() &&
         (grouping() !== "category" || host.sessionsEmptyGroupsMode !== "filtering")),
   );
-  // The mobile sheet has no hover or room for flyouts: choices open as sheet pages.
   const sheet = () => isMobileNavLayout();
   function modePicker<Mode extends string>(
     id: string,
@@ -437,6 +430,9 @@ export function renderSidebarSessionSortMenuForMenus(
                       setSessionsShowPreview(host.sessionOrganizer, false);
                       host.setSessionSortMode(DEFAULT_SIDEBAR_SESSION_SORT_MODE);
                       if (!rosterMode()) {
+                        if (grouping() === "project") {
+                          host.setSessionsNestProjectGroups(false);
+                        }
                         if (grouping() !== "category") {
                           setSessionsGrouping(host.sessionOrganizer, "category");
                         }
@@ -503,6 +499,14 @@ export function renderSidebarSessionSortMenuForMenus(
               : modePicker("group", "sessionsView.groupBy", grouping, GROUPING_OPTIONS, (mode) =>
                   setSessionsGrouping(host.sessionOrganizer, mode),
                 )}
+            {!rosterMode() && grouping() === "project"
+              ? switchItem(
+                  "sidebar-sessions-project-groups",
+                  () => t("sessionsView.nestCustomGroups"),
+                  () => host.sessionsNestProjectGroups,
+                  (enabled) => host.setSessionsNestProjectGroups(enabled),
+                )
+              : undefined}
             {modePicker(
               "sort",
               "chat.sidebar.sortBy",

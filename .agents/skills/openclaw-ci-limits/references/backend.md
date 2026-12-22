@@ -2,16 +2,18 @@
 
 Read the configured `OPENCLAW_CI_RUNNER_BACKEND` and the affected job's actual
 runner before applying provider-specific guidance. The
-[runner routing guide](../../../../docs/ci/runners.md#boat-build-qualification)
-owns Boat's rollout, physical labels, and hosted fallbacks. Boat uses the hybrid
-logical plan; a logical Blacksmith label alone does not identify the actual VM.
+[runner routing guide](../../../../contributing/ci/runners.md#boat-build-qualification)
+owns Boat's rollout, physical labels, and hosted fallbacks. Ordinary Boat CI starts
+with the GitHub-hosted plan and assigns only eligible Node jobs within the Boat
+start budget. Explicit Boat qualification uses the hybrid logical plan. A logical
+Blacksmith label alone does not identify the actual VM.
 
-The [owner rollout](https://github.com/openclaw/openclaw/pull/198149) admits only
-the documented human source authors and starters on same-repository first
-attempts. Boat's public-user allowlist is a separate provider check; allowing a
-bot there does not admit bot-started ordinary CI through the workflow.
-[Fork PRs use GitHub-hosted runners](https://github.com/openclaw/openclaw/pull/198140),
-including first attempts without repository variables. Preserve their coverage.
+Ordinary Boat admission requires a first-attempt canonical push or
+same-repository PR; contributor and starter names do not control eligibility.
+Keep Boat's installation scope, public-CI policy, and GitHub runner access aligned
+with the [runner routing guide](../../../../contributing/ci/runners.md#boat-build-qualification).
+Fork PRs use GitHub-hosted runners on every attempt, even when repository
+variables are unavailable. Preserve their coverage.
 The Blacksmith measurements in this skill apply when a job actually selects Blacksmith.
 
 ## Provider Outage Circuit Breaker
@@ -48,8 +50,7 @@ gh variable delete OPENCLAW_CI_RUNNER_BACKEND --repo openclaw/openclaw
 
 Deletion exposes any inherited organization setting; with neither setting,
 `ci.yml` defaults to Blacksmith. See the
-[recovery procedure](../../../../docs/ci/runners.md#runner-backend-modes) for the full routing
+[recovery procedure](../../../../contributing/ci/runners.md#runner-backend-modes) for the full routing
 contract.
 
-Scheduled health detection and automatic flipping are a follow-up, not part of
-the current circuit breaker.
+The circuit breaker is manual.

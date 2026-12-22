@@ -4,12 +4,13 @@ import {
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 
-/** Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost. */
 export function fitBackgroundResultDependencies(
   selected: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly { seq: number; serialized_bytes: number; event: unknown }[],
   headerBytes: number,
   maxBytes?: number,
+  reservedSeq?: number,
+  requiredRows: readonly { seq: number; serialized_bytes: number }[] = [],
 ): {
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
@@ -29,11 +30,12 @@ export function fitBackgroundResultDependencies(
     }),
     headerBytes,
     maxBytes,
+    reservedSeq,
+    requiredRows,
   );
 }
 
-/** The native compaction reader supplies navigation facts, never payload-shaped entries. */
-export function fitBackgroundResultDependencyFacts(
+function fitBackgroundResultDependencyFacts(
   selected: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly {
     seq: number;
@@ -45,6 +47,8 @@ export function fitBackgroundResultDependencyFacts(
   }[],
   headerBytes: number,
   maxBytes?: number,
+  reservedSeq?: number,
+  requiredRows: readonly { seq: number; serialized_bytes: number }[] = [],
 ): {
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
@@ -68,7 +72,7 @@ export function fitBackgroundResultDependencyFacts(
       }
     }
   }
-  if (sources.size === 0 && placements.size === 0) {
+  if (sources.size === 0 && placements.size === 0 && requiredRows.length === 0) {
     return {
       rows: [...selected],
       serializedBytes:
@@ -78,12 +82,27 @@ export function fitBackgroundResultDependencyFacts(
   }
   const retained = new Map<number, { seq: number; serialized_bytes: number }>();
   let serializedBytes = headerBytes;
-  for (const row of pending.values()) {
-    retained.set(row.seq, row);
-    serializedBytes += row.serialized_bytes;
+  for (const row of [...requiredRows, ...pending.values()]) {
+    if (!retained.has(row.seq)) {
+      retained.set(row.seq, row);
+      serializedBytes += row.serialized_bytes;
+    }
   }
   if (maxBytes !== undefined && serializedBytes > maxBytes) {
-    throw new RangeError("Required background result payload exceeds the session context limit");
+    throw new RangeError(
+      requiredRows.length > 0
+        ? "Required session context payload exceeds the session context limit"
+        : "Required background result payload exceeds the session context limit",
+    );
+  }
+  const boundary = selected.find((row) => row.seq === reservedSeq);
+  if (
+    boundary &&
+    !retained.has(boundary.seq) &&
+    (maxBytes === undefined || serializedBytes + boundary.serialized_bytes <= maxBytes)
+  ) {
+    retained.set(boundary.seq, boundary);
+    serializedBytes += boundary.serialized_bytes;
   }
   let truncated = false;
   for (const row of selected.toSorted((left, right) => right.seq - left.seq)) {

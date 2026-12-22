@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildConfigSchemaCore, lookupConfigSchema } from "../../config/schema.js";
-import {
-  CONTROL_UI_SETTING_ID_ALIASES,
-  CONTROL_UI_SETTINGS_PAGES,
-  findControlUiSetting,
-} from "./index.js";
+import { CONTROL_UI_SETTINGS_PAGES, findControlUiSetting } from "./index.js";
 
 const schema = buildConfigSchemaCore();
 const configRoots = new Set(Object.keys(schema.schema.properties ?? {}));
@@ -36,11 +32,7 @@ describe("Control UI settings list", () => {
     },
   );
 
-  it("resolves items, former IDs and other anchors", () => {
-    const [id] = Object.keys(CONTROL_UI_SETTING_ID_ALIASES);
-    if (id) {
-      expect(findControlUiSetting(id)?.id).toBe(CONTROL_UI_SETTING_ID_ALIASES[id]);
-    }
+  it("resolves items and other anchors", () => {
     expect(findControlUiSetting("agents.defaults.model.fallbacks")?.page.path).toBe(
       "/settings/model-providers",
     );

@@ -98,7 +98,11 @@ it("renders plugin artwork for accepted history absent from the capped session l
     }
     return originalRequest(method, ...args);
   });
-  vi.spyOn(iconLoader, "fetchPluginActivityIconBlobUrl").mockResolvedValue("blob:tool-icon");
+  const artworkRequested = Promise.withResolvers<void>();
+  vi.spyOn(iconLoader, "fetchPluginActivityIconBlobUrl").mockImplementation(async () => {
+    artworkRequested.resolve();
+    return "blob:tool-icon";
+  });
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
   const container = document.body.appendChild(createApplicationContextProvider(fixture.context));
   onTestFinished(() => container.remove());
@@ -111,12 +115,13 @@ it("renders plugin artwork for accepted history absent from the capped session l
     { container },
   );
   onTestFinished(view.unmount);
-  await waitForSolid(() => {
-    expect(request).toHaveBeenCalledWith(
-      "tools.effective",
-      { sessionKey, agentId: "main" },
-      expect.anything(),
-    );
-    expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
-  });
+  await artworkRequested.promise;
+  expect(request).toHaveBeenCalledWith(
+    "tools.effective",
+    { sessionKey, agentId: "main" },
+    expect.anything(),
+  );
+  await waitForSolid(() =>
+    expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull(),
+  );
 });

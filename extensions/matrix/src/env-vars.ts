@@ -38,8 +38,6 @@ export function getMatrixScopedEnvVarNames(accountId: string): {
 }
 
 function decodeMatrixEnvAccountToken(token: string): string | undefined {
-  // The account-id owner admits only ASCII letters, digits, hyphens, and underscores.
-  // Decode in one pass so escape-shaped account names cannot be decoded twice.
   const decoded = token
     .replace(/_X(?:2D|5F)_/g, (escape) => (escape === "_X2D_" ? "-" : "_"))
     .toLowerCase();

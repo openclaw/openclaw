@@ -1,13 +1,19 @@
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join, normalize } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import type { ModelCompatConfig } from "../../config/types.models.js";
+import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { canAccess } from "../../infra/path-existence.js";
+import { isMissingPathError } from "../../infra/errno.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
+import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
+import { readLegacyPluginModelCatalogWarning } from "../plugin-model-catalog-read.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
 import { filterGeneratedPluginModelCatalogProviders } from "../plugin-model-catalog.js";
 import type { ModelsConfig, ProviderAuthMode } from "./model-registry-schema.js";
@@ -82,25 +88,60 @@ function mergeCompat(
   return merged;
 }
 
-export async function readModelRegistryPluginCatalogs(
+export type PreparedModelRegistrySources = {
+  contents: string | null;
+  catalogs?: readonly PersistedPluginModelCatalog[];
+  rootError?: string;
+  catalogError?: string;
+  legacyWarning?: string;
+};
+
+export async function readModelRegistrySources(
   modelsJsonPath: string,
-  options: { config?: OpenClawConfig; modelsJsonContents?: string | null },
-): Promise<{ catalogs: readonly PersistedPluginModelCatalog[]; error?: string }> {
-  if (
-    options.config?.models?.mode === "replace" ||
-    options.modelsJsonContents === null ||
-    (options.modelsJsonContents === undefined && !(await canAccess(modelsJsonPath)))
-  ) {
-    return { catalogs: [] };
+  options: {
+    config?: OpenClawConfig;
+    modelsJsonContents?: string | null;
+    includePluginCatalogs?: boolean;
+    pluginCatalogs?: readonly PersistedPluginModelCatalog[];
+    staticProviderConfigs?: Readonly<Record<string, ModelProviderConfig>>;
+  },
+): Promise<PreparedModelRegistrySources> {
+  const prepared: PreparedModelRegistrySources = { contents: options.modelsJsonContents ?? null };
+  if (options.config?.models?.mode === "replace") {
+    return prepared;
   }
-  try {
-    return { catalogs: await loadPersistedPluginModelCatalogs(dirname(modelsJsonPath)) };
-  } catch (error) {
-    return {
-      catalogs: [],
-      error: `Failed to load generated plugin model catalogs: ${error instanceof Error ? error.message : String(error)}`,
-    };
+  if (options.modelsJsonContents === undefined) {
+    try {
+      prepared.contents = await MODELS_JSON_STATE.writeQueue.enqueue(
+        normalize(modelsJsonPath),
+        () => readFile(modelsJsonPath, "utf8"),
+      );
+    } catch (error) {
+      if (!isMissingPathError(error)) {
+        prepared.rootError = `Failed to load models.json: ${error instanceof Error ? error.message : String(error)}\n\nFile: ${modelsJsonPath}`;
+      }
+    }
   }
+  if (options.includePluginCatalogs === false || options.pluginCatalogs !== undefined) {
+    return prepared;
+  }
+  const agentDir = dirname(modelsJsonPath);
+  prepared.catalogs = [];
+  if (prepared.contents !== null || prepared.rootError) {
+    try {
+      prepared.catalogs = await loadPersistedPluginModelCatalogs(agentDir);
+    } catch (error) {
+      prepared.catalogError = `Failed to load generated plugin model catalogs: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  if (options.modelsJsonContents === undefined && options.staticProviderConfigs === undefined) {
+    try {
+      prepared.legacyWarning = await readLegacyPluginModelCatalogWarning(agentDir);
+    } catch {
+      prepared.legacyWarning = `Could not inspect legacy provider catalogs: ${join(agentDir, "plugins")}\nRun openclaw doctor --fix to verify and import legacy provider catalogs.`;
+    }
+  }
+  return prepared;
 }
 
 export interface ProviderRequestConfig {
@@ -132,6 +173,7 @@ export function emptyCustomModelsResult(error?: string): CustomModelsResult {
 }
 
 export function mergeProviderSources(
+  owners: PluginMetadataSnapshotOwnerMaps | undefined,
   ...sources: readonly RegistryProviderSources[]
 ): RegistryProviderSources {
   const providers: RegistryProviderSources = {};
@@ -142,6 +184,7 @@ export function mergeProviderSources(
         ? mergeProviderModels(existing, provider, {
             providerId,
             modelIdMatching: "exact",
+            owners,
           })
         : provider;
     }
@@ -162,8 +205,6 @@ export function projectProviderRequestConfig(config: {
   }
 
   return {
-    // File-authored endpoints authorize these settings; generated destinations do not.
-    // Route-less runtime registrations retain their explicit caller-owned scope.
     baseUrls: config.baseUrl
       ? [config.baseUrl, ...(config.models ?? []).flatMap((model) => model.baseUrl ?? [])]
       : undefined,
@@ -174,24 +215,14 @@ export function projectProviderRequestConfig(config: {
   };
 }
 
-/**
- * Admits generated providers the catalog plugin still owns, then describes their listed models
- * with the effective catalog rows (bundled plus hosted). Read-time only: callers that persist
- * generated rows use the plain admission filter so stored rows stay as discovered.
- *
- * The account listing alone decides which models exist: an unlisted catalog row is never added,
- * and a listed ID without a catalog row keeps its discovered values. For a listed ID with a catalog
- * row, the catalog owns the metadata field by field. Generated rows carry no marker separating a
- * provider-reported value from a discovery default (128k context, a $0 cost placeholder), so this
- * applies the rule live discovery already applies to a plugin's own static rows: the catalog value
- * wins and a discovered value fills only what the catalog omits. The row keeps its ID, route and a
- * declared non-chat kind. Explicitly reported reasoning effort lists also remain authoritative,
- * including an empty list: catalog defaults must not widen account capabilities.
- */
 export function readGeneratedPluginModelCatalogProviders<
   T extends {
+    api?: string;
+    baseUrl?: string;
     models?: readonly {
       id: string;
+      api?: string;
+      baseUrl?: string;
       cost?: unknown;
       inference?: { chat?: boolean };
       compat?: ModelCompatConfig;
@@ -227,18 +258,37 @@ export function readGeneratedPluginModelCatalogProviders<
           return model;
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
+        // Keep the saved endpoint's sizing facts when refreshing its description by ID.
+        // A different host can serve a smaller or larger model under the same name.
+        if (
+          (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
+          !modelTransportRoutesMatch(
+            row,
+            {
+              api: model.api ?? provider.api,
+              baseUrl: model.baseUrl ?? provider.baseUrl,
+            },
+            params.pluginMetadataSnapshot?.owners,
+          )
+        ) {
+          delete metadata.parameterCount;
+          delete metadata.family;
+        }
         const { inference: discoveredInference, ...discovered } = model;
-        // A declared non-chat kind is listing evidence; weak "unlikely" evidence yields to the row.
         const inference = discoveredInference?.chat === false ? discoveredInference : row.inference;
         return {
           ...discovered,
           ...metadata,
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
-                compat: {
-                  ...(metadata.compat ?? model.compat),
-                  supportedReasoningEfforts: model.compat.supportedReasoningEfforts,
-                },
+                compat: mergeProfileDefaultOrigin(
+                  {
+                    ...(metadata.compat ?? model.compat),
+                    supportedReasoningEfforts: model.compat.supportedReasoningEfforts,
+                  },
+                  metadata.compat,
+                  model.compat,
+                ),
               }
             : {}),
           ...(row.cost ? {} : { cost: model.cost }),

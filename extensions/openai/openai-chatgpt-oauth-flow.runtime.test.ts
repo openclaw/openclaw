@@ -155,8 +155,6 @@ async function requestCallback(
   url: string,
   agent: Agent,
 ): Promise<{ headers: IncomingHttpHeaders; body: string }> {
-  // A container's client DNS hints can omit IPv6 even when listen("localhost")
-  // selects ::1. Keep the fixture client on the listener's resolved family.
   const { family } = await lookup(resolveOpenAICallbackHost());
   return new Promise((resolve, reject) => {
     const request = get(url, { agent, family }, (response) => {
@@ -408,7 +406,6 @@ describe("OpenAI Codex OAuth flow", () => {
       );
       await closed;
       expect(socket.destroyed).toBe(true);
-      // Forced callback shutdown may reset a preconnected socket instead of sending FIN.
       for (const error of socketErrors) {
         expect(error).toMatchObject({ code: "ECONNRESET" });
       }
@@ -644,10 +641,9 @@ describe("OpenAI Codex OAuth flow", () => {
         });
         if (status === 200) {
           await expect(login).resolves.toMatchObject({ accountId: "receipt-account" });
-          expect(stop).toHaveBeenCalledExactlyOnceWith("OpenAI OAuth complete");
+          expect(stop).toHaveBeenCalledExactlyOnceWith(undefined);
         } else {
           await expect(login).rejects.toMatchObject({ reason: "provider_unavailable" });
-          // Core prints the failure once; the progress line ends without echoing it.
           expect(stop).toHaveBeenCalledExactlyOnceWith(undefined);
         }
       } finally {
@@ -656,47 +652,30 @@ describe("OpenAI Codex OAuth flow", () => {
     },
   );
 
-  it("stops local progress before prompting after the callback grace period", async () => {
+  it("completes local sign-in from a pasted redirect without a loopback request", async () => {
     mockTokenResponse(tokenPayload("manual-account"));
-    const events: string[] = [];
-    const ready = createDeferred<void>();
-    const controller = new AbortController();
-    const onPrompt = vi.fn(async () => {
-      events.push("prompt");
-      return "manual-code";
-    });
-    const prompter = createTestWizardPrompter({
-      progress: () => ({ update: () => {}, stop: () => events.push("stop") }),
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const login = loginOpenAICodexOAuth({
-      prompter,
-      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-      oauth: {
-        createVpsAwareHandlers: () => ({ onAuth: async () => ready.resolve(), onPrompt }),
-      },
-      isRemote: false,
-      openUrl: vi.fn(async () => undefined),
-      signal: controller.signal,
-    });
-    try {
-      await ready.promise;
-      await vi.advanceTimersByTimeAsync(15_999);
-      expect(onPrompt).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(events).toEqual(["stop", "prompt"]);
-      await expect(login).resolves.toMatchObject({ accountId: "manual-account" });
-      // Setup screens show every note as a step; a local sign-in just opens the browser.
-      expect(prompter.note).not.toHaveBeenCalled();
-      expect(onPrompt).toHaveBeenCalledWith({
-        message:
-          "Signed in, but nothing happened? Paste the address from your browser's address bar.",
-      });
-    } finally {
-      controller.abort();
-      vi.useRealTimers();
-      await login.catch(() => undefined);
-    }
+    let authUrl = "";
+    const onPrompt = vi.fn(async () => buildCallbackUrl(authUrl, "pasted-code"));
+    await expect(
+      loginOpenAICodexOAuth({
+        prompter: createTestWizardPrompter(),
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+        oauth: {
+          createVpsAwareHandlers: () => ({
+            onAuth: async ({ url }) => {
+              authUrl = url;
+            },
+            onPrompt,
+          }),
+        },
+        isRemote: false,
+        openUrl: vi.fn(async () => undefined),
+      }),
+    ).resolves.toMatchObject({ accountId: "manual-account" });
+    expect(onPrompt).toHaveBeenCalledOnce();
+    expect(ssrfMocks.fetchWithSsrFGuard.mock.calls[0]?.[0].init.body.get("code")).toBe(
+      "pasted-code",
+    );
   });
 
   it("keeps the browser sign-in live after offering the paste prompt", async () => {
@@ -712,7 +691,6 @@ describe("OpenAI Codex OAuth flow", () => {
       progress: () => ({ update: vi.fn(), stop }),
     });
     const manualPromptSignal: { current?: AbortSignal } = {};
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const login = loginOpenAICodexOAuth({
       prompter,
       runtime: { log, error: vi.fn(), exit: vi.fn() },
@@ -744,16 +722,13 @@ describe("OpenAI Codex OAuth flow", () => {
     });
     try {
       await ready.promise;
-      await vi.advanceTimersByTimeAsync(16_000);
       await promptOpen.promise;
-      expect(stop).toHaveBeenCalledOnce();
       await requestCallback(buildCallbackUrl(authUrl), agent);
       await expect(login).resolves.toMatchObject({ accountId: "late-browser-account" });
       expect(promptAborted).toBe(true);
       expect(log.mock.calls.flat().join("\n")).not.toContain("switching to manual");
-      expect(log).toHaveBeenCalledWith("OpenAI OAuth complete");
+      expect(log).toHaveBeenCalledWith("ChatGPT sign-in complete");
     } finally {
-      vi.useRealTimers();
       agent.destroy();
     }
   });
@@ -779,13 +754,12 @@ describe("OpenAI Codex OAuth flow", () => {
       signal: controller.signal,
     });
     try {
-      // No fake time passes: nothing can arrive on the port, so nothing should wait for it.
       await vi.waitFor(() => expect(onPrompt).toHaveBeenCalledOnce());
       await expect(login).resolves.toMatchObject({ accountId: "busy-port-account" });
-      expect(onPrompt).toHaveBeenCalledWith({
-        message: "Sign in in your browser, then paste the address from its address bar.",
-      });
-      // Said after the prompt opened, so setup apps show it beside the paste field.
+      expect(onPrompt).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.any(String) }),
+        expect.any(AbortSignal),
+      );
       expect(update).toHaveBeenCalledWith(
         "The sign-in callback could not start because its port is in use.",
         "callback_port_busy",
@@ -873,7 +847,6 @@ describe("OpenAI model-account credential ownership", () => {
       expect(
         method?.matchesPersonalAccount?.(incoming, {
           ...credential(accountId, userId),
-          // Identical stored metadata must not substitute for the actual token identity.
           accountId: "workspace-1",
         }),
       ).toBe(matches);
@@ -952,7 +925,7 @@ describe("OpenAI Codex OAuth bounded token response reads", () => {
   );
 
   it("rejects oversized token exchange responses from a real loopback HTTP server", async () => {
-    const oversizedPayload = "o".repeat(2 * 1024 * 1024); // 2 MiB > 1 MiB cap
+    const oversizedPayload = "o".repeat(2 * 1024 * 1024);
     const result = await withLoopbackTokenResponse(oversizedPayload);
     expect(result).toMatchObject({ type: "failed", summary: expect.stringContaining("too large") });
   });

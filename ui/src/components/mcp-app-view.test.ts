@@ -15,13 +15,13 @@ import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import {
-  MCP_APP_VIEW_EXPIRED_EVENT,
   MCP_APP_MESSAGE_EVENT,
   MCP_APP_CONTEXT_EVENT,
   type McpAppContextEventDetail,
   type McpAppContextState,
   type McpAppMessageEventDetail,
-} from "./mcp-app-security.ts";
+} from "./mcp-app-pane-events.ts";
+import { MCP_APP_VIEW_EXPIRED_EVENT } from "./mcp-app-security.ts";
 import { mockMcpSandboxProxyReady, mountView } from "./mcp-app-view.test-support.ts";
 import { McpAppPanel } from "./solid/mcp-app-panel.tsx";
 const bridgeMocks = vi.hoisted(() => ({
@@ -84,6 +84,50 @@ function expectHost(bridge: BridgeFixture["bridge"], context: Record<string, unk
   expect(bridge.setHostContext).toHaveBeenLastCalledWith(expect.objectContaining(context));
 }
 describe("mcp-app-view localization", () => {
+  it("describes a missing display frame without adding retry advice", async () => {
+    vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(function (
+      this: HTMLIFrameElement,
+      src,
+    ) {
+      Object.defineProperty(this, "contentWindow", { configurable: true, value: window });
+      queueMicrotask(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: window,
+            origin: new URL(src).origin,
+            data: { method: "ui/notifications/sandbox-proxy-ready" },
+          }),
+        );
+        Object.defineProperty(this, "contentWindow", { value: null });
+      });
+    });
+    const request = vi.fn(async () => ({
+      sandboxUrl: "/mcp-app-sandbox",
+      sandboxPort: 8444,
+      html: "",
+      toolInput: {},
+      toolResult: { content: [] },
+    }));
+    const { view } = mountView(
+      { sessionKey: "agent:main:main", viewId: "view-missing-frame" },
+      {
+        gateway: {
+          snapshot: {
+            client: { request },
+            phase: "connected",
+            hello: gatewayHelloForMethods(["mcp.app.view"]),
+          },
+          connection: { gatewayUrl: "ws://gateway.example:8443/openclaw" },
+        },
+      },
+    );
+    await waitForSolid(() =>
+      expect(view.querySelector(".error")?.firstChild?.textContent).toBe(
+        "This app couldn’t load. Try again. The app’s display frame wasn’t available.",
+      ),
+    );
+  });
+
   it("retries initialization after its sandbox deadline through the error control", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const request = vi.fn(() =>
@@ -248,12 +292,16 @@ describe("mcp-app-view localization", () => {
     const dialog = confirmation(view);
     expect(dialog!.textContent).toContain("Parts library");
     expect(dialog!.textContent).toContain("Send this message to the agent?");
-    const previewElement = [...dialog!.querySelectorAll<HTMLElement>("[title]")].find(
-      (element) => element.title === preview,
-    )!;
-    expect(previewElement.title).toBe(preview);
-    expect(previewElement.textContent).toContain(preview.slice(0, 200));
-    expect(previewElement.textContent).not.toContain(preview);
+    expect(dialog!.querySelector(".mcp-app-confirm__excerpt")?.textContent).toBe(
+      preview.slice(0, 200) + "…",
+    );
+    expect(dialog!.querySelector(".mcp-app-confirm__preview")).toBeNull();
+    dialog!.querySelector<HTMLButtonElement>(".mcp-app-confirm__review")!.click();
+    await waitForSolid(() =>
+      expect(dialog!.querySelector(".mcp-app-confirm__preview")).not.toBeNull(),
+    );
+    const previewElement = dialog!.querySelector(".mcp-app-confirm__preview");
+    expect(previewElement?.textContent).toBe(JSON.stringify([{ type: "text", text: preview }]));
     await waitForSolid(() => expect(document.activeElement).toBe(dialog));
     clickButton(dialog, "Cancel");
     expect(await cancelled).toEqual({ isError: true });
@@ -298,7 +346,6 @@ describe("mcp-app-view localization", () => {
     const first = sendText(bridge, "First request");
     await view.updateComplete;
     const dialog = confirmation(view);
-    // A second app click can refocus its frame while the first prompt is pending.
     frame.focus();
     expect(
       await bridge.messageHandler!({
@@ -716,7 +763,7 @@ describe("mcp-app-view localization", () => {
       { signal: expect.any(AbortSignal) },
     );
   });
-  it("keeps the frame connected through teardown and installs only the latest replacement", async () => {
+  it("hides retiring controls while keeping the frame connected for teardown", async () => {
     const pending = deferred<Record<string, never>>();
     const { bridge, frame, request, transport, view } = await mountBridge(
       `view-teardown-${crypto.randomUUID()}`,
@@ -726,6 +773,7 @@ describe("mcp-app-view localization", () => {
     await view.updateComplete;
     await expect.poll(() => bridge.teardownResource).toHaveBeenCalledOnce();
     expect(frame.isConnected).toBe(true);
+    expect(getComputedStyle(frame).visibility).toBe("hidden");
     expect(transport.close).not.toHaveBeenCalled();
     const latestViewId = `view-latest-${crypto.randomUUID()}`;
     view.viewId = latestViewId;
@@ -840,7 +888,7 @@ describe("mcp-app-view localization", () => {
       );
       await expect
         .poll(() => view.querySelector(".error")?.textContent)
-        .toContain("Couldn’t load this app. Check its URL and try again.");
+        .toContain("OpenClaw couldn’t use the address for displaying this app.");
       expect(view.querySelector("iframe")).toBeNull();
     },
   );

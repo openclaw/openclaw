@@ -15,20 +15,20 @@ struct ChatUserSendPresentation {
     }
 
     let phase: Phase
-    let retry: () -> Void
+    let actions: ChatOutboxMessageActions?
 
-    init(phase: Phase, retry: @escaping () -> Void = {}) {
+    init(phase: Phase) {
         self.phase = phase
-        self.retry = retry
+        self.actions = nil
     }
 
     /// Nil once the outbox has confirmed the message (or never held it).
     @MainActor
-    init?(message: OpenClawChatMessage, viewModel: OpenClawChatViewModel) {
+    init?(message: OpenClawChatMessage, viewModel: OpenClawChatViewModel, onEdit: @escaping () -> Void = {}) {
         if viewModel.optimisticSendMessageID == message.id {
             // Shown at the Send tap while the send is checked, prepared and saved.
             self.phase = message.content.contains(where: \.isInlineAttachment) ? .uploading : .sending
-            self.retry = {}
+            self.actions = nil
             return
         }
         guard let state = viewModel.outboxState(for: message.id) else { return nil }
@@ -38,16 +38,37 @@ struct ChatUserSendPresentation {
         case .queued:
             self.phase = viewModel.healthOK ? pending : .queued
         case .sending:
-            self.phase = message.content.contains(where: \.isInlineAttachment) ? .uploading : pending
+            self.phase = viewModel.healthOK && message.content.contains(where: \.isInlineAttachment)
+                ? .uploading : pending
         case .confirming:
             self.phase = pending
         case let .failed(reason):
             self.phase = reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
                 ? .deliveryUnknown : .notSent
         }
-        let id = message.id
-        // A queued message is withdrawn or edited from its long-press menu (Edit, Delete).
-        self.retry = { [weak viewModel] in viewModel?.retryOutboxMessage(id) }
+        self.actions = state.isFailed ? ChatOutboxMessageActions(
+            viewModel: viewModel, messageID: message.id, state: state, onEdit: onEdit) : nil
+    }
+
+    @MainActor
+    static func queuedContinuations(
+        in cells: [ChatAssistantListCell], viewModel: OpenClawChatViewModel) -> Set<ChatAssistantListCell.ID>
+    {
+        guard viewModel.outboxStatesByMessageID.count > 1 else { return [] }
+        var continuations: Set<ChatAssistantListCell.ID> = []
+        var previous: ChatAssistantListCell.ID?
+        for cell in cells {
+            guard case let .row(.message(message))? = cell.part,
+                  viewModel.outboxState(for: message.id) != nil,
+                  Self(message: message, viewModel: viewModel)?.phase == .queued
+            else {
+                previous = nil
+                continue
+            }
+            if let previous { continuations.insert(previous) }
+            previous = cell.id
+        }
+        return continuations
     }
 
     var isPending: Bool {
@@ -59,7 +80,12 @@ struct ChatUserSendPresentation {
 struct ChatUserMessageStatus: View {
     let send: ChatUserSendPresentation
 
-    init?(send: ChatUserSendPresentation?) {
+    static var queuedLabel: Text {
+        Text("Queued")
+    }
+
+    init?(send: ChatUserSendPresentation?, queueContinues: Bool = false) {
+        if queueContinues, send?.phase == .queued { return nil }
         guard let send, send.phase != .sending, send.phase != .uploading else { return nil }
         self.send = send
     }
@@ -69,40 +95,35 @@ struct ChatUserMessageStatus: View {
         case .sending, .uploading:
             EmptyView()
         case .queued:
-            Text("Queued")
-                .font(OpenClawChatTypography.caption2)
+            Self.queuedLabel
+                .font(OpenClawChatTypography.footnote)
                 .foregroundStyle(.secondary)
-        case .notSent:
-            self.failure(Text("Not sent"), hint: Text("Sends this message again."), retry: self.send.retry)
-        case .deliveryUnknown:
-            self.failure(
-                Text("May not have sent"),
-                hint: Text("Sends this message again. It may arrive twice if it already went through."),
-                retry: self.send.retry)
-        }
-    }
-
-    /// The whole line is the button; only “Try again” reads as the action.
-    private func failure(_ status: Text, hint: Text, retry: @escaping () -> Void) -> some View {
-        Button(action: retry) {
-            HStack(spacing: 0) {
-                status.foregroundStyle(.secondary)
-                Text(verbatim: " · ").foregroundStyle(.secondary)
-                Text("Try again").foregroundStyle(.primary)
+        case .notSent, .deliveryUnknown:
+            Menu {
+                self.send.actions
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle")
+                        .accessibilityHidden(true)
+                    if self.send.phase == .notSent {
+                        Text("Not sent")
+                    } else {
+                        Text("May not have sent")
+                    }
+                }
+                .font(OpenClawChatTypography.footnoteSemiBold)
+                .foregroundStyle(.primary)
+                .padding(.vertical, 16)
+                .contentShape(Rectangle())
+                .padding(.vertical, -16)
             }
-            .font(OpenClawChatTypography.caption2)
-            .padding(.vertical, 16)
-            .contentShape(Rectangle())
-            .padding(.vertical, -16)
+            .buttonStyle(.plain)
+            .menuOrder(.fixed)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(status + Text(verbatim: ", ") + Text("Try again"))
-        .accessibilityHint(hint)
     }
 }
 
-/// An attachment of a user message on its way out: an indeterminate ring while it uploads (the
-/// send is one Gateway frame, so there is no real progress to show).
+/// An attachment on its way out. The ring covers transfer and message admission.
 struct ChatAttachmentSendOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let send: ChatUserSendPresentation

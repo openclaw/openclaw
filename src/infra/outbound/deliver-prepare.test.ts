@@ -77,3 +77,65 @@ describe("outbound preparation metadata", () => {
     expect(getReplyPayloadMetadata(input)).toEqual(metadata);
   });
 });
+
+it("keeps each suppression reason and the accepted sibling in durable preparation", async () => {
+  const plugin = createOutboundTestPlugin({
+    id: "policy-test",
+    outbound: {
+      deliveryMode: "direct",
+      sendText: vi.fn(),
+      normalizePayload: ({ payload }) => (payload.text === "adapter veto" ? null : payload),
+    },
+  });
+  const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+  addTestHook({
+    registry,
+    pluginId: plugin.id,
+    hookName: "reply_payload_sending",
+    handler: ({ payload }: { payload: ReplyPayload }) => {
+      if (payload.text === "reply hook veto") {
+        return { cancel: true };
+      }
+      return payload.text === "reply hook clear" ? { payload: { text: "" } } : undefined;
+    },
+  });
+  addTestHook({
+    registry,
+    pluginId: plugin.id,
+    hookName: "message_sending",
+    handler: ({ content }: { content: string }) => {
+      if (content === "message hook veto") {
+        return { cancel: true };
+      }
+      return content === "message hook clear" ? { content: "" } : undefined;
+    },
+  });
+  const batch = await withPluginRuntimeRegistryScope(registry, () =>
+    prepareOutboundPayloadBatch(
+      {
+        cfg: {},
+        channel: plugin.id,
+        to: "test-recipient",
+        replyPayloadSendingHook: { kind: "final", context: { channelId: plugin.id } },
+        payloads: [
+          "adapter veto",
+          "reply hook veto",
+          "reply hook clear",
+          "message hook veto",
+          "message hook clear",
+          "surviving reply",
+        ].map((text) => ({ text })),
+      },
+      { hookRunner: createHookRunner(registry) },
+    ),
+  );
+
+  expect(batch.entries).toMatchObject([
+    { sourceIndex: 0, status: "suppressed", reason: "no_visible_payload" },
+    { sourceIndex: 1, status: "suppressed", reason: "cancelled_by_reply_payload_sending_hook" },
+    { sourceIndex: 2, status: "suppressed", reason: "empty_after_reply_payload_sending_hook" },
+    { sourceIndex: 3, status: "suppressed", reason: "cancelled_by_message_sending_hook" },
+    { sourceIndex: 4, status: "suppressed", reason: "empty_after_message_sending_hook" },
+    { sourceIndex: 5, status: "accepted", payload: { text: "surviving reply" } },
+  ]);
+});

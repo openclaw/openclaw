@@ -6,6 +6,11 @@
   },
   "enabledByDefault": true,
   "providers": ["kimi", "kimi-code", "kimi-coding"],
+  "providerNames": {
+    "kimi": "Kimi Code",
+    "kimi-code": "Kimi Code",
+    "kimi-coding": "Kimi Code"
+  },
   "modelIdNormalization": {
     "providers": {
       "kimi": {
@@ -150,17 +155,61 @@
             }
           },
           {
-            "id": "kimi-for-coding",
-            "name": "Kimi Code",
+            "id": "k3.2-flash",
+            "name": "Kimi K3.2 Flash",
             "reasoning": true,
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
             "input": ["text", "image"],
-            "contextWindow": 262144,
+            "contextWindow": 1048576,
+            "maxTokens": 131072,
+            "cost": {
+              "input": 0.3,
+              "output": 1.2,
+              "cacheRead": 0.006,
+              "cacheWrite": 0.3
+            },
+            "compat": {
+              "supportedReasoningEfforts": ["low", "high", "max"],
+              "defaultThinkingLevel": "high",
+              "adaptiveThinking": true,
+              "thinkingRequired": true
+            }
+          },
+          {
+            "id": "kimi-for-coding",
+            "name": "Kimi K2.8 Preview",
+            "reasoning": true,
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "input": ["text", "image"],
+            "contextWindow": 1048576,
             "maxTokens": 32768,
             "cost": {
               "input": 0,
               "output": 0,
               "cacheRead": 0,
               "cacheWrite": 0
+            },
+            "compat": {
+              "supportedReasoningEfforts": ["low", "high", "max"],
+              "defaultThinkingLevel": "high",
+              "adaptiveThinking": true,
+              "thinkingRequired": true
             }
           },
           {

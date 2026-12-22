@@ -77,7 +77,11 @@ async function createNamespaceMock() {
 }
 
 async function spawnDockerProcess(commandAndArgs: string[]) {
-  const [command = "", ...rawArgs] = commandAndArgs;
+  const argv =
+    commandAndArgs[0] === "systemd-run"
+      ? commandAndArgs.slice(commandAndArgs.indexOf("--") + 1)
+      : commandAndArgs;
+  const [command = "", ...rawArgs] = argv;
   const globalArgs: string[] = [];
   let args = rawArgs;
   if (command === "podman") {

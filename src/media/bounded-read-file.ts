@@ -11,7 +11,6 @@ type MarkedOutboundMediaReadFile = OutboundMediaReadFile & {
   [BOUNDED_OUTBOUND_MEDIA_READ_FILE]?: BoundedOutboundMediaReadFile;
 };
 
-/** Marks an owned reader that can reject oversized files before buffering them. */
 export function createBoundedOutboundMediaReadFile(
   readFile: BoundedOutboundMediaReadFile,
 ): OutboundMediaReadFile {
@@ -21,7 +20,6 @@ export function createBoundedOutboundMediaReadFile(
   return wrapped;
 }
 
-/** Passes source limits only to owned readers; public callbacks keep their one-argument contract. */
 export async function readOutboundMediaFile(
   readFile: OutboundMediaReadFile,
   filePath: string,

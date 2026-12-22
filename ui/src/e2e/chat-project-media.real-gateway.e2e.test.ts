@@ -1,4 +1,3 @@
-// Real session/worktree admission, media authorization, image decoding, and downloads.
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -50,7 +49,6 @@ const suite = createControlUiE2eSuite({
     });
     instance = owner;
     try {
-      // The first browser connection otherwise adopts the host account's name and photo.
       const profile = ensureGatewayOwnerProfile("Image Proof", { env: owner.env });
       const avatar = await readFile(path.join(process.cwd(), "ui/public/apple-touch-icon.png"));
       expect(setAvatar(profile.id, avatar, "image/png", { env: owner.env }).ok).toBe(true);
@@ -217,7 +215,6 @@ suite.define(() => {
       await waitForControlUiGatewayReady(page);
       const fileCard = cards.filter({ hasText: filename });
       const downloadFile = async (link: Locator) => {
-        // Focus keeps the action exposed while reloaded images move the card.
         await link.focus();
         const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
         expect(await readControlUiE2eDownload(download)).toEqual(bytes);

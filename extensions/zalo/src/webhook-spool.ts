@@ -120,6 +120,7 @@ function isZaloAuthenticationFailure(error: unknown): boolean {
 
 function createZaloWebhookIngress(options: {
   accountId: string;
+  mode?: "webhook" | "polling";
   runtime: Pick<ZaloRuntimeEnv, "error" | "log">;
   deliver: (update: ZaloUpdate, lifecycle: ZaloWebhookIngressLifecycle) => Promise<void>;
 }) {
@@ -149,7 +150,6 @@ function createZaloWebhookIngress(options: {
       );
     },
     pollIntervalMs: ZALO_WEBHOOK_DRAIN_INTERVAL_MS,
-    // Standard 30-day tombstones dominate the retired 5-minute / 5,000-key replay cache.
     retention: {
       failedMaxEntries: 5_000,
     },
@@ -158,7 +158,7 @@ function createZaloWebhookIngress(options: {
     deferredClaims: "wait-on-stop",
     drain: {
       adoptionStallTimeoutMs: DEFAULT_INGRESS_ADOPTION_STALL_MS,
-      startLimit: ZALO_WEBHOOK_MAX_CONCURRENT_DELIVERIES,
+      startLimit: options.mode === "polling" ? 1 : ZALO_WEBHOOK_MAX_CONCURRENT_DELIVERIES,
       retryPolicy: {
         maxAttempts: DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS,
         deadLetterMinAgeMs: 0,
@@ -180,9 +180,10 @@ function createZaloWebhookIngress(options: {
   });
 
   return {
-    accept: async (rawEvent: string) => {
-      await monitor.admit(rawEvent);
+    accept: async (rawEvent: string, receivedAt?: number) => {
+      await monitor.admit(rawEvent, { receivedAt });
     },
+    dispatchDirect: monitor.dispatchDirect,
     start: monitor.start,
     stop: monitor.stop,
   };

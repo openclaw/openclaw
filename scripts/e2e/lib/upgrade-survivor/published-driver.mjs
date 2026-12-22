@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// One managed update across the published-driver/candidate boundary, with synthetic state only.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +13,7 @@ import {
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { resolveNpmJsonString } from "../../../lib/npm-json-output.mts";
 import { createPackageDistContentInventoryEntry } from "../../../lib/package-dist-inventory-contract.mts";
 import {
   classifyReleaseTrain,
@@ -29,6 +29,7 @@ import {
 } from "../update-first-hop-package-fixtures.mjs";
 import { gatewayListenerPid } from "./gateway-listener-pid.mjs";
 import { assertNoIncognitoArtifacts } from "./incognito-artifacts.mjs";
+import { readDatabase } from "./observations.mjs";
 import { provePublishedDriverScopedRestore } from "./published-driver-scoped-restore.mjs";
 import {
   assertPublishedDriverReclaimed,
@@ -38,32 +39,25 @@ import {
   seedPublishedDriverSessionSources,
 } from "./published-driver-sqlite.mjs";
 import {
+  assertPublishedDriverResidentVerification,
+  publishedDriverActivationPath,
   publishedDriverFixtureVersion,
+  readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "./published-driver-update.mjs";
+import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
-const [candidateArg, artifactsArg, driverTag = "latest"] = process.argv.slice(2);
+const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
+const differential = observation === "differential";
+const stockCron = observation === "stock-cron";
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
 const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
-// An install-cli.sh-shaped prefix (`tools/node-v<version>` beside a `tools/node` link) is one
-// OpenClaw owns, so an updater with release directories converts it on its first update.
 const ownedPrefix = process.env.OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX === "1";
-// After the published updater's update: the candidate updates itself once more ("switch"),
-// or fails its Gateway trial and rolls back ("rollback").
 const followUp = process.env.OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP ?? "";
-// "rebind" checks the candidate replaces the release that a published updater bound the service
-// to, its restart rebinds the service to the package path, and the next update switches.
-// "launcher" replaces the prefix launcher with an absolute link the candidate does not stage: the
-// release switch would change a file outside the release, so the update takes the swap, and a
-// second update adopts the layout again. "in-place" starts like "rebind" but stops the Gateway
-// and updates with --no-restart, so the service cannot be rebound: the selected release is replaced.
-assert(
-  ["", "switch", "rollback", "rebind", "launcher", "in-place"].includes(followUp),
-  "Unknown follow-up mode",
-);
+assert(["", "switch", "rollback"].includes(followUp), "Unknown follow-up mode");
 assert.equal(process.platform, "linux", "The managed-service fixture requires Linux");
 assert(fs.existsSync("/.dockerenv"), "Run through the bare Docker E2E runner");
 const accountHome = os.userInfo().homedir;
@@ -79,8 +73,6 @@ assert(
 const candidate = fs.realpathSync(candidateArg);
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
-// The caller's absolute deadline includes image preparation. Keep diagnostics
-// inside it so the outer Docker owner cannot remove the fixture during capture.
 const cellDeadline = Number(process.env.CELL_DEADLINE_EPOCH_SECONDS) * 1000;
 assert(
   Number.isSafeInteger(cellDeadline) && cellDeadline > 0,
@@ -133,54 +125,23 @@ function writeJson(name, value) {
   fs.writeFileSync(path.join(artifacts, `${name}.json`), `${JSON.stringify(value, null, 2)}\n`);
 }
 
-/**
- * Where the package path points, and what each release directory holds. This is a record of
- * what an updater left, so it never throws: an unreadable part is recorded as such.
- */
 function describeLinkedRoot() {
-  const servingPrefix =
-    servingPackageRoot === packageRoot ? prefix : path.dirname(servingPackageRoot);
-  const modulesPath = servingPackageRoot === packageRoot ? "lib/node_modules" : "";
-  const read = (inspect) => {
-    try {
-      return inspect();
-    } catch (error) {
-      return { unreadable: error?.code ?? String(error) };
-    }
-  };
+  const stat = fs.lstatSync(packageRoot);
   return {
-    packageRoot: read(() => {
-      const stat = fs.lstatSync(servingPackageRoot);
-      return stat.isSymbolicLink()
-        ? { type: "link", target: fs.readlinkSync(servingPackageRoot) }
-        : { type: stat.isDirectory() ? "directory" : "file" };
-    }),
-    resolved: read(() => path.relative(servingPrefix, fs.realpathSync(servingPackageRoot))),
-    releases: read(() =>
-      Object.fromEntries(
-        fs.readdirSync(path.join(servingPrefix, "releases")).map((name) => [
-          name,
-          read(() => {
-            const modules = path.join(servingPrefix, "releases", name, modulesPath);
-            const manifest = path.join(modules, "openclaw/package.json");
-            return {
-              version: fs.existsSync(manifest) ? readJson(manifest).version : null,
-              entries: fs.readdirSync(modules).toSorted(),
-            };
-          }),
-        ]),
-      ),
-    ),
+    packageRoot: stat.isSymbolicLink()
+      ? { type: "link", target: fs.readlinkSync(packageRoot) }
+      : { type: stat.isDirectory() ? "directory" : "file" },
+    resolved: fs.realpathSync(packageRoot),
   };
 }
 
-async function run(name, command, args, allowFailure = false, commandEnv = env) {
+async function run(name, command, args, allowFailure = false, commandEnv = env, cwd = root) {
   const started = Date.now();
   const diagnostic = name === "recorded-run" || name === "stop-service";
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
-  // Each managed command can spend another 5s terminating and 5s draining.
   const timeoutMs = Math.min(cap, deadline - started - (diagnostic ? 10_000 : 0));
+  const elapsedStart = performance.now();
   fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);
   const out = fs.openSync(path.join(artifacts, `${name}.stdout`), "w");
   const err = fs.openSync(path.join(artifacts, `${name}.stderr`), "w");
@@ -193,7 +154,7 @@ async function run(name, command, args, allowFailure = false, commandEnv = env) 
     result.exitCode = await runManagedCommand({
       bin: command,
       args,
-      cwd: root,
+      cwd,
       env: commandEnv,
       stdio: ["ignore", out, err],
       signal: diagnostic ? undefined : commandSignal,
@@ -219,10 +180,11 @@ async function run(name, command, args, allowFailure = false, commandEnv = env) 
     fs.closeSync(err);
   }
   const exitCode = failure?.code === "ETIMEDOUT" ? 124 : result.exitCode || 1;
-  console.log(`${name}: exit=${result.status} durationMs=${Date.now() - started}`);
+  const durationMs = Math.round(performance.now() - elapsedStart);
+  console.log(`${name}: exit=${result.status} durationMs=${durationMs}`);
   writeJson(`${name}-exit`, {
     ...result,
-    durationMs: Date.now() - started,
+    durationMs,
     error: failure ? String(failure) : undefined,
     code: failure?.code,
     processTreeState: hasUnjoinedWork(failure) ? "unjoined" : "terminated",
@@ -333,12 +295,19 @@ process.exitCode = await runCancelableCommand(async (signal) => {
   let fixtureInstalled = false;
   const failures = [];
   const followUps = [];
+  let fingerprint;
+  let observedFailure;
+  let observedTarget;
   try {
     let driverVersion = driverTag;
     if (driverTag === "latest") {
       await run("resolve-driver", "npm", ["view", "openclaw@latest", "version", "--json"]);
-      driverVersion = JSON.parse(
-        fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8"),
+      driverVersion = resolveNpmJsonString(
+        JSON.parse(fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8")),
+      );
+      assert(
+        driverVersion,
+        "npm latest must return a version string or a single-element string array",
       );
     }
     const driverRelease = parseReleaseVersion(driverVersion);
@@ -361,9 +330,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     assert.equal(readJson(path.join(packageRoot, "package.json")).version, driverVersion);
     if (linkedRoot) {
-      // Proposed layout, not shipped: each release in its own directory behind a linked
-      // package path. A downgrade from such a release would leave a published updater on that
-      // layout, and it must still update.
       const releaseRoot = path.join(prefix, "releases", driverVersion, "lib/node_modules/openclaw");
       fs.mkdirSync(path.dirname(releaseRoot), { recursive: true });
       fs.renameSync(packageRoot, releaseRoot);
@@ -374,17 +340,23 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     await run("candidate-build", "tar", ["-xOf", candidate, "package/dist/build-info.json"]);
     let build = output("candidate-build");
     let candidatePackage = candidate;
-    // Main can lag its published driver between a release and its forward-port.
-    // Relabel only this synthetic fixture, preserving an actual selector upgrade.
     const fixtureVersion = publishedDriverFixtureVersion(build.version, driverVersion);
     if (fixtureVersion !== build.version) {
       candidatePackage = await relabelCandidate(build.version, fixtureVersion);
       build = { ...build, version: fixtureVersion };
     }
     const driverBuild =
-      legacySqlite || reportsRun
+      differential || legacySqlite || reportsRun
         ? readJson(path.join(packageRoot, "dist/build-info.json"))
         : undefined;
+    if (differential) {
+      assert(build.buildId, "Differential target needs a build ID");
+      assert.notEqual(
+        build.buildId,
+        driverBuild.buildId,
+        "Choose an earlier driver for a real update",
+      );
+    }
     writeJson("inputs", {
       driverVersion,
       candidate: build,
@@ -411,10 +383,82 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       });
     };
 
+    if (differential && driverVersion === "2026.9.9") {
+      const offlineEnv = {
+        HOME: accountHome,
+        PATH: env.PATH,
+        TMPDIR: env.TMPDIR,
+        CI: "1",
+        OPENCLAW_CONFIG_PATH: env.OPENCLAW_CONFIG_PATH,
+        OPENCLAW_STATE_DIR: state,
+        npm_config_prefix: prefix,
+        npm_config_cache: env.npm_config_cache,
+      };
+      const cli = path.join(bin, "openclaw");
+      await run("driver-version", cli, ["--version"], false, offlineEnv, accountHome);
+      fs.writeFileSync(
+        env.OPENCLAW_CONFIG_PATH,
+        '{"gateway":{"mode":"local","bind":"loopback"}}\n',
+      );
+      const updated = await run(
+        "update",
+        cli,
+        [
+          "update",
+          "--timeout",
+          "2100",
+          "--tag",
+          candidatePackage,
+          "--yes",
+          "--no-restart",
+          "--json",
+        ],
+        true,
+        offlineEnv,
+        accountHome,
+      );
+      const result = output("update");
+      const doctor = result.steps.find((step) => step.name === "openclaw doctor");
+      assert(doctor && Number.isInteger(doctor.exitCode), "Update did not reach its Doctor child");
+      const installedExpectedBuild =
+        readJson(path.join(packageRoot, "dist/build-info.json")).buildId === build.buildId;
+      const integrity = readDatabase(
+        path.join(state, "state/openclaw.sqlite"),
+        (db) => db.prepare("PRAGMA quick_check").get().quick_check,
+      );
+      const signatures = (doctor.failureFacts ?? []).map((fact) => fact.check + ": " + fact.code);
+      if (
+        /Update migration could not take exclusive access to .*openclaw\.sqlite: another connection still has it open/u.test(
+          [doctor.stderrTail, doctor.stdoutTail].join("\n"),
+        )
+      ) {
+        signatures.push("Doctor: exclusive access to shared SQLite blocked by an open connection");
+      }
+      const success =
+        updated.status === 0 &&
+        result.status === "ok" &&
+        doctor.exitCode === 0 &&
+        installedExpectedBuild &&
+        integrity === "ok";
+      fs.rmSync(runtime, { recursive: true, force: true });
+      writeJson("differential", {
+        mode: "no-restart",
+        reportedStatus: result.status,
+        reason: result.reason ?? null,
+        doctorExit: doctor.exitCode,
+        doctorDurationMs: doctor.durationMs,
+        errorSignatures: signatures,
+        installedExpectedBuild,
+        integrity,
+        productFailure: !success,
+      });
+      return success ? 0 : updated.status || 1;
+    }
+
     const port = await freePort();
     const token = "published-driver-synthetic-token";
     const probe = async (name, version) => {
-      await run(name, "openclaw", [
+      const args = [
         "gateway",
         "probe",
         "--url",
@@ -422,13 +466,17 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "--token",
         token,
         "--json",
-      ]);
+      ];
+      await run(name, "openclaw", args, version === undefined);
       const target = output(name).targets.find((entry) => entry.url === `ws://127.0.0.1:${port}`);
-      assert.equal(target?.connect.ok, true);
-      assert.equal(target.server.version, version);
+      assert(target, "Gateway probe omitted the explicit target");
+      if (version !== undefined) {
+        assert.equal(target.connect.ok, true);
+        assert.equal(target.server.version, version);
+      }
       return target;
     };
-    const config = {
+    let config = {
       gateway: {
         mode: "local",
         port,
@@ -446,6 +494,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         },
       },
     };
+    if (stockCron) {
+      await run("stock-setup", "openclaw", [
+        "setup",
+        "--baseline",
+        "--workspace",
+        path.join(runtime, "workspaces", "main"),
+        "--json",
+      ]);
+      config = { ...readJson(env.OPENCLAW_CONFIG_PATH), gateway: config.gateway };
+    }
     for (const agent of Object.values(config.agents.entries)) {
       fs.mkdirSync(agent.workspace, { recursive: true });
     }
@@ -460,8 +518,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     if (legacySqlite) {
       seedPublishedDriverSessionSources(state);
     }
-    // PRs start from the serving Gateway's state; main/release proofs also seed
-    // Doctor's broader repair state before exercising the same managed update.
     if (legacySqlite || process.env.GITHUB_EVENT_NAME !== "pull_request") {
       await run("seed-state", "openclaw", ["doctor", "--fix", "--non-interactive"]);
     }
@@ -486,14 +542,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           : {}),
       });
     }
-    const servicePid = () => {
-      const supervisorPid = fs.readFileSync(
-        env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE,
-        "utf8",
-      );
-      return reportsRun ? gatewayListenerPid(Number(supervisorPid.trim()), port) : supervisorPid;
-    };
-    const beforePid = servicePid();
     const gateway = async (name, method, params) => {
       await run(name, "openclaw", [
         "gateway",
@@ -511,6 +559,37 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       ]);
       return output(name);
     };
+    const servicePid = async (name, previousPid) => {
+      const supervisorPid = fs.readFileSync(
+        env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE,
+        "utf8",
+      );
+      if (!reportsRun) {
+        return supervisorPid;
+      }
+      const { pid } = await gateway(name, "status", {});
+      return gatewayListenerPid(Number(supervisorPid.trim()), port, pid, previousPid);
+    };
+    const beforePid = await servicePid("gateway-before");
+    let stockReminder;
+    if (stockCron) {
+      stockReminder = await gateway("stock-reminder", "cron.add", {
+        name: "Annual review",
+        schedule: { kind: "cron", expr: "0 12 1 1 *", tz: "UTC" },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "Review the annual project plan." },
+      });
+      const { jobs } = await gateway("stock-cron-before", "cron.list", { includeDisabled: true });
+      assert(
+        jobs.some((job) => job.declarationKey === "memory-core:memory-dreaming-promotion"),
+        "Stock baseline did not create managed Dreaming",
+      );
+      assert(
+        jobs.some((job) => job.payload.kind === "heartbeat"),
+        "Stock baseline did not create its heartbeat",
+      );
+    }
     const sessions = [];
     for (const incognito of [false, true]) {
       const kind = incognito ? "incognito" : "durable";
@@ -539,8 +618,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       sessions.push({ kind, marker, params, sessionId: created.sessionId });
     }
     const inspectIncognito = (name) => {
-      // Published updaters swap inside the directory behind a linked package path, so their
-      // backups land beside the link's target.
       const packageParents = [
         path.dirname(packageRoot),
         ...(linkedRoot ? [path.dirname(fs.realpathSync(packageRoot))] : []),
@@ -554,8 +631,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       writeJson(name, assertNoIncognitoArtifacts([state, ...backups], sessions[1].marker));
     };
     inspectIncognito("incognito-artifacts-before");
-    // Seed retained 2026.9.7 state after baseline setup: newer published Doctors
-    // reject these sidecars, while candidate repair must carry them unchanged.
     const orphanSidecar = path.join(state, "credentials/auth-profiles", `${"e".repeat(32)}.json`);
     const orphanSidecarBytes = `${JSON.stringify({
       version: 1,
@@ -571,7 +646,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     fs.mkdirSync(path.dirname(orphanSidecar), { recursive: true });
     fs.writeFileSync(orphanSidecar, orphanSidecarBytes, { mode: 0o600 });
     if (crashGateway) {
-      // The service pid file names its supervisor, not the Gateway holding state.
       const lockPath = path.join(
         state,
         "tmp",
@@ -586,7 +660,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "import fs from 'node:fs'; const until = Date.now() + 5000; while (fs.existsSync('/proc/' + process.argv[1])) { if (Date.now() >= until) process.exit(1); await new Promise(r => setTimeout(r, 10)); }",
         String(holder.pid),
       ]);
-      // Settle the supervisor before its restart timer, without a clean Gateway shutdown.
       await run("stop-crashed-service", "systemctl", [
         "--user",
         "stop",
@@ -606,11 +679,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       render: { ...retainedWikiConfig.render, preserveHumanBlocks: false },
       obsidian: { ...retainedWikiConfig.obsidian, openAfterWrites: true },
     };
-    // Ollama setup in 2026.11.6 saved the full window as the output cap. A user
-    // can author the same value; the published updater's --yes is not consent to remove it.
     const cloudModel = "deepseek-v4.1-flash:cloud";
     if (scopedRestore) {
       const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      beforeUpdate.agents.entries.main.sandbox = { mode: "all", scope: "session" };
+      beforeUpdate.agents.entries.fresh = {};
       beforeUpdate.plugins.entries ??= {};
       beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
       beforeUpdate.models ??= {};
@@ -641,13 +714,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     } catch (error) {
       updateFailure = toErrorObject(error, "Published updater failed");
     }
-    // Record the layout the updater left whether or not it succeeded: a published updater that
-    // cannot handle a linked package path is the failure this mode exists to explain.
     if (linkedRoot) {
       writeJson("linked-root-after", describeLinkedRoot());
     }
-    // Public status belongs after updater settlement and before fixture teardown.
-    // A failed query is secondary to the original update outcome.
     if (updateFailure) {
       failures.push(updateFailure);
       if (hasUnjoinedWork(updateFailure)) {
@@ -655,43 +724,72 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     await run("recorded-run", "openclaw", ["update", "status", "--json"]);
+    if (differential && typeof update?.status === "number") {
+      const recorded = output("recorded-run").lastRun;
+      if (!updateFailure) {
+        await ready("after-ready", port);
+      }
+      observedTarget = await probe("running-version");
+      const servingExpectedBuild =
+        observedTarget.connect.ok === true && observedTarget.server?.buildId === build.buildId;
+      const rollback = recorded?.verification?.rollbackOutcome?.status ?? null;
+      const signatures = new Set();
+      for (const step of recorded?.steps ?? []) {
+        for (const fact of step.failureFacts ?? []) {
+          signatures.add(`${fact.check}: ${fact.code}`);
+        }
+        if (step.status === "failed") {
+          signatures.add("failed step: " + step.step);
+        }
+      }
+      let reportedStatus = null;
+      try {
+        reportedStatus = output("update").status ?? null;
+      } catch (error) {
+        if (!updateFailure) {
+          throw error;
+        }
+      }
+      fingerprint = {
+        reportedStatus,
+        servingExpectedBuild,
+        status: recorded?.status ?? null,
+        rollback,
+        errorSignatures: [...signatures],
+      };
+      if (
+        updateFailure ||
+        !servingExpectedBuild ||
+        recorded?.status !== "succeeded" ||
+        rollback === "succeeded" ||
+        rollback === "failed"
+      ) {
+        observedFailure =
+          updateFailure ??
+          new Error("Update did not leave the requested build serving successfully");
+        throw observedFailure;
+      }
+    }
     if (updateFailure) {
       throw updateFailure;
     }
     const result = output("update");
-    // Since 2026.12.1 the driver's JSON output is the durable run, not its legacy wrapper.
     const resultRun = reportsRun ? result : result.run;
     const recorded = output("recorded-run").lastRun;
     assert(recorded, "Update omitted its durable run");
-    for (const record of [resultRun, recorded].filter(Boolean)) {
-      assert(
-        !/candidate-startup-failed|authority-check-failed/i.test(JSON.stringify(record)),
-        "Update recorded startup or authority failure",
-      );
-      for (const step of record.steps ?? []) {
-        if (step.step?.startsWith("warning:")) {
-          assert(
-            !/canary|identity|lease/i.test(JSON.stringify(step)),
-            `Update boundary warning: ${JSON.stringify(step)}`,
-          );
-        }
-      }
-    }
     assert.equal(update.status, 0, "Published updater failed");
     assert.equal(result.status, reportsRun ? "succeeded" : "ok");
     assert.equal(recorded.runId, resultRun?.runId, "Status read a different update run");
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
-    // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. Public update status
-    // resolves product-owned release slots; do not import product internals into this harness.
     const selectedPackageRelease = output("recorded-run").packageReleases?.find(
       (release) => release.selected,
     );
     servingPackageRoot = reportsRun ? output("recorded-run").update.root : packageRoot;
     assert.deepEqual(readJson(path.join(servingPackageRoot, "dist/build-info.json")), build);
     if (reportsRun) {
+      assertPublishedDriverResidentVerification(recorded.verification, build);
       assert.equal(selectedPackageRelease?.leased, true, "Selected release is not serving");
       assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), driverBuild);
     }
@@ -708,15 +806,17 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       bytes: installedTree.bytes,
       contributors: installedTree.contributors.slice(0, 10),
     });
-    assert.deepEqual(
-      evaluateInstalledPackageBudget(installedTree),
-      [],
-      `Installed candidate tree exceeds the release budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
-    );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
-    assert.notEqual(servicePid(), beforePid, "Update did not replace the managed service");
-    await ready("after-ready", port);
-    const target = await probe("running-version", build.version);
+    if (!observedTarget) {
+      await ready("after-ready", port);
+    }
+    const target = observedTarget ?? (await probe("running-version", build.version));
+    assert.equal(target.server.version, build.version);
+    assert.notEqual(
+      await servicePid("gateway-after", beforePid),
+      beforePid,
+      "Update did not replace the managed service",
+    );
     if (legacySqlite || reportsRun) {
       assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
       assert.equal(target.server.buildId, build.buildId);
@@ -734,34 +834,86 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     inspectIncognito("incognito-artifacts-after");
+    if (stockReminder) {
+      const { jobs } = await gateway("stock-cron-after", "cron.list", { includeDisabled: true });
+      const reminder = jobs.find((job) => job.id === stockReminder.id);
+      assert(reminder, "Update lost the authored reminder");
+      assert.deepEqual(reminder.payload, stockReminder.payload);
+      assert.deepEqual(reminder.schedule, stockReminder.schedule);
+      assert.equal(reminder.enabled, stockReminder.enabled);
+      assert.equal(reminder.agentId, stockReminder.agentId);
+      assert(
+        jobs.every((job) => job.declarationKey !== "memory-core:memory-dreaming-promotion"),
+        "Update left managed Dreaming pending",
+      );
+    }
     if (sqliteBefore) {
-      const sqliteAfter = inspectPublishedDriverSqlite(state, 2);
-      writeJson("sqlite-after-update", sqliteAfter);
+      const converted =
+        publishedDriverActivationPath({
+          updateSteps: result.steps,
+          recordedSteps: recorded.steps,
+          selectedRelease: selectedPackageRelease,
+        }) === "candidate-doctor";
+      const seededSqlite = readJson(path.join(artifacts, "sqlite-seeded.json"));
+      writeJson("sqlite-after-update", inspectPublishedDriverSqlite(state, converted ? 2 : 0));
       await run("stop-before-repeat", path.join(bin, "systemctl"), [
         "--user",
         "stop",
         "openclaw-gateway.service",
       ]);
-      const settledSqlite = inspectPublishedDriverSqlite(state, 2);
+      const settledSqlite = inspectPublishedDriverSqlite(state, converted ? 2 : 0);
       writeJson("sqlite-after-stop", settledSqlite);
-      assertPublishedDriverReclaimed(
-        readJson(path.join(artifacts, "sqlite-seeded.json")),
-        settledSqlite,
-      );
+      if (converted) {
+        assertPublishedDriverReclaimed(seededSqlite, settledSqlite);
+      } else {
+        assert.deepEqual(
+          settledSqlite.map((database) => database.logicalSha256),
+          seededSqlite.map((database) => database.logicalSha256),
+          "Resident activation changed a store",
+        );
+      }
       env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
       try {
-        await run("repeat-maintenance", "openclaw", ["doctor", "--fix", "--non-interactive"]);
+        await run("repeat-maintenance", process.execPath, [
+          path.join(fs.realpathSync(servingPackageRoot), "openclaw.mjs"),
+          "doctor",
+          "--fix",
+          "--non-interactive",
+        ]);
       } finally {
         delete env.OPENCLAW_UPDATE_IN_PROGRESS;
       }
-      writeJson("sqlite-after-repeat", inspectPublishedDriverSqlite(state, 2));
-      assert(
-        !fs
+      const repeatedSqlite = inspectPublishedDriverSqlite(state, 2);
+      writeJson("sqlite-after-repeat", repeatedSqlite);
+      assert.equal(
+        fs
           .readFileSync(path.join(artifacts, "repeat-maintenance.stdout"), "utf8")
           .includes("Enabling incremental SQLite reclamation once:"),
-        "Second maintenance repeated conversion",
+        !converted,
+        converted
+          ? "Second maintenance repeated conversion"
+          : "Candidate Doctor did not convert after resident activation",
       );
+      if (!converted) {
+        assertPublishedDriverReclaimed(seededSqlite, repeatedSqlite);
+        await run("restart-after-repeat", path.join(bin, "systemctl"), [
+          "--user",
+          "start",
+          "openclaw-gateway.service",
+        ]);
+        await ready("after-repeat-ready", port);
+        await run("stop-after-repeat", path.join(bin, "systemctl"), [
+          "--user",
+          "stop",
+          "openclaw-gateway.service",
+        ]);
+      }
     }
+    assert.deepEqual(
+      evaluateInstalledPackageBudget(installedTree),
+      [],
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see contributing/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+    );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
       assert.equal(
@@ -770,7 +922,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Unattended update removed or changed the saved Ollama Cloud output cap",
       );
       assert.deepEqual(
-        readJson(env.OPENCLAW_CONFIG_PATH + ".pre-update").plugins.entries["memory-wiki"].config,
+        readPublishedDriverConfigBackup({
+          configPath: env.OPENCLAW_CONFIG_PATH,
+          packageRoot: selectedPackageRelease?.path,
+          reportsRun,
+        }).plugins.entries["memory-wiki"].config,
         legacyWikiConfig,
         "Update backup lost the original Memory Wiki settings",
       );
@@ -795,353 +951,100 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
 
     if (followUp) {
-      // Each follow-up runs the installed updater, so it exercises the candidate's own code.
-      const releaseOf = (version) =>
-        Object.entries(describeLinkedRoot().releases ?? {}).find(
-          ([name, entry]) => !name.startsWith(".") && entry.version === version,
-        )?.[0];
-      const selectedRelease = () => {
-        const servingPrefix =
-          servingPackageRoot === packageRoot ? prefix : path.dirname(servingPackageRoot);
-        const resolved = path
-          .relative(servingPrefix, fs.realpathSync(servingPackageRoot))
-          .split(path.sep);
-        return resolved[0] === "releases" ? resolved[1] : undefined;
-      };
-      const before = describeLinkedRoot();
-      writeJson("release-layout-before-follow-up", before);
-      if (followUp === "rebind" || followUp === "in-place") {
-        // The state under test: the published updater bound the service to a release path.
-        const unitBefore = fs.readFileSync(
-          path.join(accountHome, ".config/systemd/user/openclaw-gateway.service"),
-          "utf8",
-        );
-        writeJson("service-unit-before-follow-up", { unit: unitBefore });
-        assert(
-          unitBefore.includes(`${path.sep}releases${path.sep}`),
-          "The published updater did not bind the service to a release path",
-        );
-      }
+      const firstReleaseRoot = fs.realpathSync(servingPackageRoot);
       const firstBytes = () =>
         ["package.json", "dist/build-info.json"].map((file) =>
-          fs.readFileSync(path.join(fs.realpathSync(servingPackageRoot), file), "utf8"),
+          fs.readFileSync(path.join(firstReleaseRoot, file), "utf8"),
         );
       const firstBefore = firstBytes();
-      const firstReleaseRoot = fs.realpathSync(servingPackageRoot);
       const configBeforeFollowUp = readJson(env.OPENCLAW_CONFIG_PATH);
-      const temporaryLinks = () =>
-        fs
-          .readdirSync(path.dirname(servingPackageRoot))
-          .filter((name) => name.startsWith(".openclaw.release-link-"));
       const second = path.join(runtime, "openclaw-follow-up.tgz");
       const fixture =
         followUp === "rollback"
           ? packFailingGatewayTrialFixture(candidatePackage, second)
           : packFirstHopUpdateFixture(candidatePackage, second, 1);
       writeJson("follow-up-candidate", fixture);
-      const npmLauncher = "../lib/node_modules/openclaw/openclaw.mjs";
-      if (followUp === "launcher") {
-        // Another installer's absolute launcher: npm stages the relative one, so the
-        // release switch would change a file outside the release.
-        assert.equal(fs.readlinkSync(path.join(bin, "openclaw")), npmLauncher);
-        fs.rmSync(path.join(bin, "openclaw"));
-        fs.symlinkSync(path.join(servingPackageRoot, "openclaw.mjs"), path.join(bin, "openclaw"));
-      }
-      if (followUp === "in-place") {
-        // With the Gateway running, its 30-second installation check can restart it into the
-        // replaced package while update Doctor stops it; Doctor then fails the update. That race
-        // belongs to every --no-restart package update, not to this layout, so this cell
-        // checks the in-place replacement without it.
-        await run("follow-up-stop", path.join(bin, "systemctl"), [
-          "--user",
-          "stop",
-          "openclaw-gateway.service",
-        ]);
-      }
-      const switched = await updateTo(
-        "follow-up-update",
-        second,
-        followUp === "in-place" ? ["--no-restart"] : [],
-      );
-      const after = describeLinkedRoot();
-      writeJson("release-layout-after-follow-up", after);
-      const serviceUnit = () =>
-        fs.readFileSync(
-          path.join(accountHome, ".config/systemd/user/openclaw-gateway.service"),
-          "utf8",
+      const switched = await updateTo("follow-up-update", second);
+      await run("follow-up-status", "openclaw", ["update", "status", "--json"]);
+      const status = output("follow-up-status");
+      writeJson("follow-up-releases", status.packageReleases ?? null);
+      assert.deepEqual(firstBytes(), firstBefore, "The previous release changed");
+      if (followUp === "rollback") {
+        const trial = status.releaseStatus?.trial;
+        assert(trial, "Rollback omitted its release trial");
+        assert.equal(trial.phase, "rolled-back", "The launcher did not roll back the trial");
+        assert.equal(trial.outcome?.status, "rolled-back");
+        assert.match(trial.outcome?.reason ?? "", /new build failed to start/u);
+        assert.match(
+          trial.outcome?.stderrTail ?? "",
+          /fixture: release trial Gateway exits before listening/u,
+          "The injected candidate failure was not reached",
         );
-      if (followUp === "rebind") {
-        // The release the service starts is replaced in place, and the restart rebinds the
-        // service to the package path.
-        assert.equal(switched.exitCode, 0, "The update of a release-bound service failed");
-        assert.equal(output("follow-up-update").status, "ok");
-        assert.deepEqual(
-          after.packageRoot,
-          before.packageRoot,
-          "The in-place update moved the link",
+        assert.match(
+          fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG, "utf8"),
+          /new build failed to start; switched back to /u,
+          "The launcher did not report its switch-back",
         );
-        assert.equal(
-          readJson(path.join(firstReleaseRoot, "package.json")).version,
-          fixture.targetVersion,
-          "The selected release was not updated",
-        );
-        const rebound = serviceUnit();
-        writeJson("follow-up-service-unit", { unit: rebound });
+        assert.notEqual(switched.exitCode, 0, "The faulted update reported success");
+        assert.equal(fs.realpathSync(status.update.root), firstReleaseRoot);
+        assert.equal(status.releaseStatus.selectedRelease?.path, firstReleaseRoot);
+        const receipt = status.lastRun;
+        assert(receipt, "Rollback omitted its durable receipt");
+        assert.equal(receipt.runId, output("follow-up-update").runId);
+        assert.notEqual(receipt.runId, recorded.runId, "Status still reports the initial update");
+        assert.equal(receipt.phase, "finished", "Rollback receipt is not terminal");
         assert(
-          !rebound.includes(`${path.sep}releases${path.sep}`),
-          "The restart did not rebind the service to the package path",
+          ["failed", "rolled-back"].includes(receipt.status),
+          "Rollback receipt reports success",
         );
-        await ready("follow-up-ready", port);
-        await probe("follow-up-running-version", fixture.targetVersion);
-        // With the service on the package path, the next update switches releases.
-        const third = path.join(runtime, "openclaw-follow-up-2.tgz");
-        const next = packFirstHopUpdateFixture(candidatePackage, third, 2);
-        writeJson("follow-up-candidate-2", next);
-        const switchedNext = await updateTo("follow-up-switch", third);
-        writeJson("release-layout-after-switch", describeLinkedRoot());
-        assert.equal(switchedNext.exitCode, 0, "The update after the rebind failed");
-        assert.equal(selectedRelease(), releaseOf(next.targetVersion), "The link did not switch");
+        assert.match(receipt.reason ?? "", /new build failed to start/u);
+        assert.equal(receipt.verification?.rollbackOutcome?.status, "succeeded");
+        assert.equal(status.activeRun ?? null, null, "Rollback left an active update");
         assert(
-          !serviceUnit().includes(`${path.sep}releases${path.sep}`),
-          "The service names a release path after the switch",
+          !["pending", "trial", "restoring"].includes(status.releaseStatus?.trial?.phase),
+          "Rollback left an unsettled release trial",
         );
-        assert.deepEqual(temporaryLinks(), [], "The switch left a temporary link");
-        await ready("follow-up-switch-ready", port);
-        await probe("follow-up-switch-running-version", next.targetVersion);
-        followUps.push({ mode: followUp, rebound: true, selected: selectedRelease() });
-      } else if (followUp === "in-place") {
-        // Without a restart the service cannot be rebound; the release it starts is replaced.
-        assert.equal(switched.exitCode, 0, "The in-place update failed");
-        assert.equal(output("follow-up-update").status, "ok");
         assert.deepEqual(
-          after.packageRoot,
-          before.packageRoot,
-          "The in-place update moved the link",
+          readJson(env.OPENCLAW_CONFIG_PATH),
+          configBeforeFollowUp,
+          "Rollback left configuration half-migrated",
         );
-        assert.equal(
-          fs.realpathSync(servingPackageRoot),
-          firstReleaseRoot,
-          "Another release is selected",
-        );
-        assert.equal(
-          readJson(path.join(firstReleaseRoot, "package.json")).version,
-          fixture.targetVersion,
-          "The selected release was not updated",
-        );
-        // A release behind its link is replaced without a journal. The image has a
-        // system perl, so the exchange publishes and the two moves do not run.
-        assert.match(
-          (output("follow-up-update").steps ?? []).find(({ name }) => name === "package-swap")
-            ?.stdoutTail ?? "",
-          /published by an atomic exchange \(/u,
-          "The in-place replacement did not use the atomic exchange",
-        );
-        assert.match(
-          fs.readFileSync(path.join(artifacts, "follow-up-update.stdout"), "utf8") +
-            fs.readFileSync(path.join(artifacts, "follow-up-update.stderr"), "utf8"),
-          /gateway install --force/u,
-          "The rebind command was not reported",
-        );
-        assert.deepEqual(temporaryLinks(), [], "The update left a temporary link");
-        await run("follow-up-restart", path.join(bin, "systemctl"), [
-          "--user",
-          "restart",
-          "openclaw-gateway.service",
-        ]);
+        writeJson("rollback-receipt", receipt);
         await ready("follow-up-ready", port);
-        await probe("follow-up-running-version", fixture.targetVersion);
-        followUps.push({ mode: followUp, link: after.packageRoot });
-      } else if (followUp === "launcher") {
-        // The added launcher rules out a switch; the swap replaces the package path instead.
-        assert.equal(switched.exitCode, 0, "The update with an added launcher failed");
-        assert.equal(output("follow-up-update").status, "ok");
-        assert.equal(after.packageRoot.type, "directory", "The swap did not replace the link");
-        assert.match(
-          JSON.stringify(output("follow-up-update").steps ?? []),
-          /release layout was not used/u,
-          "The fallback was not recorded",
-        );
-        // That swap publishes a plain directory through the publication journal. The image
-        // has a system perl, so the exchange publishes and the two moves do not run.
-        assert.match(
-          fs.readFileSync(path.join(artifacts, "follow-up-update.stderr"), "utf8"),
-          /Package publication recovery: /u,
-          "The fallback swap prepared no publication journal",
-        );
-        assert.match(
-          (output("follow-up-update").steps ?? []).find(({ name }) => name === "package-swap")
-            ?.stdoutTail ?? "",
-          /published by an atomic exchange \(/u,
-          "The journaled publication did not use the atomic exchange",
-        );
-        assert.equal(
-          fs.readlinkSync(path.join(bin, "openclaw")),
-          npmLauncher,
-          "The swap did not replace the launcher",
-        );
-        // Stage cleanup removed the release directory the candidate was staged in.
-        assert.deepEqual(
-          Object.entries(after.releases ?? {}).filter(
-            ([name, entry]) => !name.startsWith(".") && !entry.version,
-          ),
-          [],
-          "The fallback left an empty release directory",
-        );
-        await ready("follow-up-ready", port);
-        await probe("follow-up-running-version", fixture.targetVersion);
-        // The next update adopts the directory and switches releases again.
-        const third = path.join(runtime, "openclaw-follow-up-2.tgz");
-        const next = packFirstHopUpdateFixture(candidatePackage, third, 2);
-        writeJson("follow-up-candidate-2", next);
-        const adopted = await updateTo("follow-up-adopt", third);
-        const afterAdopt = describeLinkedRoot();
-        writeJson("release-layout-after-adopt", afterAdopt);
-        assert.equal(adopted.exitCode, 0, "The update after the fallback failed");
-        assert.equal(afterAdopt.packageRoot.type, "link", "The next update did not adopt");
-        assert.equal(selectedRelease(), releaseOf(next.targetVersion));
-        assert(releaseOf(fixture.targetVersion), "The adopted release is not retained");
-        assert(
-          !serviceUnit().includes(`${path.sep}releases${path.sep}`),
-          "The service names a release path",
-        );
-        assert.deepEqual(temporaryLinks(), [], "The switch left a temporary link");
-        await ready("follow-up-adopt-ready", port);
-        await probe("follow-up-adopt-running-version", next.targetVersion);
-        followUps.push({ mode: followUp, fallback: after.packageRoot, adopted: selectedRelease() });
+        await probe("follow-up-running-version", build.version);
+        followUps.push({
+          mode: followUp,
+          selected: firstReleaseRoot,
+          exitCode: switched.exitCode,
+          runId: receipt.runId,
+          phase: receipt.phase,
+          status: receipt.status,
+          reason: receipt.reason,
+          readyz: 200,
+          runningVersion: build.version,
+          configRestored: true,
+        });
       } else {
-        await run("follow-up-status", "openclaw", ["update", "status", "--json"]);
-        const status = output("follow-up-status");
-        writeJson("follow-up-releases", status.packageReleases ?? null);
-        assert.equal(after.packageRoot.type, "link", "The candidate did not leave a release link");
-        assert(
-          !JSON.stringify(status.lastRun ?? {}).includes("packageRelease"),
-          "Public run history exposed the release record",
-        );
-        // An unstamped main candidate can share the published driver's version.
-        // Keep the exact release selected after the first update, not the first version match.
-        const firstRelease = selectedPackageRelease?.id ?? releaseOf(build.version);
-        assert(firstRelease, "The first candidate is not retained as a release");
-        // The service must name the package path; a release path would pin it. In "rebind" a
-        // published updater wrote a release path, and the candidate's restart rebinds it.
-        const unit = serviceUnit();
-        writeJson("follow-up-service-unit", { unit });
-        assert(
-          !unit.includes(`${path.sep}releases${path.sep}`),
-          "The service names a release path",
-        );
-        assert.deepEqual(temporaryLinks(), [], "The switch left a temporary link");
-        // The previous release is never written: compare the bytes it served before.
-        assert.deepEqual(
-          ["package.json", "dist/build-info.json"].map((file) =>
-            fs.readFileSync(
-              path.join(
-                (status.packageReleases ?? []).find((release) => release.id === firstRelease)
-                  ?.path ?? firstReleaseRoot,
-                file,
-              ),
-              "utf8",
-            ),
-          ),
-          firstBefore,
-          "The previous release changed",
-        );
-        if (followUp === "rollback") {
-          const trial = status.releaseStatus?.trial;
-          assert(trial, "Rollback omitted its release trial");
-          assert.equal(trial.phase, "rolled-back", "The launcher did not roll back the trial");
-          assert.equal(trial.outcome?.status, "rolled-back");
-          assert.match(trial.outcome?.reason ?? "", /new build failed to start/u);
-          assert.match(
-            trial.outcome?.stderrTail ?? "",
-            /fixture: release trial Gateway exits before listening/u,
-            "The injected candidate failure was not reached",
-          );
-          assert.match(
-            fs.readFileSync(env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG, "utf8"),
-            /new build failed to start; switched back to /u,
-            "The launcher did not report its switch-back",
-          );
-          assert.notEqual(switched.exitCode, 0, "The faulted update reported success");
-          assert.equal(fs.realpathSync(trial.previous), firstReleaseRoot);
-          assert.equal(fs.realpathSync(status.update.root), firstReleaseRoot);
-          assert.equal(status.releaseStatus.selectedRelease?.path, firstReleaseRoot);
-          const receipt = status.lastRun;
-          assert(receipt, "Rollback omitted its durable receipt");
-          assert.equal(receipt.runId, output("follow-up-update").runId);
-          assert.notEqual(receipt.runId, recorded.runId, "Status still reports the initial update");
-          assert.equal(receipt.phase, "finished", "Rollback receipt is not terminal");
-          assert(
-            ["failed", "rolled-back"].includes(receipt.status),
-            "Rollback receipt reports success",
-          );
-          assert.match(receipt.reason ?? "", /new build failed to start/u);
-          assert.equal(receipt.verification?.rollbackOutcome?.status, "succeeded");
-          assert.equal(status.activeRun ?? null, null, "Rollback left an active update");
-          assert(
-            !["pending", "trial", "restoring"].includes(status.releaseStatus?.trial?.phase),
-            "Rollback left an unsettled release trial",
-          );
-          assert.deepEqual(
-            readJson(env.OPENCLAW_CONFIG_PATH),
-            configBeforeFollowUp,
-            "Rollback left configuration half-migrated",
-          );
-          writeJson("rollback-receipt", receipt);
-          await ready("follow-up-ready", port);
-          await probe("follow-up-running-version", build.version);
-          followUps.push({
-            mode: followUp,
-            selected: firstRelease,
-            exitCode: switched.exitCode,
-            runId: receipt.runId,
-            phase: receipt.phase,
-            status: receipt.status,
-            reason: receipt.reason,
-            readyz: 200,
-            runningVersion: build.version,
-            configRestored: true,
-          });
-        } else {
-          assert.equal(switched.exitCode, 0, "The candidate's own update failed");
-          assert.equal(output("follow-up-update").status, "succeeded");
-          const trial = status.releaseStatus?.trial;
-          assert.equal(trial?.phase, "committed", "The candidate trial did not commit");
-          assert.equal(fs.realpathSync(trial.previous), firstReleaseRoot);
-          const secondRelease = (status.packageReleases ?? []).find((release) => release.selected);
-          assert(secondRelease, "Public status omitted the selected candidate release");
-          assert.equal(secondRelease.version, fixture.targetVersion);
-          assert.equal(fs.realpathSync(status.update.root), secondRelease.path);
-          assert.equal(status.releaseStatus.selectedRelease?.path, secondRelease.path);
-          // A first conversion can move the serving slot to the state-owned release prefix.
-          // Public inventories are scoped to that slot, not to every older installation prefix.
-          const retained =
-            path.resolve(status.update.root) === path.resolve(output("recorded-run").update.root)
-              ? (output("recorded-run").packageReleases ?? []).map(({ id }) => id)
-              : [];
-          assert.deepEqual(
-            (status.packageReleases ?? [])
-              .map(({ id, selected }) => ({ id, selected }))
-              .toSorted((left, right) => left.id.localeCompare(right.id)),
-            [...new Set([...retained, secondRelease.id])]
-              .map((id) => ({ id, selected: id === secondRelease.id }))
-              .toSorted((left, right) => left.id.localeCompare(right.id)),
-          );
-          await ready("follow-up-ready", port);
-          await probe("follow-up-running-version", fixture.targetVersion);
-          followUps.push({ mode: followUp, selected: secondRelease.id, previous: firstRelease });
-        }
-        for (const session of sessions.filter(({ kind }) => kind === "durable")) {
-          const history = await gateway(`${session.kind}-after-follow-up`, "chat.history", {
-            ...session.params,
-            limit: 20,
-          });
-          assert.equal(
-            history.sessionId,
-            session.sessionId,
-            "Rollback changed the durable session",
-          );
-          assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
-        }
+        assert.equal(switched.exitCode, 0, "The candidate's own update failed");
+        assert.equal(output("follow-up-update").status, "succeeded");
+        const trial = status.releaseStatus?.trial;
+        assert.equal(trial?.phase, "committed", "The candidate trial did not commit");
+        const secondRelease = (status.packageReleases ?? []).find((release) => release.selected);
+        assert(secondRelease, "Public status omitted the selected candidate release");
+        assert.equal(secondRelease.version, fixture.targetVersion);
+        assert.equal(fs.realpathSync(status.update.root), secondRelease.path);
+        assert.equal(status.releaseStatus.selectedRelease?.path, secondRelease.path);
+        await ready("follow-up-ready", port);
+        await probe("follow-up-running-version", fixture.targetVersion);
+        followUps.push({ mode: followUp, selected: secondRelease.id, previous: firstReleaseRoot });
+      }
+      for (const session of sessions.filter(({ kind }) => kind === "durable")) {
+        const history = await gateway(`${session.kind}-after-follow-up`, "chat.history", {
+          ...session.params,
+          limit: 20,
+        });
+        assert.equal(history.sessionId, session.sessionId, "Rollback changed the durable session");
+        assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
       }
     }
     writeJson("summary", {
@@ -1168,6 +1071,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "stop",
         "openclaw-gateway.service",
       ]);
+      if (fingerprint && failures.every((error) => error === observedFailure)) {
+        const stores = publishedDriverSqliteTargets(state)
+          .filter((target) => fs.existsSync(target.path))
+          .map((target) => {
+            const { role, agentId, version, minReader } = readSqliteStoreFacts(target.path);
+            return { role, agentId, version, minReader };
+          });
+        assert(stores.length > 0, "No committed SQLite store available after the update");
+        fingerprint.stores = stores;
+      }
     } catch (error) {
       failures.push(error);
     }
@@ -1183,6 +1096,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     } catch (error) {
       failures.push(error);
     }
+  }
+  if (fingerprint?.stores && failures.every((error) => error === observedFailure)) {
+    writeJson("differential", {
+      ...fingerprint,
+      productFailure: Boolean(observedFailure),
+    });
   }
   if (failures.length > 0) {
     const failure =

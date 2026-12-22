@@ -2,12 +2,17 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
+import {
+  ensureSessionDiffBaseline,
+  shouldCaptureSessionDiffBaseline,
+} from "../../sessions/session-diff-baseline.js";
 import type { SessionInitResult } from "./session-init.types.js";
 
 type ReplySessionDiffBaselineParams = {
+  cfg: OpenClawConfig;
   agentId: string;
   workspaceDir: string;
   sessionState: Pick<
@@ -42,13 +47,8 @@ export async function withReplySessionDiffBaseline<T>(
           );
         });
         capture = pending;
-        // Tools and final cleanup observe failures after concurrent model preparation.
         void pending.catch(() => {});
-        return !sessionEntry.execNode &&
-          (sessionEntry.sessionDiffBaselineCapture?.status === "pending" ||
-            (isNewSession &&
-              sessionEntry.createdVia === "operator" &&
-              sessionEntry.sessionDiffBaseline?.sessionId !== sessionEntry.sessionId))
+        return shouldCaptureSessionDiffBaseline(sessionEntry, isNewSession)
           ? () => pending
           : undefined;
       },
@@ -63,10 +63,10 @@ async function prepareReplySessionDiffBaseline(
 ): Promise<void> {
   const { sessionState } = params;
   if (captureAgentWorkspaceReadiness(sessionState.sessionKey)) {
-    // The workspace owner captures the complete checkout before releasing tools.
     return;
   }
   const entry = await ensureSessionDiffBaseline({
+    cfg: params.cfg,
     agentId: params.agentId,
     cwd:
       normalizeOptionalString(sessionState.sessionEntry.spawnedCwd) ??
@@ -80,7 +80,6 @@ async function prepareReplySessionDiffBaseline(
   const current: InternalSessionEntry =
     sessionState.sessionEntryHandle.getCurrent() ?? sessionState.sessionEntry;
   if (current.sessionId === entry.sessionId) {
-    // Publishing diff metadata must not invalidate an in-flight account selection.
     current.sessionDiffBaseline = entry.sessionDiffBaseline;
     current.sessionDiffBaselineCapture = entry.sessionDiffBaselineCapture;
     sessionState.sessionEntry = current;

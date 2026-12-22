@@ -288,7 +288,6 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
       }
       if (params.linkProfileId !== undefined) {
         try {
-          // Linking is the approving administrator's attestation of who this sender is.
           await prepareUserProfileAdministration(opts);
         } catch (error) {
           respondError(respond, ErrorCodes.FORBIDDEN, formatForLog(error));
@@ -314,6 +313,7 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
             commandOwnerBootstrap = (
               await bootstrapCommandOwnerFromPairing({
                 channel: account.plugin.id,
+                accountId: account.accountId,
                 id: approved.id,
               })
             ).status;
@@ -329,7 +329,6 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
         let identityLink: ChannelsPairingApproveResult["identityLink"] = "not-requested";
         if (params.linkProfileId !== undefined) {
           try {
-            // The sender proved control of this account by sending the DM that created the request.
             await changeCanonicalUserChannelIdentity("link", params.linkProfileId, {
               channelId: account.plugin.id,
               accountId: account.accountId,

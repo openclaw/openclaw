@@ -39,7 +39,6 @@ openclaw-plugin-install-action {
   box-shadow: none;
   overflow: visible;
 }
-/* Preserve hover travel across the gap on either side of a flipped panel. */
 .plugin-install-action__popup::before {
   content: "";
   position: absolute;

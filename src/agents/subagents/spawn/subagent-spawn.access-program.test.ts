@@ -53,7 +53,6 @@ beforeEach(async () => {
   });
 });
 
-// Runtime x eligibility stays with the attempt guards; spawn owns only the session choice.
 it.each([
   ["applies an explicit program", "daybreak_blue", undefined, {}, "daybreak_blue"],
   ["explicit Standard replaces inherited Blue", "standard", "daybreak_blue", {}, "standard"],

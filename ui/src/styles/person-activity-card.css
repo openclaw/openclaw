@@ -1,4 +1,3 @@
-/* Explicit details remain interactive on touch devices as well as hover pointers. */
 .person-activity-hovercard[data-open="true"] {
   pointer-events: auto;
 }
@@ -26,7 +25,6 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 10px 12px;
-  /* Identity reads as one unit; give it more room than the sections below. */
   margin-bottom: 4px;
 }
 
@@ -48,7 +46,6 @@
   font-size: calc(14px * var(--control-ui-text-scale));
 }
 
-/* Offline and unobserved presence carry no dot; the status line names them. */
 .person-activity-card__avatar[data-presence-activity]::after {
   position: absolute;
   right: -2px;
@@ -70,7 +67,23 @@
   background: var(--muted);
 }
 
-/* Name and metadata stay one line each; full values remain in titles. */
+.person-activity-card__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.person-activity-card__guest {
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: calc(11px * var(--control-ui-text-scale));
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
 .person-activity-card h2,
 .person-activity-card__status {
   overflow: hidden;
@@ -91,7 +104,6 @@
   line-height: 1.4;
 }
 
-/* The face's spaces are narrow; widen them so two facts read as two. */
 .person-activity-card__separator {
   padding-inline: 0.2em;
   color: var(--text-tertiary);
@@ -147,15 +159,10 @@
   text-decoration: none;
 }
 
-.person-activity-card__session-name {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 500;
-}
-
 .person-activity-card__session-name.hover-marquee {
   --hover-marquee-fade-width: 18px;
+
+  font-weight: 500;
 }
 
 @media (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce) {
@@ -184,8 +191,6 @@
   font-size: calc(11px * var(--control-ui-text-scale));
   font-variant-numeric: tabular-nums;
   font-weight: 400;
-  /* A short line box plus this offset shares the title's first baseline; baseline
-     alignment itself grows rows whose title is a marquee. */
   margin-top: 3px;
   line-height: 1.2;
   white-space: nowrap;

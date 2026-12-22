@@ -47,11 +47,8 @@ type GatewayReconnectOptions = {
 const READY_STATE_OPEN = 1;
 const DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/";
 const DISCORD_GATEWAY_PAYLOAD_LIMIT_BYTES = 4096;
-// Discord can send multi-megabyte member chunks. Keep generous headroom while
-// bounding ws's 100 MiB default before an inbound payload reaches JSON parsing.
 export const DISCORD_GATEWAY_WS_CLIENT_OPTIONS = Object.freeze({
   maxPayload: 16 * 1024 * 1024,
-  // A silent opening handshake must close so the existing reconnect lifecycle can run.
   handshakeTimeout: 30_000,
 }) satisfies ws.ClientOptions;
 const INVALID_SESSION_MIN_DELAY_MS = 1_000;
@@ -176,6 +173,7 @@ export class GatewayPlugin implements GatewayPluginContract {
                 this.scheduleReconnect({ reason: "zombie", preferResume: true });
                 return;
               }
+              this.lastHeartbeatAck = false;
               this.sendHeartbeat();
               scheduleHeartbeatCycle();
             }, intervalMs);
@@ -184,6 +182,7 @@ export class GatewayPlugin implements GatewayPluginContract {
           this.firstHeartbeatTimeout = setTimeout(
             () => {
               this.firstHeartbeatTimeout = undefined;
+              this.lastHeartbeatAck = false;
               this.sendHeartbeat();
               scheduleHeartbeatCycle();
             },
@@ -311,7 +310,6 @@ export class GatewayPlugin implements GatewayPluginContract {
     if (!this.ws || this.ws.readyState !== READY_STATE_OPEN) {
       return;
     }
-    this.lastHeartbeatAck = false;
     this.send({ op: GatewayOpcodes.Heartbeat, d: this.sequence }, true);
   }
 
@@ -383,8 +381,6 @@ export class GatewayPlugin implements GatewayPluginContract {
         adapter?.onVoiceStateUpdate(payload.d);
       }
     }
-    // MESSAGE_CREATE is the durable-ingress raw-envelope boundary. Its listener
-    // maps structures only after the queue claim; other events retain eager mapping.
     const data =
       payload.t === GatewayDispatchEvents.MessageCreate
         ? payload.d
@@ -429,8 +425,6 @@ export class GatewayPlugin implements GatewayPluginContract {
       return;
     }
     let shouldResume = options.preferResume && this.getResumeState() !== null;
-    // Abnormal closes can leave a cached session permanently rejected. READY or RESUMED
-    // resets this streak; after the threshold, discard the poisoned session and IDENTIFY.
     if (shouldResume && this.consecutiveResumeFailures >= RESUME_FAILURE_THRESHOLD) {
       this.resetSessionState();
       shouldResume = false;
