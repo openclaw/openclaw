@@ -420,7 +420,7 @@ class TemplatesCatalogModel {
       onConfirm: () => this.add(),
       onConfirmConsent: () => {
         if (!this.consent) {
-          return;
+          return undefined;
         }
         this.dismissConsent();
         return this.add(true);
