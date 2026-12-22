@@ -132,7 +132,7 @@ describe("ACP routed delivery custody", () => {
 
   it.each([{ routed: false, audio: true }])(
     "retains directive-only block provenance for TTS (routed=$routed, audio=$audio)",
-    async ({ routed, audio }) => {
+    async ({ routed }) => {
       const dispatcher = createReplyDispatcher({
         deliver: async () => ({ visibleReplySent: true }),
       });
@@ -146,12 +146,10 @@ describe("ACP routed delivery custody", () => {
         coordinator.deliver("block", { text: generated }, { skipTts: true }),
       ).resolves.toBe(false);
       await expect(coordinator.recoverBlockText()).resolves.toBe(false);
-      const fallback = audio
-        ? markReplyPayloadAsTtsSupplement(
-            { mediaUrl: "https://example.test/spoken.ogg" },
-            "Spoken.",
-          )
-        : { text: "Spoken." };
+      const fallback = markReplyPayloadAsTtsSupplement(
+        { mediaUrl: "https://example.test/spoken.ogg" },
+        "Spoken.",
+      );
       await coordinator.deliver("final", fallback, {
         skipTts: true,
         transcriptSource: { kind: "blocks" },
@@ -228,10 +226,11 @@ describe("ACP routed delivery custody", () => {
       ).resolves.toBe(true);
 
       expect(deliveryMocks.routeReply).toHaveBeenCalledTimes(1);
-      expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 }).final).toBe(1);
-      expect(coordinator.hasDeliveredFinalReply()).toBe(true);
+      expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 }).final).toBe(0);
+      expect(coordinator.hasDeliveredFinalReply()).toBe(false);
+      expect(coordinator.hasPendingAnswerDelivery()).toBe(true);
       expect(coordinator.hasDeliveredVisibleText()).toBe(true);
-      await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("hello");
+      await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
     },
   );
 

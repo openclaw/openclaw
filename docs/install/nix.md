@@ -76,6 +76,7 @@ defaults write ai.openclaw.mac openclaw.nixMode -bool true
 - `openclaw.json` is treated as immutable. Startup-derived defaults stay runtime-only, and config writers (setup, onboarding, mutating `openclaw update`, plugin install/update/uninstall/enable, `doctor --fix`, `doctor --generate-gateway-token`, `openclaw config set`) refuse to edit the file.
 - Edit the Nix source instead. For nix-openclaw, use the agent-first [Quick Start](https://github.com/openclaw/nix-openclaw#quick-start) and set config under `programs.openclaw.config` or `instances.<name>.config`.
 - Missing dependencies surface Nix-specific remediation messages.
+- Plugins under `/nix/store` load even when their files are hardlinked or owned by another user. The store is immutable, so plugin discovery skips its hardlink and file-owner checks there. Other plugin roots keep both checks.
 - Doctor does not report or download configured plugins that have no install. Nix provides plugins declaratively. Doctor still repairs plugin installs that already have an install record.
 - The UI shows a read-only Nix mode banner.
 
@@ -155,7 +156,7 @@ If a CLI backend, stdio MCP server, or skill needs a Nix-installed executable, u
   <Card title="nix-openclaw" href="https://github.com/openclaw/nix-openclaw" icon="arrow-up-right-from-square">
     Source-of-truth Home Manager module and full setup guide.
   </Card>
-  <Card title="Setup wizard" href="/start/wizard" icon="wand-magic-sparkles">
+  <Card title="Setup wizard" href="/start/onboarding#cli-onboarding" icon="wand-magic-sparkles">
     Non-Nix CLI setup walkthrough.
   </Card>
   <Card title="Docker" href="/install/docker" icon="docker">

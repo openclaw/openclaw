@@ -275,6 +275,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         label: `xAI video generation request ${requestId}`,
       });
       const completed = await pollProviderOperation<XaiVideoStatusResponse>({
+        deadline: pollDeadline,
         maxAttempts: MAX_POLL_ATTEMPTS,
         timeoutMessage: `xAI video generation task ${requestId} did not finish in time`,
         wait: () =>
@@ -362,6 +363,16 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
           status: completed.status,
           videoUrl,
           mode,
+          // Reference videos and extensions can have a lower cap than the
+          // selected model. Report the duration submitted for this operation.
+          ...(req.durationSeconds !== undefined &&
+          typeof body.duration === "number" &&
+          body.duration !== req.durationSeconds
+            ? {
+                requestedDurationSeconds: req.durationSeconds,
+                normalizedDurationSeconds: body.duration,
+              }
+            : {}),
         },
       };
     },

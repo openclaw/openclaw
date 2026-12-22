@@ -36,6 +36,7 @@ beforeEach(() => {
   execute.mockReset();
   vi.useFakeTimers({
     toFake: [
+      "performance",
       "setImmediate",
       "clearImmediate",
       "setTimeout",
@@ -336,6 +337,38 @@ describe("audit writer async settlement", () => {
       await stopWriter(writer);
     }
   });
+
+  it.each(["audit.writer.prune", "audit.writer.process"] as const)(
+    "reports a slow %s retry once and keeps the pending request",
+    async (operation) => {
+      const onContention = vi.fn();
+      const pending = createDeferred<AuditWriterResult[]>();
+      const requests = mockEventRequests(async () => ({ status: "settled" }));
+      if (operation === "audit.writer.process") {
+        execute.mockResolvedValueOnce([]);
+      }
+      execute.mockReturnValueOnce(pending.promise).mockResolvedValueOnce([{ status: "retry" }]);
+      const writer = startWriter({ onContention });
+      try {
+        expect(writer.record(event("waiting"))).toBe(true);
+        await advanceDispatch();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(onContention).not.toHaveBeenCalled();
+        pending.resolve([{ status: "retry" }]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onContention).toHaveBeenCalledOnce();
+        expect(requests).toEqual([]);
+        await vi.advanceTimersByTimeAsync(74);
+        expect(requests).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(requests).toEqual(["waiting"]);
+        expect(onContention).toHaveBeenCalledOnce();
+      } finally {
+        pending.resolve([]);
+        await stopWriter(writer);
+      }
+    },
+  );
 
   it("retries only the uncommitted suffix before newer queued events", async () => {
     let contended = false;

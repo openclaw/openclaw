@@ -493,6 +493,12 @@ suite.define(() => {
             url: "https://example.com",
             title: "Existing session browser",
           };
+          const loginStatus = {
+            method: "GET",
+            path: "/login",
+            query: { card: true },
+            tabScope: { sessionKey: key },
+          };
           const gateway = await installMockGateway(page, {
             sessionKey: key,
             featureMethods,
@@ -512,6 +518,7 @@ suite.define(() => {
               "sessions.list": list(false),
               "browser.request": {
                 cases: [
+                  { match: loginStatus, response: { login: null } },
                   {
                     match: {
                       path: "/tabs",
@@ -559,7 +566,10 @@ suite.define(() => {
           const panel = pane(page).locator("openclaw-browser-panel[embedded]");
           expect(await pane(page).locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.count()).toBe(0);
-          expect(await gateway.getRequests("browser.request")).toHaveLength(0);
+          await gateway.waitForRequest("browser.request", { match: loginStatus });
+          expect(
+            (await gateway.getRequests("browser.request")).map((request) => request.params),
+          ).toEqual([loginStatus]);
           expect(
             await pane(page).locator(".agent-chat__composer-combobox textarea").isVisible(),
           ).toBe(true);
@@ -567,6 +577,10 @@ suite.define(() => {
           await ready(page);
           expect(await pane(page).locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.count()).toBe(0);
+          await gateway.waitForRequest("browser.request", { match: loginStatus });
+          expect(
+            (await gateway.getRequests("browser.request")).map((request) => request.params),
+          ).toEqual([loginStatus]);
           await openChatSidePanelType(pane(page), "Browser");
           await panel.locator(".bp-shot").waitFor();
           expect(await panel.count()).toBe(1);

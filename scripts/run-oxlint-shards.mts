@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
 import {
+  assertDistArtifactWorkJoined,
   distArtifactEntryArgs,
   withDistArtifactOwnership,
 } from "./lib/dist-artifact-ownership.mts";
@@ -64,6 +65,7 @@ type ShardBatchOptions = RunnerOptions & {
   concurrency: number;
   entries: OxlintShard[];
   evidenceId?: string;
+  stopOnTermination?: boolean;
 };
 let parentTerminationSignal: NodeJS.Signals | null = null;
 
@@ -351,6 +353,27 @@ function listSourceRootTargetGroups(options: DirectoryLookup) {
   return [...dirs.map((target) => [target]), ...(rootFiles.length > 0 ? [rootFiles] : [])];
 }
 
+export function selectScopedOxlintShards(
+  shards: OxlintShard[],
+  args: Pick<
+    ReturnType<typeof parseShardRunnerArgs>,
+    "extensionStripes" | "extensionRoots" | "files"
+  >,
+  options: ResourceOptions = {},
+) {
+  const scope = args.extensionRoots
+    ? createOxlintExtensionRootScope(args.extensionRoots)
+    : args.files
+      ? createOxlintFileScope(args.files)
+      : undefined;
+  const stripes = args.extensionStripes;
+  return (stripes.length ? stripes : [undefined]).flatMap((stripe) => {
+    const selected = selectExtensionOxlintStripe(shards, stripe);
+    const scoped = scope ? scope.selectShards(selected) : selected;
+    return stripe ? compactExtensionOxlintShards(scoped, options) : scoped;
+  });
+}
+
 export async function main(
   extraArgs: string[] = process.argv.slice(2),
   runtimeEnv: NodeJS.ProcessEnv = process.env,
@@ -360,7 +383,7 @@ export async function main(
   const env = resolveLocalCheckEnv(runtimeEnv);
   const hostResources = resolveHostResources();
   const splitExtensions =
-    shardArgs.extensionStripe !== undefined || shardArgs.extensionRoots !== undefined;
+    shardArgs.extensionStripes.length > 0 || shardArgs.extensionRoots !== undefined;
   const shards = createOxlintShards({
     cwd: process.cwd(),
     env,
@@ -377,8 +400,10 @@ export async function main(
     splitCore: shardArgs.splitCore,
     splitExtensions,
   });
-  const stripedShards = selectExtensionOxlintStripe(
-    selectCoreOxlintStripe(filterOxlintShards(shards, shardArgs.only), shardArgs.coreStripe, {
+  const coreShards = selectCoreOxlintStripe(
+    filterOxlintShards(shards, shardArgs.only),
+    shardArgs.coreStripe,
+    {
       isolateLargeTargets: true,
       splitGateway:
         process.platform === "linux" &&
@@ -387,21 +412,13 @@ export async function main(
         !shardArgs.files &&
         shardArgs.oxlintArgs.length === 1 &&
         shardArgs.oxlintArgs[0] === "--threads=1",
-    }),
-    shardArgs.extensionStripe,
+    },
   );
-  const scopedShards = shardArgs.extensionRoots
-    ? createOxlintExtensionRootScope(shardArgs.extensionRoots).selectShards(stripedShards)
-    : shardArgs.files
-      ? createOxlintFileScope(shardArgs.files).selectShards(stripedShards)
-      : stripedShards;
-  const selectedShards = shardArgs.extensionStripe
-    ? compactExtensionOxlintShards(scopedShards, {
-        env,
-        platform: process.platform,
-        hostResources,
-      })
-    : scopedShards;
+  const selectedShards = selectScopedOxlintShards(coreShards, shardArgs, {
+    env,
+    platform: process.platform,
+    hostResources,
+  });
 
   const needsArtifacts = shouldPrepareExtensionPackageBoundaryArtifactsForShards(
     selectedShards,
@@ -443,9 +460,10 @@ export async function main(
       extraArgs: shardArgs.oxlintArgs,
       runner,
       evidenceId,
+      stopOnTermination: shardArgs.extensionStripes.length > 1,
     });
     completed = results.completed;
-    return results.statuses.find((status) => status !== 0) ?? 0;
+    return results.terminationStatus || results.statuses.find((status) => status !== 0) || 0;
   };
   const status = await withDistArtifactOwnership(process.cwd(), run);
   if (evidenceId && completed === selectedShards.length && !isParentTerminationRequested()) {
@@ -485,7 +503,7 @@ export function parseShardRunnerArgs(args: string[]) {
   const only = new Set<string>();
   const oxlintArgs: string[] = [];
   let coreStripe: ShardStripe | undefined;
-  let extensionStripe: ShardStripe | undefined;
+  const extensionStripes: ShardStripe[] = [];
   let splitCore = false;
   let files: string[] | undefined;
   let extensionRoots: string[] | undefined;
@@ -535,14 +553,13 @@ export function parseShardRunnerArgs(args: string[]) {
       continue;
     }
     if (arg === "--extension-stripe") {
-      extensionStripe = parseShardStripe(args[index + 1], "--extension-stripe");
+      extensionStripes.push(parseShardStripe(args[index + 1], "--extension-stripe"));
       index += 1;
       continue;
     }
     if (arg.startsWith("--extension-stripe=")) {
-      extensionStripe = parseShardStripe(
-        arg.slice("--extension-stripe=".length),
-        "--extension-stripe",
+      extensionStripes.push(
+        parseShardStripe(arg.slice("--extension-stripe=".length), "--extension-stripe"),
       );
       continue;
     }
@@ -561,12 +578,17 @@ export function parseShardRunnerArgs(args: string[]) {
   if (coreStripe && !splitCore) {
     throw new Error("--core-stripe requires --split-core");
   }
+  if (extensionStripes.some((stripe) => stripe.total !== extensionStripes[0]?.total)) {
+    throw new Error("--extension-stripe selections must use the same stripe total");
+  }
   if (extensionRoots && (files || only.size !== 1 || !only.has("extensions"))) {
     throw new Error("--extension-roots-json requires --only=extensions without --files-json");
   }
   return {
     coreStripe,
-    extensionStripe,
+    extensionStripes: [
+      ...new Map(extensionStripes.map((stripe) => [stripe.index, stripe])).values(),
+    ],
     only,
     oxlintArgs,
     splitCore,
@@ -666,9 +688,10 @@ export function selectCoreOxlintStripe(
 
 export function selectExtensionOxlintStripe(
   shards: OxlintShard[],
-  stripe: ShardStripe | undefined,
+  stripe: ShardStripe | ShardStripe[] | undefined,
 ) {
-  if (!stripe) {
+  const stripes = stripe === undefined ? [] : Array.isArray(stripe) ? stripe : [stripe];
+  if (stripes.length === 0) {
     return shards;
   }
   if (shards.length === 0) {
@@ -677,7 +700,13 @@ export function selectExtensionOxlintStripe(
   if (shards.some((shard) => !shard.name.startsWith("extensions:"))) {
     throw new Error("--extension-stripe requires an extension-only shard selection");
   }
-  return shards.filter((_, index) => index % stripe.total === stripe.index - 1);
+  return [
+    ...new Set(
+      stripes.flatMap((selected) =>
+        shards.filter((_, index) => index % selected.total === selected.index - 1),
+      ),
+    ),
+  ];
 }
 
 function isLargeExtensionCiHost({ env, platform, hostResources }: Required<ResourceOptions>) {
@@ -779,14 +808,19 @@ async function runShards({
   extraArgs,
   runner,
   evidenceId,
+  stopOnTermination = false,
 }: ShardBatchOptions) {
   const { default: pMap } = await import("p-map");
   let completed = 0;
+  let terminationStatus = 0;
   const results = await pMap(
     entries,
     async (shard, index) => {
-      if (isParentTerminationRequested()) {
+      if (terminationStatus || isParentTerminationRequested()) {
         return undefined;
+      }
+      if (stopOnTermination) {
+        assertDistArtifactWorkJoined(process.cwd());
       }
       const targets = shard.canonicalTargets ?? shard.args.slice(2);
       const boundedTargets =
@@ -797,7 +831,7 @@ async function runShards({
       const boundedArgs =
         boundedTargets &&
         extraArgs.every((arg) => /^--(?:threads=[12]|format=(?:json|stylish))$/u.test(arg));
-      return await runShard({
+      const status = await runShard({
         env: {
           ...env,
           ...(evidenceId ? { OPENCLAW_CI_STATIC_EVIDENCE_ID: `${evidenceId}:${index}` } : {}),
@@ -814,10 +848,18 @@ async function runShards({
           completed++;
         },
       });
+      if (stopOnTermination && (status === 124 || status >= 128)) {
+        terminationStatus ||= status;
+      }
+      return status;
     },
-    { concurrency, stopOnError: false },
+    { concurrency, stopOnError: stopOnTermination },
   );
-  return { statuses: results.filter((status) => status !== undefined), completed };
+  return {
+    statuses: results.filter((status) => status !== undefined),
+    completed,
+    terminationStatus,
+  };
 }
 
 export async function runShard({

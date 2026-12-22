@@ -53,17 +53,18 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-10-03",
     removalGate: "stable-deprecation-period",
     replacement:
-      "Await mentionInbox.listAsync(client, publish), mentionInbox.dismissAsync(client, ids, publish), mentionInbox.recordCommittedInputAsync(input), and mentionInbox.invalidateAsync(sessionKey). Publish list/dismiss responses synchronously inside the supplied callback. Deprecated synchronous signatures remain until an announced later ordinary stable release; list/dismiss return UNAVAILABLE, invalidate throws migration guidance, and recordCommittedInput queues the worker operation after commit.",
+      "Await mentionInbox.validateRecipientsAsync(client, input, profileIds), mentionInbox.listAsync(client, publish), mentionInbox.dismissAsync(client, ids, publish), mentionInbox.recordCommittedInputAsync(input), and mentionInbox.invalidateAsync(sessionKey). Publish list and dismiss responses synchronously in the callback. Until an announced later ordinary stable release, validateRecipients still validates synchronously, list and dismiss return UNAVAILABLE, invalidate throws migration guidance, and recordCommittedInput defers work only during a managed transaction on the Inbox database connection.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations",
     surfaces: [
       "GatewayRequestHandlerOptions.context.mentionInbox.list",
       "GatewayRequestHandlerOptions.context.mentionInbox.dismiss",
       "GatewayRequestHandlerOptions.context.mentionInbox.recordCommittedInput",
       "GatewayRequestHandlerOptions.context.mentionInbox.invalidate",
+      "GatewayRequestHandlerOptions.context.mentionInbox.validateRecipients",
       "getPluginRuntimeGatewayRequestScope().context.mentionInbox",
     ],
     diagnostics: [
-      "TypeScript @deprecated annotations, explicit migration-directed rejection, and one DEP_SESSION_PERSISTENCE warning per plugin and capability family per process; unscoped callers share one SDK-level family warning",
+      "TypeScript @deprecated annotations and one DEP_SESSION_PERSISTENCE warning per plugin and capability family per process. Unscoped callers share one SDK-level family warning. The dates apply to the family. The validateRecipients warning was added later.",
     ],
   }),
   sdkCompatRecord("model-account-connect-sync-persistence", {
@@ -188,11 +189,14 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     warningStarts: "2026-10-02",
     removalGate: "stable-deprecation-period",
     replacement:
-      "Await getManyAsync, retireSessionPlacementAsync, listPendingWorkspaceResultsAsync, getWorkspaceResultReconcilingSessionIdsAsync, getAdmittedDeviceSessionCountsAsync, and deferOrphanedRequestsAsync on the Gateway context. For placement standing-grant preparation, await resolveBindingAsync, retainAsync, and validateAsync. Placement get/getMany read committed in-process receipts only; cold reads require getAsync/getManyAsync. Synchronous placement inventories and writes retain their deprecated signatures but fail with migration guidance; use listAsync, listForReconcileAsync, clearLocalTurnClaimsAfterRestartAsync, retireSessionPlacementAsync, and the result-reader replacements. Other listed surfaces follow their owner-specific migration contracts.",
+      "Await getManyAsync, retireSessionPlacementAsync, listPendingWorkspaceResultsAsync, getWorkspaceResultReconcilingSessionIdsAsync, and getAdmittedDeviceSessionCountsAsync on the Gateway context. For placement standing-grant preparation, await resolveBindingAsync, retainAsync, and validateAsync. Placement get/getMany read committed in-process receipts only; cold reads require getAsync/getManyAsync. Synchronous placement inventories and writes retain their deprecated signatures but fail with migration guidance; use listAsync, listForReconcileAsync, clearLocalTurnClaimsAfterRestartAsync, retireSessionPlacementAsync, and the result-reader replacements. Other listed surfaces follow their owner-specific migration contracts.",
     docsPath:
       "/plugins/sdk-migration/compatibility-policy#gateway-placement-and-publication-readers",
     surfaces: [
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.get",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.getMany",
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.list",
+      "GatewayRequestHandlerOptions.context.workerSessionPlacementService.listForReconcile",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.retireSessionPlacement",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.clearLocalTurnClaimsAfterRestart",
       "GatewayRequestHandlerOptions.context.workerPlacementDispatchService.getAdmittedDeviceSessionCounts",
@@ -201,11 +205,10 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "GatewayRequestHandlerOptions.context.placementStandingGrants.validate",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.listPendingWorkspaceResults",
       "GatewayRequestHandlerOptions.context.workerSessionPlacementService.getWorkspaceResultReconcilingSessionIds",
-      "GatewayRequestHandlerOptions.context.githubPublicationService.deferOrphanedRequests",
       "getPluginRuntimeGatewayRequestScope().context",
     ],
     diagnostics: [
-      "TypeScript @deprecated annotations and migration documentation; placement reads, retirement, and restart clearing warn once per plugin and capability family on legacy use, while GitHub orphan deferral shares the github-publication family warning",
+      "TypeScript @deprecated annotations and migration documentation; placement reads, retirement, and restart clearing warn once per plugin and capability family on legacy use",
     ],
   }),
   ...MEMORY_SESSION_COMPAT_RECORDS,
@@ -582,7 +585,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     deprecated: "2026-07-23",
     warningStarts: "2026-07-23",
     replacement:
-      "retain until supported published packages migrate to plugin-owned config schemas plus generic `openclaw/plugin-sdk/channel-config-schema` and `openclaw/plugin-sdk/setup-runtime` primitives",
+      "Use plugin-owned schemas with buildChannelConfigSchema from channel-config-schema. Replace the legacy setup helpers with createChannelDmPolicy from channel-dm-policy and promptResolvedAllowFrom from setup-runtime. Retain all six exports until the minimum supported published packages no longer import them.",
     docsPath: "/plugins/sdk-migration#published-channel-setup-compatibility",
     surfaces: [
       "openclaw/plugin-sdk/bundled-channel-config-schema SlackConfigSchema",
@@ -593,7 +596,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "openclaw/plugin-sdk/setup-runtime promptLegacyChannelAllowFromForAccount",
     ],
     diagnostics: [
-      "repository deprecated API usage guard for core and bundled plugins; no external runtime import warning",
+      "Source deprecation annotations and shipped channel compatibility tests. No runtime import warning.",
     ],
   },
   {

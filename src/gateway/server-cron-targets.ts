@@ -29,11 +29,12 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
+import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
+import { readNoticeRefusal } from "../cron/notice-refusal.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
-import type { CronServiceDeps } from "../cron/service/state.js";
+import type { CronServiceDeps, DeferredNoticePickup } from "../cron/service/state.js";
 import {
   canReceiveDeferredSessionEvents,
   noticeExposureThroughMs,
@@ -46,6 +47,7 @@ import {
 } from "../cron/store/paths.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
+import { scheduledNoticeStores } from "../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
@@ -55,6 +57,10 @@ import {
   withdrawAutomationSystemEvents,
 } from "../infra/system-events.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import {
+  deletePluginStateKeys,
+  patchCorePluginStateEntries,
+} from "../plugin-state/plugin-state-operation.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -66,6 +72,7 @@ import {
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { SCRIPT_NOTICE_IDEMPOTENCY_PREFIX } from "../shared/transcript-model-context.js";
 import { assertAgentDatabaseAdmitted } from "../state/agent-database-admission.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -81,7 +88,7 @@ type Notice = {
   revision?: string;
   conversation: string;
   custody?:
-    | { kind: "scheduled" }
+    | { kind: "scheduled"; pendingHandoff?: true; transportAtMs?: number }
     | { kind: "manual"; source: QueuedOperatorRecoverySource }
     | { kind: "requester"; requester: Exclude<ScheduledRequesterRef, { kind: "unknown" }> };
 };
@@ -112,10 +119,16 @@ function isParkedOverflow(job: CronStoredJob, notice: Notice) {
 }
 
 function interruptedNotice(job: CronStoredJob, notice: Notice) {
-  return (
-    notice.custody?.kind === "scheduled" &&
-    (noticeExposureThroughMs(job) ?? -1) >= notice.notBeforeRunAtMs
-  );
+  if (notice.custody?.kind !== "scheduled") {
+    return false;
+  }
+  const { transportAtMs, pendingHandoff } = notice.custody;
+  if (transportAtMs !== undefined) {
+    return (
+      transportAtMs !== job.state.runningAtMs && transportAtMs !== readNoticeRefusal(job.state)
+    );
+  }
+  return !pendingHandoff && (noticeExposureThroughMs(job) ?? -1) >= notice.notBeforeRunAtMs;
 }
 
 export function createGatewayCronTargetResolver(
@@ -301,7 +314,7 @@ export function createGatewayCronTargetResolver(
     job: CronStoredJob,
     incoming?: {
       id: string;
-      pacedNoticeIds?: Set<string>;
+      runNoticeIds?: Set<string>;
       notice: Omit<Notice, "conversation">;
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
@@ -310,18 +323,69 @@ export function createGatewayCronTargetResolver(
       liveAuthority?: AdmittedRunOperatorAuthority;
     },
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => {
     const key = jobKey(job.id);
     const store = inbox(key);
     const paused = !incoming && !isJobEnabled(job);
-    const retryThrough =
-      job.state.oneShotEnded && job.state.lastRunStatus === "error"
-        ? job.state.unreadNoticeThroughMs
-        : undefined;
-    const isDue = (atMs: number) =>
-      atMs <= (job.state.runningAtMs ?? -1) && (!paused || atMs <= (retryThrough ?? -1));
+    const isDue = (atMs: number, notice?: Notice) => {
+      if (atMs > (job.state.runningAtMs ?? -1)) {
+        return false;
+      }
+      if (!paused) {
+        return true;
+      }
+      if (!job.state.oneShotEnded || job.state.lastRunStatus !== "error") {
+        return false;
+      }
+      const unread = notice?.custody?.kind === "scheduled" && notice.custody.pendingHandoff;
+      const cutoff =
+        job.state.unreadNoticeThroughMs ?? (unread ? job.state.exposedNoticeThroughMs : undefined);
+      return atMs <= (cutoff ?? -1);
+    };
     const restore = async () => {
       const saved = await store.entries();
+      if (resolvePickup) {
+        const pendingPickup = (id: string, notice: Notice) =>
+          notice.revision !== undefined &&
+          notice.custody?.kind === "scheduled" &&
+          notice.custody.transportAtMs === undefined &&
+          waitingForRun(job, key, id, notice) &&
+          !isParkedOverflow(job, notice)
+            ? resolvePickup(notice.notBeforeRunAtMs, id)
+            : undefined;
+        for (let index = saved.length - 1; index >= 0; index--) {
+          const entry = saved[index]!;
+          const pickup = pendingPickup(entry.key, entry.value);
+          if (pickup === undefined || pickup === entry.value.notBeforeRunAtMs) {
+            continue;
+          }
+          withdrawAutomationSystemEvents("durableKey", entry.key);
+          const observed = await store.observe(entry.key);
+          if (!observed.value) {
+            saved.splice(index, 1);
+            continue;
+          }
+          entry.value = observed.value;
+          const currentPickup = pendingPickup(entry.key, entry.value);
+          if (currentPickup !== undefined && currentPickup !== entry.value.notBeforeRunAtMs) {
+            const notice = { ...entry.value, notBeforeRunAtMs: currentPickup };
+            const result = await store.compareAndApply(entry.key, observed.comparison, {
+              operation: "update",
+              action: "set",
+              value: notice,
+            });
+            if (result.status === "conflict") {
+              if (result.current.value) {
+                throw new Error("Deferred notice changed while moving its deadline");
+              }
+              saved.splice(index, 1);
+              continue;
+            }
+            entry.value = notice;
+          }
+        }
+      }
       if (paused) {
         withdrawAutomationSystemEvents("receiverKey", key);
       }
@@ -356,12 +420,15 @@ export function createGatewayCronTargetResolver(
       }
       const accept = (generation?: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision">) =>
         enqueue(target, { agentId, sessionKey }, saved, generation);
+      const capturedHook =
+        target.capturedEmptyDefaultMain ||
+        (incoming?.expectedTarget &&
+          incoming.notice.custody?.kind === "scheduled" &&
+          incoming.notice.custody.pendingHandoff);
       if (
         target.sessionId ||
         !incoming?.createIfMissing ||
-        (incoming.expectedTarget &&
-          !target.capturedEmptyDefaultMain &&
-          incoming.notice.custody?.kind !== "manual") ||
+        (incoming.expectedTarget && !capturedHook && incoming.notice.custody?.kind !== "manual") ||
         resolveCronTarget({ agentId }).sessionKey !== sessionKey
       ) {
         return accept();
@@ -405,6 +472,7 @@ export function createGatewayCronTargetResolver(
       if (storePath !== target.storePath) {
         throw new Error("The conversation location changed. Submit the event again.");
       }
+      const agentHook = capturedHook && !target.capturedEmptyDefaultMain && incoming.coalescing;
       let reserved: Pick<SessionEventTarget, "sessionId" | "lifecycleRevision"> | undefined;
       try {
         const created = await createGatewaySession({
@@ -423,9 +491,27 @@ export function createGatewayCronTargetResolver(
           },
           beforeCreateCommit: async (entry, isNew) => {
             if (isNew) {
+              if (agentHook) {
+                incoming.id = `${incoming.id}:${entry.sessionId}`;
+              }
               await accept(entry);
               reserved = entry;
-            } else if (target.capturedEmptyDefaultMain) {
+              return;
+            }
+            if (!capturedHook) {
+              return;
+            }
+            const creator =
+              agentHook && saved.find(({ key: id }) => id.endsWith(`:${entry.sessionId}`));
+            if (
+              !creator ||
+              adopted.get(key)?.has(creator.key) ||
+              creator.value.custody?.kind !== "scheduled" ||
+              !creator.value.custody.pendingHandoff ||
+              creator.value.revision !== incoming.notice.revision ||
+              creator.value.notBeforeRunAtMs !== incoming.notice.notBeforeRunAtMs ||
+              creator.value.conversation !== conversationFor(job, target, entry)
+            ) {
               throw new Error(
                 "The main conversation opened while the webhook was waiting. Send the webhook again.",
               );
@@ -437,6 +523,9 @@ export function createGatewayCronTargetResolver(
         }
         target.sessionId = created.entry.sessionId;
         target.lifecycleRevision = created.entry.lifecycleRevision;
+        if (!reserved && capturedHook) {
+          return accept(created.entry);
+        }
       } catch (error) {
         if (!reserved) {
           throw error;
@@ -487,11 +576,55 @@ export function createGatewayCronTargetResolver(
       try {
         prepared.assertCurrent();
         incoming?.assertCurrent();
+        if (
+          target.sessionId &&
+          !matchesSessionGeneration({ ...generation, exact: "transcript" }, target)
+        ) {
+          throw new Error("The reserved conversation changed. Submit the event again.");
+        }
         const conversation = conversationFor(job, target, generation);
+        const setTransportReservation = (
+          keys: readonly string[],
+          assertCurrent: () => void,
+          transportAtMs?: number,
+        ) =>
+          turns.enqueue(key, () =>
+            patchCorePluginStateEntries<Notice>(
+              store,
+              keys,
+              {
+                custody: {
+                  kind: "scheduled",
+                  pendingHandoff: true,
+                  ...(transportAtMs !== undefined && { transportAtMs }),
+                },
+              },
+              assertCurrent,
+            ),
+          );
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
-          const paced = incoming?.pacedNoticeIds;
+          const paced = job.pacing ? incoming?.runNoticeIds : undefined;
           const belongsToRun = paced && (id === incoming?.id || paced.has(id));
+          const assertNoticeCurrent = () => assertSessionEventTargetCurrent(target);
+          if (notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff) {
+            scheduledNoticeStores.set(assertNoticeCurrent, {
+              prepare: (keys, assertCurrent, transportAtMs) =>
+                transportAtMs === undefined
+                  ? turns.enqueue(key, () =>
+                      deletePluginStateKeys(store.withCurrent({ assertCurrent }), keys),
+                    )
+                  : setTransportReservation(keys, assertCurrent, transportAtMs),
+              restore: (keys, assertCurrent) =>
+                setTransportReservation(keys, assertCurrent).catch(() => {
+                  log.warn(
+                    { jobId: job.id },
+                    "cron: could not clear the notice transport reservation",
+                  );
+                  return false as const;
+                }),
+            });
+          }
           return enqueueAutomationSystemEvent(
             notice.text,
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
@@ -503,7 +636,7 @@ export function createGatewayCronTargetResolver(
               durableKey: id,
               restored: id !== incoming?.id,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
-              assertCurrent: () => assertSessionEventTargetCurrent(target),
+              assertCurrent: assertNoticeCurrent,
               prepare: () => prepareSessionEventTargetForHost(target),
               coalescing:
                 notice.custody?.kind === "scheduled" &&
@@ -517,6 +650,7 @@ export function createGatewayCronTargetResolver(
                         target.generation,
                         belongsToRun ? job.state.runningReceiptId : undefined,
                       ]),
+                      onCoalesced: (existingId) => incoming?.runNoticeIds?.add(existingId),
                       assertCurrent: () => {
                         receiver.assertCurrent();
                         assertSessionEventTargetCurrent(target);
@@ -737,7 +871,7 @@ export function createGatewayCronTargetResolver(
           if (paused && value.overflowForJobCreatedAtMs !== undefined) {
             continue;
           }
-          if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs))) {
+          if (dispatched.has(id) || (!incoming && !isDue(value.notBeforeRunAtMs, value))) {
             continue;
           }
           if (incoming || value.custody.kind === "scheduled") {
@@ -767,7 +901,7 @@ export function createGatewayCronTargetResolver(
                 liveRequesters.set(key, live);
               }
               await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
-              incoming.pacedNoticeIds?.add(id);
+              incoming.runNoticeIds?.add(id);
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
               releaseRequesters(key, [id]);
@@ -805,10 +939,8 @@ export function createGatewayCronTargetResolver(
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
-      pacedNoticeIds:
-        job.pacing &&
-        job.state.runningAtMs !== undefined &&
-        (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
+      runNoticeIds:
+        job.state.runningAtMs !== undefined && (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
           ? activeCronJobNoticeIds(job.id)
           : undefined,
       notice: {
@@ -819,7 +951,9 @@ export function createGatewayCronTargetResolver(
           ? { kind: "requester", requester: scheduledRequester }
           : source
             ? { kind: "manual", source }
-            : { kind: "scheduled" },
+            : automationEndsAfterSuccess(job)
+              ? { kind: "scheduled", pendingHandoff: true }
+              : { kind: "scheduled" },
       },
       liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,
@@ -834,7 +968,8 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, plainOnly, ...eventOpts } =
+      opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({
         ok: false,
@@ -880,13 +1015,17 @@ export function createGatewayCronTargetResolver(
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
           }
-          if (skipRepairAfterPost) {
+          if (skipRepairAfterPost || plainOnly) {
             return { ok: true as const };
           }
           posted = true;
         } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
+      }
+      if (plainOnly) {
+        enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
+        return { ok: true as const };
       }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,
@@ -928,7 +1067,9 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
+    return captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
+      enqueue,
+    );
   };
   return {
     resolveCronAgent,
@@ -1028,7 +1169,7 @@ export function createGatewayCronTargetResolver(
           lifecycleRevision: lifecycleRevision ?? null,
         },
         notice: { type: "system-notice", text, data: {} },
-        idempotencyKey: `cron-script-notice:${randomUUID()}`,
+        idempotencyKey: `${SCRIPT_NOTICE_IDEMPOTENCY_PREFIX}${randomUUID()}`,
       });
       if (result.status !== "posted") {
         throw new Error(
@@ -1038,9 +1179,13 @@ export function createGatewayCronTargetResolver(
         );
       }
     },
-    restoreDeferredSessionEvents: async (job: CronStoredJob, onOverflow?: () => void) =>
+    restoreDeferredSessionEvents: async (
+      job: CronStoredJob,
+      onOverflow?: () => void,
+      resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
+    ) =>
       canReceiveDeferredSessionEvents(job) && job.state.runningAtMs !== undefined
-        ? restoreAndEnqueueNotices(job, undefined, onOverflow)
+        ? restoreAndEnqueueNotices(job, undefined, onOverflow, resolvePickup)
         : undefined,
     async releaseDeferredSessionEvents() {
       await Promise.all(
@@ -1056,17 +1201,47 @@ export function createGatewayCronTargetResolver(
     },
     rescheduleDeferredSessionEvents(
       jobId: string,
-      from: number | ReadonlySet<string>,
-      toMs: number,
+      from: number | ReadonlySet<string> | undefined,
+      to: DeferredNoticePickup,
       overflowForJobCreatedAtMs?: number,
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
-        for (const { key: id, value } of await store.entries()) {
-          const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
-          if (matches || cancelled?.has(id)) {
+        const { toMs, edit, hookTo } =
+          typeof to === "number" ? { toMs: to, edit: undefined, hookTo: to } : to;
+        const saved = await store.entries();
+        const entries = edit
+          ? saved.filter(({ value }) => !isParkedOverflow(edit.previousJob, value))
+          : saved;
+        const previousJob = edit?.previousJob;
+        let moveFrom = edit ? edit.nowMs + 1 : -1;
+        if (edit && (edit.previousJob.state.nextRunAtMs ?? Infinity) <= edit.nowMs) {
+          let latestPickup = -1;
+          for (const { key: id, value } of entries) {
+            if (value.revision !== undefined && waitingForRun(edit.previousJob, key, id, value)) {
+              latestPickup = Math.max(latestPickup, value.notBeforeRunAtMs);
+            }
+          }
+          moveFrom = Math.min(edit.nowMs, latestPickup);
+        }
+        const runningAtMs =
+          previousJob?.state.runningAtMs ??
+          (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
+        for (const { key: id, value } of entries) {
+          const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
+          const pickup = hook ? hookTo : toMs;
+          const matches =
+            hook && previousJob
+              ? waitingForRun(previousJob, key, id, value) &&
+                value.notBeforeRunAtMs >= moveFrom &&
+                value.notBeforeRunAtMs > (runningAtMs ?? -1) &&
+                value.notBeforeRunAtMs !== pickup
+              : typeof from === "number"
+                ? value.notBeforeRunAtMs === from
+                : from?.has(id);
+          if (pickup !== undefined && (matches || cancelled?.has(id))) {
             const observed = await store.observe(id);
             if (!observed.value) {
               continue;
@@ -1077,7 +1252,7 @@ export function createGatewayCronTargetResolver(
               action: "set",
               value: {
                 ...notice,
-                notBeforeRunAtMs: toMs,
+                notBeforeRunAtMs: pickup,
                 ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
               },
             });

@@ -36,6 +36,7 @@ import { withPluginSubagentTestState } from "./agent.spawned-child.test-support.
 import {
   getAgentTestMocks,
   invokeAgent,
+  mainAgentParams,
   makeContext,
   prime,
   waitForAssertion,
@@ -239,15 +240,7 @@ export function registerAgentPreDispatchFailureTests() {
               })
           : undefined;
         try {
-          await invokeAgent(
-            {
-              message: "hi",
-              agentId: "main",
-              sessionKey: "agent:main:main",
-              idempotencyKey: runId,
-            },
-            { context, reqId: runId, respond },
-          );
+          await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId, respond });
           source ??= rpcSourceTesting.get(runId);
           await terminal.promise;
           await source?.input.settlement.promise;

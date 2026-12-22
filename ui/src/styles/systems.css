@@ -1,6 +1,10 @@
 openclaw-systems-page {
   display: contents;
 }
+/* Systems keeps the chat shell (content--chat clips), but its page scrolls like Sessions. */
+.content.content--systems {
+  overflow-y: auto;
+}
 .systems-workspace {
   --systems-load: var(--text-strong);
   --systems-muted: var(--muted);

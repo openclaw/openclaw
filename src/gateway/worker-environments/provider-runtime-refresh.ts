@@ -1,3 +1,4 @@
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -8,6 +9,7 @@ import { workerEnvironmentServiceError as serviceError } from "./environment-err
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled, nodeLeasePaused } from "./provider-node-admission.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import { requireWorkerLeaseStatus } from "./service-validation.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
@@ -59,6 +61,7 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
     assertRequesterCurrent?: () => void,
   ) => {
     if (
+      nodeLeasePaused(record) ||
       !installation ||
       (record.bootstrapReceipt && sameWorkerBuild(record.bootstrapReceipt, installation))
     ) {
@@ -71,6 +74,7 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
     ) {
       throw serviceError("invalid_state", "Worker runtime refresh requires an admitted lease");
     }
+    assertWorkerProviderEnabled(provider);
     const settled = createDeferredCore();
     const listeners = new Set<() => void>();
     const fact: WorkerRuntimeRefreshInFlight = {
@@ -177,6 +181,9 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
     const deviceId = record.nodeDeviceId;
     if (!resume || !preparation || !deviceId || !record.leaseId) {
       return;
+    }
+    if (!gatewaySubsystems.nodes) {
+      throw serviceError("invalid_state", "Paired nodes disabled by gateway operator");
     }
     const signal = AbortSignal.any([request.signal, options.ownerSignal]);
     let open = true;

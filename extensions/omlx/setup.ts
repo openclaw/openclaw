@@ -17,6 +17,7 @@ import {
   selectPreferredLocalModelId,
   type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { applyProviderConnectionConfig } from "openclaw/plugin-sdk/provider-onboard";
 import {
   configureOpenAICompatibleSelfHostedProviderNonInteractive,
   discoverOpenAICompatibleLocalModels,
@@ -35,14 +36,15 @@ import {
 type Listing = Extract<Awaited<ReturnType<typeof listOmlxModels>>, { kind: "success" }>;
 
 function automaticModels(listing: Listing) {
-  return listing.chatModels.filter((model) =>
-    listing.rows.some(
-      (row) =>
-        row.model.id === model.id &&
-        typeof row.model.max_model_len === "number" &&
-        Number.isSafeInteger(row.model.max_model_len) &&
-        row.model.max_model_len >= 16_384,
+  const ids = new Set(
+    listing.catalogRows.flatMap(({ id, model, servingTokens }) =>
+      model.id === id && servingTokens !== undefined && servingTokens >= 16_384 ? [id] : [],
     ),
+  );
+  return listing.chatModels.filter(
+    (model) =>
+      ids.has(model.id) &&
+      Math.min(model.contextWindow ?? Infinity, model.contextTokens ?? Infinity) >= 16_384,
   );
 }
 
@@ -72,7 +74,7 @@ function setupResult(
         providers: {
           [OMLX_PROVIDER_ID]: {
             ...provider,
-            models: listing.setupModels,
+            models: listing.setupModels(),
             auth: provider.auth,
             authHeader: provider.authHeader,
             headers: headerPatch(previous?.headers, provider.headers),
@@ -318,7 +320,7 @@ export async function configureOmlxNonInteractive(
   }
   config.models.providers.omlx = {
     ...listing.provider,
-    models: listing.setupModels,
+    models: listing.setupModels(),
     auth: credential?.keyRef ? "api-key" : listing.provider.auth,
     apiKey:
       credential?.keyRef ??
@@ -333,7 +335,7 @@ export async function configureOmlxNonInteractive(
   if (ctx.opts.customImageInput === undefined) {
     return config;
   }
-  const selected = listing.setupModels.find((model) => model.id === modelId);
+  const selected = config.models.providers.omlx.models.find((model) => model.id === modelId);
   return applyProviderAuthConfigPatch(config, {
     models: {
       providers: {
@@ -448,7 +450,7 @@ async function listOmlxModels(params: {
           : models,
     };
     provider.models = buildOpenAICompatibleLiveModels(
-      result.rows.map(({ model }) => model),
+      result.catalogRows.map(({ model }) => model),
       provider,
       undefined,
       undefined,
@@ -457,19 +459,29 @@ async function listOmlxModels(params: {
     const chatModels = provider.models.filter(
       (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
     );
-    const authored = existing?.models ?? [];
     return {
       kind: "success" as const,
       provider,
-      rows: result.rows,
+      modelIds: result.modelIds,
+      catalogRows: result.catalogRows,
       chatModels,
-      setupModels:
-        params.config.models?.mode === "replace"
-          ? [
-              ...authored,
-              ...chatModels.filter((model) => !authored.some(({ id }) => id === model.id)),
-            ]
-          : authored,
+      setupModels() {
+        const connection = applyProviderConnectionConfig(
+          {
+            models: {
+              mode: params.config.models?.mode,
+              providers: { [OMLX_PROVIDER_ID]: { baseUrl, models } },
+            },
+          },
+          {
+            providerId: OMLX_PROVIDER_ID,
+            api: "openai-completions",
+            baseUrl,
+            catalogModels: chatModels,
+          },
+        );
+        return connection.models?.providers?.omlx?.models ?? [];
+      },
     };
   } catch {
     params.signal?.throwIfAborted();
@@ -512,9 +524,7 @@ export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
             status: "ready" as const,
             modelIdCatalog: {
               baseUrl: listing.provider.baseUrl,
-              modelIds: listing.rows.flatMap(({ model }) =>
-                typeof model.id === "string" ? [model.id] : [],
-              ),
+              modelIds: listing.modelIds,
             },
           },
         ],

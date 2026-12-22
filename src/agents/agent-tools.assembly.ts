@@ -6,6 +6,7 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
+import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
@@ -58,11 +59,10 @@ import {
 import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
-import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
-import { filterParticipationTools, gateParticipationTool } from "./participation-ceiling.js";
+import { holdParticipationTool } from "./participation-access-hold.js";
+import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -117,6 +117,11 @@ export function* assembleOpenClawCodingTools(
       ? resolveSessionAgentId({ config: options.config, sessionKey: options.runSessionKey })
       : agentId);
   const executionSessionKey = options?.runSessionKey ?? options?.sessionKey;
+  const spillOwner =
+    options?.spillOwner ??
+    (executionAgentId && options?.sessionId
+      ? { agentId: executionAgentId, sessionId: options.sessionId }
+      : undefined);
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
   const toolSearchConfig = options?.toolSearchConfig
@@ -170,25 +175,6 @@ export function* assembleOpenClawCodingTools(
   const codingRoot = sandboxRoot ?? runtimeRoot;
   const permissionRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
-  const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
-    mutationRoot: sandboxRoot ?? workspaceRoot,
-    workspaceDir: sandboxRoot ?? workspaceRoot,
-    resolvePath: sandboxFsBridge
-      ? (filePath) =>
-          resolveSandboxFileIdentity({
-            bridge: sandboxFsBridge,
-            filePath,
-            cwd: sandboxRoot,
-            signal: options?.abortSignal,
-          })
-      : undefined,
-    resolveOriginClass: () =>
-      options?.senderIsOwner === false || options?.isTurnTainted?.() === true
-        ? "untrusted"
-        : "agent",
-    sessionId: options?.sessionId,
-    sessionKey: options?.runSessionKey ?? options?.sessionKey,
-  });
   const includeCoreTools = options?.includeCoreTools !== false;
   const toolConstructionPlan = options?.toolConstructionPlan ?? {
     includeBaseCodingTools: includeCoreTools,
@@ -234,7 +220,7 @@ export function* assembleOpenClawCodingTools(
       ? yield {
           coreTools: {
             abortSignal: options?.abortSignal,
-            spillOwner: options?.spillOwner,
+            spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
             attachmentReadRoot,
             codingRoot,
@@ -247,11 +233,10 @@ export function* assembleOpenClawCodingTools(
             skillReadResources,
             skillInstructionPaths: options?.skillUsagePaths?.map((entry) => entry.readPath),
             skillInstructionDeliveryCache: options?.skillInstructionDeliveryCache,
-            memoryWriteProvenance,
             execDefaults: {
               ...options?.exec,
               ...effectiveExecPolicy,
-              spillOwner: options?.spillOwner,
+              spillOwner,
               config: options?.exec?.config ?? options?.config,
               preparedRunEnvironment: options?.exec?.preparedRunEnvironment,
               reviewer: options?.exec?.reviewer ?? execConfig.reviewer,
@@ -360,8 +345,16 @@ export function* assembleOpenClawCodingTools(
     channel: resolveGatewayMessageChannel(options?.messageChannel ?? options?.messageProvider),
   });
   let messageToolAvailable = true;
+  let sessionExec: AnyAgentTool | undefined;
   const pluginToolOptions = {
     ...options,
+    resolveSessionExec:
+      !sandbox?.enabled &&
+      options?.pluginExecutionAuthority &&
+      options.wrapBeforeToolCallHook !== false
+        ? () => sessionExec
+        : undefined,
+    spillOwner,
     toolBindings: bindMemoryImportWorkspace(options?.toolBindings, sandbox),
     listingClientCaps,
     retainUnavailableMessageTool: true,
@@ -419,8 +412,12 @@ export function* assembleOpenClawCodingTools(
                 {
                   bridge: sandboxFsBridge,
                   workspaceDir: sandbox
-                    ? (sandbox.workspaceCwd ?? ".")
-                    : (fsPolicy.root ?? workspaceRoot),
+                    ? isMemoryScribeSelection(scribe)
+                      ? sandbox.agentWorkspaceDir
+                      : (sandbox.workspaceCwd ?? ".")
+                    : isMemoryScribeSelection(scribe)
+                      ? workspaceRoot
+                      : (fsPolicy.root ?? workspaceRoot),
                   sources: isMemoryScribeSelection(scribe) ? scribe.sources : undefined,
                 },
               ),
@@ -564,7 +561,6 @@ export function* assembleOpenClawCodingTools(
       ? {
           root: sandboxRoot ?? workspaceRoot,
           relativePath: memoryFlushWritePath,
-          memoryWriteProvenance,
           containerWorkdir: sandbox?.containerWorkdir,
           sandbox:
             sandboxRoot && sandboxFsBridge
@@ -654,7 +650,7 @@ export function* assembleOpenClawCodingTools(
           toolsBeforeParticipation: completeTurnTools(
             messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
           ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
-          gate: (tool) => gateParticipationTool(tool, participationCeiling),
+          gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
         }
       : undefined,
     outsideTurnReason: handoff
@@ -739,7 +735,21 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
-  return finalizedTools.map(
+  const sourceNames = () => [
+    ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
+    // Provider-hosted search has no function tool; keep this turn's decision for it.
+    ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
+    isConversationToolAllowed(capabilityProfile, "web_search")
+      ? ["web_search"]
+      : []),
+  ];
+  const runGrant = options?.exactToolGrant;
+  const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
+    toolsAllow: runGrant
+      ? exactToolGrant(sourceNames().filter(createExactToolMatcher(runGrant)))
+      : sourceNames(),
+  };
+  const boundTools = finalizedTools.map(
     createCodingToolsGatewayCaller({
       options,
       agentId: executionAgentId,
@@ -748,15 +758,16 @@ export function* assembleOpenClawCodingTools(
       capabilityProfile,
       readOnly: coreToolPolicy.readOnly,
       tools: finalizedTools,
-      sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
-        toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-          ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
-          isConversationToolAllowed(capabilityProfile, "web_search")
-            ? ["web_search"]
-            : []),
-        ],
-      },
+      sessionEventSourcePolicy,
     }),
   );
+  if (
+    pluginToolOptions.resolveSessionExec &&
+    (!runGrant || createExactToolMatcher(runGrant)("exec"))
+  ) {
+    sessionExec = boundTools.find(
+      (tool) => tool.name === "exec" && !getPluginToolMeta(tool) && turnAuthorized(tool),
+    );
+  }
+  return boundTools;
 }

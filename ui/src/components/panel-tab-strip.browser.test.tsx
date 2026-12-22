@@ -133,6 +133,28 @@ describe.skipIf(!hasBrowserLayout)("panel tab strip browser lifecycle", () => {
     expect(document.activeElement).toBe(unrelated);
   });
 
+  it("measures overflow edges after revealing a new controlled selection", async () => {
+    const container = host();
+    container.style.width = "220px";
+    const style = document.createElement("style");
+    style.id = "panel-tab-strip-browser-test-styles";
+    style.textContent = panelTabStripCss;
+    document.head.append(style);
+    const tabs = Array.from({ length: 8 }, (_, index) => tab(String(index + 1)));
+    await renderControlledStrip(container, tabs, { activeId: "1" });
+    await settleTabLayout();
+    const viewport = container.querySelector<HTMLElement>(".tabstrip")!;
+    expect(viewport.classList.contains("has-scroll-right")).toBe(true);
+    expect(viewport.classList.contains("has-scroll-left")).toBe(false);
+
+    await renderControlledStrip(container, tabs, { activeId: "8" });
+    await settleTabLayout();
+
+    expect(viewport.scrollLeft).toBeGreaterThan(0);
+    expect(viewport.classList.contains("has-scroll-left")).toBe(true);
+    expect(viewport.classList.contains("has-scroll-right")).toBe(false);
+  });
+
   it.each([
     { surface: "standalone", direction: "ltr" },
     { surface: "sidebar", direction: "ltr" },
@@ -165,7 +187,7 @@ describe.skipIf(!hasBrowserLayout)("panel tab strip browser lifecycle", () => {
       const initialActive = await expectControlledSelection(container, activeId);
       initialActive.focus({ preventScroll: true });
       await settleTabLayout();
-      scrollPort.scrollTop =
+      scrollPort.scrollTop +=
         initialActive.getBoundingClientRect().top - scrollPort.getBoundingClientRect().top + 8;
       const ancestorScrollTop = scrollPort.scrollTop;
       const scrollY = window.scrollY;

@@ -9,6 +9,7 @@ import {
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeSupersededBeforeRequestError,
+  preparedModelRuntimeSupersededBeforeRequest,
 } from "./prepared-model-runtime-admission-errors.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 
@@ -21,9 +22,12 @@ export {
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeSupersededBeforeRequestError,
+  preparedModelRuntimeSupersededBeforeRequest,
 };
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();
+
+export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
 
 function refreshErrorText(error: Error, field: "name" | "message" | "stack", fallback: string) {
   try {
@@ -40,6 +44,7 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
     return existing;
   }
   const kind = [
+    PreparedModelRuntimeCatalogSupersededError,
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
     PreparedModelRuntimePluginGenerationRetiredError,
@@ -72,12 +77,14 @@ export function isPreparedModelRuntimeMissingOwnerError(
   return error instanceof PreparedModelRuntimeOwnerNotPublishedError && !error.admissionBlocked;
 }
 
+export class PreparedModelRuntimeInputSupersededError extends PreparedModelRuntimePublicationSupersededError {}
+
 export function assertPreparedModelRuntimeInputCurrent(
   input: PreparedModelRuntimeInput,
   isCurrent: (() => boolean) | undefined,
 ): void {
   if (isCurrent && !isCurrent()) {
-    throw new PreparedModelRuntimePublicationSupersededError(
+    throw new PreparedModelRuntimeInputSupersededError(
       `prepared model runtime publication was superseded for ${input.agentDir}`,
     );
   }

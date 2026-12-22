@@ -6,7 +6,7 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-export type InstalledPluginState = "enabled" | "disabled" | "needs-setup" | "error";
+type InstalledPluginState = "enabled" | "disabled" | "needs-setup" | "error";
 
 const INSTALLED_PLUGIN_STATUS = {
   enabled: ["pluginsPage.enabled", "ok"],

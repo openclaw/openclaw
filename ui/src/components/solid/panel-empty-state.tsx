@@ -4,7 +4,7 @@ import panelStyles from "../../styles/panel-empty-state.css?inline";
 export function PanelEmptyState(props: {
   icon?: JSX.Element;
   heading: string;
-  description: string;
+  description?: string;
   details?: JSX.Element;
   action?: JSX.Element;
   presentation?: "desktop" | "mobile";
@@ -24,9 +24,7 @@ export function PanelEmptyState(props: {
             {(!props.presentation || props.heading) && (
               <strong class="empty-state__title">{props.heading}</strong>
             )}
-            {(!props.presentation || props.description) && (
-              <p class="empty-state__description">{props.description}</p>
-            )}
+            {props.description && <p class="empty-state__description">{props.description}</p>}
             {props.details}
           </div>
         )}

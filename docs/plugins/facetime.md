@@ -363,7 +363,7 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 | Voice authentication fails                   | Check the selected realtime provider's credentials in the Gateway process. A text-agent login is not sufficient for every voice provider.              |
 | Voice changes unexpectedly                   | Set `realtime.provider` and a supported `realtime.voice` explicitly.                                                                                   |
 | Voice works but agent tools do not           | Check `realtime.sessionKey`, `realtime.toolPolicy`, and the selected agent's tool credentials and approvals.                                           |
-| Slow tool-backed responses                   | Use [Gateway logs](/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.                      |
+| Slow tool-backed responses                   | Use [Gateway logs](/gateway/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.              |
 | Call does not end                            | Check `facetime.status` before dialing again. Use the Apple call app to end the call if needed.                                                        |
 
 Remove account identifiers, credentials, and private conversation content before
@@ -371,7 +371,6 @@ sharing logs.
 
 ## Related
 
-- [Configuration reference](/plugins/reference/facetime)
 - [FaceTime recovery and removal](/plugins/facetime-recovery)
 - [Plugin management](/plugins/manage-plugins)
 - [Secrets](/gateway/secrets)

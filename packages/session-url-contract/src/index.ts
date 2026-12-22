@@ -13,6 +13,7 @@ export { controlUiSessionSlug, normalizeControlUiBasePath };
 export {
   buildAgentMainSessionKey,
   DEFAULT_MAIN_KEY,
+  matrixDmThreadEventId,
   normalizeMainKey,
   parseAgentSessionKeyParts,
   type ParsedAgentSessionKey,

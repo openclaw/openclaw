@@ -243,7 +243,6 @@ it("retains cleanup until a live intermediate releases its zombie", async () => 
   process.emit("SIGCHLD");
   await vi.advanceTimersByTimeAsync(25);
   expect(proc.wait.mock.calls).toEqual([[401], [402]]);
-  setProcesses([]);
   await vi.advanceTimersByTimeAsync(1_050);
   expect(vi.getTimerCount()).toBe(0);
 });

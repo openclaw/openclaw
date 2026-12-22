@@ -1171,12 +1171,15 @@ try {
         return owner(...args);
       };
     }
-    const prepared = lists.prepareSessionRowSelection(
+    const current = lists.prepareSessionRowSelection(
       projection,
       { archived: "all" },
       { ordered: true, metadataPrepared: true },
     );
-    for (const { entries } of prepared.partitions ?? []) {
+    const prepared: typeof current & {
+      partitions?: ReturnType<NonNullable<typeof current.readPartitions>>;
+    } = current;
+    for (const { entries } of prepared.readPartitions?.() ?? prepared.partitions ?? []) {
       const forEach = entries.forEach.bind(entries);
       const mapValues = entries.values.bind(entries);
       entries.forEach = (visit, thisArg) =>

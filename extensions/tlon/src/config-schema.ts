@@ -2,7 +2,7 @@ import {
   ChannelImplicitMentionsSchema,
   buildChannelConfigSchema,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
+import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import { z } from "zod";
 import { TLON_CLUB_ID_RE } from "./targets.js";
 

@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -17,6 +18,7 @@ import type {
 import { manifestOwnsConfiguredModelProvider } from "./gateway-startup-plugin-providers.js";
 import type { InstalledPluginIndex, InstalledPluginIndexRecord } from "./installed-plugin-index.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import { hasManifestToolAvailability } from "./manifest-tool-availability.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { manifestOwnsStorageProvider } from "./storage-provider-manifest.js";
 import { manifestOwnsWorkerProvider } from "./worker-provider-manifest.js";
@@ -32,6 +34,7 @@ type PluginStartupActivationParams = {
 
 type GatewayStartupActivationParams = PluginStartupActivationParams & {
   manifest: PluginManifestRecord | undefined;
+  hasConfiguredChannels: boolean;
   requiredAgentHarnessRuntimes: ReadonlySet<string>;
   configuredWorkerProviderIds: ReadonlySet<string>;
   configuredStorageProviderIds: ReadonlySet<string>;
@@ -40,6 +43,8 @@ type GatewayStartupActivationParams = PluginStartupActivationParams & {
   autoSelectWebSearchProvider: boolean;
   autoSelectSpeechProvider: boolean;
   configuredModelProviderIds: ReadonlySet<string>;
+  configuredAuthProviderIds: ReadonlySet<string>;
+  preparedAuthProviderIds?: ReadonlySet<string>;
   configuredGenerationProviderIds: ConfiguredGenerationProviderIds;
   configuredVoiceProviderIds: ConfiguredVoiceProviderIds;
   configuredMemoryEmbeddingProviderIds: ReadonlySet<string>;
@@ -56,6 +61,7 @@ type StartupActivationPolicy =
   | "root"
   | "harness"
   | "hook"
+  | "channel-login"
   | "tool"
   | "web-search-auto"
   | "credentialed-auto";
@@ -146,7 +152,7 @@ function hasManifestSetupCredential(
   );
 }
 
-function hasExplicitHookPolicyConfig(
+export function hasExplicitHookPolicyConfig(
   entry: NormalizedPluginsConfig["entries"][string] | undefined,
 ): boolean {
   return (
@@ -253,7 +259,34 @@ function manifestOwnsConfiguredContractGroup(
 }
 
 export function canStartGatewayStartupPlugin(params: GatewayStartupActivationParams): boolean {
-  const { manifest, plugin, activationSource, config } = params;
+  const { manifest, plugin, activationSource, config, preparedAuthProviderIds } = params;
+  const declaresHooks = manifest?.activation?.onCapabilities?.includes("hook") === true;
+  const declaredTools = manifest?.contracts?.tools;
+  const hasAvailableDeclaredTools =
+    manifest !== undefined &&
+    declaredTools !== undefined &&
+    declaredTools.length > 0 &&
+    hasManifestToolAvailability({
+      plugin: manifest,
+      toolNames: declaredTools,
+      config: activationSource.rootConfig ?? config,
+      env: params.env ?? process.env,
+      hasAuthForProvider:
+        preparedAuthProviderIds === undefined
+          ? () => true
+          : (providerId) => {
+              const normalized = normalizeProviderId(providerId);
+              return (
+                params.configuredAuthProviderIds.has(normalized) ||
+                preparedAuthProviderIds.has(normalized)
+              );
+            },
+    });
+  const needsChannelLoginHooks =
+    declaresHooks &&
+    params.hasConfiguredChannels &&
+    plugin.origin === "bundled" &&
+    manifest.providerAuthChoices?.some((choice) => choice.channelLogin);
   return (
     (manifestOwnsConfiguredContract(
       manifest,
@@ -307,12 +340,12 @@ export function canStartGatewayStartupPlugin(params: GatewayStartupActivationPar
       params.configuredMemoryEmbeddingProviderIds,
     ) &&
       passesPluginStartupPolicy(params, "implicit-external")) ||
-    ((manifest?.activation?.onCapabilities?.includes("hook") === true ||
+    ((declaresHooks ||
       hasExplicitHookPolicyConfig(
         activationSource.plugins.entries[normalizePluginPolicyId(plugin.pluginId)],
       )) &&
-      passesPluginStartupPolicy(params, "hook")) ||
-    (((manifest?.contracts?.tools?.length ?? 0) > 0 ||
+      passesPluginStartupPolicy(params, needsChannelLoginHooks ? "channel-login" : "hook")) ||
+    ((hasAvailableDeclaredTools ||
       (manifest?.contracts?.agentToolResultMiddleware?.length ?? 0) > 0) &&
       passesPluginStartupPolicy(params, "tool")) ||
     ((manifest?.contracts?.trustedToolPolicies?.length ?? 0) > 0 &&

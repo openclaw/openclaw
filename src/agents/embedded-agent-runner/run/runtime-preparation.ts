@@ -233,7 +233,7 @@ export async function prepareEmbeddedRunTransport(input: {
       prepared: true as const,
     };
   };
-  let profileRuntimeHandle = prepareProviderRuntimeHandle();
+  let providerRuntimeHandle = prepareProviderRuntimeHandle();
   const prepareModelProfile = (previous?: PreparedCandidateModelProfile) => {
     // A supervised native connection selects its own model. Its prompt owner
     // validates the profile once that identity is known, not against this outer route.
@@ -248,11 +248,12 @@ export async function prepareEmbeddedRunTransport(input: {
         provider,
         modelId,
         wireModelId: models.effective.id,
+        selectedModel: models.effective,
         modelParams: models.effective.params,
         runtime: agentHarness.id,
         policy: resolveProviderModelProfilePolicy({
           provider,
-          runtimeHandle: profileRuntimeHandle,
+          runtimeHandle: providerRuntimeHandle,
         }),
         previous,
       })
@@ -281,7 +282,12 @@ export async function prepareEmbeddedRunTransport(input: {
     initialThinkLevel = params.thinkingExplicit === false ? undefined : params.thinkLevel;
   } else {
     const requestedThinkLevel = resolveInitialThinkLevel({
-      requested: params.thinkLevel,
+      // The candidate planner may have resolved a default before the route hook ran.
+      // Carry explicit choices across model changes and resolve implicit ones on the target.
+      requested:
+        modelSelectionChangedByHook && params.thinkingExplicit === false
+          ? undefined
+          : params.thinkLevel,
       config: params.config,
       agentId: params.agentId,
       provider,
@@ -366,7 +372,9 @@ export async function prepareEmbeddedRunTransport(input: {
       commit() {
         applyResolvedRuntimeModel(nextRuntimeModel, nextResolvedModel);
         activePreparedAuthPlan = attempt.plan;
-        profileRuntimeHandle = prepareProviderRuntimeHandle();
+        // A retry can keep the logical ID but change its owner. Publish the same
+        // handle used for profile selection with the newly committed model.
+        providerRuntimeHandle = prepareProviderRuntimeHandle();
         preparedModelProfile = prepareModelProfile(preparedModelProfile);
       },
     };
@@ -497,7 +505,6 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
-    const providerRuntimeHandle = profileRuntimeHandle;
     return {
       provider,
       modelId,

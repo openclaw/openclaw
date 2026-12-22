@@ -730,6 +730,9 @@ struct OpenClawApp: App {
                 #if DEBUG
                 .task { await Self.sendDebugSpokenTurnIfRequested(self.appModel) }
                 #endif
+                #if DEBUG && targetEnvironment(simulator)
+                .overlay { SimulatorCapabilityProbeView() }
+                #endif
                 .menuStyle(PrimaryInkMenuStyle())
                 .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)

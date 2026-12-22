@@ -4,6 +4,8 @@ import {
   resolveClaudeModelIdentity,
   resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
 } from "./anthropic-model-contract.js";
 
 export const ANTHROPIC_SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
@@ -24,6 +26,9 @@ const CLAUDE_OPUS_55_FALLBACK_MODEL_COST = {
   cacheWrite: 5,
 } as const;
 
+const SONNET_5_COST = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 };
+const SONNET_55_COST = { ...SONNET_5_COST, cacheRead: 0.1 };
+
 export type AnthropicFallbackBoundary = {
   fromModel: string | null;
   toModel: string | null;
@@ -35,6 +40,16 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   }
   const ref = { id: modelId };
   const normalized = resolveClaudeModelIdentity(ref);
+  const release = resolveClaudeOpusSonnet56ModelIdentity(ref);
+  if (release) {
+    return release;
+  }
+  if (resolveClaudeSonnet55ModelIdentity(ref)) {
+    return "claude-sonnet-5-5";
+  }
+  if (normalized === "sonnet-5" || /^claude-sonnet-5(?:-\d{8})?$/.test(normalized)) {
+    return "claude-sonnet-5";
+  }
   if (resolveClaudeOpus55ModelIdentity(ref)) {
     return "claude-opus-5-5";
   }
@@ -50,8 +65,14 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   return normalized || null;
 }
 
-function resolveClaudeOpusFallbackCost(modelId: string | null): Model["cost"] | undefined {
-  if (modelId === "claude-opus-5-5") {
+function resolveClaudeFallbackCost(modelId: string | null): Model["cost"] | undefined {
+  if (modelId === "claude-sonnet-5-5" || modelId === "claude-sonnet-5-6") {
+    return SONNET_55_COST;
+  }
+  if (modelId === "claude-sonnet-5") {
+    return SONNET_5_COST;
+  }
+  if (modelId === "claude-opus-5-5" || modelId === "claude-opus-5-6") {
     return CLAUDE_OPUS_55_FALLBACK_MODEL_COST;
   }
   return modelId === "claude-opus-5" || modelId === "claude-opus-4-8"
@@ -66,11 +87,11 @@ export function resolveAnthropicFallbackServingModelCost(params: {
 }): Model["cost"] {
   const requestedModelId = resolveFallbackModelIdentity(params.requestedModelId);
   const servingModelId = resolveFallbackModelIdentity(params.servingModelId);
-  const servingCost = resolveClaudeOpusFallbackCost(servingModelId);
+  const servingCost = resolveClaudeFallbackCost(servingModelId);
   if (!servingCost || servingModelId === requestedModelId) {
     return params.requestedCost;
   }
-  const requestedCost = resolveClaudeOpusFallbackCost(requestedModelId);
+  const requestedCost = resolveClaudeFallbackCost(requestedModelId);
   if (requestedCost === servingCost) {
     return params.requestedCost;
   }

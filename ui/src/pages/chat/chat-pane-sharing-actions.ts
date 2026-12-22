@@ -1,6 +1,5 @@
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { SessionMemberPermissionLevel } from "../../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
-import type { SessionsCompanionResetResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type {
   GatewaySessionRow,
@@ -96,6 +95,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         "session.members.add",
         "session.members.remove",
         "session.members.setAccess",
+        "session.members.revokeToolGrant",
         "session.publicShare.set",
       ].some((method) => isGatewayMethodAdvertised(snapshot, method) === true)
     ) {
@@ -115,6 +115,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const memberAccessAvailable =
       isGatewayMethodAdvertised(snapshot, "session.members.setAccess") === true;
     const memberAccessDisabledReason = writeReason("session.members.setAccess");
+    const toolGrantRevoke = this.sessionToolGrantRevoke(row);
     const publicShareDisabledReason =
       !row.sessionId || isIncognitoSessionKey(row.key)
         ? t("chat.sessionSharing.publicUnavailable")
@@ -151,6 +152,8 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         memberAccessDisabledReason,
         presentation.ownerViewing,
         presentation.showOwner,
+        toolGrantRevoke.disabledReason,
+        Boolean(toolGrantRevoke.onRevoke),
       ],
       () => ({
         session: row,
@@ -173,45 +176,49 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         onMemberAccessChange: memberAccessAvailable
           ? (identityId, access) => this.mutateSessionSharing(row, { identityId, access })
           : undefined,
+        toolGrantRevokeDisabledReason: toolGrantRevoke.disabledReason,
+        onToolGrantRevoke: toolGrantRevoke.onRevoke,
+        onToolGrantsClear: toolGrantRevoke.onClear,
         onPublicShareChange: (enabled) => this.setSessionPublicShare(row, enabled),
         onCopyPublicLink: () => this.copySessionPublicLink(row),
       }),
     );
   }
 
-  protected readonly clearSessionCompanion = async (): Promise<boolean> => {
-    const scope = this.captureConnectionScope();
-    const key = scope?.state.sessionKey;
-    if (!scope || !key) {
-      return false;
+  protected sessionToolGrantRevoke(row: GatewaySessionRow): {
+    disabledReason?: string;
+    onRevoke?: (identityId: string, tool: string) => Promise<ChatSessionSharingOutcome>;
+    onClear?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
+  } {
+    const snapshot = this.context.gateway.snapshot;
+    const method = "session.members.revokeToolGrant";
+    if (isGatewayMethodAdvertised(snapshot, method) !== true) {
+      return {};
     }
-    const agentId = resolveChatAgentId(scope.state);
-    try {
-      await this.sessionCompanionThreads.reset(
-        key,
-        (sessionKey) =>
-          scope.client.request<SessionsCompanionResetResult>("sessions.companion.reset", {
-            sessionKey,
-            ...(agentId ? { agentId } : {}),
-          }),
-        agentId,
-      );
-      return (
-        this.isConnectionScopeCurrent(scope) &&
-        scope.state.sessionKey === key &&
-        resolveChatAgentId(scope.state) === agentId
-      );
-    } catch (error: unknown) {
-      if (
-        this.presented &&
-        this.isConnectionScopeCurrent(scope) &&
-        scope.state.sessionKey === key
-      ) {
-        this.publishHeaderError(error);
-      }
-      return false;
-    }
-  };
+    const access = readSessionMethodAccess(snapshot, { method, requiredScope: "operator.write" });
+    const onRevoke = (identityId: string, tool: string) =>
+      this.mutateSessionSharing(row, { identityId, tool });
+    return {
+      ...(access.allowed
+        ? {
+            onClear: async (identityId: string, tools: readonly string[]) => {
+              for (const tool of tools) {
+                const outcome = await this.mutateSessionSharing(row, {
+                  identityId,
+                  tool,
+                  coveredByRole: true,
+                });
+                if (outcome.status !== "success" && outcome.status !== "unchanged") {
+                  return false;
+                }
+              }
+              return true;
+            },
+          }
+        : { disabledReason: access.reason }),
+      onRevoke,
+    };
+  }
 
   protected sessionMentionInvitationProps() {
     return {
@@ -290,6 +297,9 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     const cached = this.collaboration.sharingStates.get(cacheKey);
     if (cached?.loading && !force) {
       return;
+    }
+    if (currentRow.sessionId) {
+      this.sessionSharingHydrationTargets.set(cacheKey, currentRow.sessionId);
     }
     const current = cached?.sessionId === currentRow.sessionId ? cached : undefined;
     const completion = Promise.withResolvers<void>();
@@ -481,7 +491,8 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     change:
       | { visibility: SessionVisibility }
       | { identityId: string; member: boolean }
-      | { identityId: string; access: SessionMemberPermissionLevel },
+      | { identityId: string; access: SessionMemberPermissionLevel }
+      | { identityId: string; tool: string; coveredByRole?: true },
   ): Promise<ChatSessionSharingOutcome> {
     const scope = this.captureConnectionScope();
     const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
@@ -498,9 +509,11 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         ? "session.visibility.set"
         : "access" in change
           ? "session.members.setAccess"
-          : change.member
-            ? "session.members.add"
-            : "session.members.remove";
+          : "tool" in change
+            ? "session.members.revokeToolGrant"
+            : change.member
+              ? "session.members.add"
+              : "session.members.remove";
     const params = {
       sessionKey: currentRow.key,
       ...("visibility" in change
@@ -508,11 +521,13 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         : {
             identityId: change.identityId,
             ...("access" in change ? { access: change.access } : {}),
+            ...("tool" in change ? { tool: change.tool } : {}),
+            ...("coveredByRole" in change ? { coveredByRole: change.coveredByRole } : {}),
           }),
       ...(agentId ? { agentId } : {}),
     };
     if (
-      ("access" in change &&
+      (("access" in change || "tool" in change) &&
         isGatewayMethodAdvertised(scope.context.gateway.snapshot, method) !== true) ||
       !readSessionMethodAccess(scope.context.gateway.snapshot, {
         method,

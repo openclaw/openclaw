@@ -28,7 +28,6 @@ export function buildToolPluginManifest(params: {
       return [tool.name, existing] as const;
     })
     .filter(([, value]) => Object.keys(value).length > 0);
-  const toolMetadata = nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined;
   const existingContracts = isRecord(params.existingManifest?.contracts)
     ? params.existingManifest.contracts
     : {};
@@ -38,9 +37,20 @@ export function buildToolPluginManifest(params: {
     ...existingManifestFields
   } = params.existingManifest ?? {};
   const toolNames = params.metadata.tools.map((tool) => tool.name);
-  const authoredToolNames = filterStringEntries(existingContracts.tools).filter((name) =>
-    toolNames.includes(name),
-  );
+  const previousToolNames = filterStringEntries(existingContracts.tools);
+  const authoredToolNames = previousToolNames.filter((name) => toolNames.includes(name));
+  const { mcpServers } = existingManifestFields;
+  if (isRecord(mcpServers) && Object.keys(mcpServers).length > 0) {
+    for (const [name, value] of Object.entries(existingToolMetadata)) {
+      if (previousToolNames.includes(name) || toolNames.includes(name) || !isRecord(value)) {
+        continue;
+      }
+      if (value.loading === "always" || value.loading === "deferred") {
+        nextEntries.push([name, { loading: value.loading }]);
+      }
+    }
+  }
+  const toolMetadata = nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined;
   const manifest: JsonObject = {
     ...existingManifestFields,
     id: params.metadata.id,

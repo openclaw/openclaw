@@ -67,6 +67,37 @@ it("uses config selection at standalone transport intake without reviving a defe
   expect(() => resolvePreparedExtraParams({ ...params, modelProfile: undefined })).not.toThrow();
 });
 
+it.each([" backing-model ", "", "   ", undefined])(
+  "classifies a named model with its selected backing %j independently of request params",
+  (canonicalModelId) => {
+    const { provider } = modelDefaults;
+    const modelId = "named-model";
+    const ref = `${provider}/${modelId}`;
+    const configured = { canonicalModelId: "configured-model" };
+    const cfg = { agents: { defaults: { models: { [ref]: { params: configured } } } } };
+    const classify = vi.fn<NonNullable<ProviderPlugin["resolveModelProfileClasses"]>>();
+    const model = attachModelProviderRuntimePluginHandle(
+      {
+        ...makeProviderModelFixture({ ...modelDefaults, id: "wire-deployment" }),
+        ...(canonicalModelId === undefined ? {} : { params: { canonicalModelId } }),
+      },
+      {
+        provider,
+        modelId,
+        config: cfg,
+        plugin: { ...pluginDefaults, resolveModelProfileClasses: classify },
+      },
+    );
+    const params = { cfg, provider, modelId, model };
+    expect(resolvePreparedExtraParams({ ...params, modelProfile: undefined })).toEqual(configured);
+    expect(classify).not.toHaveBeenCalled();
+    expect(resolvePreparedExtraParams(params)).toEqual(configured);
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(classify.mock.calls[0]?.[0].modelId).toBe(modelId);
+    expect(classify.mock.calls[0]?.[0].catalogCanonicalModelId).toBe(canonicalModelId);
+  },
+);
+
 it("keeps shared MiMo request and output policy when a provider decorates the stream", async () => {
   const model = makeProviderModelFixture({
     ...modelDefaults,

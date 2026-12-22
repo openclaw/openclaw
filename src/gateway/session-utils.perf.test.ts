@@ -63,18 +63,13 @@ function ownedProjection<T extends { dispose(): void }>(projection: T) {
   return Object.assign(projection, { [Symbol.dispose]: () => projection.dispose() });
 }
 
-function measureRows(onRow: (count: number) => void, chargeBeforeRead = false) {
+function measureRows(onRow: (count: number) => void) {
   const work = { milliseconds: 0, count: 0 };
   const clock = vi.spyOn(performance, "now").mockImplementation(() => work.milliseconds);
   const read = rowProjection.readSessionRowInputs;
   const rows = vi.spyOn(rowProjection, "readSessionRowInputs").mockImplementation((params) => {
-    if (chargeBeforeRead) {
-      work.milliseconds += 20;
-    }
     const result = read(params);
-    if (!chargeBeforeRead) {
-      work.milliseconds += 20;
-    }
+    work.milliseconds += 20;
     onRow(++work.count);
     return result;
   });

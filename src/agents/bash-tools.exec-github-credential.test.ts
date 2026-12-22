@@ -46,7 +46,7 @@ async function writeToken(token = "synthetic-launch-token", host = "github.com")
 let supervisor: ReturnType<typeof createProcessSupervisor>;
 let command: string;
 
-function launch(overrides: Partial<Parameters<typeof runExecProcess>[0]> = {}) {
+function launch(overrides: Partial<Parameters<typeof runExecProcess>[0]>) {
   return runExecProcess({
     command,
     workdir: root,

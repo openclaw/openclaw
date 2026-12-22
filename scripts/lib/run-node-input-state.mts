@@ -300,7 +300,10 @@ function generatedControlUiManifest(deps: RunNodeInputDeps, file: string) {
   );
 }
 
-function installedModulesInputs(contents: Buffer<ArrayBuffer>): Buffer<ArrayBuffer> {
+function installedModulesInputs(
+  contents: Buffer<ArrayBuffer>,
+  rootDir: string,
+): Buffer<ArrayBuffer> {
   try {
     const metadata: unknown = JSON.parse(contents.toString());
     if (
@@ -311,6 +314,14 @@ function installedModulesInputs(contents: Buffer<ArrayBuffer>): Buffer<ArrayBuff
       typeof metadata.prunedAt === "string"
     ) {
       const { prunedAt: _prunedAt, ...inputs } = metadata;
+      if (typeof inputs.storeDir === "string" && path.isAbsolute(inputs.storeDir)) {
+        const relative = path.relative(rootDir, inputs.storeDir);
+        const localStore = path.join(".cache", "openclaw-pnpm-store");
+        if (relative === localStore || relative.startsWith(`${localStore}${path.sep}`)) {
+          // CI relocates this content-addressed store with each workspace; retain its layout/version.
+          inputs.storeDir = `<workspace>/${relative.split(path.sep).join("/")}`;
+        }
+      }
       return Buffer.from(JSON.stringify(inputs));
     }
   } catch {}
@@ -345,7 +356,7 @@ export function resolveRunNodeInputSignature(
         const link = deps.fs.lstatSync(absolute, { bigint: true });
         let contents = deps.fs.readFileSync(absolute);
         if (file === "node_modules/.modules.yaml") {
-          contents = installedModulesInputs(contents);
+          contents = installedModulesInputs(contents, deps.cwd);
         }
         if (generatedManifest) {
           const manifest: unknown = JSON.parse(contents.toString());

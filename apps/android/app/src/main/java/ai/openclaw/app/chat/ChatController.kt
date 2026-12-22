@@ -460,6 +460,13 @@ class ChatController internal constructor(
   private val _sessionKey = MutableStateFlow("main")
   val sessionKey: StateFlow<String> = _sessionKey.asStateFlow()
 
+  // Roster frames omit custom-role bodies, so the visible chat subscribes exactly.
+  private val sessionMessageSubscription =
+    ChatSessionMessageSubscription(
+      request = { gatewayId, method, params -> requestGatewayBound(gatewayId, method, params) },
+      methodAdvertised = { method -> gatewayAdvertisesMethod(method) },
+    )
+
   // Session-list keys are not always agent-qualified. Preserve the row's captured owner so
   // later gateway-default changes cannot retarget history, composer state, or sends.
   private val _sessionOwnerAgentId = MutableStateFlow<String?>(null)
@@ -1070,6 +1077,7 @@ class ChatController internal constructor(
 
   /** Clears transient chat state when the operator gateway session disconnects. */
   fun onDisconnected(message: String) {
+    sessionMessageSubscription.reset()
     setReactionAccess(ChatReactionAccess())
     retireChatMetadataRefresh()
     retireMainSessionReadiness()
@@ -1186,6 +1194,7 @@ class ChatController internal constructor(
 
   /** Invalidates and clears gateway-bound UI state before a target switch can race old responses. */
   fun onGatewayScopeChanging(retireRunState: Boolean = false) {
+    sessionMessageSubscription.reset()
     setReactionAccess(ChatReactionAccess())
     val retiredSettings =
       synchronized(gatewayScopeApplyLock) { retireSessionSettingsLanes { _, _ -> true } }
@@ -3426,16 +3435,34 @@ class ChatController internal constructor(
       !_messagesFromCache.value
   }
 
-  private fun normalizeRequestedSessionKey(sessionKey: String): String {
+  internal fun normalizeRequestedSessionKey(sessionKey: String): String {
     val key = sessionKey.trim()
     if (key.isEmpty()) return appliedMainSessionKey
     if (key == "main" && appliedMainSessionKey != "main") return appliedMainSessionKey
     return key
   }
 
+  internal fun matchesDesktopCommand(
+    sessionKey: String,
+    agentId: String,
+  ): Boolean {
+    val currentKey = normalizeRequestedSessionKey(_sessionKey.value)
+    return normalizeRequestedSessionKey(sessionKey) == currentKey && agentId == resolveAgentIdForSessionKey(currentKey)
+  }
+
   internal fun selectedTalkTarget(): SelectedTalkTarget =
     synchronized(gatewayScopeApplyLock) {
       SelectedTalkTarget(currentCacheScope()?.gatewayId, selectedTalkSessionKey(), _sessionKey.value)
+    }
+
+  internal fun isProvisionalTalkTarget(
+    gatewayId: String?,
+    sessionKey: String,
+  ): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      gatewayId != null && gatewayId == currentCacheScope()?.gatewayId &&
+        sessionKey == selectedTalkSessionKey() && hasCurrentHistorySnapshot(_sessionKey.value) &&
+        _sessionId.value == null && _messages.value.isEmpty()
     }
 
   private fun selectedTalkSessionKey(): String {
@@ -4822,6 +4849,9 @@ class ChatController internal constructor(
             requestOwnerIsCurrent() &&
             requestSequence >= latestAppliedHistoryRequest
 
+        if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
+        // Subscribe before reading so no live custom row falls between the snapshot and delivery.
+        sessionMessageSubscription.ensure(requestCacheScope?.gatewayId, sessionKey, requestAgentId)
         if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
         val branchSnapshot = currentSessionActionSnapshot(sessionKey)
         // Publishing a transcript establishes enqueue intent, not dispatch readiness. A requested

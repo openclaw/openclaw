@@ -23,6 +23,7 @@ import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   captureSessionTranscriptTargetBinding,
+  type SessionTranscriptTargetBinding,
   sessionModelContextMemoryOwner,
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -65,17 +66,19 @@ import {
   getHistoryLimitFromSessionKey,
   limitHistoryTurns,
 } from "./embedded-agent-runner/history.js";
-import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { resolvePromptCacheInputs } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
 import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
 import {
+  IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
 } from "./prompt-cache-idle-compaction.js";
+import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
@@ -127,7 +130,6 @@ const PROVIDER_BACKOFF_MS = 15 * 60_000;
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
 const PREWARM_PROMPT = ".";
-const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
 const IDLE_COMPACTION_PINGS = 2;
 
 const NOTED_SKIPS = new Set([
@@ -157,8 +159,8 @@ type Series = {
   interactive: boolean;
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
   copiedChat: boolean;
-  /** Whether this route's next request replays these messages whole, not a switch view. */
-  replaysWhole: (messages: readonly AgentMessage[]) => Promise<boolean>;
+  /** The view this route's next request reads; undefined when it replays these messages whole. */
+  nextView: (messages: readonly AgentMessage[]) => Promise<ReturnType<typeof nextRequestView>>;
   /** Whether the foreground history window keeps every one of these messages. */
   windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
 };
@@ -255,8 +257,7 @@ async function readPlan(
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
-    cfg.agents?.defaults?.compaction?.idle !== false &&
-    cfg.agents?.defaults?.compaction?.enabled !== false &&
+    !isIdleSummaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
     !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
@@ -264,7 +265,6 @@ async function readPlan(
     idleEnabled &&
     model?.provider === held.route.provider &&
     model.model === held.route.model &&
-    model.authProfileId === held.route.authProfileId &&
     matchesIdleCompactionHistory(
       held,
       scope.storePath === held.source.storePath
@@ -349,7 +349,7 @@ async function readPlan(
     modelId: route.model,
     agentId: candidate.agentId,
   });
-  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const { retention, promptCacheTtl } = resolvePromptCacheInputs(extraParams);
   const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
     ...extraParams,
     cacheRetention: retention,
@@ -363,7 +363,7 @@ async function readPlan(
     route,
     readBranch: () => branch,
     retention,
-    promptCacheTtl: extraParams?.promptCacheTtl,
+    promptCacheTtl,
   });
   if (ttlMs === undefined || ttlMs < MIN_WARM_TTL_MS || ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
@@ -471,11 +471,15 @@ async function readPlan(
     }
     return projection;
   };
-  const replaysWhole = async (messages: readonly AgentMessage[]) =>
-    replaysWholeHistory({
+  const nextView = async (messages: readonly AgentMessage[]) =>
+    nextRequestView({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      maxBytes: resolveHandoffMaxBytes({
+        contextTokens: contextWindow,
+        config: cfg,
+        maxActiveTranscriptBytes,
+      }),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
@@ -483,26 +487,28 @@ async function readPlan(
           model: replayModel,
           route,
           history,
-          retention: parseCacheRetention(extraParams?.cacheRetention),
-          promptCacheTtl: extraParams?.promptCacheTtl,
+          retention,
+          promptCacheTtl,
         }),
     });
   const contextMessages = manager.buildSessionContext().messages;
   let sourceMessages: readonly AgentMessage[] | undefined;
-  let switchView = !(await replaysWhole(contextMessages));
-  if (!switchView && (copiedChat || (!interactive && summaryCandidate))) {
+  let view = await nextView(contextMessages);
+  if (!view && (copiedChat || (!interactive && summaryCandidate))) {
     sourceMessages = (
       await SessionManager.openModelContextAsync(scope, { signal })
     ).buildSessionContext().messages;
-    switchView = !(await replaysWhole(sourceMessages));
+    view = await nextView(sourceMessages);
   }
-  if (copiedChat && switchView) {
+  if (copiedChat && view) {
     return "copied chat fork with a switch view";
   }
   // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
   // summary, unless compaction is off or a selected context engine may own it.
-  // A session whose next request on this route is a bounded switch view only pings: the pings
-  // warm that view, and an idle summary would read the whole history instead.
+  // Inside this route's own idle return view the summary request reads the view the pings
+  // warmed, and its compaction ends the view: the rows the view left out stay behind the
+  // checkpoint's index, as they stayed behind the view's pointer. A view of another model's
+  // history only pings, since that model's turns are not this route's to compact.
   // The summary request reads the foreground window and the transcript byte cut, but its cut
   // replaces all history before the kept tail, so either leaving out earlier messages only pings.
   const windowCovers = async (messages: readonly AgentMessage[]) => {
@@ -518,7 +524,7 @@ async function readPlan(
   let compaction: Series["compaction"];
   if (
     summaryCandidate &&
-    !switchView &&
+    view?.kind !== "switch" &&
     (await windowCovers(contextMessages)) &&
     (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
@@ -549,7 +555,7 @@ async function readPlan(
     ...(compaction ? { compaction } : {}),
     interactive,
     copiedChat,
-    replaysWhole,
+    nextView,
     windowCovers,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
@@ -681,8 +687,8 @@ type SlotOutcome =
       error: unknown;
       cancelled: boolean;
       /**
-       * The full source refused the summary: the session's requests use a switch view, or the
-       * history window leaves out messages its cut would replace.
+       * The full source refused the summary: the session's requests use a view of another
+       * model's history, or the history window leaves out messages its cut would replace.
        */
       refusedOnSource?: true;
     }
@@ -700,21 +706,30 @@ type SlotOutcome =
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
+  /** The session's transcript binding, under which the summary request rebuilds its view. */
+  target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
-  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole" | "windowCovers">;
+  series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  const limits = resolveEmbeddedSessionContextLimits({
+    contextTokenBudget: compaction.contextWindow,
+  });
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    return { ok: false, error: "history guard requires compaction", cancelled: true };
+  }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
-  // requests a switch view, which a whole-history summary request would not reuse, and older
-  // turns before it can fall outside the window the summary request reads.
+  // requests a switch view, whose turns are not this route's to compact, and older turns before
+  // it can fall outside the window the summary request reads.
   const sourceMessages = manager.buildSessionContext().messages;
-  if (!(await params.series.replaysWhole(sourceMessages))) {
+  const view = await params.series.nextView(sourceMessages);
+  if (view?.kind === "switch") {
     return {
       ok: false,
       error: "the history uses a switch view",
@@ -754,6 +769,11 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
+  // Inside its own idle view the summary request reads only the view, which may hold an earlier
+  // request without its outcome; quoted, that request would read as pending. The view holds the
+  // idle run's turns whole, so the checkpoint quotes only requests from the run's start on. Earlier
+  // ones stay in the transcript behind the history pointer.
+  const quotedSince = view?.kind === "idle" ? (view.since ?? Number.POSITIVE_INFINITY) : undefined;
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
@@ -762,14 +782,18 @@ async function summarizeIdleSession(params: {
     preparation,
     source: {
       messages: collectCheckpointMessages(pathEntries, preparation, (message) =>
-        entryByMessage.get(message),
+        quotedSince === undefined || Number(Reflect.get(message, "timestamp")) >= quotedSince
+          ? entryByMessage.get(message)
+          : undefined,
       ),
       previousSummary: preparation.previousSummary,
       historyDropped:
         manager.startsAfterOmittedHistory() &&
         !pathEntries.some((entry) => entry.type === "compaction"),
     },
-    toolNames: new Set(pin.tools.map((tool) => tool.name)),
+    // Pinned schemas preserve the cache prefix. Only the turn that uses this
+    // checkpoint knows which tools are callable, including deferred tools.
+    toolNames: new Set(),
     additionalInstructions: buildCoreCompactionInstructions(
       undefined,
       preparation.latestUnresolvedUserRequest,
@@ -789,6 +813,7 @@ async function summarizeIdleSession(params: {
           requester: params.requester,
           timeoutMs: resolveCompactionTimeoutMs(cfg),
           cachedReply: true,
+          sourceTarget: params.target,
           abortSignal: requestSignal,
           assertCallerCurrent: () => {
             if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
@@ -947,7 +972,17 @@ async function processCandidate(
   if (databasePath || memoryIncarnation) {
     state.held.retireRotated(key, target, databasePath);
   }
-  const held = state.held.get(key, target);
+  const held = restoreHeldIdleSummary({
+    key,
+    target,
+    entry,
+    row: {
+      agentId: candidate.agentId,
+      sessionKey: candidate.sessionKey,
+      storePath: candidate.storePath,
+    },
+    config: cfg,
+  });
   if (held?.pendingAppend) {
     return undefined;
   }
@@ -1017,7 +1052,7 @@ async function processCandidate(
     held &&
     foreignHeld &&
     series.compaction &&
-    (await series.replaysWhole(
+    !(await series.nextView(
       (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
         .messages,
     ))
@@ -1110,6 +1145,7 @@ async function processCandidate(
     ? await summarizeIdleSession({
         cfg,
         source,
+        target,
         model,
         requester,
         workspaceDir: prepared.workspaceDir,
@@ -1168,9 +1204,24 @@ async function processCandidate(
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
-    const idle = { source, route: model, ...summary };
-    if (current === candidate) {
+    const idle: PromptCacheIdleCompaction = {
+      source,
+      route: model,
+      ...summary,
+      row: {
+        agentId: candidate.agentId,
+        sessionKey: candidate.sessionKey,
+        storePath: current.storePath,
+      },
+    };
+    const hold = async () => {
       preparation.hold(idle);
+      if (state.held.get(key, target) === idle) {
+        await persistIdleSummary(idle);
+      }
+    };
+    if (current === candidate) {
+      await hold();
       if (summarize) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
@@ -1191,7 +1242,7 @@ async function processCandidate(
         sameSessionTranscriptStorePath(latest.storePath, current.storePath) &&
         matchesIdleCompactionHistory(idle, source, manager, manager.getBranch())
       ) {
-        preparation.hold(idle);
+        await hold();
       }
     }
   }

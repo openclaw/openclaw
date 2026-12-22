@@ -237,27 +237,28 @@ export class ConnectionSessionRows {
       if (retain && previous && sameGeneration) {
         const delta = diff(previousFields, fields, row);
         const patchHeader = { ...header, base: previous.version };
-        const prefix = JSON.stringify(patchHeader).slice(0, -1);
-        const prefixBytes = Buffer.byteLength(prefix);
+        const versions = `,"version":${version},"base":${previous.version}`;
         let serialized = delta.encoding;
         if (!serialized) {
+          const prefix = JSON.stringify({ key: row.key, agentId: row.agentId }).slice(0, -1);
           const json = JSON.stringify({ ...patchHeader, ...delta.patch });
           delta.encoding = serialized = {
-            suffix: json.slice(prefix.length),
-            utf8Bytes: Buffer.byteLength(json) - prefixBytes,
-            headers: new Map([[prefix, json]]),
+            prefix,
+            suffix: json.slice(prefix.length + versions.length),
+            fixedBytes: Buffer.byteLength(json) - versions.length,
+            headers: new Map([[versions, json]]),
           };
         }
-        const patchBytes = prefixBytes + serialized.utf8Bytes;
+        const patchBytes = serialized.fixedBytes + versions.length;
         if (
           patchBytes < 5 * fields.fieldCount + 1 ||
           patchBytes < fullRowByteLength(row, header, publication)
         ) {
           result = { ...patchHeader, ...delta.patch };
-          encoding = serialized.headers.get(prefix);
+          encoding = serialized.headers.get(versions);
           if (encoding === undefined) {
-            encoding = `${prefix}${serialized.suffix}`;
-            serialized.headers.set(prefix, encoding);
+            encoding = `${serialized.prefix}${versions}${serialized.suffix}`;
+            serialized.headers.set(versions, encoding);
           }
         }
       }

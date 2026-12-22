@@ -16,10 +16,12 @@ if (!revision || !config) {
   throw new Error("Expected a revision and prepared package-boundary config");
 }
 const sources = new Map(
-  (warm
-    ? ["scripts/lib/extension-boundary-inputs.mts"]
-    : ["scripts/lib/native-declaration-emitter.mts", "scripts/compile-extension-boundary.mts"]
-  ).map((owner) => [
+  [
+    "scripts/lib/native-declaration-filesystem.mts",
+    ...(warm
+      ? ["scripts/lib/extension-boundary-inputs.mts"]
+      : ["scripts/lib/native-declaration-emitter.mts", "scripts/compile-extension-boundary.mts"]),
+  ].map((owner) => [
     pathToFileURL(path.join(root, owner)).href,
     revision.startsWith("file:")
       ? fs.readFileSync(path.join(fileURLToPath(revision), owner), "utf8")

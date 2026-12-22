@@ -21,6 +21,10 @@ public enum ChatTranscriptExporter {
                 let timestamp = self.timestamp(message.timestamp, formatter: timestampFormatter)
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"
                 sections.append([heading, body].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            #if os(iOS)
+            case .pluginViews:
+                continue
+            #endif
             case .completedWork, .delegatedActivity:
                 continue
             case let .systemNotice(notice):
@@ -91,6 +95,9 @@ public enum ChatTranscriptExporter {
         }
         parts.append(contentsOf: attachments.map { attachment in
             let filename = attachment.fileName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let reason = attachment.attachmentFailureReason {
+                return "_[\(filename.isEmpty ? "Attachment" : filename): \(reason)]_"
+            }
             return "_[attachment: \(filename.isEmpty ? "Attachment" : filename)]_"
         })
         return parts.joined(separator: "\n\n")
@@ -98,7 +105,7 @@ public enum ChatTranscriptExporter {
 
     private static func dividerLine(_ divider: ChatTranscriptRow.HistoryDivider) -> String {
         switch divider.kind {
-        case .compaction, .projectMove:
+        case .compaction, .projectMove, .modelFallback:
             let text = [divider.label, divider.metric]
                 .compactMap(\.self)
                 .joined(separator: " · ")

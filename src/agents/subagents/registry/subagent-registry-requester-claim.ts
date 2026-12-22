@@ -18,6 +18,7 @@ export async function acknowledgeSubagentResultForRequesterTurn(params: {
   requesterSessionKey: string;
   requesterAgentId: string;
   requesterTurnRunId: string;
+  assertCurrent?: () => void;
 }): Promise<void> {
   const instance = getGatewayToolCallerIdentity()?.operationalRunInstance;
   const accepted = await mutateSubagentRuns(
@@ -51,7 +52,7 @@ export async function acknowledgeSubagentResultForRequesterTurn(params: {
         postimages: new Map([[entry.runId, next]]),
       };
     },
-    { runs: subagentRuns },
+    { runs: subagentRuns, assertCurrent: params.assertCurrent },
   );
   if (instance) {
     retireAcceptedSessionSpawnCompletionForRun(instance, accepted.receipt);

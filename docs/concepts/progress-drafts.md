@@ -490,7 +490,7 @@ When the final answer is ready, OpenClaw tries to keep the chat clean:
   visible after the parent yields; the final answer is separate. Telegram keeps
   showing child status and prepared operation names. Discord shows those rows
   only when the tool log is enabled. See
-  [Subagent yield handoff](/concepts/subagent-yield-handoff#progress-after-yield).
+  [Subagent yield handoff](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md#progress-after-yield).
 
 - Otherwise, in `progress` mode on Discord, the final answer is sent as a fresh
   message and the status draft is deleted once that answer is delivered. Busy
