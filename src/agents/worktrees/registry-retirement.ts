@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   OVERSIZED_WORKSPACE_FILE_ERROR_CODE,
   WORKSPACE_INVENTORY_BYTE_LIMIT_CODE,
@@ -7,10 +8,11 @@ import { GitCommandTimeoutError } from "../../infra/git-exec.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { WorktreeWorkerOperations } from "./dispatch.worker.js";
 import type { WorktreePreservationReason } from "./errors.js";
+import { worktreePathExists } from "./git.js";
 import { readRegistryWorktreeForMutation } from "./registry-read.js";
 import { runWorktreeRegistryCommand } from "./registry-run-end.js";
 import { createWorktreeRemovalClaimsGuard } from "./registry.js";
-import { worktreePreservationReason } from "./removal-errors.js";
+import { WorktreePendingMergeError, worktreePreservationReason } from "./removal-errors.js";
 import {
   captureWorktreeRunEndContext,
   captureWorktreeRegistryMutation,
@@ -28,6 +30,17 @@ export function worktreeCleanupProtection(
   return retry && !retryDeferred && (retry.retryAt === null || now < retry.retryAt)
     ? record.gcProtection
     : undefined;
+}
+
+// A merge can finish between passes. Report the protection without persisting
+// a retry hold that would outlive the merge.
+export function workspaceGcProtection(
+  error: unknown,
+): { reason: string; detail?: string } | undefined {
+  if (error instanceof WorktreePendingMergeError) {
+    return { reason: "pending-merge", detail: error.message };
+  }
+  return workspaceByteLimitDeferral(error);
 }
 
 export function workspaceByteLimitDeferral(error: unknown) {
@@ -159,7 +172,30 @@ export async function retireMissingRegistryWorktree(
   observed: WorktreeRetirementOperations["worktrees.retireMissing"]["input"]["observed"],
   removedAt: number,
   assertCurrent?: () => void,
+  missing: "checkout" | "gitdir" = "checkout",
 ) {
+  const preserve = async (protection: "storage-unavailable" | "checkout-reappeared") => ({
+    record: await readRegistryWorktreeForMutation({
+      env,
+      id: observed.id,
+      commitGuard: assertCurrent,
+    }),
+    protection,
+  });
+  const storageAvailable = async () =>
+    (await worktreePathExists(observed.repoRoot)) &&
+    (await worktreePathExists(path.dirname(observed.path)));
+  if (!(await storageAvailable())) {
+    return await preserve("storage-unavailable");
+  }
+  if (missing === "checkout") {
+    if (await worktreePathExists(observed.path)) {
+      return await preserve("checkout-reappeared");
+    }
+    if (!(await storageAvailable())) {
+      return await preserve("storage-unavailable");
+    }
+  }
   return await mutateCleanupRecord(
     env,
     {

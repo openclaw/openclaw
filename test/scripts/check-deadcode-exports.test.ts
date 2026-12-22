@@ -859,6 +859,48 @@ function other(lineageCompletion: typeof lineageWriter) {
     expect(withoutCall).toContain("observeNativeMcpProbe");
   });
 
+  it("tracks the PR lifetime export through its cached preload consumer", () => {
+    const consumerPath = path.resolve("scripts/pr-lib/cache-lifetime.mjs");
+    const consumer = fs.readFileSync(consumerPath, "utf8");
+    const compileWithSources = createDynamicConsumerCompiler();
+    const compile = (source: string) => {
+      const output = compileWithSources(new Map([[consumerPath, source]]));
+      expect(output).toContain("runtimeProcessDeployManifest");
+      return (
+        output.match(
+          /import \{([^}\n]+)\} from "\.\.\/scripts\/pr-lib\/dependency-lifetime-inherit\.cjs";/u,
+        )?.[1] ?? ""
+      )
+        .split(",")
+        .map((binding) => binding.trim().split(/\s+as\s+/u)[0])
+        .filter(Boolean);
+    };
+    expect(compile(consumer)).toEqual(["release"]);
+    expect(
+      compile(replaceFixture(consumer, ".exports.release(path)", ".exports.other(path)")),
+    ).toEqual(["other"]);
+    for (const disconnected of [
+      replaceFixture(
+        consumer,
+        "    createRequire(import.meta.url).cache[preload]",
+        "    // createRequire(import.meta.url).cache[preload]",
+      ),
+      replaceFixture(
+        consumer,
+        ".cache[preload].exports.release(path)",
+        ".cache[other].exports.release(path)",
+      ),
+      replaceFixture(
+        consumer,
+        '"scripts/pr-lib/dependency-lifetime-inherit.cjs"',
+        '"scripts/pr-lib/other.cjs"',
+      ),
+      replaceFixture(consumer, "    const preload = join(", "    // const preload = join("),
+    ]) {
+      expect(compile(disconnected)).toEqual([]);
+    }
+  });
+
   it("follows PR cache named imports only through their supplying heredoc argument", () => {
     const wrapperPath = path.resolve("scripts/pr");
     const wrapper = fs.readFileSync(wrapperPath, "utf8");

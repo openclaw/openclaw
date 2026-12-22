@@ -21,7 +21,7 @@ import type {
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { ModelPicker } from "../../components/solid/model-picker.tsx";
+import { MIN_WINDOWED_MODELS, ModelPicker } from "../../components/solid/model-picker.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   RetryAction,
@@ -83,9 +83,6 @@ registerRouteSubtitlesEnglish();
 registerEnglishCatalog(registerSettingsEnglish);
 
 const maxSearchQueryCodePoints = 500;
-// Search loads the windowing code on first open. At 200 models the extra scripting
-// outweighed the render savings. At 500 both first and repeat opens were faster.
-const minWindowedModels = 500;
 
 function isSearchQueryTooLong(value: string): boolean {
   return (
@@ -599,7 +596,7 @@ export function SearchPage() {
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
-                            windowed={models().length >= minWindowedModels}
+                            windowed={models().length >= MIN_WINDOWED_MODELS}
                             label={t("searchPage.model")}
                             value={model()}
                             options={searchModelOptions(

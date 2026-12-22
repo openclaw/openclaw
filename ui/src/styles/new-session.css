@@ -1643,6 +1643,15 @@ span.new-session-page__select {
   color: var(--muted);
 }
 
+.new-session-page__hosted-reason {
+  display: block;
+  block-size: 2lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
 .new-session-page__environment-card strong {
   color: var(--text);
   font-weight: 600;

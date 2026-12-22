@@ -5,6 +5,7 @@ import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
+import * as sessionRename from "../lib/session-rename.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
@@ -30,10 +31,13 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { readSidebarBrandPresentation } from "./app-sidebar-render.tsx";
 import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
+import * as sessionParent from "./app-sidebar-session-parent.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
@@ -274,6 +278,54 @@ it("reads one unread snapshot per chip scan and falls back only when missing", a
   check(undefined, true);
 });
 
+it("reveals the live roster scope without resolving chip identities", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  await settleRoster(sidebar);
+  const menu = sidebar.querySelector<HTMLElement>(".sidebar-agent-menu")!;
+  const all = vi.fn();
+  const working = vi.fn();
+  menu.querySelector<HTMLElement>('[data-value="scope:all"]')!.scrollIntoView = all;
+  menu.querySelector<HTMLElement>('[data-value="agent:working"]')!.scrollIntoView = working;
+  const { agentIdentity, agents, agentSelection } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(all).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({
+    agents: [{ id: "working" }, { id: "system", kind: "system" }],
+  });
+  agentSelection.set("working");
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(working).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
+it("prefetches menu identities without reading the loaded identities", async () => {
+  const { sidebar } = await mountRoster();
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const { agentIdentity, agents } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+  const ensure = vi.spyOn(agentIdentity, "ensure");
+
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["main", "recent", "working"]);
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({ agents: [{ id: "work" }, { id: "main" }] });
+  ensure.mockClear();
+  owner.prepareRender();
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["work", "main"]);
+  expect(entries).not.toHaveBeenCalled();
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
 it("shares one unread snapshot across the open agent menu and chip", async () => {
   const { sidebar, sessions } = await mount([session("ordinary")]);
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
@@ -309,6 +361,22 @@ it("shares one unread snapshot across the open agent menu and chip", async () =>
   check([], false, 0);
   owner.sidebarMenus.closeAgentMenu();
   await settleLitElement(sidebar);
+});
+
+it("skips chip resolution for the workspace brand and resumes it in chip mode", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const workspace = readSidebarBrandPresentation(owner);
+  expect(workspace.agentId).toBeUndefined();
+  expect(workspace.name).toBe("OpenClaw");
+  expect(display).not.toHaveBeenCalled();
+
+  await update(sidebar, { sidebarAgentsMode: "chip" });
+  display.mockClear();
+  expect(readSidebarBrandPresentation(owner).agentId).toBe("main");
+  expect(display).toHaveBeenCalledTimes(1);
 });
 
 it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
@@ -377,6 +445,7 @@ it("filters main aliases without comparing each chat to every agent", async () =
       result: owner.sessionData.sessionsResult,
       compareSessions: () => 0,
       resolveAttention: owner.resolveSessionAttention,
+      route: { sessionKey: "", activeKey: null, stable: false },
     });
     expect(projected.map((item) => item.key)).toEqual([chat.key, work.key]);
     expect(compare).not.toHaveBeenCalledWith(work.key, key("main"));
@@ -405,6 +474,7 @@ it("does not prepare unreachable worker keys for single-agent root promotion", a
       agentIds: ["main"],
       compareSessions: () => 0,
       resolveAttention: owner.resolveSessionAttention,
+      route: { sessionKey: "", activeKey: null, stable: false },
     });
     expect(projected.map((item) => item.key)).toEqual([visible.key]);
     expect(normalize.mock.calls.filter(([value]) => value === worker.key)).toHaveLength(0);
@@ -423,6 +493,7 @@ async function restoreCachedRows(
   rows: GatewaySessionRow[],
   section: Omit<SidebarSnapshotModel["sections"][number], "id" | "rows" | "renderHeader">,
   grouping?: SidebarSnapshotModel["grouping"],
+  id: "ungrouped" | "work" = "ungrouped",
 ) {
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
   vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
@@ -433,7 +504,8 @@ async function restoreCachedRows(
     grouping,
     sections: [
       {
-        id: "ungrouped",
+        id,
+        work: id === "work",
         rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
         renderHeader: false,
         ...section,
@@ -446,6 +518,90 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("switches between listed sessions with one shared zone build and no projection or row-key work", async () => {
+    const rows = Array.from({ length: 40 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 100 - index }),
+    );
+    const { sidebar, row } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await update(sidebar, { activeRouteId: "chat", sessionKey: key("row-0") });
+    const readAll = () => {
+      const navigation = sidebar.getSessionNavigationState();
+      sidebar.zonedVisibleSections(sidebar.selectedAgentSessionRows(navigation));
+      sidebar.sessionProjection.visibleTree(sidebar.visibleSessionRowsInOrder(), sidebar);
+      sidebar.childSessionParents();
+      sidebar.readSessionPullRequestRows();
+    };
+    readAll();
+    const sections = vi.spyOn(sidebar.sessionProjection, "project");
+    const zones = vi.spyOn(owner, "reconciledSidebarZone");
+    const parses = vi.spyOn(sessionKeys, "parseAgentSessionKey");
+    // Row flag lookups by key: only the rows leaving and entering the route read theirs.
+    const flagReads: string[] = [];
+    const flags = owner.routeFlags;
+    owner.routeFlags = new Proxy(flags, {
+      get(target, property) {
+        if (typeof property === "string") {
+          flagReads.push(property);
+        }
+        return Reflect.get(target, property);
+      },
+    });
+    onTestFinished(() => {
+      owner.routeFlags = flags;
+    });
+    const changed = new Set<string>();
+    const collect = (records: MutationRecord[]) => {
+      for (const record of records) {
+        const target =
+          record.target instanceof Element ? record.target : record.target.parentElement;
+        const owned = target?.closest("[data-session-key]")?.getAttribute("data-session-key");
+        if (owned) {
+          changed.add(owned);
+        }
+      }
+    };
+    const observer = new MutationObserver(collect);
+    observer.observe(sidebar.hostElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    onTestFinished(() => observer.disconnect());
+    for (const [from, to] of [
+      ["row-0", "row-5"],
+      ["row-5", "row-1"],
+    ] as const) {
+      projectRows.mockClear();
+      sections.mockClear();
+      zones.mockClear();
+      parses.mockClear();
+      flagReads.length = 0;
+      changed.clear();
+      // The shell clears the key while the destination route loads, then sets it.
+      await update(sidebar, { sessionKey: "" });
+      readAll();
+      expect(sidebar.hostElement.querySelector("[aria-current=page]")).toBeNull();
+      await update(sidebar, { sessionKey: key(to) });
+      readAll();
+      await waitForSolid(() =>
+        expect(row(key(to))?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+      );
+      collect(observer.takeRecords());
+      expect(projectRows).not.toHaveBeenCalled();
+      expect(sections).not.toHaveBeenCalled();
+      // One shared zone build per route change; it finds the zone unchanged, so no reader reruns.
+      expect(zones.mock.calls.length).toBeLessThanOrEqual(2);
+      // The route key itself is resolved once; no listed row's key is parsed.
+      expect(parses.mock.calls.filter(([value]) => value !== key(to))).toEqual([]);
+      expect([...changed].toSorted()).toEqual([key(from), key(to)].toSorted());
+      expect(new Set(flagReads)).toEqual(new Set([key(from), key(to)]));
+      expect(row(key(to))?.querySelector("[aria-current=page]") ?? null).not.toBeNull();
+      expect(row(key(from))?.querySelector("[aria-current=page]")).toBeNull();
+    }
+  });
+
   it("does not reclassify the held roster when selecting another visible root", async () => {
     const first = session("first-root", { updatedAt: 3 });
     const second = session("second-root", { updatedAt: 2 });
@@ -457,7 +613,7 @@ describe("sidebar projection memo", () => {
       for (const selected of [second, first]) {
         sidebar.sessionKey = selected.key;
         const navigation = sidebar.getSessionNavigationState();
-        expect(navigation.activeRowKey).toBe(selected.key);
+        expect(sidebar.sidebarRouteSelection().activeKey).toBe(selected.key);
         expect(navigation.visibleSessionRows.map((row) => row.key)).toEqual([
           first.key,
           second.key,
@@ -578,6 +734,108 @@ describe("sidebar projection memo", () => {
     );
   });
 
+  it("marks the destination after leaving an unlisted session through a loading route", async () => {
+    const rows = [session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    const unlisted = "agent:main:dashboard:unlisted";
+    await update(sidebar, { activeRouteId: "chat", sessionKey: unlisted });
+    await update(sidebar, { sessionKey: "" });
+    await update(sidebar, { sessionKey: rows[0]!.key });
+    await waitForSolid(() =>
+      expect(row(rows[0]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+    );
+    expect(sidebar.getSessionNavigationState().routeOnlyRow).toBeUndefined();
+    expect(row(unlisted)).toBeNull();
+  });
+
+  it("drops a hidden row opened directly once its route loads another session", async () => {
+    const job = session("cron:weekly");
+    const rows = [job, session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: job.key });
+    expect(row(job.key)).not.toBeNull();
+    await update(sidebar, { sessionKey: "" });
+    await update(sidebar, { sessionKey: rows[1]!.key });
+    await waitForSolid(() =>
+      expect(row(rows[1]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+    );
+    expect(row(job.key)).toBeNull();
+  });
+
+  it("drops a hidden row opened directly when its route settles on a notice", async () => {
+    const job = session("cron:weekly");
+    const { sidebar, row } = await mount([job, session("listed")]);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: job.key });
+    expect(row(job.key)).not.toBeNull();
+    await update(sidebar, { sessionKey: "" });
+    await waitForSolid(() => expect(row(job.key)).toBeNull());
+  });
+
+  it("keeps a listed session's rows while its route loads", async () => {
+    const rows = [session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: rows[0]!.key });
+    const listed = row(rows[0]!.key);
+    await update(sidebar, { sessionKey: "" });
+    expect(row(rows[0]!.key)).toBe(listed);
+    expect(sidebar.hostElement.querySelector("[aria-current=page]")).toBeNull();
+  });
+
+  it("drops a held job row when scheduled jobs are hidden while its route loads", async () => {
+    const job = session("cron:weekly");
+    const rows = [job, session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, { sessionsShowCron: true });
+    await update(sidebar, { activeRouteId: "chat", sessionKey: job.key });
+    expect(row(job.key)).not.toBeNull();
+    await update(sidebar, { sessionKey: "" });
+    await update(sidebar, { sessionsShowCron: false });
+    await update(sidebar, { sessionKey: rows[1]!.key });
+    await waitForSolid(() =>
+      expect(row(rows[1]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+    );
+    expect(row(job.key)).toBeNull();
+  });
+
+  it.each([false, true])(
+    "restores the page window after leaving a row opened past it (through loading: %s)",
+    async (throughLoading) => {
+      const rows = Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index + 1}`, { updatedAt: 100 - index }),
+      );
+      const { sidebar, row } = await mount(rows);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      setSessionsGrouping(owner.sessionOrganizer, "none");
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[39]!.key });
+      await waitForSolid(() => expect(row(rows[39]!.key)).not.toBeNull());
+      expect(row(rows[29]!.key)).toBeNull();
+      if (throughLoading) {
+        await update(sidebar, { sessionKey: "" });
+      }
+      await update(sidebar, { sessionKey: rows[0]!.key });
+      await waitForSolid(() =>
+        expect(row(rows[0]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+      );
+      expect(row(rows[29]!.key)).not.toBeNull();
+      expect(row(rows[39]!.key)).not.toBeNull();
+    },
+  );
+
+  it("keeps the shared zone parked while navigation is hidden", async () => {
+    const rows = [session("first"), session("second")];
+    const { sidebar, publish } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await update(sidebar, { activeRouteId: "chat", sessionKey: rows[0]!.key });
+    const zones = vi.spyOn(owner, "reconciledSidebarZone");
+    await update(sidebar, { navigationVisible: false });
+    zones.mockClear();
+    publish([{ ...rows[0]!, label: "Renamed" }, rows[1]!]);
+    await update(sidebar, {});
+    expect(zones).not.toHaveBeenCalled();
+    await update(sidebar, { navigationVisible: true });
+    await waitForSolid(() => expect(zones).toHaveBeenCalled());
+  });
+
   it("reuses the forest when switching explicitly pinned system rows", async () => {
     const pins = ["first-pin", "second-pin"].map((name) =>
       session(name, { createdActor: { type: "system", id: "test-system" } }),
@@ -670,6 +928,24 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it("refreshes collapsed Other when a background wait starts and ends", async () => {
+    const chat = session("background", { hasActiveRun: false });
+    const peer = session("peer", { category: "Planning" });
+    const { sidebar, publish } = await mount([chat, peer]);
+    const other = sidebar.querySelector('[data-session-section="ungrouped"]')!;
+    other.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    const dot = () => other.querySelector(".sidebar-session-group-running");
+    expect(dot()).toBeNull();
+    publish([{ ...chat, yieldWaitReasons: ["background-command"] }, peer]);
+    await vi.waitFor(() => expect(dot()).not.toBeNull());
+    const toggle = other.querySelector(".sidebar-session-group-toggle");
+    expect(toggle?.getAttribute("aria-description")).toBe("Active run");
+    publish([chat, peer]);
+    await vi.waitFor(() => expect(dot()).toBeNull());
+    expect(toggle?.hasAttribute("aria-description")).toBe(false);
+  });
+
   it("shares one cached row graph between navigation, geometry and badge consumers", async () => {
     const target = session("shared-cached-row", { unread: true });
     const mounted = await mount([target]);
@@ -686,43 +962,33 @@ describe("sidebar projection memo", () => {
     expect(badgeRow()).toBe(navigationRow);
     expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
     await update(sidebar, { activeRouteId: "chat", sessionKey: target.key });
-    const selected = owner.findSidebarMenuSessionByKey(target.key);
-    expect(selected?.visuallyActive).toBe(true);
-    expect(badgeRow()).toBe(selected);
-    expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(selected);
+    // The route marks the row at render time; every consumer keeps the same row.
+    expect(owner.sidebarRouteSelection().highlightedKey).toBe(target.key);
+    expect(owner.findSidebarMenuSessionByKey(target.key)).toBe(navigationRow);
+    expect(badgeRow()).toBe(navigationRow);
+    expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
   });
 
-  it("fulfills a cached disclosure across a smaller live window", async () => {
-    const rows = Array.from({ length: 120 }, (_, index) =>
-      session("row-" + index, { updatedAt: 120 - index }),
+  it("keeps saved Coding rows readable without paging a retired section", async () => {
+    const rows = Array.from({ length: 45 }, (_, i) =>
+      session(`saved-${i}`, { updatedAt: 100 - i }),
     );
-    const mounted = await mount(rows.slice(0, 60));
-    const { sidebar, sessions } = mounted;
-    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
-    sessions.publishList({ result: first });
-    sessions.refresh.mockImplementation(async (options) => {
-      const offset = options?.offset ?? 0;
-      if (!offset) {
-        return;
-      }
-      const loaded = rows.slice(0, offset + 15);
-      sessions.publishList({
-        result: {
-          ...first,
-          sessions: loaded,
-          count: loaded.length,
-          nextOffset: loaded.length,
-          totalCount: rows.length,
-          hasMore: loaded.length < rows.length,
-        },
-      });
-    });
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
     const owner = await restoreCachedRows(
       mounted,
-      rows.slice(0, 75),
-      { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+      rows.slice(0, 15),
+      { totalRowCount: 45, visibleRowCount: 15, visibleLimit: 15, collapsedVisibleRowCount: 15 },
       "category",
+      "work",
     );
+    const saved = sidebar.querySelector('[data-session-section="work"]');
+    expect(saved?.querySelectorAll(".sidebar-recent-session")).toHaveLength(15);
+    expect(saved?.querySelector('[aria-label="Show more"]')).toBeNull();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelector('[data-session-section="work"]')).toBeNull();
     const more = await vi.waitFor(() => {
       const button = sidebar.querySelector<HTMLButtonElement>(
         '[data-session-section="ungrouped"] button[aria-label="Show more"]',
@@ -731,15 +997,79 @@ describe("sidebar projection memo", () => {
       return button!;
     });
     more.click();
-    owner.releaseSidebarSnapshot();
-    owner.invalidate();
-    await vi.waitFor(() =>
-      expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
-    );
-    expect(
-      sessions.refresh.mock.calls.flatMap(([options]) => (options?.offset ? [options.offset] : [])),
-    ).toEqual([60, 75]);
+    await vi.waitFor(() => expect(mounted.row(rows[29]!.key)).not.toBeNull());
   });
+
+  it("does not page a collapsed group absent from the live roster", async () => {
+    const { sidebar, sessions } = await mount([session("other")]);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 1 },
+    });
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const id = "category:Archived";
+    owner.sessionOrganizer.collapsedSessionSections = new Set([id]);
+    owner.setVisibleSessionLimit(id, 30);
+    sessions.refresh.mockClear();
+    await owner.loadMoreSidebarSessions(new Set([id]));
+    expect(sessions.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "fulfills a cached disclosure across a smaller live window (stale collapse: %s)",
+    async (stale) => {
+      const rows = Array.from({ length: 120 }, (_, index) =>
+        session("row-" + index, { updatedAt: 120 - index }),
+      );
+      const mounted = await mount(rows.slice(0, 60));
+      const { sidebar, sessions } = mounted;
+      const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
+      sessions.publishList({ result: first });
+      sessions.refresh.mockImplementation(async (options) => {
+        const offset = options?.offset ?? 0;
+        if (!offset) {
+          return;
+        }
+        const loaded = rows.slice(0, offset + 15);
+        sessions.publishList({
+          result: {
+            ...first,
+            sessions: loaded,
+            count: loaded.length,
+            nextOffset: loaded.length,
+            totalCount: rows.length,
+            hasMore: loaded.length < rows.length,
+          },
+        });
+      });
+      const owner = await restoreCachedRows(
+        mounted,
+        rows.slice(0, 75),
+        { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+        "category",
+      );
+      const more = await vi.waitFor(() => {
+        const button = sidebar.querySelector<HTMLButtonElement>(
+          '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+        );
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      if (stale) {
+        owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+      }
+      more.click();
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await vi.waitFor(() =>
+        expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
+      );
+      expect(
+        sessions.refresh.mock.calls.flatMap(([options]) =>
+          options?.offset ? [options.offset] : [],
+        ),
+      ).toEqual([60, 75]);
+    },
+  );
 
   it.each([
     { savedGrouping: "none", grouping: "none", limit: undefined, expected: 45 },
@@ -912,7 +1242,7 @@ describe("sidebar projection memo", () => {
     try {
       await settleLitElement(sidebar);
       expect(sidebar.getRouteSessionKey()).toBe(created.key);
-      expect(sidebar.findSidebarSessionByKey(old.key)?.visuallyActive).toBe(false);
+      expect(sidebar.sidebarRouteSelection().highlightedKey).toBeNull();
       expect(sidebar.querySelector(".skeleton")).toBeNull();
       expect(row(created.key)).toBeNull();
       creation.admitted = true;
@@ -960,7 +1290,7 @@ describe("sidebar projection memo", () => {
     const secondRow = row(second.key);
     describeState.mockClear();
     await update(sidebar, { activeRouteId: "chat", sessionKey: first.key });
-    expect(sidebar.findSidebarSessionByKey(first.key)?.visuallyActive).toBe(true);
+    expect(sidebar.sidebarRouteSelection().highlightedKey).toBe(first.key);
     expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     const owner = getAppSidebarOwner(sidebar.hostElement)!;
     projectRows.mockClear();
@@ -973,8 +1303,8 @@ describe("sidebar projection memo", () => {
     expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     await update(sidebar, { sessionKey: second.key });
     expect(projectRows).not.toHaveBeenCalled();
-    expect(sidebar.findSidebarSessionByKey(first.key)?.visuallyActive).toBe(false);
-    expect(sidebar.findSidebarSessionByKey(second.key)?.visuallyActive).toBe(true);
+    expect(sidebar.sidebarRouteSelection().highlightedKey).toBe(second.key);
+    expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBeNull();
     expect(row(first.key)).toBe(firstRow);
     expect(row(second.key)).toBe(secondRow);
     expect(firstRow?.querySelector("a")?.getAttribute("aria-current")).toBeNull();
@@ -1135,6 +1465,247 @@ describe("sidebar projection memo", () => {
     expect(attention("approval")).toBeNull();
   });
 
+  it("re-projects one row per change and rebuilds only its ancestors under interleaved changes", async () => {
+    const parent = session("parent", { updatedAt: 90, childSessions: [key("child")] });
+    const child = session("child", {
+      updatedAt: 80,
+      parentSessionKey: parent.key,
+      spawnedBy: parent.key,
+    });
+    let rows = [
+      parent,
+      child,
+      ...Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 70 - index }),
+      ),
+    ];
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    const nodes = () => {
+      const byKey = new Map<string, SidebarRecentSession>();
+      const visit = (node: SidebarRecentSession) => {
+        byKey.set(node.key, node);
+        node.children.forEach(visit);
+      };
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).forEach(visit);
+      return byKey;
+    };
+    const projections = vi.spyOn(sessionRename, "resolveSessionRenameValue");
+    const change = async (changes: Record<string, Partial<GatewaySessionRow>>) => {
+      rows = rows.map((row) => {
+        const fields = changes[row.key.slice("agent:main:".length)];
+        return fields ? { ...row, ...fields } : row;
+      });
+      const before = nodes();
+      projections.mockClear();
+      await update(sidebar, () => publish(rows));
+      const after = nodes();
+      expect([...after.keys()].toSorted()).toEqual([...before.keys()].toSorted());
+      return {
+        projected: projections.mock.calls.map(([row]) => row.key).toSorted(),
+        rebuilt: [...after]
+          .filter(([nodeKey, node]) => before.get(nodeKey) !== node)
+          .map(([nodeKey]) => nodeKey),
+        order: sidebar
+          .selectedAgentSessionRows(sidebar.getSessionNavigationState())
+          .map((node) => node.key),
+      };
+    };
+
+    const status = await change({ "row-5": { status: "running", hasActiveRun: true } });
+    expect(status.projected).toEqual([key("row-5")]);
+    expect(status.rebuilt).toEqual([key("row-5")]);
+
+    const reorder = await change({ "row-30": { updatedAt: 100 } });
+    expect(reorder.projected).toEqual([key("row-30")]);
+    expect(reorder.rebuilt).toEqual([key("row-30")]);
+    expect(reorder.order[0]).toBe(key("row-30"));
+
+    const nested = await change({ child: { unread: true } });
+    expect(nested.projected).toEqual([key("child")]);
+    expect(nested.rebuilt.toSorted()).toEqual([key("child"), key("parent")]);
+    expect(nodes().get(key("parent"))?.unreadChildCount).toBe(1);
+
+    const interleaved = await change({
+      "row-2": { label: "Renamed row" },
+      child: { unread: false },
+      "row-9": { updatedAt: 101 },
+    });
+    expect(interleaved.projected).toEqual([key("child"), key("row-2"), key("row-9")]);
+    expect(interleaved.rebuilt.toSorted()).toEqual([
+      key("child"),
+      key("parent"),
+      key("row-2"),
+      key("row-9"),
+    ]);
+    expect(interleaved.order.slice(0, 2)).toEqual([key("row-9"), key("row-30")]);
+    expect(nodes().get(key("row-2"))?.label).toBe("Renamed row");
+    expect(nodes().get(key("parent"))?.unreadChildCount).toBe(0);
+  });
+
+  it("keeps the row structure across presentation and order changes and rebuilds it once per global change", async () => {
+    const parent = session("parent", { updatedAt: 90, childSessions: [key("child")] });
+    const child = session("child", {
+      updatedAt: 80,
+      parentSessionKey: parent.key,
+      spawnedBy: parent.key,
+    });
+    let rows = [
+      parent,
+      child,
+      ...Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 70 - index }),
+      ),
+    ];
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    // Only the structural pass promotes main-session children to roots.
+    const passes = vi.spyOn(sessionParent, "collectPromotedMainChildRows");
+    const roots = () =>
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).map((node) => node.key);
+    const change = async (changes: Record<string, Partial<GatewaySessionRow>>) => {
+      rows = rows.map((row) => {
+        const fields = changes[row.key.slice("agent:main:".length)];
+        return fields ? { ...row, ...fields } : row;
+      });
+      passes.mockClear();
+      await update(sidebar, () => publish(rows));
+      return passes.mock.calls.length;
+    };
+    const byActivity = () =>
+      rows
+        .filter((row) => row.key !== child.key)
+        .toSorted((a, b) => b.updatedAt! - a.updatedAt! || a.key.localeCompare(b.key))
+        .map((row) => row.key);
+
+    expect(await change({ "row-5": { status: "running", hasActiveRun: true } })).toBe(0);
+    expect(roots()).toEqual(byActivity());
+
+    expect(await change({ "row-30": { updatedAt: 100 }, child: { updatedAt: 95 } })).toBe(0);
+    expect(roots()).toEqual(byActivity());
+    expect(roots()[0]).toBe(key("row-30"));
+
+    expect(await change({ "row-9": { updatedAt: 1 }, "row-3": { updatedAt: 101 } })).toBe(0);
+    expect(roots()).toEqual(byActivity());
+
+    expect(await change({ "row-7": { archived: true } })).toBe(1);
+    expect(roots()).not.toContain(key("row-7"));
+
+    passes.mockClear();
+    await update(sidebar, { sessionsStatusFilter: "all" });
+    expect(passes).toHaveBeenCalledTimes(1);
+    expect(roots()).toContain(key("row-7"));
+    passes.mockClear();
+    await update(sidebar, { sessionsShowCron: true });
+    expect(passes).toHaveBeenCalledTimes(1);
+    expect(await change({ "row-1": { unread: true } })).toBe(0);
+  });
+
+  it("rebuilds the structure after a snooze deadline that passed during the build", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(999);
+    const structure = new sidebarAgentSessionRows.SidebarAgentRowsStructure();
+    const rows = [session("snoozed", { snoozedUntil: 1_000 })];
+    const builds = vi.fn(() => {
+      vi.setSystemTime(1_001);
+      return {
+        roots: [],
+        rowsByKey: new Map(),
+        childKeysByParent: new Map(),
+        isChildSessionVisible: () => true,
+        liveHiddenState: () => 0,
+        mainSessionKeys: new Set<string>(),
+        selectedFallback: undefined,
+        sortedFrom: 0,
+        sortedTo: 0,
+      };
+    });
+    structure.read([], [["rows", rows]], () => 0, builds);
+    structure.read([], [["rows", rows]], () => 0, builds);
+    expect(builds).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds the structure when sources that shared a row replace it differently", () => {
+    const structure = new sidebarAgentSessionRows.SidebarAgentRowsStructure();
+    const row = session("shared", { updatedAt: 10 });
+    const builds = vi.fn(() => ({
+      roots: [],
+      rowsByKey: new Map(),
+      childKeysByParent: new Map(),
+      isChildSessionVisible: () => true,
+      liveHiddenState: () => 0,
+      mainSessionKeys: new Set<string>(),
+      selectedFallback: undefined,
+      sortedFrom: 0,
+      sortedTo: 0,
+    }));
+    const read = (rows: GatewaySessionRow[], child: GatewaySessionRow[]) =>
+      structure.read(
+        [],
+        [
+          ["rows", rows],
+          [`child:${key("parent")}`, child],
+        ],
+        () => 0,
+        builds,
+      );
+    read([row], [row]);
+    const fresh = { ...row, updatedAt: 20 };
+    read([fresh], [fresh]);
+    expect(builds).toHaveBeenCalledTimes(1);
+    read([fresh], [{ ...fresh, updatedAt: 30 }]);
+    expect(builds).toHaveBeenCalledTimes(2);
+    const roster = { ...fresh, updatedAt: 40 };
+    read([roster], [{ ...fresh, updatedAt: 41 }]);
+    expect(builds).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the structure across a refresh with fresh row objects and rechecks Gateway-timed snoozes", async () => {
+    let rows = Array.from({ length: 40 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 70 - index }),
+    );
+    rows[2] = { ...rows[2]!, snoozedUntil: 500 };
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    let gatewayTime = 100;
+    vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "gatewayTimeForSavedPin").mockImplementation(
+      (row) => (row.snoozedUntil === undefined ? undefined : gatewayTime),
+    );
+    const passes = vi.spyOn(sessionParent, "collectPromotedMainChildRows");
+    const roots = () =>
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).map((node) => node.key);
+    const refresh = async (changes: Record<string, Partial<GatewaySessionRow>> = {}) => {
+      rows = rows.map((row) => ({ ...row, ...changes[row.key.slice("agent:main:".length)] }));
+      passes.mockClear();
+      await update(sidebar, () => publish(rows));
+      return passes.mock.calls.length;
+    };
+    const byActivity = () =>
+      rows
+        .filter((row) => row.key !== key("row-2") || gatewayTime >= 500)
+        .toSorted((a, b) => b.updatedAt! - a.updatedAt!)
+        .map((row) => row.key);
+    await refresh();
+    expect(roots()).toEqual(byActivity());
+
+    expect(
+      await refresh({
+        "row-4": { updatedAt: 100 },
+        "row-20": { updatedAt: 99 },
+        "row-0": { updatedAt: 0 },
+      }),
+    ).toBe(0);
+    expect(roots()).toEqual(byActivity());
+
+    gatewayTime = 200;
+    expect(await refresh({ "row-9": { unread: true } })).toBe(0);
+    expect(roots()).not.toContain(key("row-2"));
+
+    gatewayTime = 600;
+    expect(await refresh({ "row-9": { unread: false } })).toBe(1);
+    expect(roots()).toEqual(byActivity());
+  });
+
   it("replaces held running subtitles at their deadline after reparenting without a full row projection", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
@@ -1158,9 +1729,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
+    expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
     sidebar.hostElement.remove();
     parent.append(sidebar.hostElement);

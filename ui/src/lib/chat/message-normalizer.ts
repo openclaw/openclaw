@@ -13,13 +13,11 @@ import {
   isCanvasBoardWidgetName,
 } from "../../../../src/chat/canvas-render.js";
 import { readMessageClientSources } from "../../../../src/chat/message-client-source.js";
-import { projectImportedMessageForDisplay } from "../../../../src/chat/session-catalog-display.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
   resolveToolBlockArgs,
 } from "../../../../src/chat/tool-content.js";
-import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
 import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
@@ -29,6 +27,7 @@ import { getMediaFileExtension, labelForMediaPath } from "../media-file-extensio
 import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
 import type { NormalizedMessage, MessageContentItem, MessageImageSource } from "./chat-types.ts";
 import { getMessageDerivations, readMessageDerivations } from "./message-derivations.ts";
+import { projectChatMessageForDisplay } from "./message-extract.ts";
 import { normalizeAttachmentContentBlock } from "./message-normalizer-attachments.ts";
 import {
   normalizeSenderIdentity,
@@ -140,7 +139,7 @@ function readMessageDelivery(value: unknown): MessageDelivery | undefined {
   };
 }
 
-function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
+export function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
   const provenance = asOptionalRecord(message.provenance);
   const sourceTool = provenance?.sourceTool;
   if (
@@ -433,9 +432,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   if (cached) {
     return cached;
   }
-  const m =
-    asOptionalRecord(projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message))) ??
-    {};
+  const m = asOptionalRecord(projectChatMessageForDisplay(message)) ?? {};
   const role = resolveMessageRole(m);
   const contentRaw =
     typeof m.content === "string" || Array.isArray(m.content)
@@ -595,9 +592,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
           (type === "input_text" && (role === "user" || isAssistantMessage)) ||
           (type === "output_text" && isAssistantMessage))
       ) {
-        return isAssistantMessage && item.openclawFallback === true
-          ? []
-          : normalizeText(text, true);
+        return normalizeText(text, true);
       }
       return [
         {

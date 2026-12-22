@@ -822,6 +822,7 @@ function createChatContext() {
     addChatRun: vi.fn(),
     removeChatRun: vi.fn(),
     dedupe: new ChatDirectiveDedupe(testSignal),
+    readPreparedModelsList: async () => ({ models: mockState.modelCatalog ?? [] }),
     loadGatewayModelCatalog: async () =>
       mockState.modelCatalog ?? [
         {
@@ -2919,6 +2920,32 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       const supplement = messages.at(-1);
       expect(supplement?.content).toEqual([expect.objectContaining({ type: "image" })]);
       expect(JSON.stringify(supplement)).not.toContain(text);
+    });
+  });
+
+  it("keeps the text of a speech-only reply when its summary was blocked", async () => {
+    await createTranscriptFixture("openclaw-chat-blocked-speech-");
+    const text = "The full spoken reply.";
+    setAgentRunReplies([
+      {
+        kind: "final",
+        payload: setReplyPayloadMetadata(
+          { text },
+          { assistantMessageIndex: 1, ttsTextFallback: true },
+        ),
+      },
+    ]);
+    await createChatRequestFixture().send({
+      idempotencyKey: "blocked-speech",
+      expectBroadcast: false,
+      waitFor: "dedupe",
+    });
+    expect(await readActiveAssistantTranscriptMessages()).toMatchObject([
+      { content: [{ type: "text", text }] },
+    ]);
+    expect((await readRawActiveAssistantTranscriptMessages())[0]?.content).not.toContainEqual({
+      type: "text",
+      text,
     });
   });
 

@@ -23,6 +23,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../lib/uploads.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import { cancelControlUiPaletteOpen, notifyControlUiPaletteOpen } from "./interaction-timing.ts";
 import { lazyShellEvent, type LazyShellEvent } from "./lazy-shell-action.ts";
 
 type CommandPaletteShellHost = {
@@ -75,11 +76,13 @@ export class ShellCommandPaletteOwner {
       });
       return;
     }
+    notifyControlUiPaletteOpen();
     this.loading.begin();
     this.#actions.request(descriptor);
   };
 
   closePending(): void {
+    cancelControlUiPaletteOpen();
     this.#actions.cancel();
   }
 

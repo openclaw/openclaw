@@ -1,5 +1,10 @@
+import {
+  isGoogleGemini25ThinkingBudgetModel,
+  isGoogleThinkingLevelModel,
+} from "@openclaw/ai/internal/google-model-family";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeGooglePreviewModelId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
 import { resolveAgentDir } from "../../../agents/agent-scope.js";
 import {
@@ -12,7 +17,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { collectNestedErrorCandidates } from "../../../infra/error-graph-internal.js";
 import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
 
-export type GoogleAdaptiveResolvedRoute = {
+type GoogleAdaptiveResolvedRoute = {
   api?: string;
   baseUrl?: string;
   thinkingLevelMap?: Partial<Record<string, string | null>>;
@@ -25,7 +30,7 @@ export type GoogleAdaptiveRouteResolver = (params: {
   pinnedProfileId?: string;
 }) => GoogleAdaptiveResolvedRoute;
 
-export function resolveConfiguredGoogleProviderRoute(
+function resolveConfiguredGoogleProviderRoute(
   cfg: OpenClawConfig | undefined,
   provider: string,
   modelId: string,
@@ -161,4 +166,113 @@ export function createGoogleAdaptiveRouteResolver(params: {
     }
     return configured;
   };
+}
+
+const GOOGLE_ADAPTIVE_MIGRATION_PROVIDERS = new Set([
+  "google",
+  "google-vertex",
+  "google-gemini-cli",
+]);
+
+function stripGoogleModelPrefixes(modelId: string): string {
+  return normalizeLowercaseStringOrEmpty(modelId)
+    .replace(/^(?:google|google-vertex|google-gemini-cli)\//u, "")
+    .replace(/^models\//u, "");
+}
+
+function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
+  const trimmed = typeof baseUrl === "string" ? baseUrl.trim().replace(/\/+$/u, "") : "";
+  if (!trimmed) {
+    return true;
+  }
+  const normalized = trimmed.toLowerCase();
+  return (
+    normalized === "https://generativelanguage.googleapis.com" ||
+    normalized === "https://generativelanguage.googleapis.com/v1beta"
+  );
+}
+
+const GOOGLE_GENERATE_CONTENT_APIS = new Set([
+  "google-generative-ai",
+  "google-vertex",
+  "google-gemini-cli",
+]);
+
+function usesPriorLoweredHighRoute(params: {
+  provider: string;
+  isGemma4: boolean;
+  api?: string | null;
+  baseUrl?: string | null;
+}): boolean {
+  const explicitApi = normalizeLowercaseStringOrEmpty(params.api);
+  if (explicitApi) {
+    return !GOOGLE_GENERATE_CONTENT_APIS.has(explicitApi);
+  }
+  return (
+    params.provider === "google" &&
+    !params.isGemma4 &&
+    isOfficialGoogleAiStudioBaseUrl(params.baseUrl)
+  );
+}
+
+export function resolveRemovedGoogleAdaptiveThinkingLevel(params: {
+  provider?: string | null;
+  modelId?: string | null;
+  api?: string | null;
+  baseUrl?: string | null;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
+}): "minimal" | "medium" | "high" | undefined {
+  const provider = normalizeLowercaseStringOrEmpty(params.provider);
+  if (provider && !GOOGLE_ADAPTIVE_MIGRATION_PROVIDERS.has(provider)) {
+    return undefined;
+  }
+  const bareModelId = stripGoogleModelPrefixes(params.modelId ?? "");
+  if (!bareModelId || isGoogleGemini25ThinkingBudgetModel(bareModelId)) {
+    return undefined;
+  }
+  const isGemma4 = /^gemma-4(?:[-.]|$)/.test(bareModelId);
+  const isHelium = /^gemini-(?:4-)?helium(?:-|$)/.test(bareModelId);
+  const isRemovedGemini =
+    isHelium ||
+    isGoogleThinkingLevelModel({
+      id: bareModelId,
+      thinkingLevelMap: params.thinkingLevelMap,
+    });
+  if (!isGemma4 && !isRemovedGemini) {
+    return undefined;
+  }
+  let target: "minimal" | "medium" | "high";
+  if (
+    usesPriorLoweredHighRoute({
+      provider,
+      isGemma4,
+      api: params.api,
+      baseUrl: params.baseUrl,
+    })
+  ) {
+    target = "high";
+  } else if (isGemma4) {
+    target = "high";
+  } else if (
+    isHelium ||
+    /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(bareModelId) ||
+    /^gemini-3(?:\.1)?-pro(?:-|$)/.test(bareModelId) ||
+    /^gemini-3(?:\.1)?-flash(?:-preview)?$/.test(bareModelId) ||
+    /^gemini-(?:pro|flash)-latest$/.test(bareModelId)
+  ) {
+    target = "high";
+  } else if (/^gemini-(?:3\.[15]-flash-lite|flash-lite-latest)(?:-|$)/.test(bareModelId)) {
+    target = "minimal";
+  } else {
+    target = "medium";
+  }
+  if (params.thinkingLevelMap?.[target] === null) {
+    if (params.thinkingLevelMap?.medium !== null) {
+      return "medium";
+    }
+    if (params.thinkingLevelMap?.high !== null) {
+      return "high";
+    }
+  }
+  return target;
 }

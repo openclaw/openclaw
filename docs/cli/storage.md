@@ -12,60 +12,48 @@ Manage named destinations configured under `storage.locations`. See
 [Storage locations](/concepts/storage-locations) for configuration, encryption,
 and provider contracts.
 
-Human-readable location reports strip terminal escape sequences and show embedded
-newlines, tabs, and carriage returns as `\n`, `\t`, and `\r`. Storage targets and
-`--json` output retain their original values.
-
 ```bash
 openclaw storage list
 openclaw storage init archive
 openclaw storage test archive
 ```
 
-All three commands accept `--json`, including before the subcommand:
-
-```bash
-openclaw storage list --json
-openclaw storage --json init archive
-openclaw storage test archive --json
-```
+All three commands accept `--json`.
 
 ## List
 
-`storage list` shows each configured location, its provider, its display target
-when available, and its check state.
-Checking reads the location marker and checks access and the encryption key. It
-does not initialize locations or write test objects. Providers that report
-capacity include free and total bytes in JSON output.
+`storage list` shows each configured location, its provider, and whether access and
+the encryption key work. It writes nothing. JSON output includes free and total
+bytes when the provider reports them.
 
 ## Initialize
 
-`storage init <name>` writes the location's identity and encryption marker with
-a create-only operation. Repeating it with the same encryption configuration
-verifies the existing marker; it does not replace it. A wrong passphrase fails.
+`storage init <name>` prepares a new location by writing its identity and
+encryption marker. Running it again checks the existing marker and never replaces
+it. A wrong passphrase fails.
 
-For a `filesystem` location, the configured absolute path must already exist
-and be a directory. OpenClaw never creates this root directory. Confirm that an
-external disk is mounted before initializing its location.
+For a `filesystem` location, the configured absolute path must already exist.
+Confirm that an external disk is mounted before you initialize it.
 
-Initialization is explicit so a disconnected disk or an empty mount point cannot
-silently become a new destination. If a runtime operation reports a missing
-marker, reconnect the disk or check the bucket and prefix. Initialize the location
-only if it is new. For example:
+If a location reports a missing marker, initialize it only if it is new.
+Otherwise the disk is disconnected, or the bucket or prefix is wrong:
 
 > Storage location "r2test" (r2://bucket/prefix) has no initialization marker. If this is a new location, run `openclaw storage init r2test`; otherwise reconnect the disk or check the bucket and prefix.
 
 ## Test
 
-`storage test <name>` writes a small, unique `.openclaw-probe-<uuid>` object at the location root, reads
-it back through the configured encryption layer, verifies every byte, and deletes
-the object. It requires an initialized location and never initializes one.
-No check directory is created on filesystem locations.
+`storage test <name>` writes a small `.openclaw-probe-<uuid>` object, reads it back,
+checks it, and deletes it. The location must be initialized. A successful JSON
+result includes `state: "ok"` and `sizeBytes`.
 
-A successful JSON result includes `state: "ok"` and `sizeBytes`. A failed write,
-read-back verification, or cleanup fails the command. If a provider is unreachable
-during cleanup, reconnect it before removing any leftover check objects.
+If the provider becomes unreachable during cleanup, reconnect it, then remove any
+leftover `.openclaw-probe-*` objects.
 
 Storage locations can contain credentials and private conversations. Use
 encryption unless the destination is already protected and you deliberately
 choose `encryption: "none"`.
+
+## Related
+
+- [CLI reference](/cli)
+- [Storage locations](/concepts/storage-locations)
