@@ -169,7 +169,7 @@ it.each(["check", "import_lancedb"])("keeps the hook refusal for %s", async (ope
     f.registeredTools().find((tool) => tool.name === progress),
     "import tool",
   );
-  const execute = check.execute.bind(check);
+  const execute = check.execute;
   vi.spyOn(check, "execute").mockImplementation(async (...args) =>
     isRecord(args[1]) && args[1].operation === operation
       ? buildBlockedToolResult({ reason })
