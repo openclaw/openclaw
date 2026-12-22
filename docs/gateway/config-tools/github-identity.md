@@ -420,8 +420,6 @@ see [Publish with your account](/concepts/user-model#publish-with-your-account).
 Saving a large workspace can take up to ten minutes, with a three-minute limit without
 progress. The error names the stage and what to check.
 
-<a id="workflow-and-ci-changes" />
-
 ### Workflow and CI changes
 
 A person with session-only write access can publish ordinary changes from their own
