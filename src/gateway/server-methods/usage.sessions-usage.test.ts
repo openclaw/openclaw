@@ -9,6 +9,14 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
+import {
+  discoverAllSessions,
+  loadSessionCostSummariesFromCache,
+  loadSessionUsageOverviewFromCache,
+  loadSessionLogs,
+  loadSessionUsageTimeSeries,
+  resolveUsageSessionSource,
+} from "../../infra/session-cost-usage.js";
 import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
 import { workerTaskPoolEntrypoints } from "../../infra/worker-task-pool-runtime.test-support.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
@@ -24,6 +32,18 @@ import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import * as sessionSharingPreparation from "../session-sharing-preparation.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
+import { registerUsageReadinessTests } from "./usage-readiness.test-support.js";
+import {
+  contextReport,
+  createUsageSessionStoreFixture,
+  freshUsageBatch,
+  invokeUsage,
+  overviewFromSessionSummaries,
+  usageReply,
+  usageTotals,
+  type UsageSessionStoreFixture,
+} from "./usage.test-support.js";
 
 vi.mock("../../config/config.js", () => ({ getRuntimeConfig: vi.fn(() => TEST_RUNTIME_CONFIG) }));
 vi.mock("../session-utils-store-worker.js", async () => {
@@ -70,25 +90,6 @@ vi.mock("../../infra/session-cost-usage.js", async () => {
     loadSessionLogs: vi.fn(async () => []),
   };
 });
-import {
-  discoverAllSessions,
-  loadSessionCostSummariesFromCache,
-  loadSessionUsageOverviewFromCache,
-  loadSessionLogs,
-  loadSessionUsageTimeSeries,
-  resolveUsageSessionSource,
-} from "../../infra/session-cost-usage.js";
-import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
-import {
-  contextReport,
-  createUsageSessionStoreFixture,
-  freshUsageBatch,
-  invokeUsage,
-  overviewFromSessionSummaries,
-  usageReply,
-  usageTotals,
-  type UsageSessionStoreFixture,
-} from "./usage.test-support.js";
 
 const summaryLoader = vi.mocked(loadSessionCostSummariesFromCache);
 const discovery = vi.mocked(discoverAllSessions);
@@ -222,6 +223,8 @@ it.each(["client cancellation", "time budget"] as const)(
     }
   },
 );
+
+registerUsageReadinessTests(runSessionsUsageMethod);
 
 it("returns complete family usage while other reports occupy worker input capacity", async () => {
   const families = [
