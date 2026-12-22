@@ -891,6 +891,25 @@ it.each(["worker", "actor"] as const)(
   },
 );
 
+it("preserves a newer published branch while recovering a committed message", async () => {
+  const { manager, scope } = await prepareBoundedBranch();
+  const read = reloads.readCommittedSessionManagerReload;
+  using _ = vi
+    .spyOn(reloads, "readCommittedSessionManagerReload")
+    .mockImplementationOnce(async (...args) => {
+      manager.reloadPersistedTranscript();
+      manager.appendMessage(makeUserMessage("later", 3));
+      return read(...args);
+    });
+  const result = await manager.appendMessageWithTranscriptAnchorAsync(
+    buildAssistantMessage("replacement"),
+  );
+  expect(result.viewWasSuperseded).toBe(true);
+  const reopened = await SessionManager.openAsync(scope);
+  expect(reopened.getEntries()).toHaveLength(5);
+  expect(manager.getBranch()).toEqual(reopened.getBranch());
+});
+
 it.each(["current", "replaced"])(
   "checks a %s writer claim during committed recovery",
   async (claim) => {

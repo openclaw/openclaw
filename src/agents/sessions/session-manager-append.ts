@@ -207,22 +207,24 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
               { signal, fence: getOwnedSessionTranscriptWriterFence({ sessionTarget: target }) },
             );
             assertRecovery();
-            if (
-              !sameSessionTranscriptContextVersion(
-                reload.snapshot.version,
-                committed.committedVersion,
-              ) ||
-              !reload.snapshot.events.some(
-                (event) =>
-                  isIndexedSessionEntry(event) &&
-                  event.type === "message" &&
-                  event.id === canonical.id,
-              )
-            ) {
-              throw failure;
+            if (!this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
+              if (
+                !sameSessionTranscriptContextVersion(
+                  reload.snapshot.version,
+                  committed.committedVersion,
+                ) ||
+                !reload.snapshot.events.some(
+                  (event) =>
+                    isIndexedSessionEntry(event) &&
+                    event.type === "message" &&
+                    event.id === canonical.id,
+                )
+              ) {
+                throw failure;
+              }
+              committed.reload = reload;
+              committed.viewFailure = undefined;
             }
-            committed.reload = reload;
-            committed.viewFailure = undefined;
           }
           const adopted = await this.adoptWorkerCommittedEntry(
             canonical,
