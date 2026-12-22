@@ -346,3 +346,42 @@ it("omits incognito-only section metadata and counts while preserving existing e
   ]);
   expect(JSON.stringify(admitted)).not.toContain("private");
 });
+
+it.each([false, true])(
+  "restores cached Coding chats with an existing Other section: %s",
+  (withOther) => {
+    const roster = captureRoster([{ key: "agent:main:repo", kind: "direct", displayName: "Repo" }]);
+    const pinnedSessions = snapshotSessions([displayRow("agent:main:pin", "Pin")]);
+    const section = (id: string) => ({
+      id,
+      rows: snapshotSessions([
+        displayRow(id === "work" ? "agent:main:repo" : "agent:main:chat", id),
+      ]),
+      totalRowCount: 1,
+      visibleRowCount: id === "work" ? 0 : 1,
+      visibleLimit: 10,
+      collapsedVisibleRowCount: 1,
+      renderHeader: true,
+    });
+    const restored = parse({
+      roster,
+      pinnedSessions,
+      collapsedSections: ["work", "online"],
+      sections: [...(withOther ? [section("ungrouped")] : []), { ...section("work"), work: true }],
+    });
+    expect(restored?.roster).toEqual(roster);
+    expect(restored?.pinnedSessions).toEqual(pinnedSessions);
+    expect(restored?.collapsedSections).toEqual(["online"]);
+    const keys = withOther ? ["agent:main:chat", "agent:main:repo"] : ["agent:main:repo"];
+    expect(restored?.sections).toMatchObject([
+      {
+        id: "ungrouped",
+        renderHeader: false,
+        totalRowCount: keys.length,
+        visibleRowCount: keys.length,
+        rows: keys.map((key) => ({ key })),
+      },
+    ]);
+    expect(parseSidebarSnapshot(restored)).toEqual(restored);
+  },
+);

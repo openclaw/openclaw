@@ -91,9 +91,9 @@ const session: json.SnapshotReader<SidebarSnapshotSession> = json.refine(
   (row) => row.children.length === 0 || row.childLoadParentKeys !== undefined,
 );
 const sectionId = json.checked(
-  (value): value is SidebarSessionSection<unknown>["id"] =>
+  (value): value is SidebarSessionSection<unknown>["id"] | "work" =>
     typeof value === "string" &&
-    /^(agent:|category:|person:|project:|catalog:|pinned$|ungrouped$|groups$)/.test(value),
+    /^(agent:|category:|person:|project:|catalog:|pinned$|ungrouped$|groups$|work$)/.test(value),
 );
 const sidebarSnapshotSchema = json.object({
   routingDefaults: json.object({
@@ -211,7 +211,13 @@ const sidebarSnapshotSchema = json.object({
     environment: json.nullable(text),
   }),
 });
-export type SidebarSnapshotModel = json.SnapshotValue<typeof sidebarSnapshotSchema>;
+type StoredSidebar = json.SnapshotValue<typeof sidebarSnapshotSchema>;
+type SnapshotSection = StoredSidebar["sections"][number] & {
+  id: SidebarSessionSection<unknown>["id"];
+};
+export type SidebarSnapshotModel = Omit<StoredSidebar, "sections"> & {
+  sections: SnapshotSection[];
+};
 
 export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | null {
   const model = json.parseSnapshot(sidebarSnapshotSchema, value);
@@ -225,7 +231,35 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   if (model?.plugins.some((tab) => !tab.href && tab.key !== `${tab.pluginId}/${tab.id}`)) {
     return null;
   }
-  return model;
+  if (!model) {
+    return null;
+  }
+  const sections: SnapshotSection[] = [];
+  const work = model.sections.find(({ id }) => id === "work");
+  const other = model.sections.find(({ id }) => id === "ungrouped");
+  const collapsedSections = model.collapsedSections.filter((id) => id !== "work");
+  for (const section of model.sections) {
+    const { id } = section;
+    if (work && section === (other ?? work)) {
+      const rows = [...(other?.rows ?? []), ...work.rows];
+      const renderHeader = model.sections.length > (other ? 2 : 1);
+      sections.push({
+        ...section,
+        id: "ungrouped",
+        rows,
+        renderHeader,
+        totalRowCount: (other?.totalRowCount ?? 0) + work.totalRowCount,
+        visibleRowCount: renderHeader && collapsedSections.includes("ungrouped") ? 0 : rows.length,
+        collapsedVisibleRowCount: Math.max(
+          section.collapsedVisibleRowCount,
+          work.collapsedVisibleRowCount,
+        ),
+      });
+    } else if (id !== "work") {
+      sections.push({ ...section, id });
+    }
+  }
+  return { ...model, sections, collapsedSections };
 }
 
 export function removeSidebarSnapshotSession(
