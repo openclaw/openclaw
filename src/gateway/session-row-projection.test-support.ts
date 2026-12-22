@@ -302,6 +302,7 @@ export function createSessionRowProjectionFixture(params: {
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
+    configRefresh: false,
     readRestoredCompletion: () => undefined,
     readSidebarMoveAncestors: () =>
       readLinkedAncestorIds(
