@@ -729,14 +729,20 @@ function buildOpenAICompatibleLiveModel(
       : metadataPolicy === "account" && (hasListedImage === false || listedImage === false)
         ? ["text"]
         : (template?.input ?? ["text"]));
-  const effectiveRouteMatches = !exact || modelTransportRoutesPhysicallyMatch(fallback, exact);
+  const effectiveRoute = {
+    api: exact?.api ?? template?.api ?? fallback.api,
+    baseUrl: exact?.baseUrl ?? fallback.baseUrl,
+  };
+  const effectiveRouteMatches = modelTransportRoutesPhysicallyMatch(fallback, effectiveRoute);
   const input = effectiveRouteMatches
     ? applyAudioInputModality(
         baseInput,
         allowListedAudio,
-        audioDecision === false || !effectiveRouteAllowsAudio,
+        audioDecision === false || !effectiveRouteAllowsAudio || (!exact && audioDecision !== true),
       )
-    : (exact.input ?? baseInput);
+    : exact
+      ? (exact.input ?? baseInput)
+      : applyAudioInputModality(baseInput, false, true);
   const baseInference =
     !chat || (exact?.inference && advertisedChatCapability !== undefined)
       ? { ...exact?.inference, chat }

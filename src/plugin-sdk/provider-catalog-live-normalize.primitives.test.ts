@@ -145,6 +145,49 @@ describe("live model catalog primitive fields", () => {
     expect(deniedById.get("vendor/claude-v2")?.api).toBe("anthropic-messages");
     expect(deniedById.get("vendor/claude-v2")?.input).toEqual(["text", "image"]);
 
+    const prefixCrossApi = buildOpenAICompatibleLiveModels(
+      [
+        { id: "vendor/voice-v2", input_modalities: ["text", "audio"] },
+        { id: "vendor/voice-v3", input_modalities: ["text"] },
+        { id: "vendor/match-v2", input_modalities: ["text", "audio"] },
+        { id: "vendor/match-v3" },
+      ],
+      {
+        api: "openai-completions",
+        baseUrl: "https://api.example.com/v1",
+        models: [
+          {
+            id: "vendor/voice-v1",
+            name: "Vendor Voice Responses",
+            api: "openai-responses",
+            reasoning: false,
+            input: ["text", "audio"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+          {
+            id: "vendor/match-v1",
+            name: "Vendor Match Completions",
+            api: "openai-completions",
+            reasoning: false,
+            input: ["text", "audio"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+    );
+    const prefixById = new Map(prefixCrossApi.map((model) => [model.id, model]));
+    expect(prefixById.get("vendor/voice-v2")?.api).toBe("openai-responses");
+    expect(prefixById.get("vendor/voice-v2")?.input).toEqual(["text"]);
+    expect(prefixById.get("vendor/voice-v3")?.api).toBe("openai-responses");
+    expect(prefixById.get("vendor/voice-v3")?.inference?.audioInput).toBeUndefined();
+    expect(prefixById.get("vendor/match-v2")?.api).toBe("openai-completions");
+    expect(prefixById.get("vendor/match-v2")?.input).toEqual(["text", "audio"]);
+    expect(prefixById.get("vendor/match-v3")?.input).toEqual(["text"]);
+
     const [exactModalityDenied] = buildOpenAICompatibleLiveModels(
       [{ id: "seeded-text-image", input_modalities: ["text"] }],
       {
