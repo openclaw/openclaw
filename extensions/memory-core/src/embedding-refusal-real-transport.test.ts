@@ -32,7 +32,18 @@ async function startChatEndpoint(initial: Mode) {
       statuses.push(status);
       res.writeHead(status, { "content-type": "application/json" });
       if (status !== 200) {
-        res.end(JSON.stringify({ error: { message: "no embeddings here" } }));
+        res.end(
+          JSON.stringify({
+            error:
+              status === 429
+                ? {
+                    message: "You have no credits remaining.",
+                    type: "insufficient_quota",
+                    code: "credit_balance_exhausted",
+                  }
+                : { message: "no embeddings here" },
+          }),
+        );
         return;
       }
       const texts = Array.isArray(body.input) ? body.input : [body.input];
@@ -69,14 +80,24 @@ vi.setConfig({ testTimeout: 240_000 });
 let workspace = "";
 let state: Awaited<ReturnType<typeof createMemoryForgetFixture>>;
 
-function implicitConfig(baseUrl: string, model = "text-embedding-3-small"): OpenClawConfig {
+function implicitConfig(
+  baseUrl: string,
+  model = "text-embedding-3-small",
+  overrides?: { provider?: string },
+): OpenClawConfig {
   return isolateMemoryManagerTestConfig({
     models: {
       providers: {
         openai: { baseUrl, apiKey: "fixture-token", api: "openai-completions", models: [] },
       },
     },
-    memory: { search: { model, query: { minScore: 0 } } },
+    memory: {
+      search: {
+        ...(overrides?.provider ? { provider: overrides.provider } : {}),
+        model,
+        query: { minScore: 0 },
+      },
+    },
     agents: { defaults: { workspace }, entries: { main: {} } },
   } as OpenClawConfig);
 }
@@ -98,9 +119,10 @@ async function searchOnce(cfg: OpenClawConfig, query: string) {
 async function readRecordedStatus(cfg: OpenClawConfig, purpose: "status" | "cli" = "status") {
   const { manager } = await getMemorySearchManager({ cfg, agentId: "main", purpose });
   try {
-    const refusal = (await readMemorySearchManagerStatus(manager!)).custom?.embeddingRefusal;
+    const status = await readMemorySearchManagerStatus(manager!);
+    const refusal = status.custom?.embeddingRefusal;
     const probe = await manager!.probeEmbeddingAvailability();
-    return { refusal, probe, vectors: await manager!.probeVectorAvailability() };
+    return { status, refusal, probe, vectors: await manager!.probeVectorAvailability() };
   } finally {
     await closeAllMemorySearchManagers();
   }
@@ -164,12 +186,76 @@ it("keeps semantic search through an implicit endpoint that serves embeddings", 
   expect(endpoint.statuses.every((status) => status === 200)).toBe(true);
 });
 
-it("does not remember an authorization failure", async () => {
-  const endpoint = await startChatEndpoint(401);
-  const cfg = implicitConfig(endpoint.baseUrl);
+it.each([401, 429] as const)(
+  "keeps keyword recall across restarts after a %i failure without recording a refusal",
+  async (statusCode) => {
+    const endpoint = await startChatEndpoint(statusCode);
+    const cfg = implicitConfig(endpoint.baseUrl);
 
-  expect(await searchOnce(cfg, "Zebra deadline")).toMatchObject(hit);
+    expect(await searchOnce(cfg, "Zebra deadline")).toMatchObject(hit);
+    const callsAfterBootstrap = endpoint.statuses.length;
+    expect(endpoint.statuses).toContain(statusCode);
 
-  expect(endpoint.statuses).toContain(401);
-  expect((await readRecordedStatus(cfg)).refusal).toBeUndefined();
-});
+    const restarted = await searchOnce(cfg, "Zebra");
+    expect(restarted).toMatchObject(hit);
+    expect(restarted).not.toHaveProperty("disabled");
+    expect(restarted).not.toHaveProperty("unavailable");
+    expect(endpoint.statuses).toHaveLength(callsAfterBootstrap);
+
+    await fs.writeFile(
+      path.join(workspace, "memory", "deadline.md"),
+      "Zebra deadline is Friday.\nCobalt follow-up is Monday.",
+    );
+    const updated = await searchOnce(cfg, "Cobalt follow-up");
+    expect(updated).toMatchObject(hit);
+    expect(updated).not.toHaveProperty("stale");
+    expect(endpoint.statuses).toHaveLength(callsAfterBootstrap);
+
+    const recorded = await readRecordedStatus(cfg);
+    expect(recorded.refusal).toBeUndefined();
+    expect(recorded.status).toMatchObject({
+      provider: "none",
+      model: undefined,
+      dirty: false,
+      custom: {
+        indexIdentity: { status: "valid" },
+        searchMode: "fts-only",
+      },
+    });
+    expect(recorded.probe).toMatchObject({ ok: false });
+
+    const requiredCfg = implicitConfig(endpoint.baseUrl, "text-embedding-3-small", {
+      provider: "openai",
+    });
+    expect(await searchOnce(requiredCfg, "Zebra")).toMatchObject({
+      results: [],
+      disabled: true,
+      unavailable: true,
+      error: "index was built for model fts-only, expected text-embedding-3-small",
+    });
+
+    endpoint.setMode("serve");
+    const { manager } = await getMemorySearchManager({ cfg, agentId: "main", purpose: "cli" });
+    try {
+      await expect(manager!.probeEmbeddingAvailability()).resolves.toMatchObject({ ok: true });
+      await manager!.sync!({ reason: "cli" });
+      expect(await readMemorySearchManagerStatus(manager!)).toMatchObject({
+        provider: "openai-compatible",
+        model: "text-embedding-3-small",
+        dirty: false,
+        custom: {
+          indexIdentity: { status: "valid" },
+          searchMode: "hybrid",
+        },
+      });
+    } finally {
+      await closeAllMemorySearchManagers();
+      await closeOpenClawAgentDatabasesAsync();
+      closeOpenClawAgentDatabasesForTest();
+    }
+
+    const callsBeforeHybrid = endpoint.statuses.length;
+    expect(await searchOnce(cfg, "Cobalt follow-up")).toMatchObject(hit);
+    expect(endpoint.statuses.slice(callsBeforeHybrid)).toContain(200);
+  },
+);

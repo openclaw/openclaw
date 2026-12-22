@@ -195,7 +195,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       return true;
     }
     if (!failure) {
-      return false;
+      return this.isOptionalKeywordOnlyIndex(indexState);
     }
     if (!this.provider) {
       const nextFailure = this.refreshEmbeddingBootstrapFailure(failure);
@@ -582,6 +582,20 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     );
   }
 
+  protected isOptionalKeywordOnlyIndex(
+    state: Pick<MemoryRetrievalIndexState, "meta" | "hasIndexedChunks"> = this.database.facts,
+  ): boolean {
+    return (
+      this.providerRequirement.mode === "optional" &&
+      (!this.settings.fallback || this.settings.fallback === "none") &&
+      this.fts.enabled &&
+      this.fts.available &&
+      state.hasIndexedChunks &&
+      state.meta?.provider === "none" &&
+      state.meta.model === "fts-only"
+    );
+  }
+
   protected refreshIndexIdentityDirty(params?: {
     providerKeyKnown?: boolean;
     indexState?: MemoryRetrievalIndexState;
@@ -660,7 +674,9 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       }
       const storeReady = await this.probeVectorStoreAvailabilityAdmitted();
       this.vector.semanticAvailable =
-        storeReady && this.getCachedEmbeddingAvailability()?.ok !== false;
+        storeReady &&
+        this.getCachedEmbeddingAvailability()?.ok !== false &&
+        !this.isOptionalKeywordOnlyIndex();
       return this.vector.semanticAvailable;
     });
   }
