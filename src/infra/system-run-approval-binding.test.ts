@@ -892,6 +892,10 @@ describe("mutable file operand binding", () => {
       const cases: Array<[input: string | string[], message: string | null, startupEnv?: boolean]> =
         [
           [["sh", "-s", "job.sh"], startup],
+          [["zsh", "-o", "SHIN_STDIN", "-", "job.sh"], startup],
+          [["zsh", "+o", "NO_STDIN", "--", "job.sh"], startup],
+          [["zsh", "--l-ogin", "-", "job.sh"], startup],
+          [["zsh", "+o", "NO_LOGIN", "-", "job.sh"], startup],
           [["bash", "-se", "job.sh"], startup],
           [["bash", "-es", "job.sh"], startup],
           [["bash", "-ls", "job.sh"], startup],
@@ -931,6 +935,7 @@ describe("mutable file operand binding", () => {
           ["sh < missing.sh", cannotBind + "this command"],
           ["node --require loader.js --eval 'console.log(1)'", null],
           [["bash", "-c", "./payload.sh"], null],
+          [["bash", "+", "+xc", "-", "./payload.sh"], null],
         ];
       for (const [input, message, startupEnv] of cases) {
         const result = await prepareSystemRunMutableFileBinding({

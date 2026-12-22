@@ -429,6 +429,9 @@ it.skipIf(process.platform === "win32").each([
   ["dash", "-e -", "-x"],
   ["bash", "-x -", "-x"],
   ["bash", "-o pipefail -", "pipefail"],
+  ["bash", "+ -", "-x"],
+  ["zsh", "-o NO_LOGIN -", "-x"],
+  ["zsh", "--no-stdin -", "-x"],
   ["zsh", "+", "-x"],
   ["zsh", "-xb", "-x"],
   ["zsh", "-x-", "-x"],
@@ -476,6 +479,12 @@ it.skipIf(process.platform === "win32")(
       "zsh -l-",
       "zsh -o login -",
       "zsh --Lo_gin -",
+      "zsh --l-ogin -",
+      "zsh +o NO_LOGIN -",
+      "zsh -o SHIN_STDIN -",
+      "zsh -o STDIN --",
+      "zsh --shin-stdin -",
+      "zsh +o NO_STDIN -",
       "zsh --INTERACTIVE --",
       "sh -l --",
       "sh -i --",
@@ -1136,6 +1145,18 @@ it.each([
   expect(await f.allowed(analysis, [{ pattern: wrong }], "linux")).toBe(false);
   expect((await f.patterns(analysis, "linux")).map((entry) => entry.pattern)).not.toContain(wrong);
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps Bash command text out of script grants",
+  async () => {
+    const f = systemShellFixture();
+    const pattern = f.write("report");
+    for (const command of ["bash + +xc - report", "bash +c -- report"]) {
+      await f.reject(command, [{ pattern }]);
+      expect((await f.persist(command)).persisted).not.toContain(pattern);
+    }
+  },
+);
 
 it("does not bind mksh option values as shell script allowlist targets", async () => {
   const f = fixture();

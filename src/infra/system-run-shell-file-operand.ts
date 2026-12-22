@@ -9,6 +9,7 @@ import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
   createShellOptionScanner,
+  hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -27,8 +28,8 @@ function isPosixShellOptionToken(token: string, supportsPlusOptions: boolean): b
   return token.startsWith("-") || (supportsPlusOptions && token.startsWith("+"));
 }
 
-function isPosixShellStdinOption(token: string): boolean {
-  if (token === "--stdin") {
+function isPosixShellStdinOption(token: string, enabledOption?: string): boolean {
+  if (token === "--stdin" || enabledOption === "stdin" || enabledOption === "shinstdin") {
     return true;
   }
   return (
@@ -122,11 +123,11 @@ export function resolvePosixShellOperand(
   }
   const scan = createShellOptionScanner(argv, supportsPlusOptions);
   for (let i = 1; i < argv.length;) {
-    const { token, terminator } = scan(i);
+    const { token, terminator, enabledOption } = scan(i);
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return { index: i };
     }
-    if (isPosixShellStdinOption(token) || rejectOption?.(token)) {
+    if (isPosixShellStdinOption(token, enabledOption) || rejectOption?.(token)) {
       return null;
     }
     const next = i + advancePosixInlineOptionScan(token, executable);
@@ -148,17 +149,18 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
   const scan = createShellOptionScanner(argv, supportsPlusOptions);
   for (let i = 1; i < argv.length; i += 1) {
-    const { token, terminator } = scan(i);
+    const { token, terminator, enabledOption } = scan(i);
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return false;
     }
     if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(normalizeOptionFlag(token))) {
       return true;
     }
-    if (isPosixShellStdinOption(token)) {
+    if (isPosixShellStdinOption(token, enabledOption)) {
       return true;
     }
     if (
+      enabledOption === "interactive" ||
       token === "--interactive" ||
       token === "-i" ||
       (/^-[^-]*i/u.test(token) && !token.includes("="))
@@ -166,6 +168,13 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
       return true;
     }
     if (terminator) {
+      if (
+        executable === "zsh" &&
+        hasPosixLoginStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS)
+      ) {
+        const script = resolvePosixShellScriptOperand(argv, executable);
+        return script !== null && !path.isAbsolute(argv[script.index] ?? "");
+      }
       return false;
     }
     i += advancePosixInlineOptionScan(token, executable) - 1;
