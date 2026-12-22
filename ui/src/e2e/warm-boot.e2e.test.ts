@@ -110,20 +110,22 @@ async function snapshotStorage(operation: "check" | "legacy" | "coding" | Sideba
         if (!other || index < 0) {
           continue;
         }
-        const rows = other.rows.splice(index, 1);
-        for (let n = 2; n <= 20; n++) {
-          rows.push({ ...rows[0]!, key: `agent:main:cached-${n}`, label: `Cached chat ${n}` });
+        const template = other.rows[index]!;
+        const rows: typeof other.rows = [];
+        for (let n = other.rows.length + 1; n <= 20; n++) {
+          const target = n <= 15 ? other.rows : rows;
+          target.push({ ...template, key: `agent:main:cached-${n}`, label: `Cached chat ${n}` });
         }
-        other.totalRowCount--;
-        other.visibleRowCount--;
-        other.collapsedVisibleRowCount--;
+        other.totalRowCount = 20;
+        other.visibleRowCount = other.rows.length;
+        other.collapsedVisibleRowCount = other.rows.length;
         model.sections.push({
           ...other,
           id: "work",
           rows,
           totalRowCount: rows.length,
           visibleRowCount: 0,
-          collapsedVisibleRowCount: 15,
+          collapsedVisibleRowCount: rows.length,
         });
         model.collapsedSections.push("work");
         changed = true;
@@ -753,6 +755,9 @@ suite.define(() => {
           expect(await last.count()).toBe(0);
           await other.getByRole("button", { name: "Show more", exact: true }).click();
           await last.waitFor();
+          expect(await other.getByRole("button", { name: "Show more", exact: true }).count()).toBe(
+            0,
+          );
           await other.getByRole("button", { name: "Collapse", exact: true }).click();
           await last.waitFor({ state: "detached" });
           expect(await gateway.getRequests("connect")).toEqual([]);

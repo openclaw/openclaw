@@ -285,15 +285,14 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   const collapsed = renderHeader && collapsedSections.includes("ungrouped");
   const { initialLimit } = sidebarSessionPagination(model.grouping ?? "category", "ungrouped");
   const visibleLimit = Math.max(initialLimit, other?.visibleLimit ?? 0, work.visibleLimit);
-  const totalRowCount = (other?.totalRowCount ?? 0) + work.totalRowCount;
   const merged: SnapshotSection = {
     id: "ungrouped",
     rows,
     renderHeader,
-    totalRowCount,
+    totalRowCount: rows.length,
     visibleLimit,
     visibleRowCount: collapsed ? 0 : Math.min(rows.length, visibleLimit),
-    collapsedVisibleRowCount: Math.min(totalRowCount, initialLimit),
+    collapsedVisibleRowCount: Math.min(rows.length, initialLimit),
   };
   if (other) {
     sections[sections.indexOf(other)] = merged;
