@@ -194,9 +194,24 @@ const enCron = {
       humanOwner: "Owner",
       humanOwnerHelp:
         "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
+      sharedTransferHelp:
+        "The current owner keeps this schedule until the OpenClaw ID owner connects as Shared owner with administrator access and accepts. If the owner uses a linked profile, select it instead.",
+      sharedTransferUnavailable:
+        "Transfer to {name} pending. Couldn’t verify your OpenClaw ID. Reopen this automation to try again.",
+      sharedTransferOffered:
+        "Transfer to {name} pending. To accept, connect as the OpenClaw ID owner with administrator access and the Shared owner profile. For a linked profile, the sender can cancel and offer it directly.",
+      transferSuspended:
+        "Transfer to {name} pending. This automation needs reauthorization before the transfer can be accepted or canceled.",
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
+      transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
+      transferDraftChanged:
+        "The automation changed. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and review the latest settings.",
+      transferDraftMissing:
+        "This automation is no longer available. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and return to Automations.",
+      transferDraftUnavailable:
+        "Your edits are still here. When connected, choose Cancel to retry loading the latest settings. This keeps your draft.",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",
@@ -215,7 +230,6 @@ const enCron = {
       onExitHelp: "Runs when a watched command exits. The schedule cannot be edited here.",
       every: "Every",
       at: "At",
-      cronOption: "Cron",
       runAt: "Run at",
       unit: "Unit",
       minutes: "Minutes",
@@ -252,11 +266,9 @@ const enCron = {
       activeHoursStart: "From",
       activeHoursEnd: "Until",
       idleOnly: "Wait until the agent is free",
-      idleOnlyHelp:
-        "Starts only when the agent isn’t busy with chats or other automations. On a busy agent, this can wait a long time.",
+      idleOnlyHelp: "A busy agent can delay the run for a long time.",
       skipIfScratchEmpty: "Skip when scratch is empty",
-      skipIfScratchEmptyHelp:
-        "Skips the run when this automation’s scratch notes list no tasks. If it has no scratch at all, it still runs.",
+      skipIfScratchEmptyHelp: "If this automation has no scratch at all, it still runs.",
       deliveryTarget: "Send to",
       channelTarget: "A chat or person",
       ownerTarget: "The owner’s direct messages",
@@ -283,8 +295,7 @@ const enCron = {
       agentTurnHelp: "Starts an agent reply in a separate session using your prompt.",
       timeoutSeconds: "Time limit (seconds)",
       timeoutPlaceholder: "Default",
-      timeoutHelp:
-        "Stops the run if it takes longer. Leave blank for the default, or enter 0 for no limit.",
+      timeoutHelp: "Leave blank for the default or enter 0 for no limit.",
       mainTimelineMessage: "Main timeline message",
       assistantTaskPrompt: "Prompt",
       promptPreview: "Prompt preview",
@@ -309,8 +320,7 @@ const enCron = {
       advancedTiming: "Timing",
       advancedResults: "Results",
       conditionTrigger: "Check a condition first",
-      conditionTriggerHelp:
-        "Before each scheduled run, a script checks something without using the model. The task runs only when it says so.",
+      conditionTriggerHelp: "Use a script to check the condition without calling the model.",
       triggerConfigured: "Trigger configured",
       triggerScript: "Trigger script",
       triggerScriptHelp:
@@ -322,7 +332,6 @@ const enCron = {
         "Condition checks are turned off for this Gateway. The saved check stays until you clear it.",
       clearTrigger: "Clear check",
       startEnabled: "Turn on after creating",
-      startEnabledHelp: "When off, the automation is saved paused.",
       deleteAfterRun: "Delete after it runs",
       deleteAfterRunHelp:
         "Removes the automation after one successful run. Good for one-time reminders.",
@@ -340,10 +349,8 @@ const enCron = {
       accountId: "Channel account",
       accountIdHelp: "Only needed if this channel has more than one connected account.",
       lightContext: "Lightweight start",
-      lightContextHelp:
-        "Starts without loading workspace files like AGENTS.md. Faster and cheaper, with less context.",
+      lightContextHelp: "Skips workspace files, including instructions in AGENTS.md.",
       includeReasoning: "Include reasoning",
-      includeReasoningHelp: "Adds the model’s reasoning to the results when it’s available.",
       model: "Model",
       customModel: "Custom model…",
       thinking: "Reasoning",
@@ -352,7 +359,6 @@ const enCron = {
       failureAlertInherit: "Default",
       failureAlertDisabled: "Off",
       failureAlertCustom: "Custom",
-      failureAlertsHelp: "Get a message when this automation fails.",
       failureAlertAfter: "Alert after (failures)",
       failureAlertAfterHelp: "How many failures in a row before an alert is sent.",
       failureAlertCooldown: "Time between alerts (seconds)",
@@ -425,12 +431,15 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
-    script: {
-      offerTitle: "Run this automation as a script?",
-      offerBody: "A script made the same choice on every run it could check.",
-      offerSavings: "Saves about {count} tokens per run.",
+    review: {
+      scriptTitle: "Run this automation as a script?",
+      promptTitle: "Improve this automation's instructions?",
+      savings: "Saves about {count} tokens per run.",
+      showScript: "Show script",
+      showPrompt: "Show new instructions",
       notNow: "Not now",
       switch: "Switch to script",
+      usePrompt: "Use new instructions",
     },
     events: {
       label: "Event",
@@ -493,7 +502,7 @@ const enCron = {
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
       conflict:
-        "Scratch changed during editing. Your draft is preserved. Reload the latest version before saving again.",
+        "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
       redacted:
         "Sensitive content was redacted. Saving is disabled to protect the original. You can remove this scratch without revealing it.",
       saved: "Scratch saved.",

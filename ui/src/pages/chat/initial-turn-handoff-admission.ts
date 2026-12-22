@@ -63,7 +63,7 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
         }
         const retained = readQueuedMessageById(host, item.id);
         if (retained && sameQueuedDeliveryVersion(expected, retained) && canDispatch()) {
-          await retryQueuedChatMessage(host, item.id, { canDispatch });
+          await retryQueuedChatMessage(host, item.id, { source: "automatic", canDispatch });
         }
       })
       .catch((error: unknown) => {

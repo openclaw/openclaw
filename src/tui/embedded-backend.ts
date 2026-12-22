@@ -86,6 +86,7 @@ import {
   setEmbeddedQuestionBroker,
 } from "../infra/embedded-question-broker.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import type { ImageContent } from "../llm/types.js";
 import {
   agentSessionKeysMatchByRequestKey,
   isIncognitoSessionKey,
@@ -94,6 +95,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { waitForQueueDebounce } from "../utils/queue-helpers.js";
 import {
@@ -129,6 +131,7 @@ import type {
   TuiAgentsList,
   TuiApprovalDecision,
   TuiBackend,
+  TuiChatAttachment,
   TuiChatSendResult,
   TuiEvent,
   TuiModelChoice,
@@ -139,6 +142,17 @@ import type {
 import { formatTuiErrorMessage } from "./tui-formatters.js";
 
 const BTW_NO_CONTEXT_MESSAGE = "/btw requires an active session with existing context.";
+
+function toEmbeddedImages(attachments?: readonly TuiChatAttachment[]): ImageContent[] | undefined {
+  const images = attachments
+    ?.filter((item) => item.type === "image" && item.content.length > 0 && item.mimeType)
+    .map((item) => ({
+      type: "image" as const,
+      data: item.content,
+      mimeType: item.mimeType,
+    }));
+  return images && images.length > 0 ? images : undefined;
+}
 
 export class EmbeddedTuiBackend implements TuiBackend {
   readonly connection = { url: "local embedded" };
@@ -155,6 +169,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
   private seq = 0;
   private readonly pendingLifecycleErrors = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly scheduler = new GatewayScheduler();
+  private readonly costWork = new AsyncWorkScope();
   private readonly emitBrokerEvent = (event: { event: string; payload: unknown }) => {
     if (!this.scheduler.signal.aborted) {
       this.emit(event.event, event.payload);
@@ -213,6 +228,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async stop() {
     this.scheduler.beginClose();
+    this.costWork.beginClose();
     clearEmbeddedPluginApprovalBroker(this.pluginApprovalBroker);
     clearEmbeddedQuestionBroker(this.questionBroker);
     const maintenancePromises: Promise<void>[] = [];
@@ -238,6 +254,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       }
     }
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
+    await this.costWork.drain();
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
     const projection = this.sessionProjection;
@@ -264,12 +281,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
     const runId = options.runId ?? randomUUID();
     const command = resolveTextCommand(options.message);
     const explicitFollowup = command?.command.key === "followup";
+    const initialImages = toEmbeddedImages(options.attachments);
     let opts = options;
     if (explicitFollowup) {
-      if (!command.args) {
+      if (!command.args && !initialImages?.length) {
         throw new Error("Usage: /followup <message>");
       }
-      opts = { ...options, message: command.args };
+      opts = { ...options, message: command.args ?? "" };
     }
     const question = command?.command.key === "btw" ? command.args : undefined;
     const isQueueCommand = !explicitFollowup && command?.command.key === "queue";
@@ -315,7 +333,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           incarnation: entry?.sessionId,
         }),
       );
-      if (activeOperation && !explicitFollowup) {
+      if (activeOperation && !explicitFollowup && !initialImages?.length && opts.message.trim()) {
         const claimed = await claimPendingEmbeddedAgentQuestionAnswer(
           activeOperation,
           opts.message,
@@ -336,6 +354,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           const steer = await steerEmbeddedSessionInput({
             operation: activeOperation,
             text: opts.message,
+            ...(initialImages?.length ? { images: initialImages } : {}),
             senderId: this.localSenderId,
             sessionEntry: entry,
             debounceMs: queueSettings.debounceMs ?? DEFAULT_QUEUE_DEBOUNCE_MS,
@@ -360,6 +379,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
         const queued = enqueuePendingLocalMessage(this.runs, {
           runScope,
           message: opts.message,
+          ...(initialImages?.length ? { images: initialImages } : {}),
           settings: queueSettings,
         });
         if (queued.kind === "rejected") {
@@ -789,9 +809,17 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   async runUsageCostCommand(opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0]) {
     await this.ready;
+    this.scheduler.signal.throwIfAborted();
+    return this.costWork.track(() => this.readUsageCostCommand(opts));
+  }
+
+  private async readUsageCostCommand(
+    opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0],
+  ) {
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
+        signal: this.costWork.signal,
         key: opts.sessionKey,
         ...(opts.agentId ? { agentId: opts.agentId } : {}),
       });
@@ -1112,13 +1140,16 @@ export class EmbeddedTuiBackend implements TuiBackend {
       }
       delete run.queuedAfter;
       let message = opts.message;
+      let images = toEmbeddedImages(opts.attachments);
       if (run.pendingQueue) {
         await waitForQueueDebounce(run.pendingQueue, controller.signal);
         if (controller.signal.aborted) {
           this.emitChatTerminal(runId, run, "aborted");
           return;
         }
-        message = buildLocalQueuedPrompt(run.pendingQueue);
+        const queuedPrompt = buildLocalQueuedPrompt(run.pendingQueue);
+        message = queuedPrompt.message;
+        images = queuedPrompt.images;
         delete run.pendingQueue;
       }
       if (queuedAfter) {
@@ -1161,6 +1192,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
       const result = await agentCommandFromIngress(
         {
           message,
+          ...(images?.length ? { images } : {}),
           sessionKey: canonicalKey,
           agentId,
           ...(entry?.sessionId ? { sessionId: entry.sessionId } : {}),

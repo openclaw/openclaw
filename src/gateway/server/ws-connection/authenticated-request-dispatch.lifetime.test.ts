@@ -129,6 +129,33 @@ describe("authenticated request completion", { concurrent: false }, () => {
     expect(error?.message).not.toContain("worker task");
   });
 
+  it.each([true, false])(
+    "answers a GitHub read refused before its handler with retryable %s",
+    async (retryable) => {
+      const { SessionMutationFactsUnavailableError } =
+        await import("../../session-sharing-incognito.js");
+      const { SessionSharingAuthorityUnknownError } =
+        await import("../../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js");
+      // mock-isolation: Session authorization fails before the GitHub handler starts.
+      vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+        handleGatewayRequest: async () => {
+          throw new SessionMutationFactsUnavailableError(
+            retryable ? undefined : { cause: new SessionSharingAuthorityUnknownError() },
+          );
+        },
+      }));
+      const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+        await import("./authenticated-request-dispatch.test-support.js");
+      const harness = createDispatchTestHarness();
+      await harness.dispatcher.dispatch(
+        requestFrame("facts", "sessions.github.options", { sessionKey: "agent:main:main" }),
+        createOperatorWsClient(),
+      );
+      const { error } = await harness.awaitResponseFrame("facts");
+      expect(error).toMatchObject({ code: "UNAVAILABLE", retryable });
+    },
+  );
+
   it("frees preparation starts held on a never-published projection at the cold deadline", async () => {
     let now = performance.now();
     vi.spyOn(performance, "now").mockImplementation(() => now);

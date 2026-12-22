@@ -9,6 +9,7 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeGoogleModelId, stripGoogleProviderPrefix } from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_IDS } from "./provider-catalog.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
@@ -17,6 +18,7 @@ const GEMINI_3_PRO_RE = /^gemini-3(?:\.\d+)?-pro(?:-|$)/;
 const GEMINI_3_FLASH_LITE_RE = /^gemini-3(?:\.\d+)?-flash-lite(?:-|$)/;
 const GEMINI_3_FLASH_RE = /^gemini-3(?:\.\d+)?-flash(?:-|$)/;
 const GEMINI_4_RE = /^gemini-4(?:[.-]|$)/;
+const GEMINI_HELIUM_RE = /^gemini-helium(?:-|$)/;
 const GEMINI_PRO_LATEST_ID = "gemini-pro-latest";
 const GEMINI_FLASH_LATEST_ID = "gemini-flash-latest";
 const GEMINI_FLASH_LITE_LATEST_ID = "gemini-flash-lite-latest";
@@ -25,7 +27,8 @@ const GEMINI_3_1_PRO_TEMPLATE_IDS = ["gemini-3.1-pro-preview", "gemini-3-pro-pre
 const GEMINI_3_1_FLASH_LITE_TEMPLATE_IDS = ["gemini-3.1-flash-lite"] as const;
 const GEMINI_3_1_FLASH_TEMPLATE_IDS = ["gemini-3-flash-preview", "gemini-2.5-flash"] as const;
 const GEMINI_3_FLASH_ANTIGRAVITY_TEMPLATE_IDS = ["gemini-3-flash"] as const;
-const GEMINI_4_TEMPLATE_IDS = ["gemini-4-argon"] as const;
+const GEMINI_4_TEMPLATE_IDS = ["gemini-4-carbon"] as const;
+const GEMINI_HELIUM_TEMPLATE_IDS = ["gemini-helium", "gemini-4-carbon"] as const;
 const GOOGLE_PROVIDER_PREFIX = "google/";
 const GOOGLE_NON_TEXT_MODEL_ID_MARKERS = [
   "-image",
@@ -63,7 +66,10 @@ export function isGoogleTextGenerationModelId(id: string): boolean {
   if (GOOGLE_NON_TEXT_MODEL_ID_MARKERS.some((marker) => lower.includes(marker))) {
     return false;
   }
-  return GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower));
+  return (
+    GOOGLE_GEMINI_TEXT_MODEL_IDS.has(normalizeGoogleModelId(lower)) ||
+    GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower))
+  );
 }
 
 export function isGoogleGeminiTextModelId(id: string): boolean {
@@ -180,6 +186,10 @@ const GOOGLE_FORWARD_COMPAT_CASES: readonly GoogleForwardCompatCase[] = [
     family: [GEMINI_4_TEMPLATE_IDS, GEMINI_4_TEMPLATE_IDS],
   },
   {
+    match: (id) => GEMINI_HELIUM_RE.test(id),
+    family: [GEMINI_HELIUM_TEMPLATE_IDS, GEMINI_HELIUM_TEMPLATE_IDS],
+  },
+  {
     match: (id) => id.startsWith(GEMMA_PREFIX),
     family: [GEMINI_3_1_FLASH_TEMPLATE_IDS, GEMINI_3_1_FLASH_TEMPLATE_IDS],
     patch: ({ normalizedModelId }) =>
@@ -284,9 +294,11 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
 export function isModernGoogleModel(modelId: string): boolean {
   const lower = normalizeOptionalLowercaseString(modelId) ?? "";
   return (
+    GOOGLE_GEMINI_TEXT_MODEL_IDS.has(normalizeGoogleModelId(lower)) ||
     lower.startsWith("gemini-2.5") ||
     lower.startsWith("gemini-3") ||
     GEMINI_4_RE.test(lower) ||
+    GEMINI_HELIUM_RE.test(lower) ||
     lower === GEMINI_PRO_LATEST_ID ||
     lower === GEMINI_FLASH_LATEST_ID ||
     lower === GEMINI_FLASH_LITE_LATEST_ID ||

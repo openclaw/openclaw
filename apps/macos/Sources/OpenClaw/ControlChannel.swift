@@ -30,10 +30,12 @@ struct ControlAgentEvent: Codable, Identifiable {
 
 enum ControlChannelError: Error, LocalizedError {
     case badResponse(String)
+    case unreadableRemoteSignIn
 
     var errorDescription: String? {
         switch self {
         case let .badResponse(msg): msg
+        case .unreadableRemoteSignIn: ControlChannel.storedGatewayTokenMessage
         }
     }
 }
@@ -162,6 +164,15 @@ final class ControlChannel {
         }
     }
 
+    private var browserRoute: GatewayConnection.BrowserOnly?
+
+    var gatewayStatus: ConnectionState {
+        guard let browserRoute, browserRoute.revision == self.gateway.selectedEndpointRevision else {
+            return self.state
+        }
+        return browserRoute.isConnected ? .connected : .disconnected
+    }
+
     private(set) var lastPingMs: Double?
     private(set) var authSourceLabel: String?
 
@@ -186,6 +197,7 @@ final class ControlChannel {
     private func synchronizeRouteGeneration() -> UInt64 {
         // Endpoint stream delivery can lag source adoption; fence UI publication directly.
         if self.compatibilityAlerts.observeEndpoint(revision: self.endpointRevision()) {
+            self.browserRoute = nil
             self.cancelPendingStateTask()
             self.cancelRecovery()
             self.retireEventState()
@@ -298,6 +310,10 @@ final class ControlChannel {
                   self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             self.authSourceLabel = Self.formatAuthSource(authSource, isRemote: CommandResolver.connectionModeIsRemote())
             PresenceReporter.shared.sendImmediate(reason: "connect")
+        } catch let route as GatewayConnection.BrowserOnly {
+            guard !Task.isCancelled, generation == self.synchronizeRouteGeneration() else { return }
+            self.browserRoute = route
+            self.setStateThrottled(.disconnected, generation: generation)
         } catch {
             guard !Task.isCancelled else { return }
             self.reportFailure(error, generation: generation)
@@ -306,6 +322,7 @@ final class ControlChannel {
 
     func disconnect() async {
         self.compatibilityAlerts.routeChanged()
+        self.browserRoute = nil
         self.cancelRecovery()
         self.eventTask?.cancel()
         self.eventTask = nil
@@ -333,6 +350,7 @@ final class ControlChannel {
     }
 
     func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> GatewayConnection.ServerLease {
+        if retryRejectedConnection { await GatewayEndpointStore.shared.retryRemoteSignIn() }
         let generation = self.synchronizeRouteGeneration()
         return try await self.performRequest {
             let connected = await self.gateway.captureServerLease()
@@ -388,6 +406,8 @@ final class ControlChannel {
             guard lease.map(self.gateway.serverLeaseMatchesCurrentState) != false else { throw CancellationError() }
             self.reconcileCurrentConnection(generation: generation)
             return data
+        } catch let route as GatewayConnection.BrowserOnly {
+            throw route
         } catch {
             // Closing a view cancels its requests, not the shared connection.
             // Only failures belonging to a live caller may trigger recovery.
@@ -436,8 +456,10 @@ final class ControlChannel {
         return message
     }
 
-    static let storedGatewayTokenMessage = String(localized:
-        "OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect.")
+    nonisolated static let storedGatewayTokenMessage = String(localized: """
+    OpenClaw can't connect because this app can't read its saved sign-in details. \
+    Choose Learn more for steps to reconnect.
+    """)
 
     static let tokenHelpURL =
         URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#local-authentication")!
@@ -446,7 +468,7 @@ final class ControlChannel {
     static func protectedTokenFailure(
         _ state: ConnectionState, in mode: AppState.ConnectionMode, healthSummary: String? = nil) -> String?
     {
-        guard mode == .local else { return nil }
+        guard mode != .unconfigured else { return nil }
         let message = self.storedGatewayTokenMessage
         return state == .degraded(message) || healthSummary == message ? message : nil
     }
@@ -461,8 +483,10 @@ final class ControlChannel {
             return desc
         }
 
-        if let issue = GatewayCompatibilityIssue(error: error) {
-            return issue.message
+        if let message = GatewayCompatibilityIssue(error: error)?.message
+            ?? MacOpenClawIDConnectionIssue.current(error)?.message
+        {
+            return message
         }
 
         let mode = ConnectionModeResolver.resolve(root: configRoot).mode
@@ -719,6 +743,11 @@ final class ControlChannel {
             self.refreshGatewayAccent(delivery: delivery)
         case .snapshot:
             self.reconcileCurrentConnection(generation: self.synchronizeRouteGeneration())
+            self.refreshProfileAccent(delivery: delivery)
+            self.refreshGatewayAccent(delivery: delivery)
+        case .seqGap:
+            // Lost events may include accent changes or a heartbeat; reread them.
+            self.refreshHeartbeat(delivery: delivery)
             self.refreshProfileAccent(delivery: delivery)
             self.refreshGatewayAccent(delivery: delivery)
         default:

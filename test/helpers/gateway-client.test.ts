@@ -278,3 +278,17 @@ it("registers failed acquisition rollback before stop and retains its separate f
 });
 
 const rollbackError = new Error("synthetic failure after native client stop");
+
+it("reports the pre-hello close even when client rollback fails", async (context) => {
+  const peer = await createAcquisitionPeer(context, { stopError: rollbackError });
+  const acquisition = peer.acquire();
+  const { socket } = await peer.connection;
+  socket.close(1000);
+  const primary =
+    "Acquisition peer closed (1000):  [pre-hello socketOpened=true connectRequestSent=true]";
+  await expect(acquisition).rejects.toMatchObject({
+    message: expect.stringContaining(primary),
+    cause: expect.objectContaining({ message: primary }),
+    errors: [expect.objectContaining({ message: primary }), rollbackError],
+  });
+});

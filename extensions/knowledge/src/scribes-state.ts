@@ -4,6 +4,8 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
+  previousMemorySources,
+  type MemorySource,
   SCRIBE_SESSION_TARGET,
   SCRIBES,
   scribeDeclarationKey,
@@ -45,6 +47,7 @@ export type ScribeJob = {
   id: string;
   declarationKey?: string;
   agentId?: string;
+  effectiveAgentId?: string | null;
   enabled: boolean;
   configRevision?: string;
   sessionTarget?: string;
@@ -105,6 +108,7 @@ export type ScribeSnapshot = {
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
+  memorySources?: MemorySource[];
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -145,7 +149,7 @@ function messageText(message: unknown): string {
 const STATUS_LINE =
   /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
-function statusFromText(text: string): ScribeResult | undefined {
+export function statusFromText(text: string): ScribeResult | undefined {
   for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
@@ -375,9 +379,10 @@ async function pairScribe(
   return { session, job };
 }
 
-async function findJobs(host: ScribeReader, agentId: string) {
+async function findJobs(host: ScribeReader, agentId?: string) {
   const jobs = new Map<string, ScribeJob[]>();
-  for (let offset: number | null = 0, page = 0; offset !== null && page < 10; page++) {
+  let offset: number | null = 0;
+  for (let page = 0; offset !== null && page < 10; page++) {
     const result: { jobs?: unknown[]; nextOffset?: number | null; hasMore?: boolean } =
       await host.request("cron.list", { agentId, includeDisabled: true, limit: 200, offset });
     for (const job of result?.jobs ?? []) {
@@ -393,7 +398,25 @@ async function findJobs(host: ScribeReader, agentId: string) {
     }
     offset = result?.hasMore && typeof result.nextOffset === "number" ? result.nextOffset : null;
   }
-  return jobs;
+  return { jobs, complete: offset === null };
+}
+
+export async function hasScribeSetup(
+  host: ScribeReader,
+  agentId: string,
+  scribe: ScribeDefinition,
+  members: readonly string[],
+) {
+  const shared = members.length > 1;
+  const { jobs, complete } = await findJobs(host, shared ? undefined : agentId);
+  const existing = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
+  return (
+    !complete ||
+    existing.some(
+      (job) => !shared || (job.effectiveAgentId && members.includes(job.effectiveAgentId)),
+    ) ||
+    (await findSessions(host, agentId, scribe)).length > 0
+  );
 }
 
 function readHistory(host: ScribeReader, session: ScribeSession, agentId: string, cursor?: string) {
@@ -492,7 +515,15 @@ function selectMemoryReport(
     unconfirmed ||= belongs === undefined;
     return belongs === true;
   };
-  const answer = parseScribeResult(messages, { answers });
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
+  const setup = messages[latest];
+  const metadata = isRecord(setup) ? setup["__openclaw"] : undefined;
+  const answer = {
+    memorySources: previousMemorySources(
+      isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
+    ),
+    ...parseScribeResult(messages, { answers }),
+  };
   const { index, result } = answer;
   if (!result) {
     return {
@@ -501,7 +532,6 @@ function selectMemoryReport(
       needsOlder: canReadOlder && (visible || !unconfirmed),
     };
   }
-  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   const at = messageTime(messages[index]);
   const stoppedRetry = history.pendingInputs?.items.some(
     (item) =>
@@ -581,7 +611,7 @@ export async function loadScribes(
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
 ): Promise<ScribeSnapshot[]> {
-  const jobs = await findJobs(host, agentId);
+  const { jobs } = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
   return Promise.all(
     SCRIBES.map(async (scribe) => {
@@ -651,6 +681,9 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
+      if (scribe.id === "memory" && session) {
+        snapshot.memorySources = imported?.memorySources ?? [];
+      }
       if (feature && verifiesSaves(result)) {
         const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;
         snapshot.savedRecords = await findSavedRecords(
@@ -837,31 +870,40 @@ const scribePlugins = () =>
     (plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i,
   );
 
-async function detectPlugins(host: ScribeReader) {
-  const plugins = scribePlugins();
-  const states = await Promise.all(plugins.map((plugin) => pluginReadiness(host, plugin)));
-  const readiness: Record<string, PluginReadiness> = {};
-  const tokens: Record<string, AccountTokens> = {};
-  plugins.forEach((plugin, i) => {
-    const state = states[i]!;
-    if (state.readiness !== undefined) {
-      readiness[plugin.id] = state.readiness;
-    }
-    if (state.tokens) {
-      tokens[plugin.id] = state.tokens;
-    }
-  });
-  return { readiness, tokens };
+async function detectPlugins(
+  host: ScribeReader,
+  plugins = scribePlugins(),
+): Promise<ScribeDetection> {
+  const detection: ScribeDetection = {};
+  await Promise.all(
+    plugins.map(async (plugin) => {
+      const { readiness, tokens } = await pluginReadiness(host, plugin);
+      if (readiness !== undefined) {
+        (detection.plugins ??= {})[plugin.id] = readiness;
+      }
+      if (tokens) {
+        (detection.tokens ??= {})[plugin.id] = tokens;
+      }
+    }),
+  );
+  return detection;
 }
 
-export async function detectSources(host: ScribeReader, agentId: string): Promise<ScribeDetection> {
+export async function detectSources(
+  host: ScribeReader,
+  agentId: string,
+  scribe?: ScribeDefinition,
+): Promise<ScribeDetection> {
+  if (scribe) {
+    return scribe.plugin ? detectPlugins(host, [scribe.plugin]) : {};
+  }
   const [active, archived, files, plugins] = await Promise.allSettled([
     conversationCount(host, agentId, false),
     conversationCount(host, agentId, true),
     host.request<{ files?: unknown[] }>("agents.files.list", { agentId }),
     detectPlugins(host),
   ]);
-  const detection: ScribeDetection = {};
+  const detection = plugins.status === "fulfilled" ? plugins.value : {};
   if (active.status === "fulfilled" && active.value !== undefined) {
     detection.activeConversations = active.value;
   }
@@ -879,15 +921,6 @@ export async function detectSources(host: ScribeReader, agentId: string): Promis
           : typeof memory.size === "number"
             ? { size: memory.size }
             : {};
-    }
-  }
-  if (plugins.status === "fulfilled") {
-    const { readiness, tokens } = plugins.value;
-    if (Object.keys(readiness).length) {
-      detection.plugins = readiness;
-    }
-    if (Object.keys(tokens).length) {
-      detection.tokens = tokens;
     }
   }
   return detection;

@@ -7,6 +7,7 @@ import { plainTextProviderRejection } from "../shared/provider-rejection-text.js
 import {
   HARNESS_UPDATE_PRESENTATION,
   readProviderRunFailurePresentation,
+  refusedProviderRoutePresentation,
 } from "../shared/provider-run-failure-presentation.js";
 import {
   formatRunFailurePresentationText,
@@ -92,6 +93,13 @@ export function projectSessionRunFailurePresentation(params: {
   names?: { provider?: string; model?: string };
 }): RunFailurePresentation | undefined {
   const stored = params.storedPresentation;
+  const observation = asOptionalRecord(params.observation);
+  if (params.summaryAsTitle && observation?.failoverReason === "route_unavailable") {
+    const refused = refusedProviderRoutePresentation(observation.provider);
+    if (refused && params.summary === formatRunFailurePresentationText(refused)) {
+      return refused;
+    }
+  }
   if (
     params.summaryAsTitle &&
     (!stored ||
@@ -123,7 +131,6 @@ export function projectSessionRunFailurePresentation(params: {
   if (params.sessionRefreshRequired) {
     return SESSION_REFRESH_PRESENTATION;
   }
-  const observation = asOptionalRecord(params.observation);
   const harnessUpdate =
     (observation?.providerErrorCode ?? observation?.code) === HARNESS_UPDATE_REQUIRED_CODE;
   if (harnessUpdate) {

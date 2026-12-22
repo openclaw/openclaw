@@ -21,6 +21,9 @@ const enPluginManagement = {
     customize: "Customize UI",
     selectionScope: "Choose views for this browser window. Built-in views are always available.",
     builtin: "Built-in view",
+    keepView: "Keep on reload",
+    keepViewFor: "Keep on reload for {surface}",
+    viewKept: "Your choice takes priority over plugin defaults on reload.",
     retryView: en.pluginUi.retryView,
     inlineLoading: en.pluginUi.inlineLoading,
     inlineUnavailable: en.pluginUi.inlineUnavailable,
@@ -83,8 +86,7 @@ const enPluginManagement = {
     thinking: "OpenClaw is thinking",
     earlier: "Earlier",
     requestFailed: "Couldn’t get a reply. Try again.",
-    sessionRestarted:
-      "{error} OpenClaw started a fresh session; earlier messages remain for context.",
+    sessionRestarted: "{error} Your next message will use a new session.",
     accessRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.",
     adminAccessRequired: "You need admin access to set up OpenClaw.",
@@ -121,7 +123,7 @@ const enPluginManagement = {
       loadMore: "Load more",
       loadingMore: "Loading more…",
       changedPaths: "Changed paths ({count})",
-      invalidEdit: "This manual edit did not pass configuration validation.",
+      invalidEdit: "OpenClaw couldn’t validate the settings at the time.",
       opaqueChange: "Formatting or comments changed without visible configuration path changes.",
       sources: {
         systemAgent: "system-agent",
@@ -134,10 +136,10 @@ const enPluginManagement = {
       },
     },
     nudge: {
-      configReload: "Configuration reload stopped — ask me what happened",
-      channelAuth: "{channel} authentication degraded — ask me what happened",
-      channelDisconnected: "{channel} just disconnected — ask me what happened",
-      channelDegraded: "{channel} is degraded — ask me what happened",
+      configReload: "Automatic configuration reload is off. Ask what happened.",
+      channelAuth: "{channel} has an unavailable credential. Ask what happened.",
+      channelDisconnected: "{channel} disconnected. Ask what happened.",
+      channelDegraded: "There’s a problem with {channel}. Ask what happened.",
       channelFallback: "A channel",
       dismiss: "Dismiss this update",
       channelSetupTitle: "Reach OpenClaw outside this app",
@@ -165,8 +167,7 @@ const enPluginManagement = {
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",
-    compatibilityDeprecatedUndated:
-      "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update.",
+    compatibilityDeprecatedUndated: "Uses older OpenClaw APIs. Check for a plugin update.",
     compatibilityDetails: "Details",
     compatibilityApis: "APIs to update",
     installProgress: {
@@ -430,7 +431,7 @@ const enPluginManagement = {
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
-    noDiscoveryResults: "No plugins match your search.",
+    noDiscoveryResults: "No plugins found.",
     noDiscoveryResultsHint: "Try a different search or choose another filter.",
     allDiscoveryInstalled: "Everything here is already installed.",
     allDiscoveryInstalledHint: "Installed plugins are listed under Installed.",

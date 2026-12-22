@@ -9,6 +9,7 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import {
   isPrivateNodeInvokeCommand,
   NODE_MCP_TOOLS_CALL_COMMAND,
@@ -27,6 +28,7 @@ import {
   removeRemoteNodeSkills,
   replaceRemoteNodeSkills,
 } from "../skills/runtime/remote-skills.js";
+import { HostStatsHistory } from "./host-stats-history.js";
 import {
   resolveNodeCommandAllowlist,
   retainFulfilledNodeCapabilities,
@@ -149,6 +151,7 @@ export type CompletionPushConsent = {
 
 export class NodeRegistry {
   readonly agentFinishedPushVersions = new Map<string, CompletionPushConsent>();
+  readonly hostStatsHistory = new HostStatsHistory();
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();
@@ -419,6 +422,9 @@ export class NodeRegistry {
     opts: NodeSessionRegistrationOptions,
     transport?: NodeEventTransport,
   ) {
+    if (!gatewaySubsystems.nodes) {
+      throw new Error("Paired nodes disabled by gateway operator");
+    }
     if (!opts.pairingIdentity) {
       throw new Error("node session registration requires pairing identity");
     }
@@ -742,6 +748,7 @@ export class NodeRegistry {
       return null;
     }
     node.hostStats = { ...params.stats, updatedAtMs: params.observedAtMs ?? Date.now() };
+    this.hostStatsHistory.recordNode(node.nodeId, params.stats, node.hostStats.updatedAtMs);
     invalidateNodeCatalog(this);
     this.hostStatsCheckpoints.record(node);
     return node.hostStats;

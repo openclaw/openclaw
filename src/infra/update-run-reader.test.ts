@@ -31,6 +31,7 @@ import {
   recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
+import { getUpdateRunHistoryStatusAsync } from "./update-run-reader.js";
 
 const tempDirs = useStateDatabaseTempDirs();
 
@@ -391,5 +392,42 @@ describe("update run history reads", () => {
     finishUpdateRun(oldest.runId, { status: "succeeded" }, options);
     expect(findActiveUpdateRun(options)).toBeUndefined();
     expect(listUpdateRuns({}, options)).toHaveLength(3);
+  });
+
+  it("keeps the completed update as the last run when later requests are refused before starting", async () => {
+    const options = isolatedOptions();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const completed = createUpdateRun({ trigger: "cli" }, options);
+    clock.mockReturnValue(2_000);
+    const refused = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(
+      refused.runId,
+      { status: "failed", reason: "update-running", nextAction: "Update is already running." },
+      options,
+    );
+    clock.mockReturnValue(3_000);
+    finishUpdateRun(completed.runId, { status: "succeeded" }, options);
+    clock.mockReturnValue(4_000);
+    const preview = createUpdateRun({ trigger: "cli", preview: true }, options);
+    finishUpdateRun(
+      preview.runId,
+      { status: "skipped", reason: "container-image-install" },
+      options,
+    );
+
+    expect((await getUpdateRunHistoryStatusAsync(options)).lastRun).toMatchObject({
+      runId: completed.runId,
+      status: "succeeded",
+    });
+    expect(listUpdateRuns({}, options).map((run) => run.reason)).toEqual([
+      "container-image-install",
+      "update-running",
+      null,
+    ]);
+
+    clock.mockReturnValue(5_000);
+    const failed = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(failed.runId, { status: "failed", reason: "missing-tool" }, options);
+    expect((await getUpdateRunHistoryStatusAsync(options)).lastRun?.runId).toBe(failed.runId);
   });
 });

@@ -4,7 +4,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fingerprint, signStatement } from "../../packages/openclaw-id-protocol/src/index.js";
+import {
+  bytesToBase64url,
+  fingerprint,
+  formatIrohEndpointKey,
+  randomBytes,
+  signStatement,
+} from "../../packages/openclaw-id-protocol/src/index.js";
 import { buildWorld, WORLD_NOW } from "../../packages/openclaw-id-protocol/src/testing/world.js";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { createBoundedChildOutput } from "../../test/helpers/bounded-child-output.js";
@@ -35,18 +41,12 @@ import {
   refreshNodeHostOpenClawIdTarget,
   type NodeHostConfig,
 } from "./config.js";
-import {
-  dialableNodeHostOpenClawIdTarget,
-  type NodeHostOpenClawIdTarget,
-} from "./openclaw-id-target.js";
+import { dialableNodeHostOpenClawIdTarget, type NodeV1Target } from "./openclaw-id-target.js";
 
 const fixtureDigest = ["fixture", "digest"].join("-");
 const fixture = createFixtureLifetime();
 
-async function idTarget(
-  bindingSeq = 1,
-  snapshotSeq = bindingSeq,
-): Promise<NodeHostOpenClawIdTarget> {
+async function idTarget(bindingSeq = 1, snapshotSeq = bindingSeq): Promise<NodeV1Target> {
   const world = await buildWorld();
   return {
     hostname: world.binding.body.hostname,
@@ -173,6 +173,48 @@ describe("node-host SQLite config", () => {
     };
   }
 
+  it("preserves the v2 route across restart and rejects forks, stale completions and rejoined grants", async () => {
+    const { env, configure, load } = makeTestEnv();
+    const digest = () => bytesToBase64url(randomBytes(32));
+    const bindingDigest = digest();
+    const initial = {
+      v: 2 as const,
+      hostname: "node.example",
+      clawId: "node:fixture",
+      generation: "g2",
+      bindingDigest,
+      inviteId: "fbcf4bfb-3a7f-46b8-b817-22218c9f69bf",
+      requestId: digest(),
+      discoveryUrl: "https://discovery.example",
+      relayUrl: "https://relay.example/",
+      peerKey: formatIrohEndpointKey(randomBytes(32)),
+      nodeKeyId: digest(),
+      scopeDigest: digest(),
+      grantId: "node-grant",
+      route: { bindingDigest, revision: 0, routeDigest: digest() },
+    };
+    const gateway = { kind: "openclaw-id" as const, openclawId: initial };
+    const { nodeId } = await configure({ gateway });
+    const advanced = { ...initial, route: { bindingDigest, revision: 1, routeDigest: digest() } };
+    const persist = (target: typeof initial) =>
+      refreshNodeHostOpenClawIdTarget({ env, nodeId, expected: initial, target });
+    await expect(persist(advanced)).resolves.toEqual(advanced);
+    await expect(persist(initial)).rejects.toThrow("advanced during refresh");
+    await expect(
+      persist({ ...advanced, route: { ...advanced.route, routeDigest: digest() } }),
+    ).rejects.toThrow("conflicting node routes");
+    await configure({ gateway });
+    await closeOpenClawStateDatabaseAsync();
+    expect((await load())?.gateway?.openclawId).toEqual(advanced);
+    await configure({
+      gateway: {
+        ...gateway,
+        openclawId: { ...initial, grantId: "new-grant", requestId: digest() },
+      },
+    });
+    await expect(persist(advanced)).rejects.toThrow("configuration changed");
+  });
+
   it("retains stronger OpenClaw ID trust when startup rewrites a stale saved endpoint", async () => {
     const { configure, load } = makeTestEnv();
     const initial = await idTarget();
@@ -220,11 +262,8 @@ describe("node-host SQLite config", () => {
       commands: ["fixture.read"],
       installedAppsSharing: true,
     });
-    const refresh = (
-      target: NodeHostOpenClawIdTarget,
-      expected = initial,
-      nodeId = config.nodeId,
-    ) => refreshNodeHostOpenClawIdTarget({ env, nodeId, expected, target });
+    const refresh = (target: NodeV1Target, expected = initial, nodeId = config.nodeId) =>
+      refreshNodeHostOpenClawIdTarget({ env, nodeId, expected, target });
     await expect(refresh(advanced)).resolves.toEqual(advanced);
     await expect(refresh(initial)).rejects.toThrow("advanced during refresh");
     await expect(refresh(advanced, initial, "another-node")).rejects.toThrow(

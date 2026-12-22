@@ -7,6 +7,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   createCpuTrackedWorker,
   resolveRuntimeWorkerUrl,
+  type StdioBrokerGeneration,
 } from "openclaw/plugin-sdk/process-runtime";
 import { codexStdioWorkerEntrypoint } from "../../stdio-worker-entrypoint.js";
 
@@ -28,6 +29,8 @@ export type CodexStdioChild = EventEmitter & {
   pid?: number;
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
+  brokerGeneration?: StdioBrokerGeneration;
+  closed?: boolean;
   kill(signal?: NodeJS.Signals): boolean;
   unref(): void;
 };

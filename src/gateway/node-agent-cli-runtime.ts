@@ -11,6 +11,7 @@ import type { NodeInvokeResult } from "./node-registry.js";
 
 export async function invokeNodeClaudeCliRun(params: {
   assertCurrent?: () => void;
+  beforeDispatch?: () => Promise<void>;
   nodeId: string;
   argv: string[];
   stdin: string;
@@ -90,6 +91,12 @@ export async function invokeNodeClaudeCliRun(params: {
     idempotencyKey: randomUUID(),
     onProgress: params.onProgress,
     onDispatchReady: params.onDispatchReady,
+    authorizeDispatch: params.beforeDispatch
+      ? async () => {
+          await params.beforeDispatch?.();
+          return true;
+        }
+      : undefined,
     ...(params.signal ? { signal: params.signal } : {}),
     isDispatchAuthorized: () => {
       params.assertCurrent?.();

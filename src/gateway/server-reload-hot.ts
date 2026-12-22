@@ -22,12 +22,11 @@ import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../pl
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
-import { reloadPlanNeedsRecovery } from "./config-reload-recovery.js";
+import { reloadPlanNeedsRecovery, resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 import { commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { resolveHooksConfig } from "./hooks.js";
 import type { GatewayCronExitWatcherHandoff } from "./server-cron-contract.js";
-import { reconcileOrphanedMemoryDreamingJobs } from "./server-cron-memory-dreaming-jobs.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
 import { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "./server-reload-agent-databases.js";
@@ -465,7 +464,7 @@ export function createGatewayReloadHandlers(
         const result = await params.reloadPlugins({
           nextConfig,
           sourceConfig: publication ? publication.sourceConfig : nextConfig,
-          changedPaths: plan.changedPaths,
+          changedPaths: resolveRuntimeReloadPaths(plan),
           reloadPluginIds: plan.reloadPluginIds,
           restartServiceIds: plan.restartServices,
           pluginLifecycle: plan.pluginLifecycle,
@@ -588,22 +587,6 @@ export function createGatewayReloadHandlers(
         return "applied-restart-required";
       } finally {
         await reloadRetainedPluginServices();
-      }
-
-      if (plan.reloadPlugins) {
-        const cleanupConfig = getRuntimeConfig();
-        const cleanupRegistry = params.getPluginRegistry();
-        await reconcileOrphanedMemoryDreamingJobs({
-          cron: nextState.cronState.cron,
-          cfg: cleanupConfig,
-          logger: params.logReload,
-          manifestRegistry: params.getPluginMetadataSnapshot?.()?.manifestRegistry,
-          isCurrent: () =>
-            ownsCron() &&
-            isReloadOwnerActive() &&
-            cleanupConfig === getRuntimeConfig() &&
-            cleanupRegistry === params.getPluginRegistry(),
-        });
       }
 
       if (plan.disposeMcpRuntimes) {

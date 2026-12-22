@@ -1,6 +1,8 @@
 import { isTimeoutReason } from "../process/supervisor/cancellation-policy.js";
 import type { RunExit, TerminationReason } from "../process/supervisor/types.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
+import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
+import { PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 
@@ -46,8 +48,11 @@ export const EXEC_NO_OUTPUT_PLACEHOLDER = "(no output)";
 export const EXEC_MANUAL_COLLECTION_FOLLOW_UP =
   "Automatic completion wake is unavailable after ending this turn. If the task needs this result, use poll with a timeout to collect it before ending the turn, unless another continuation is already arranged.";
 export const MAX_EXEC_YIELD_MS = 120_000;
-const BACKGROUND_EXEC_FOLLOW_UP =
-  "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use process kill when it is no longer needed. This is not a saved, restartable automation.";
+
+export function renderProcessFollowUp(toolName = "process"): string {
+  return `Use ${toolName} (${PROCESS_TOOL_ACTIONS.join("/")}) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use ${toolName} kill when it is no longer needed. This is not a saved, restartable automation.`;
+}
+
 export const EXEC_WAIT_RECIPE =
   "To wait for a condition or a time, run one command that loops until it holds, exits non-zero on failure states and prints the result. To wait on a change you caused, pin the expected state: for example, wait for the exact commit you pushed and exit non-zero if it moved.";
 
@@ -57,12 +62,14 @@ type ExitWakeFacts = {
   notifySessionTarget?: object;
   sessionKey?: string;
   exitWakeAfterYield?: true;
+  resumesYieldedRun?: boolean;
   requiredSubagentHandoff?: true;
   processActivity?: { deadlineAtMs?: number };
 };
 
 export function hasExitWake(session: ExitWakeFacts): boolean {
   return (
+    session.resumesYieldedRun !== false &&
     session.notifyOnExit === true &&
     session.notifyOnExitEmptySuccess === true &&
     session.notifySessionTarget !== undefined &&
@@ -94,7 +101,7 @@ export function buildBackgroundExecFollowUp(
       `${exitWake} now; do not poll it or start another command for the same result. ${EXEC_WAIT_RECIPE}`,
     otherRunning.length > 0 &&
       `Also running in this conversation: ${otherRunning.join("; ")}. Keep one command per awaited result.`,
-    BACKGROUND_EXEC_FOLLOW_UP,
+    renderProcessFollowUp(),
     !exitWake && EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   ]
     .filter(Boolean)
@@ -116,10 +123,12 @@ export function renderExecOutputFile(file: PrivateTempFileStream): string {
 }
 
 export type ExecDroppedOutputFacts = {
+  command?: string;
   totalOutputChars: number;
   output: { length: number };
   outputFile?: PrivateTempFileStream;
   logPath?: string;
+  foregroundTrimPlan?: ExecOutputTrimPlan;
 };
 
 export function renderExecDroppedOutputNote(session: ExecDroppedOutputFacts): string {

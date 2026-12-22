@@ -7,25 +7,17 @@ read_when:
 title: "Configuration — agent heartbeat, compaction, and streaming"
 ---
 
-`agents.defaults.*` keys that govern when an agent runs on its own, how its transcript is compacted and pruned, and how partial output reaches a chat.
+`agents.defaults.*` keys for background ownership, compaction, pruning, and how partial replies reach a chat.
 
 ## `agents.defaults.heartbeat`
 
-Heartbeat configuration has moved to ordinary automation jobs. Run
-`openclaw doctor --fix` to migrate supported `agents.defaults.heartbeat` and
-`agents.entries.<id>.heartbeat` settings before starting the upgraded Gateway.
-Doctor preserves the job's schedule, scratch, model policy, and delivery settings;
-edit or disable the resulting job in Automations instead of restoring this key.
+Heartbeats are now ordinary automation jobs. If your config still has `agents.defaults.heartbeat` or `agents.entries.<id>.heartbeat`, run `openclaw doctor --fix` before you start the upgraded Gateway. Doctor keeps the schedule, model, and delivery settings.
 
-Use each job's `activeHours`, `idleOnly`, `payload.skipIfScratchEmpty`, and
-delivery policies for monitoring. Fresh setup creates a disabled **Proactive
-check** for the ambient owner; reloads and restarts do not recreate deleted jobs.
-See [Heartbeat migration](/gateway/heartbeat) and
-[Monitoring policies](/automation/cron-jobs/schedules#monitoring-policies).
+Edit or disable the job in **Automations**. See [Heartbeat migration](/gateway/heartbeat) and [Monitoring policies](/automation/cron-jobs/schedules#monitoring-policies).
 
 ## `agents.defaults.systemAgent`
 
-Selects the agent whose model and credentials own ambient OpenClaw system work: system-agent and Custodian consults, and the fallback owner whenever an ambient path omits `agentId`. That includes `models.list`, `models.authStatus`, `skills.status`, and `doctor.memory.status`, the default agent directory and workspace behind auth, model-catalog, and doctor resolution, outbound channel bootstrap and queued-delivery recovery, unscoped main-session routing, Talk relay ownership, and first-run onboarding:
+Chooses the agent that owns system work when a request names no agent. That includes background tasks, unbound channel messages, sessions without an agent, and Talk:
 
 ```json5
 {
@@ -37,27 +29,16 @@ Selects the agent whose model and credentials own ambient OpenClaw system work: 
 }
 ```
 
-An explicit request `agentId` always wins, followed by `systemAgent.agentId`, a legacy default owner when ownership is not explicit, and finally the sole configured agent. Retained migration provenance alone never designates an explicit fleet's runtime default. Delegated consults with a requesting agent keep that requester as their owner.
+Set it with `openclaw config set agents.defaults.systemAgent.agentId <id>`. You need it only when you have several agents; a single agent owns this work automatically.
 
-With `agents.ownership: "explicit"`, this setting also supplies the recorded default
-for operations that support default-agent selection, including the agent-list
-badge, unbound channel routing, unscoped Gateway reads, `openclaw sessions`,
-`openclaw hooks` status, and TUI startup. Doctor records the migrated default here
-so these operations keep the same owner after restart. Explicit bindings, requests,
-and session-store owners take precedence. Use `--agent <id>` to select a different
-agent or `openclaw sessions --all-agents` to inspect the whole fleet. Operations
-that require explicit selection, such as `openclaw models`, keep that requirement.
+An `agentId` in a request, `--agent <id>`, and channel bindings always win. Some commands, such as `openclaw models`, still require `--agent`. Without an owner, background work fails with an error that tells you what to set.
 
-An ownerless multi-agent fleet has no default badge. Set a configured id with
-`openclaw config set agents.defaults.systemAgent.agentId <id>`. A sole configured
-agent can still own unqualified Gateway session requests without a saved default
-designation. Ambient work
-without an owner fails with an actionable error, except queued-delivery recovery,
-which records the failing delivery and keeps draining the rest of the queue.
-Changing the runtime default does not relocate existing workspaces or legacy data.
-Upgrade-only ownership lives at `agents.defaults.authInheritance.agentId` for
-inherited credentials and `agents.defaults.sessionStore.agentId` for retired
-`main` session rows or unscoped rows in a fixed `session.store`.
+Doctor may also write two keys during an upgrade. Leave them in place:
+
+| Key                                       | Purpose                                            |
+| ----------------------------------------- | -------------------------------------------------- |
+| `agents.defaults.authInheritance.agentId` | Which agent's credentials others inherit.          |
+| `agents.defaults.sessionStore.agentId`    | Which agent owns old sessions without an agent id. |
 
 ## `agents.defaults.compaction`
 
@@ -84,16 +65,20 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
 }
 ```
 
-Compaction replaces older history with one checkpoint that has fixed sections, a stated budget, and the user's own messages quoted verbatim. It runs on the session's own model. See [Compaction](/concepts/compaction).
+Compaction replaces older history with a summary, written by the session's own model. See [Compaction](/concepts/compaction).
 
-- `enabled`: when `false`, disables compaction before model requests. Overflow-recovery compaction and manual `/compact` remain available. Default: `true`.
-- `idle`: when `true` (the default), keep-warm precomputes a summary while an idle session's prompt cache is still warm, and the session compacts with it only if it returns after the cache expired. It applies to sessions of at least 150,000 prompt tokens, after two keep-warm prewarms. `promptCacheKeepWarm: false`, `enabled: false` or a context engine that owns compaction turn it off; turning `idle` off discards a summary already held. The pre-compaction memory flush runs right after the summary, while the cache is still warm. In the Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**. Default: `true`. See [Idle summary](/reference/prompt-caching#idle-summary).
-- `keepRecentTokens`: how much of the most recent conversation stays verbatim after the checkpoint. Default: `20000`.
-- `timeoutSeconds`: how long a built-in compaction model request may go without progress. Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming finishes while a silent one is aborted after one window. The complete compaction stops after 10 windows even if it keeps streaming. Plugin-owned compaction keeps one window unless the engine explicitly declares `"onProgress"` in `info.acceptedHostParams` and reports progress through the supplied callback. Default: `180`.
-- `postIndexSync`: post-compaction session-memory reindex mode. Default: `"async"`. Use `"await"` for strongest freshness, `"async"` for lower compaction latency, or `"off"` only when session-memory sync is handled elsewhere.
-- `maxActiveTranscriptBytes`: optional positive bytes or a size string such as `"20mb"`. Bounds history seeds for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness-runtime/compaction), and narrows the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). Unset or `0` disables it.
-- `notifyUser`: when `true`, sends brief notices when compaction starts and completes, and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state. Default: `false`. A degraded-checkpoint warning is always shown, regardless of this setting.
-- `memoryFlush`: silent agentic turn before compaction to store durable memories. It uses the active session model and its normal fallback chain. `enabled` defaults to `true`; `softThresholdTokens` (default `4000`) runs the flush when context is that many tokens from the compaction threshold; `forceFlushTranscriptBytes` (default `"2mb"`, `0` disables) forces it when the model-visible history reaches that size even if token counters are stale. File-arm providers require writable workspace access; tools-arm providers do not.
+| Key                                     | Default   | Effect                                                                                                                                                                                                                                                |
+| --------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                               | `true`    | Compact before a request that would not fit. When `false`, `/compact` and overflow recovery still work.                                                                                                                                               |
+| `idle`                                  | `true`    | Prepare a summary while a large idle session's cache is warm, and use it if you return later. Applies from 150,000 prompt tokens. Off when `promptCacheKeepWarm` or `enabled` is `false`. See [Idle summary](/reference/prompt-caching#idle-summary). |
+| `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                     |
+| `timeoutSeconds`                        | `180`     | Stop a compaction request after this long without output. The whole compaction stops after 10 times this value.                                                                                                                                       |
+| `postIndexSync`                         | `"async"` | Reindex session memory afterward. `"await"` waits for it. `"off"` skips it.                                                                                                                                                                           |
+| `maxActiveTranscriptBytes`              | Unset     | Limit the history sent when a runtime such as [Codex](/plugins/codex-harness/compaction) starts a new thread, or after a [model switch](/concepts/model-failover). Bytes or a string such as `"20mb"`. `0` disables it.                               |
+| `notifyUser`                            | `false`   | Send short notices when compaction starts and finishes, and when a summary is degraded. The Gateway log always records a degraded summary.                                                                                                            |
+| `memoryFlush.enabled`                   | `true`    | Let the agent save important memories before compaction.                                                                                                                                                                                              |
+| `memoryFlush.softThresholdTokens`       | `4000`    | Save memories when the context is this close to compaction.                                                                                                                                                                                           |
+| `memoryFlush.forceFlushTranscriptBytes` | `"2mb"`   | Save memories when the history reaches this size. `0` disables it.                                                                                                                                                                                    |
 
 Custom summary construction belongs to a [context engine](/concepts/context-engine). Use
 `before_prompt_build` when post-compaction context must be injected into later
@@ -101,7 +86,7 @@ model prompts.
 
 ## `agents.defaults.contextPruning`
 
-Prunes **old tool results** from in-memory context before sending to the LLM. Does **not** modify session history on disk. Disabled by default; set `mode: "cache-ttl"` to enable.
+Removes **old tool results** from what is sent to the model. Saved session history does not change. Set `mode: "cache-ttl"` to turn it on.
 
 ```json5
 {
@@ -123,21 +108,9 @@ Prunes **old tool results** from in-memory context before sending to the LLM. Do
 
 <Accordion title="cache-ttl mode behavior">
 
-- `mode: "cache-ttl"` enables pruning passes.
-- `ttl` sets how long a cache entry is considered fresh before a new pruning round can start. It is a duration string whose bare numbers are minutes; the built-in default is 5 minutes, and the bundled Anthropic plugin seeds `1h`.
-- `tools.allow` and `tools.deny` scope which tool names are prunable.
-- `hardClear.enabled: false` skips the hard-clear step, and `hardClear.placeholder` replaces the default `[Old tool result content cleared]` text.
-- Pruning soft-trims oversized tool results first, then hard-clears older tool results if needed.
-
-**Soft-trim** keeps beginning + end and inserts `...` in the middle.
-
-**Hard-clear** replaces the entire tool result with the placeholder.
-
-Notes:
-
-- Image blocks are never trimmed/cleared.
-- Ratios are character-based (approximate), not exact token counts.
-- The most recent assistant messages are preserved.
+- After `ttl` passes, OpenClaw shortens large tool results to their beginning and end. If that is not enough, it replaces older results with the placeholder.
+- `ttl` defaults to 5 minutes. With the bundled Anthropic plugin, it is `1h`.
+- Images and the most recent assistant messages are never removed.
 
 </Accordion>
 
@@ -145,11 +118,7 @@ See [Session Pruning](/concepts/session-pruning) for behavior details.
 
 ## `agents.defaults.promptCacheKeepWarm`
 
-Keeps the prompt cache of an idle interactive session warm. Shortly before the
-provider's known cache lifetime ends, the Gateway sends one read-only prewarm
-request that reads the session's cached prefix and generates no output (one
-token on Chat Completions routes), so the
-next turn reads the cache instead of rewriting the whole prompt. On by default.
+Keeps an idle session's prompt cache warm, so your next message costs less. Shortly before the cache expires, the Gateway sends a small request. On by default.
 
 ```json5
 {
@@ -161,8 +130,7 @@ next turn reads the cache instead of rewriting the whole prompt. On by default.
 }
 ```
 
-See [Prompt caching](/reference/prompt-caching#idle-keep-warm) for which routes
-and sessions it covers and what each prewarm costs.
+See [Prompt caching](/reference/prompt-caching#idle-keep-warm) for what it covers and what it costs.
 
 ## Block streaming
 
@@ -201,7 +169,12 @@ See [Streaming](/concepts/streaming) for behavior + chunking details.
 ```
 
 - Defaults: `instant` for direct chats/mentions, `message` for unmentioned group chats.
-- `typingIntervalSeconds` default: `6`.
 - Per-agent override: `agents.entries.*.typingMode`.
 
 See [Typing Indicators](/concepts/typing-indicators).
+
+## Related
+
+- [Configuration — agents](/gateway/config-agents)
+- [Compaction](/concepts/compaction)
+- [Automations](/automation/cron-jobs)

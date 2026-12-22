@@ -16,7 +16,7 @@ scenario:
     - The alternate model recalls the previous answer's read code, which the rewritten file no longer contains.
     - Final answer reports both read codes in a concise reply.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/model-failover.md
   codeRefs:
     - extensions/qa-lab/src/suite.ts

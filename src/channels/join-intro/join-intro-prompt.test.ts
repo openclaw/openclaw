@@ -14,7 +14,6 @@ describe("buildChannelJoinIntroPrompt", () => {
     });
     const snapshot = prompt.split("\n\nRoom context:\n")[1];
 
-    expect(snapshot).toBeDefined();
     expect(snapshot?.length).toBeLessThanOrEqual(12_000);
     expect(snapshot).toContain("message-99");
     expect(snapshot).not.toContain("message-00");

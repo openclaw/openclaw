@@ -217,6 +217,29 @@ describePosix("native pending GitHub merge handoff", () => {
     expect(events.some((event) => event.kind === "gh" && event.args?.[1] === "merge")).toBe(false);
   });
 
+  it("lands only the reviewed head immediately and refuses a mismatched retry", () => {
+    const pr = createMainRefreshFixture(tempDirs.make("openclaw-pr-reviewed-head-"));
+    delete pr.env.OPENCLAW_TESTBOX;
+    pr.env.OPENCLAW_PR_GATES_REMOTE = "github";
+    pr.configure({ requiredChecks: "pass" });
+    observe(pr, () => pr.run("prepare-run"));
+    const run = (head: string, ...flags: string[]) =>
+      pr.run(["merge-run", "42", "--reviewed-head", head, ...flags]);
+    observe(pr, () => run(pr.head, "--auto-merge"), 2);
+    observe(pr, () => run(pr.sameTreeHead), 1);
+    expectNoIntent(pr);
+    observe(pr, () => run(pr.head));
+    const retry = observe(pr, () => run(pr.sameTreeHead), 1);
+    expect(retry.output).toContain("retained attempt does not match");
+    expect(pr.events().filter(isGraphqlMerge)).toHaveLength(1);
+    expect(pr.events().some(isMerge)).toBe(false);
+    expect(outcomeRecord(pr)).toMatchObject({
+      head: pr.head,
+      route: "immediate",
+      phase: "complete",
+    });
+  });
+
   it("submits one exact-head auto request and returns pending without polling or cleanup", () => {
     const { stdout, events } = observe(f, () => f.run(["merge-run", "42", "--auto-merge"]));
     expect(stdout).toContain("AUTO/QUEUE PENDING for PR #42; not merged");

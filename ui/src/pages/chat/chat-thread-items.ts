@@ -293,6 +293,7 @@ export function resolveToolBlockId(
 }
 
 export function readPendingSendStatus(message: unknown): {
+  awaitingInjection?: true;
   error?: string;
   id: string;
   state:
@@ -306,7 +307,7 @@ export function readPendingSendStatus(message: unknown): {
 } | null {
   const metadata = asRecord(asRecord(message)?.["__openclaw"]);
   const state = metadata?.state;
-  const id = metadata?.id;
+  const id = metadata?.id ?? metadata?.idempotencyKey;
   if (
     metadata?.kind !== "pending-send" ||
     (state !== "failed" &&
@@ -323,6 +324,7 @@ export function readPendingSendStatus(message: unknown): {
   return {
     id,
     state,
+    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -351,7 +353,7 @@ export function sanitizeStreamText(text: string): string {
   return stripped.trim().length > 0 ? stripped : "";
 }
 
-export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unknown> | null {
+export function queuedSendThreadMessage(item: ChatQueueItem) {
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -360,6 +362,8 @@ export function queuedSendThreadMessage(item: ChatQueueItem): Record<string, unk
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
+    displayTargetRunId: item.displayTargetRunId,
+    waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {

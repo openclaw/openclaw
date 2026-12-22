@@ -278,15 +278,12 @@ function resolveNpmFreshnessBypassMode(
   env: NodeJS.ProcessEnv,
   scope: NpmConfigScope,
 ): "before" | "min-release-age" {
-  if (process.platform === "win32") {
-    return "before";
-  }
   const hasRawKey = (key: string) =>
     resolveNpmConfigFiles(env, scope, true).some((file) => hasNpmrcConfigKey(file, key));
   if (hasRawKey("min-release-age")) {
     return "min-release-age";
   }
-  return hasRawKey("before") ? "before" : "min-release-age";
+  return process.platform === "win32" || hasRawKey("before") ? "before" : "min-release-age";
 }
 
 export function createNpmFreshnessBypassArgs(
@@ -307,18 +304,17 @@ export function applyNpmFreshnessBypassEnv(
 ): void {
   const before =
     resolveNpmFreshnessBypassMode(env, scope) === "before" ? now.toISOString() : undefined;
+  const win32 = process.platform === "win32";
   for (const key of NPM_FRESHNESS_BYPASS_KEYS) {
-    if (process.platform === "win32" && key.includes("-")) {
+    if (win32 && (key.includes("-") || key !== key.toUpperCase())) {
       delete env[key];
       continue;
     }
     env[key] = "";
   }
-  if (before !== undefined) {
-    env.npm_config_before = before;
-  } else {
-    env.npm_config_min_release_age = "0";
-  }
+  const [name, value] =
+    before === undefined ? ["npm_config_min_release_age", "0"] : ["npm_config_before", before];
+  env[win32 ? name.toUpperCase() : name] = value;
 }
 
 export function createNpmProjectInstallEnv(

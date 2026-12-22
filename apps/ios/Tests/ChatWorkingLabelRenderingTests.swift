@@ -5,32 +5,8 @@ import XCTest
 
 @MainActor
 final class ChatWorkingLabelRenderingTests: XCTestCase {
-    private struct Transport: OpenClawChatTransport {
-        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-        }
-
-        func sendMessage(
-            sessionKey _: String,
-            message _: String,
-            thinking _: String,
-            idempotencyKey: String,
-            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-        {
-            .init(runId: idempotencyKey, status: "started")
-        }
-
-        func requestHealth(timeoutMs _: Int) async throws -> Bool {
-            true
-        }
-
-        func events() -> AsyncStream<OpenClawChatTransportEvent> {
-            AsyncStream { $0.finish() }
-        }
-    }
-
     func testWorkingLabelShimmerStopsWhenAnswerBegins() async throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         let host = UIHostingController(rootView: OpenClawChatView(
             viewModel: model, loadsOnAppear: false, showsAssistantAvatars: false, showsComposer: false))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }

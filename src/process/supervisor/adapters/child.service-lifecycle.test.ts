@@ -25,7 +25,7 @@ const groupCommand = 'sleep 60 >/dev/null 2>&1 & child=$!; printf "%s %s\\n" "$$
 const secretInput = (createData: () => Buffer) => ({ fd: 3, createData });
 const startNode = (
   script: string,
-  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand"> = {},
+  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand">,
 ) =>
   startChildAdapter({
     argv: [process.execPath, "-e", script],

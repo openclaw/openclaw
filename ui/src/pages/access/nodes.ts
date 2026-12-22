@@ -18,7 +18,7 @@ export type CreatedNodeInvite = {
   inviteId: string;
   expiresAt: number;
   joinLink: string;
-  commands: ReturnType<typeof buildNodeJoinCommands>;
+  commands: ReturnType<typeof buildNodeJoinCommands> | undefined;
 };
 
 export async function createNodeInvite(

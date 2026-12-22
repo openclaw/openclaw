@@ -73,6 +73,7 @@ import {
   validateMcpLoopbackRequest,
 } from "./mcp-http.request.js";
 import type { McpLoopbackScopedTools } from "./mcp-http.runtime.js";
+import { resolveMcpWorkspaceBoundRequest } from "./mcp-http.workspace-binding.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
@@ -223,7 +224,17 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           writeJsonWithoutCharset(res, 200, jsonRpcError(null, -32600, "Invalid Request"));
           return;
         }
-        const messages = Array.isArray(parsed) ? parsed : [parsed];
+        const workspaceRequest = resolveMcpWorkspaceBoundRequest(
+          Array.isArray(parsed) ? parsed : [parsed],
+          auth.boundClientGrant,
+        );
+        if (!workspaceRequest) {
+          markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
+          writeJsonWithoutCharset(res, 401, { error: "unauthorized_workspace" });
+          return;
+        }
+        const messages = workspaceRequest.messages;
+        auth.boundClientGrant = workspaceRequest.grant;
         cliCaptureHandles = messages.map((message) => {
           if (
             !cliRequestCaptureHandle ||
@@ -333,6 +344,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             if (callerIdentity && boundClientGrant?.personalToolParticipants) {
               callerIdentity.personalToolParticipants = boundClientGrant.personalToolParticipants;
             }
+            if (callerIdentity && boundClientGrant?.sessionEventSteerNarrowed) {
+              callerIdentity.sessionEventSteerNarrowed = true;
+            }
             return callerIdentity;
           };
           const toolCfg = boundClientGrant?.toolPolicyConfig ?? cfg;
@@ -353,6 +367,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   admittedRunContext: boundClientGrant?.admittedRunContext,
                   sessionEventSourcePolicy: boundClientGrant?.sessionEventSourcePolicy,
                   sessionEventSteerEligible: boundClientGrant?.sessionEventSteerEligible,
+                  sessionEventSteerNarrowed: boundClientGrant?.sessionEventSteerNarrowed,
                   preparedSandbox: boundClientGrant?.preparedSandbox,
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   memoryAudience: boundClientGrant?.memoryAudience,
@@ -443,6 +458,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             new Set(scopedTools.toolSchema.map((entry) => entry.name)),
           );
           const executionAllow = requestContext.toolExecutionAllow;
+          if (
+            requestContext.nativeCronCreatorToolAllowlist?.includes("web_search") &&
+            (!executionAllow || isToolExecutionAllowed(executionAllow, "web_search"))
+          ) {
+            servedToolNames.add("web_search");
+          }
           const hookContext = {
             agentId: scopedTools.agentId,
             config: cfg,

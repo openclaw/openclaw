@@ -21,6 +21,7 @@ public struct OpenClawSystemRunApprovalPolicySnapshot: Codable, Sendable, Equata
     public let ask: ExecApprovalsAsk
     public let askFallback: ExecApprovalsSecurity
     public let autoAllowSkills: Bool
+    public let allowAlways: Bool?
     public let allowlistRules: [Rule]
 
     private struct RuleKey: Hashable {
@@ -40,12 +41,14 @@ public struct OpenClawSystemRunApprovalPolicySnapshot: Codable, Sendable, Equata
         ask: ExecApprovalsAsk,
         askFallback: ExecApprovalsSecurity,
         autoAllowSkills: Bool,
+        allowAlways: Bool? = nil,
         allowlistRules: [Rule])
     {
         self.security = security
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
         self.allowlistRules = Dictionary(
             allowlistRules.map { (RuleKey($0), $0) },
             uniquingKeysWith: { first, _ in first }).values.sorted(by: Self.rulePrecedes)
@@ -58,6 +61,7 @@ public struct OpenClawSystemRunApprovalPolicySnapshot: Codable, Sendable, Equata
             ask: container.decode(ExecApprovalsAsk.self, forKey: .ask),
             askFallback: container.decode(ExecApprovalsSecurity.self, forKey: .askFallback),
             autoAllowSkills: container.decode(Bool.self, forKey: .autoAllowSkills),
+            allowAlways: container.decodeIfPresent(Bool.self, forKey: .allowAlways),
             allowlistRules: container.decode([Rule].self, forKey: .allowlistRules))
     }
 

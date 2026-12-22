@@ -78,6 +78,7 @@ export async function prepareDoctorDatabasePreflight(
     cfg?: OpenClawConfig;
     verifyCurrentSchemaShape?: boolean;
     preserveSourceArtifacts?: true;
+    skipCorruptAgentStores?: true;
   } = {},
 ): Promise<DoctorDatabasePreflight> {
   if (!getDatabaseEngineSelection()) {
@@ -113,6 +114,7 @@ export async function prepareDoctorDatabasePreflight(
     scope,
     openStateSchemaReadAdmission: openDoctorStateSchemaReadAdmission,
     preserveSourceArtifacts,
+    skipCorruptAgentStores: options.skipCorruptAgentStores,
     verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
     ...(cfg
       ? {

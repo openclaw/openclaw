@@ -25,6 +25,7 @@ import {
 import {
   getOfficialExternalPluginCatalogEntryForPackage,
   getOfficialExternalPluginCatalogManifest,
+  resolveOfficialExternalPluginId,
 } from "./official-external-plugin-catalog.js";
 import { isPathInside } from "./path-safety.js";
 import {
@@ -322,11 +323,33 @@ export function buildPluginManifestRecord(params: {
     return resolvedSourcePath;
   };
   const providerDiscoverySource = resolveCatalogEntry("providerCatalogEntry");
+  const officialEntry =
+    params.candidate.origin !== "bundled"
+      ? getOfficialExternalPluginCatalogEntryForPackage(params.candidate.packageName)
+      : undefined;
+  const officialCatalogManifest = officialEntry
+    ? getOfficialExternalPluginCatalogManifest(officialEntry)
+    : undefined;
+  const officialProviders =
+    params.trust.reason === "trusted-official" &&
+    officialEntry &&
+    pluginId === params.manifest.id &&
+    resolveOfficialExternalPluginId(officialEntry) === pluginId
+      ? params.manifest.providers?.filter((provider) =>
+          officialCatalogManifest?.providers?.some(({ id }) => id === provider),
+        )
+      : undefined;
   const modelDefaults = prepareProviderManifestModelDefaults({
     pluginId,
+    officialProviders,
     origin: params.candidate.origin,
     providerCatalogEntry: params.manifest.providerCatalogEntry,
-    providerDiscoverySource,
+    providerDiscoverySource:
+      !officialProviders?.length ||
+      !providerDiscoverySource ||
+      pluginCacheStatSync(providerDiscoverySource)?.isFile()
+        ? providerDiscoverySource
+        : undefined,
     modelCatalog: params.manifest.modelCatalog,
   });
   const manifestChannelConfigs =
@@ -337,12 +360,6 @@ export function buildPluginManifestRecord(params: {
           packageManifest: params.candidate.packageManifest,
         })
       : params.manifest.channelConfigs;
-  const officialCatalogManifest =
-    params.candidate.origin !== "bundled"
-      ? getOfficialExternalPluginCatalogManifest(
-          getOfficialExternalPluginCatalogEntryForPackage(params.candidate.packageName) ?? {},
-        )
-      : undefined;
   const channelConfigs = mergePackageChannelMetaIntoChannelConfigs({
     channelConfigs: mergeCatalogChannelConfigs({
       manifestChannelConfigs,
@@ -455,6 +472,7 @@ export function buildPluginManifestRecord(params: {
       officialCatalogManifest?.contracts,
     ),
     transcriptSources: params.manifest.transcriptSources,
+    recipes: params.manifest.recipes,
     decisionModels: params.manifest.decisionModels,
     mediaUnderstandingProviderMetadata: params.manifest.mediaUnderstandingProviderMetadata,
     imageGenerationProviderMetadata: params.manifest.imageGenerationProviderMetadata,

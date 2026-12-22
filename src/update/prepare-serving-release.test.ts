@@ -9,6 +9,7 @@ import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
 import * as configMutation from "../config/mutate.js";
+import { mockSiblingSystemdGateway } from "../daemon/managed-gateway-sibling.test-support.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -173,7 +174,11 @@ it.each([
       await git("worktree", "add", "--detach", releaseRoot, sha);
       await fs.mkdir(path.join(releaseRoot, "dist"));
       await fs.writeFile(path.join(releaseRoot, overridden), candidateBytes);
-      return { ok: true, releaseRoot, version: targetVersion, buildId: "walker-build" };
+      await fs.writeFile(
+        path.join(releaseRoot, "dist", "build-info.json"),
+        JSON.stringify({ buildId: "walker-build" }),
+      );
+      return { ok: true, releaseRoot, version: targetVersion };
     });
     const outcome = await prepareUpdate({
       runId,
@@ -361,7 +366,7 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
-    return { ok: true, releaseRoot, version: targetVersion, buildId: params.staging };
+    return { ok: true, releaseRoot, version: targetVersion };
   });
   const runs = [];
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -454,7 +459,7 @@ describe("preparing the selected Git release", () => {
     expect((await getUpdateRunAsync(runId))?.before.version).toBe(servingVersion);
   });
 
-  it("requires consent before preparing an older SHA on an untracked branch", async () => {
+  it("requires consent before preparing an older SHA, with or without restart or a channel", async () => {
     const fixture = await selectedRelease();
     const newer = path.join(fixture.prefix, "releases", "newer", "openclaw");
     await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
@@ -476,15 +481,57 @@ describe("preparing the selected Git release", () => {
         expect(rejected?.reason).toBe("no-target");
         expect(rejected?.before.version).toBeUndefined();
       }
-      await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
-      expect((await listUpdateRunsAsync())[0]).toMatchObject({
-        reason: "downgrade-confirmation-required",
-        before: { version: targetVersion },
-      });
-      expect(await readTrial()).toBeNull();
+      const routes = [
+        { restart: false },
+        { restart: true },
+        { restart: true, channel: "dev" },
+      ] as const;
+      for (const route of routes) {
+        await runReleaseUpdateCli({ ...options, ...route, sha: fixture.servingSha });
+        expect((await listUpdateRunsAsync())[0]).toMatchObject({
+          reason: "downgrade-confirmation-required",
+          before: { version: targetVersion },
+        });
+        expect(await readTrial()).toBeNull();
+      }
     } finally {
       process.exitCode = previousExit;
     }
+  });
+
+  it("updates from the selected release when a finished trial names another one", async () => {
+    const fixture = await selectedRelease();
+    const previous = await createUpdateRunAsync({ trigger: "cli" });
+    await writeTrial({
+      v: 2,
+      runId: previous.runId,
+      phase: "rolled-back",
+      target: path.relative(fixture.prefix, fixture.updater),
+      previous: path.relative(fixture.prefix, fixture.updater),
+      version: targetVersion,
+      buildId: "candidate-build",
+      createdAt: 0,
+      attempts: 2,
+      reported: true,
+      outcome: { status: "rolled-back", reason: "candidate failed to start", at: Date.now() },
+    });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+
+    expect(
+      await prepareUpdate({
+        runId: run.runId,
+        runningRoot: fixture.updater,
+        runningVersion: targetVersion,
+        channel: "dev",
+        sha: fixture.targetSha,
+        node,
+      }),
+    ).toMatchObject({ status: "pending" });
+    expect(await readTrial()).toMatchObject({
+      runId: run.runId,
+      phase: "pending",
+      previous: fixture.serving,
+    });
   });
 
   it.each(["committed", "rolled-back"] as const)(
@@ -946,6 +993,59 @@ describe("preparing the selected Git release", () => {
     },
   );
 
+  it.skipIf(process.platform !== "linux").each(["before staging", "at publication"] as const)(
+    "refuses a live sibling Gateway on the release slot %s until it stops",
+    async (observed) => {
+      const { prefix, serving, updater, targetSha } = await selectedRelease();
+      const slot = path.join(prefix, "openclaw");
+      await fs.writeFile(path.join(serving, "dist", "index.js"), "");
+      const sibling = mockSiblingSystemdGateway({
+        prefix,
+        unitDir: path.join(root, ".config/systemd/user"),
+      });
+      sibling.live = observed === "before staging";
+      const publish = updateStore.publishStaging;
+      vi.spyOn(updateStore, "publishStaging").mockImplementation(async (staging) => {
+        const published = await publish(staging);
+        sibling.live ||= observed === "at publication";
+        return published;
+      });
+      const releases = path.join(prefix, "releases");
+      const previousReleases = await fs.readdir(releases);
+      const update = async () => {
+        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+        const result = await prepareUpdate({
+          runId,
+          runningRoot: updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: targetSha,
+          node,
+        });
+        return { result, record: await getUpdateRunAsync(runId) };
+      };
+
+      const blocked = await update();
+      expect(blocked.result).toMatchObject({
+        status: "failed",
+        reason: "runtime-artifact-publication",
+        message: expect.stringContaining('Gateway "sibling" still uses this installation.'),
+      });
+      if (observed === "before staging") {
+        expect(blocked.record?.steps.filter(({ step }) => step.startsWith("prepare:"))).toEqual([]);
+      }
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(releases)).toEqual(previousReleases);
+      expect(await fs.realpath(slot)).toBe(serving);
+
+      sibling.live = false;
+      vi.mocked(updateStore.publishStaging).mockImplementation(publish);
+      expect((await update()).result).toMatchObject({ status: "pending" });
+      expect(await readTrial()).toMatchObject({ phase: "pending", version: targetVersion });
+      expect(await fs.realpath(slot)).toBe(serving);
+    },
+  );
+
   it("refuses changes in the selected running release", async () => {
     const fixture = await selectedRelease();
     vi.stubEnv("GIT_COMMIT", fixture.targetSha);
@@ -1176,7 +1276,7 @@ describe("preparing the selected Git release", () => {
     const built = vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
       const releaseRoot = path.join(params.staging, "openclaw");
       await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
-      return { ok: true, releaseRoot, version: targetVersion, buildId: "after-clear-build" };
+      return { ok: true, releaseRoot, version: targetVersion };
     });
     const devResult = await prepareUpdate({
       runId: devRun.runId,

@@ -5,6 +5,7 @@ import {
   type CronScheduledToolCallerOrigin,
   type CronScheduledToolPolicy,
 } from "../cron/scheduled-tool-policy.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 
 export type ScheduledToolPolicyContext = (
   | Extract<CronScheduledToolPolicy, { mode: "trusted" }>
@@ -38,7 +39,7 @@ export function resolveScheduledToolCallerContext(params: {
 }
 
 export function resolveScheduledToolPolicyContext(params: {
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;
   callerOrigin?: unknown;
   execTarget?: unknown;

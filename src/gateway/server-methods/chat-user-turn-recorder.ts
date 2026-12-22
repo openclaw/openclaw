@@ -2,6 +2,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
@@ -78,6 +79,7 @@ export function createGatewayChatUserTurnController(params: {
   isDirectExternalUser?: boolean;
   client: GatewayClient | null;
   request: NormalizedChatSendRequest;
+  recordingRevision?: string;
   session: PreparedChatSendSession;
   transcript?: Pick<UserTurnInput, "display" | "excludeFromContext">;
   startedAt: number;
@@ -86,7 +88,7 @@ export function createGatewayChatUserTurnController(params: {
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
 }): GatewayChatUserTurnController {
-  const { admission, request, session } = params;
+  const { admission, request, session, recordingRevision } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
   const entry = session.entry;
   const originProvider = entry?.modelOverrideFallbackOriginProvider;
@@ -98,8 +100,10 @@ export function createGatewayChatUserTurnController(params: {
   const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
   const previousModel = resolveSessionSubmittedModelRef(entry);
   const modelSelection = {
-    ...selectedModel,
-    ...(previousModel ? { previous: previousModel } : {}),
+    ...(selectedModel ? { provider: selectedModel.provider, model: selectedModel.model } : {}),
+    ...(previousModel
+      ? { previous: { provider: previousModel.provider, model: previousModel.model } }
+      : {}),
   };
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const sender = request.goalContinuation
@@ -295,6 +299,11 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
+        delete metadata.knowledgeMemorySources;
+        const scribe = request.toolBindings?.knowledge_scribe;
+        if (isMemoryScribeSelection(scribe)) {
+          metadata.knowledgeMemorySources = [...scribe.sources];
+        }
         const visibleHumanInput =
           !params.client?.internal?.syntheticClient &&
           !contextFreeCommand &&
@@ -342,12 +351,14 @@ export function createGatewayChatUserTurnController(params: {
                   },
                 }
               : {}),
-            ...(request.p.thinking !== undefined ||
+            ...(recordingRevision !== undefined ||
+            request.p.thinking !== undefined ||
             request.p.fastMode !== undefined ||
             request.p.fastAutoOnSeconds !== undefined ||
             request.p.timeoutMs !== undefined
               ? {
                   chatSendRuntime: {
+                    recordingRevision,
                     thinking: request.p.thinking,
                     fastMode: request.p.fastMode,
                     fastAutoOnSeconds: request.p.fastAutoOnSeconds,

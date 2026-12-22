@@ -59,7 +59,6 @@ describe("message schema variants", () => {
   ] as const)("selects a fresh schema when %s changes", (flag) => {
     const first = buildMessageToolSchemaFromActions(["send"], options);
     const changed = buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true });
-    expect(changed).not.toBe(first);
     expect(changed).not.toEqual(first);
     expect(buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true })).toBe(changed);
   });

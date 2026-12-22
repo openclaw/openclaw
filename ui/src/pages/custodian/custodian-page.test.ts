@@ -364,9 +364,6 @@ describe("custodian page", () => {
       sessionId: expect.stringMatching(/^control-ui-onboarding-/),
     });
     expect(replacementRequest.mock.calls[1]?.[1]).not.toHaveProperty("message");
-    expect(replacementRequest.mock.calls[1]?.[1]).not.toMatchObject({
-      sessionId: "engine-session-before-rotation",
-    });
     expect(page.textContent).not.toContain("Old gateway transcript");
     expect(page.textContent).not.toContain("Enter the token.");
     expect(page.textContent).not.toContain("Sensitive reply sent");
@@ -380,7 +377,7 @@ describe("custodian page", () => {
     });
     await page.updateComplete;
     expect(page.querySelector(".custodian__nudge")?.textContent).toContain(
-      "Configuration reload stopped",
+      "Automatic configuration reload is off. Ask what happened.",
     );
   });
 
@@ -723,7 +720,7 @@ describe("custodian page", () => {
     expect(page.querySelector(".custodian__change-source")?.textContent).toContain("system-agent");
     expect(page.querySelector(".custodian__change-paths")?.hasAttribute("open")).toBe(false);
     expect(page.querySelector(".custodian__change-card.is-invalid")?.textContent).toContain(
-      "did not pass configuration validation",
+      "OpenClaw couldn’t validate the settings at the time.",
     );
     expect(page.querySelector(".custodian__change-card.is-invalid")?.textContent).toContain(
       "Formatting or comments changed",
@@ -930,7 +927,9 @@ describe("custodian page session lifecycle", () => {
     });
     expect(request.mock.calls[2]?.[1]).not.toHaveProperty("message");
     expect(page.textContent).toContain("Earlier");
-    expect(page.textContent).toContain("started a fresh session");
+    expect(page.textContent).toContain(
+      "The live session was lost. Your next message will use a new session.",
+    );
     const composer = page.querySelector<HTMLTextAreaElement>("textarea")!;
     expect(composer.value).toBe("");
     composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

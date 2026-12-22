@@ -770,17 +770,13 @@ it.each([
     reply: { sessionKey: "main" },
   }).run();
   expect(loadCronStoreMock).toHaveBeenCalled();
-  expectReplyText(
-    result,
-    text +
-      "\n\nNote: I did not schedule a reminder in this turn, so this will not trigger automatically.",
-  );
+  expectReplyText(result, text + "\n\nNote: This reply won’t trigger a reminder on its own.");
 });
 
 describe("completed reminder confirmations", () => {
   const text = "Done! I've set a reminder for 9am tomorrow.";
   const note =
-    "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+    "Note: OpenClaw didn’t create a new reminder or automation. Check whether one already exists before scheduling another.";
   const bundled = { agentMeta: { agentHarnessId: "openclaw" } };
   const noCalls = { calls: 0, tools: [] };
 

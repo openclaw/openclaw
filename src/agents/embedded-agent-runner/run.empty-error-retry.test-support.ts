@@ -193,21 +193,33 @@ describe("runEmbeddedAgent silent-error retry", () => {
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
 
-  it("records a private incomplete-turn failure after exhausting retries", async () => {
-    for (let i = 0; i < 4; i += 1) {
-      mockedRunEmbeddedAttempt.mockResolvedValueOnce(emptyErrorAttempt("ollama", "glm-5.1:cloud"));
-    }
+  it.each([
+    { retryTransientErrors: undefined, attempts: 4 },
+    { retryTransientErrors: false, attempts: 1 },
+  ])(
+    "records a private incomplete-turn failure with retryTransientErrors=$retryTransientErrors",
+    async ({ retryTransientErrors, attempts }) => {
+      for (let i = 0; i < attempts; i += 1) {
+        mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+          emptyErrorAttempt("ollama", "glm-5.1:cloud"),
+        );
+      }
 
-    const result = await run({ provider: "ollama", model: "glm-5.1:cloud" });
+      const result = await run({
+        provider: "ollama",
+        model: "glm-5.1:cloud",
+        retryTransientErrors,
+      });
 
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(4);
-    expect(result.payloads).toBeUndefined();
-    expect(result.meta.error).toMatchObject({
-      kind: "incomplete_turn",
-      message: "No answer was returned. Ask again if you still need one.",
-      fallbackSafe: true,
-    });
-  });
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(attempts);
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: "No answer was returned. Ask again if you still need one.",
+        fallbackSafe: true,
+      });
+    },
+  );
 
   it("stops after one provider policy refusal without a format failure", async () => {
     useOpenAIPlatformAuthFixture();

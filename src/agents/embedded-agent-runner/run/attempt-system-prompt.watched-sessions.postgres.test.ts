@@ -23,6 +23,7 @@ import {
   registerMainSessionGroupWatch,
 } from "../../../sessions/session-state-events.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -124,18 +125,22 @@ describe.skipIf(!mixedAgentConnection)("attempt watched-session prompt refresh",
           toolSearchRuntimeConfig: config,
         });
         const emptySnapshot = [{ kind: "conversation-data", text: "## Watched Sessions\nnone" }];
-        expect(prepared.runtimeContextFragments).toEqual(emptySnapshot);
+        const watchedData = (result: { runtimeContextFragments?: RuntimeContextFragment[] }) =>
+          (result.runtimeContextFragments ?? []).filter(
+            (fragment) => fragment.kind === "conversation-data",
+          );
+        expect(watchedData(prepared)).toEqual(emptySnapshot);
         const systemPrompt = prepared.systemPromptText;
         const prepareRefresh = () => prepared.prepareToolPrompt!([createStubTool("read")]);
         const expectRoom = (title: string) =>
-          expect(prepared.runtimeContextFragments).toEqual([
+          expect(watchedData(prepared)).toEqual([
             { kind: "conversation-data", text: expect.stringContaining(`${watched} — ${title}`) },
           ]);
         expect(await registerMainSessionGroupWatch({ sessionKey: watched, agentId: "main" })).toBe(
           true,
         );
         const addWatch = await prepareRefresh();
-        expect(prepared.runtimeContextFragments).toEqual(emptySnapshot);
+        expect(watchedData(prepared)).toEqual(emptySnapshot);
         expect(addWatch(systemPrompt)).toBe(systemPrompt);
         expectRoom("Original room");
         expect(systemPrompt).not.toContain(watched);
@@ -151,11 +156,11 @@ describe.skipIf(!mixedAgentConnection)("attempt watched-session prompt refresh",
         const revoke = await prepareRefresh();
         expectRoom("Renamed room");
         revoke(systemPrompt);
-        expect(prepared.runtimeContextFragments).toEqual([]);
+        expect(watchedData(prepared)).toEqual([]);
         capabilities.add("sessions_history");
         capabilities.add("sessions_list");
         const restore = await prepareRefresh();
-        expect(prepared.runtimeContextFragments).toEqual([]);
+        expect(watchedData(prepared)).toEqual([]);
         restore(systemPrompt);
         expectRoom("Renamed room");
 
@@ -163,7 +168,7 @@ describe.skipIf(!mixedAgentConnection)("attempt watched-session prompt refresh",
         const reset = await prepareRefresh();
         expectRoom("Renamed room");
         reset(systemPrompt);
-        expect(prepared.runtimeContextFragments).toEqual(emptySnapshot);
+        expect(watchedData(prepared)).toEqual(emptySnapshot);
 
         expect(await registerMainSessionGroupWatch({ sessionKey: watched, agentId: "main" })).toBe(
           true,
@@ -174,7 +179,7 @@ describe.skipIf(!mixedAgentConnection)("attempt watched-session prompt refresh",
         expect(() => late(systemPrompt)).toThrow(
           "This agent run is no longer active. Start a new turn to retry.",
         );
-        expect(prepared.runtimeContextFragments).toEqual(emptySnapshot);
+        expect(watchedData(prepared)).toEqual(emptySnapshot);
         expect(deniedDatabaseCalls).toEqual([]);
       });
     });

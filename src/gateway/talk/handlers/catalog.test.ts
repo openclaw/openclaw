@@ -2,13 +2,17 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as authSnapshots from "../../../agents/auth-profiles/runtime-snapshots.js";
+import type { RuntimeAuthProfileStore } from "../../../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
   assertSecretInputResolved,
   UnresolvedSecretInputError,
 } from "../../../config/types.secrets.js";
 import { validateConfigObject } from "../../../config/validation-core.js";
+import * as eligibility from "../../../plugins/manifest-contract-eligibility.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
+import { expectPartialCall } from "../../../test-utils/expect-partial-call.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
 import { roleClient, rolePolicyConfig } from "../../session-sharing.test-utils.js";
 import { preparedTalkSessionProjection as projection } from "../test-helpers.js";
@@ -110,47 +114,385 @@ describe("talk.catalog handler", () => {
     });
   });
 
-  it("keeps configured streaming choices when Talk explicitly uses media understanding", async () => {
+  it("keeps the inherited alias that supplied readiness when the canonical entry is empty", async () => {
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([
       {
-        id: "catalog-streaming",
-        label: "Catalog Streaming",
-        resolveConfig: ({ rawConfig }) => rawConfig,
-        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
+        id: "openai",
+        label: "OpenAI",
+        aliases: ["openai-realtime"],
+        isConfigured: ({ providerConfig }) => providerConfig.enabled === true,
         createSession: () => {
-          throw new Error("Catalog reads must not open a transcription session");
+          throw new Error("unexpected session");
         },
       },
     ]);
     const respond = await invokeTalkHandler("talk.catalog", {
-      config: {
-        ...voiceCallConfig({
-          streaming: {
-            provider: "catalog-streaming",
-            providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
-          },
-        }),
-        talk: { transcription: { provider: "media-understanding" } },
-      },
+      config: voiceCallConfig({
+        streaming: {
+          provider: "openai-realtime",
+          providers: { openai: {}, "openai-realtime": { enabled: true } },
+        },
+      }),
     });
-    expectRespondOk(respond, {
+    expect(mockCallArg(respond, 0, 1)).toMatchObject({
       transcription: {
-        source: "media-understanding",
-        ready: false,
-        providers: [],
-        streamingProviders: [
-          {
-            id: "catalog-streaming",
-            label: "Catalog Streaming",
-            configured: true,
-            modes: ["transcription"],
-            transports: ["gateway-relay"],
-            brains: ["none"],
-          },
-        ],
+        ready: true,
+        providers: [{ id: "openai", configured: true, selectionId: "openai-realtime" }],
       },
     });
   });
+
+  it("does not pin an inherited alias when neither spelling has provider settings", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "openai",
+        label: "OpenAI",
+        aliases: ["openai-realtime"],
+        isConfigured: () => true,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: voiceCallConfig({ streaming: { provider: "openai-realtime" } }),
+    });
+    const result = mockCallArg(respond, 0, 1) as { transcription: { providers: unknown[] } };
+    expect(result.transcription.providers[0]).not.toHaveProperty("selectionId");
+  });
+
+  it("reflects plugin disable and re-enable on the first catalog read", async () => {
+    const talk = { transcription: { provider: "deepgram" } };
+    let config: OpenClawConfig = { talk };
+    const context = { getRuntimeConfig: () => config };
+    const provider = {
+      id: "deepgram",
+      label: "Deepgram",
+      isConfigured: () => true,
+      createSession: () => {
+        throw new Error("unexpected session");
+      },
+    };
+    for (const enabled of [true, false, true]) {
+      config = { talk, plugins: { entries: { deepgram: { enabled } } } };
+      mocks.listRealtimeTranscriptionProviders.mockReturnValue(enabled ? [provider] : []);
+      const result = await invokeTalkHandler("talk.catalog", { config, context });
+      expect(mockCallArg(result, 0, 1)).toMatchObject({
+        transcription: { ready: enabled, providers: enabled ? [{ id: "deepgram" }] : [] },
+      });
+    }
+  });
+
+  it("tracks xAI auth aliases and expires a token without a store write", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const config = voiceCallConfig({ streaming: { provider: "xai" } });
+    const context = { getRuntimeConfig: () => config };
+    const expires = Date.now() + 10000;
+    let present = false;
+    const revision = vi
+      .spyOn(authSnapshots, "getRuntimeAuthProfileStoreSnapshotsRevision")
+      .mockReturnValue(0);
+    const reader = vi
+      .spyOn(authSnapshots, "prepareRuntimeAuthProfileStoreSnapshotReader")
+      .mockImplementation(() => (): RuntimeAuthProfileStore => ({
+        version: 1,
+        profiles: present
+          ? { "x-ai:fixture": { provider: "x-ai", type: "token", token: "fixture", expires } }
+          : {},
+      }));
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "xai",
+        label: "xAI",
+        aliases: ["xai-realtime"],
+        isConfigured: () => present && Date.now() < expires,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    try {
+      const check = async (ready: boolean) => {
+        const respond = await invokeTalkHandler("talk.catalog", { config, context });
+        expect(mockCallArg(respond, 0, 1)).toMatchObject({ transcription: { ready } });
+      };
+      await check(false);
+      present = true;
+      revision.mockReturnValue(1);
+      await check(true);
+      vi.setSystemTime(expires);
+      await check(false);
+    } finally {
+      vi.useRealTimers();
+      reader.mockRestore();
+      revision.mockRestore();
+    }
+  });
+
+  it("refreshes dictation on the first read after adding or removing a provider key", async () => {
+    const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreSnapshotsRevision");
+    const globalRevision = vi
+      .spyOn(authSnapshots, "getRuntimeAuthProfileStoreCredentialsRevision")
+      .mockReturnValue(0);
+    let config: OpenClawConfig = {
+      ...voiceCallConfig({ streaming: { provider: "deepgram" } }),
+      talk: { agentId: "writer" },
+      agents: { defaults: { systemAgent: { agentId: "ops" } } },
+    };
+    const context = { getRuntimeConfig: () => config };
+    let savedKey = false;
+    let keySelected = true;
+    let otherProfile = false;
+    let expired = true;
+    const slow = createDeferred<boolean>();
+    const reader = vi
+      .spyOn(authSnapshots, "prepareRuntimeAuthProfileStoreSnapshotReader")
+      .mockImplementation((dir) => () => ({
+        version: 1,
+        profiles: {
+          ...(savedKey || (otherProfile && dir.includes("writer"))
+            ? {
+                "deepgram:key": {
+                  type: "token" as const,
+                  provider: "deepgram",
+                  token: "fixture",
+                  expires: expired ? 1 : Date.now() + 86400000,
+                },
+              }
+            : {}),
+          ...(otherProfile
+            ? { "other:key": { type: "api_key" as const, provider: "other", key: "fixture" } }
+            : {}),
+        },
+        order: { deepgram: [keySelected ? "deepgram:key" : "deepgram:other"] },
+      }));
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "deepgram",
+        label: "Deepgram",
+        isConfigured: () => false,
+        isConfiguredAsync: async ({ cfg }) =>
+          otherProfile
+            ? slow.promise
+            : Boolean(cfg?.models?.providers?.deepgram?.apiKey) ||
+              (savedKey &&
+                !expired &&
+                keySelected &&
+                cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    try {
+      const check = async (ready: boolean) => {
+        const respond = await invokeTalkHandler("talk.catalog", { config, context });
+        expect(mockCallArg(respond, 0, 1)).toMatchObject({
+          transcription: { ready, providers: [{ id: "deepgram", configured: ready }] },
+        });
+        return mockCallArg(respond, 0, 1);
+      };
+      revision.mockReturnValue(0);
+      await check(false);
+      config = {
+        ...config,
+        models: {
+          providers: {
+            deepgram: { baseUrl: "https://example.test", models: [], apiKey: "fixture" },
+          },
+        },
+      };
+      await check(true);
+      config = { ...config, models: undefined };
+      await check(false);
+      savedKey = true;
+      revision.mockReturnValue(1);
+      await check(false);
+      expired = false;
+      revision.mockReturnValue(2);
+      await check(true);
+      config = { ...config, auth: { order: { deepgram: ["deepgram:other"] } } };
+      await check(false);
+      config = { ...config, auth: undefined };
+      await check(true);
+      keySelected = false;
+      revision.mockReturnValue(3);
+      await check(false);
+      keySelected = true;
+      revision.mockReturnValue(4);
+      await check(true);
+      savedKey = false;
+      revision.mockReturnValue(5);
+      const warm = await check(false);
+      otherProfile = true;
+      revision.mockReturnValue(6);
+      globalRevision.mockReturnValue(1);
+      config = {
+        ...config,
+        env: { vars: { UNRELATED_SETTING: "changed" } },
+        tools: {
+          media: { models: [{ provider: "unrelated", model: "vision", capabilities: ["image"] }] },
+        },
+        plugins: {
+          ...config.plugins,
+          entries: { ...config.plugins?.entries, unrelatedChannel: { enabled: true } },
+        },
+        models: {
+          providers: {
+            unrelated: { baseUrl: "https://example.test", models: [], apiKey: "unrelated-fixture" },
+          },
+        },
+      };
+      const respond = vi.fn();
+      const pending = callTalkHandler("talk.catalog", { params: {}, config, context, respond });
+      try {
+        await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+        expect(mockCallArg(respond, 0, 1)).toBe(warm);
+      } finally {
+        slow.resolve(false);
+        await pending;
+      }
+    } finally {
+      reader.mockRestore();
+      globalRevision.mockRestore();
+      revision.mockRestore();
+    }
+  });
+
+  it("does not retain the previous setup owner or cleared Talk override on the first read after saving", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "deepgram",
+        label: "Deepgram",
+        isConfigured: () => true,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const configFor = (agentId: string, media: boolean): OpenClawConfig => ({
+      ...voiceCallConfig({ streaming: { provider: "deepgram" } }),
+      agents: { defaults: { systemAgent: { agentId } } },
+      talk: {
+        agentId: "writer",
+        transcription: media ? { provider: "media-understanding" } : undefined,
+      },
+    });
+    let config = configFor("ops", true);
+    const context = { getRuntimeConfig: () => config };
+    const read = () => invokeTalkHandler("talk.catalog", { config, context });
+    expectRespondOk(await read(), {
+      transcription: expect.objectContaining({
+        source: "media-understanding",
+        keyOwnerAgentId: "ops",
+      }),
+    });
+    config = configFor("finance", true);
+    expectRespondOk(await read(), {
+      transcription: expect.objectContaining({
+        source: "media-understanding",
+        keyOwnerAgentId: "finance",
+      }),
+    });
+    config = configFor("finance", false);
+    expectRespondOk(await read(), {
+      transcription: expect.objectContaining({
+        source: "streaming",
+        activeProvider: "deepgram",
+        keyOwnerAgentId: "finance",
+      }),
+    });
+  });
+
+  it("does not tell unselected providers the user selected them while listing choices", async () => {
+    const checks: Array<boolean | undefined> = [];
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "saved",
+        label: "Saved",
+        isConfigured: () => false,
+        isConfiguredAsync: async ({ selectedExplicitly }) => {
+          checks.push(selectedExplicitly);
+          return selectedExplicitly === true;
+        },
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const read = (provider: string) =>
+      invokeTalkHandler("talk.catalog", { config: { talk: { transcription: { provider } } } });
+    const passive = await read("media-understanding");
+    expect(mockCallArg(passive, 0, 1)).toMatchObject({
+      transcription: { streamingProviders: [{ id: "saved", configured: false }] },
+    });
+    expect(checks).not.toContain(true);
+    const selected = await read("saved");
+    expect(mockCallArg(selected, 0, 1)).toMatchObject({
+      transcription: {
+        activeProvider: "saved",
+        ready: true,
+        providers: [{ id: "saved", configured: true }],
+      },
+    });
+    expect(checks.at(-1)).toBe(true);
+  });
+
+  it.each([
+    { local: true, baseUrl: undefined, location: { local: true } },
+    { local: false, baseUrl: undefined, location: { local: false } },
+    { local: false, baseUrl: "https://example.test", location: {} },
+  ])(
+    "keeps streaming choices on the media path (local=$local, endpoint=$baseUrl)",
+    async ({ local, baseUrl, location }) => {
+      mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+        {
+          id: "catalog-streaming",
+          label: "Catalog Streaming",
+          local,
+          apiKeyRequired: true,
+          resolveConfig: ({ rawConfig }) => ({ ...rawConfig, baseUrl }),
+          isConfigured: () => false,
+          isConfiguredAsync: async ({ providerConfig }) =>
+            providerConfig.apiKey === "catalog-test-key",
+          createSession: () => {
+            throw new Error("Catalog reads must not open a transcription session");
+          },
+        },
+      ]);
+      const respond = await invokeTalkHandler("talk.catalog", {
+        config: {
+          ...voiceCallConfig({
+            streaming: {
+              provider: "catalog-streaming",
+              providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
+            },
+          }),
+          talk: { transcription: { provider: "media-understanding" } },
+        },
+      });
+      expectRespondOk(respond, {
+        transcription: {
+          keyOwnerAgentId: "main",
+          source: "media-understanding",
+          ready: false,
+          providers: [],
+          streamingProviders: [
+            {
+              id: "catalog-streaming",
+              label: "Catalog Streaming",
+              ...location,
+              authRoute: "api-key",
+              configured: true,
+              modes: ["transcription"],
+              transports: ["gateway-relay"],
+              brains: ["none"],
+            },
+          ],
+        },
+      });
+    },
+  );
 
   it("reads independent provider sections while speech availability is pending", async () => {
     const realtimeRead = createDeferred<boolean>();
@@ -487,6 +829,7 @@ describe("talk.catalog handler", () => {
             ],
           },
           transcription: {
+            keyOwnerAgentId: "main",
             source: "streaming",
             ready: true,
             activeProvider: "openai",
@@ -608,12 +951,10 @@ describe("talk.catalog handler", () => {
     const catalog = expectRespondOk(respond) as {
       realtime: { providers: Array<Record<string, unknown>> };
     };
-    expect(resolveBrowserSessionAuthRoute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentId: "voice",
-        providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
-      }),
-    );
+    expectPartialCall(resolveBrowserSessionAuthRoute, {
+      agentId: "voice",
+      providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
+    });
     expect(JSON.stringify(catalog)).not.toContain("synthetic-not-public");
     expect(catalog.realtime.providers[0]).toMatchObject({
       authRoute: "api-key",
@@ -635,12 +976,10 @@ describe("talk.catalog handler", () => {
       },
     });
     expect(JSON.stringify(catalog)).not.toContain("gpt-live-test-canary");
-    expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerConfigOverrides: { model: "gpt-live-test-canary" },
-        agentId: expect.any(String),
-      }),
-    );
+    expectPartialCall(mocks.resolveConfiguredRealtimeVoiceProviderAsync, {
+      providerConfigOverrides: { model: "gpt-live-test-canary" },
+      agentId: expect.any(String),
+    });
     expect(catalog.realtime.providers[0]).toMatchObject({ configured: true });
   });
 
@@ -805,6 +1144,45 @@ describe("talk.catalog handler", () => {
       });
     },
   );
+
+  it("keeps healthy streaming choices on the media route when an unloaded descriptor throws", async () => {
+    using ids = vi
+      .spyOn(eligibility, "listAvailableManifestContractValues")
+      .mockReturnValue(["broken-stt", "mistral", "openai"]);
+    const active = {
+      id: "openai",
+      label: "Active",
+      isConfigured: () => false,
+      createSession: vi.fn(),
+    };
+    mocks.listRealtimeTranscriptionProviders.mockImplementation(() => [active]);
+    mocks.getRealtimeTranscriptionProvider.mockImplementation((id) => {
+      if (id === "broken-stt") {
+        throw new Error("synthetic descriptor failure");
+      }
+      return id === "mistral" ? { ...active, id, label: "Unloaded" } : undefined;
+    });
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: { talk: { transcription: { provider: "media-understanding" } } },
+      client: readClient(),
+    });
+    expect(ids).toHaveBeenCalledWith(
+      expect.objectContaining({ contract: "realtimeTranscriptionProviders" }),
+    );
+    expect(mocks.getRealtimeTranscriptionProvider).toHaveBeenCalledWith(
+      "broken-stt",
+      expect.anything(),
+    );
+    expect(mockCallArg(respond, 0, 1)).toMatchObject({
+      transcription: {
+        source: "media-understanding",
+        streamingProviders: [
+          { id: "openai", configured: false },
+          { id: "mistral", configured: false },
+        ],
+      },
+    });
+  });
 
   it("includes a provider-map transcription provider missing from the active registry", async () => {
     const openai = {

@@ -1,6 +1,9 @@
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
+import type { AutomationChecks } from "../cron/automation-checks-schema.js";
 import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
+import type { ReplyRunLane } from "../process/lanes.js";
+import type { AutomationCreationPlan } from "../shared/automation-creation.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
@@ -24,6 +27,8 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  replyLane?: ReplyRunLane;
+  watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
@@ -54,6 +59,10 @@ export type AgentRunContext = {
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;
+  automationCreationPlans?: {
+    declared?: AutomationCreationPlan;
+    pending: Map<string, Set<string>>;
+  };
   cronRunsByJobId?: Map<
     string,
     {
@@ -62,6 +71,7 @@ export type AgentRunContext = {
       assertCurrent?: () => void;
       closed?: boolean;
       result?: AutomationResult;
+      checks?: AutomationChecks;
     }
   >;
   registeredAt?: number;
@@ -88,12 +98,21 @@ export type AgentRunContextOwnership = {
   sweepProtectedClaimIds: Set<string>;
   preserveAfterRelease: boolean;
   clearRequested: boolean;
+  clearRequestedAt?: number;
   exclusiveClaimId?: string;
   clearListeners?: Map<string, (claimId: string) => void>;
 };
 
 export type AgentRunRegistryState = {
   contexts: Map<string, AgentRunContext>;
+  metrics?: {
+    subscribers: number;
+    startedAt: number;
+    installs: number;
+    replacements: number;
+    clears: number;
+    sweeps: number;
+  };
   owners: Map<string, AgentRunContextOwnership>;
   queuedRunContextLeases?: WeakMap<AgentRunContext, number>;
   lifecycleGeneration: string;
