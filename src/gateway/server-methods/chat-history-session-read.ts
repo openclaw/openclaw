@@ -289,6 +289,9 @@ export async function prepareChatHistorySessionRead({
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
+              // As at selection, writer admission and initialization do not grant access.
+              // Keep identity, membership and sharing changes as publication barriers.
+              sessionAccessOnly: true,
             });
             releaseFacts = facts.release;
             if (!(await publication.verify())) {

@@ -628,3 +628,48 @@ it.each([false, true])(
       }
     }),
 );
+
+it("keeps completed history stable as a successor replaces the root and finishes its run", () =>
+  withCronTranscript(async ({ latest, baseKey, cron, storePath, query, withDetail }) => {
+    persistHistory([
+      withDetail({
+        sessionId: latest.sessionId,
+        sessionKey: `${baseKey}:run:${latest.sessionId}`,
+      }),
+    ]);
+    await patchSessionEntryCore(latest, () => ({ status: "done", lastRunId: "completed-hook" }));
+    let reads = 0;
+    const context = await createHistoryReadContext({
+      cron,
+      cronStorePath: storePath,
+      readChatStartupProjection: async () => {
+        reads++;
+        const cronSession = await prepareCronSession({
+          cfg: { agents: { entries: { main: {} } } },
+          agentId: "main",
+          sessionKey: baseKey,
+          nowMs: Date.now(),
+          forceNew: true,
+        });
+        await createPersistCronSessionEntry({
+          cronSession,
+          agentSessionKey: baseKey,
+          workspaceDir: process.cwd(),
+          persistSessionEntry: createCronSessionRowWriter({
+            agentId: "main",
+            agentSessionKey: baseKey,
+          }),
+        })();
+
+        await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
+          status: "done",
+          lastRunId: "queued-successor",
+        }));
+        return undefined;
+      },
+    });
+    const result = await query({ runId: "public-old-run" }, {}, context);
+    expect(reads).toBe(1);
+    expect(result.ok, JSON.stringify(result.calls)).toBe(true);
+    expectMessages(result, "Latest run only");
+  }));
