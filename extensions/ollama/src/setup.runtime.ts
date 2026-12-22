@@ -44,6 +44,8 @@ import { pullOllamaModel, pullOllamaModelNonInteractive } from "./setup-pull.js"
 
 export { buildOllamaProvider, resolveOllamaSetupDefaultBaseUrl };
 
+// This wizard API passes the same prompter, but not the pre-setup config, to selection.
+const pendingSetup = new WeakMap<WizardPrompter, { baseUrl: string; ids: Set<string> }>();
 const OLLAMA_SUGGESTED_MODELS_LOCAL = [OLLAMA_DEFAULT_MODEL];
 const OLLAMA_SUGGESTED_MODELS_LOCAL_CLOUD = OLLAMA_CLOUD_DEFAULT_MODELS.map(
   (model) => `${model.id}:cloud`,
@@ -164,13 +166,20 @@ function applyOllamaProviderConfig(
           // Auth patches keep omitted fields. Clear the old default explicitly
           // when setup connects to a different server.
           ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
-          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) =>
-            applyOllamaSetupLimits(model, baseUrl, {
+          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) => {
+            if (
+              OLLAMA_SUGGESTED_MODELS_LOCAL.includes(model.id) &&
+              !discoveredModelsByName?.has(model.id)
+            ) {
+              const saved = existing?.models?.find((row) => row.id === model.id);
+              model.input = saved?.input ?? model.input;
+            }
+            return applyOllamaSetupLimits(model, baseUrl, {
               configuredModel: configuredModel(model.id),
               providerApi: current?.api,
               providerMaxTokens,
-            }),
-          ),
+            });
+          }),
         },
       },
     },
@@ -322,6 +331,10 @@ export async function promptAndConfigureOllama(params: {
     return OLLAMA_SUGGESTED_MODELS_LOCAL;
   };
   const suggestedModelNames = await resolveHostBackedSuggestedModelNames();
+  pendingSetup.set(prompter, {
+    baseUrl,
+    ids: new Set(cfg.models?.providers?.ollama?.models.map((row) => row.id) ?? []),
+  });
   const cloudDefaultModelId = suggestedModelNames.find(isOllamaCloudModel);
   const defaultModelId =
     selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ?? cloudDefaultModelId;
@@ -547,13 +560,21 @@ export async function ensureOllamaModelPulled(params: {
   model: string;
   prompter: WizardPrompter;
 }): Promise<void> {
+  const setup = pendingSetup.get(params.prompter);
+  pendingSetup.delete(params.prompter);
   if (!params.model.startsWith("ollama/")) {
     return;
   }
   const baseUrl =
     readProviderBaseUrl(params.config.models?.providers?.ollama) ?? OLLAMA_DEFAULT_BASE_URL;
   const modelName = params.model.slice("ollama/".length);
-  if (isOllamaCloudModel(modelName)) {
+  const provider = params.config.models?.providers?.ollama;
+  const row = provider?.models?.find((candidate) => candidate.id === modelName);
+  if (
+    isOllamaCloudModel(modelName) ||
+    row?.baseUrl ||
+    (row && (row.api ?? provider?.api) !== "ollama")
+  ) {
     return;
   }
   const { models } = await fetchOllamaModels(baseUrl);
@@ -567,5 +588,22 @@ export async function ensureOllamaModelPulled(params: {
   }
   if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
+  }
+  if (setup?.baseUrl !== baseUrl || !row) {
+    return;
+  }
+  const existing = setup.ids.has(modelName);
+  if (
+    existing &&
+    (!OLLAMA_SUGGESTED_MODELS_LOCAL.includes(modelName) || !row.input?.includes("image"))
+  ) {
+    return;
+  }
+  const { capabilities } = await queryOllamaModelShowInfo(baseUrl, modelName);
+  const vision = capabilities?.includes("vision");
+  if (existing && vision === false) {
+    row.input = row.input.filter((input) => input !== "image");
+  } else if (!existing && vision) {
+    row.input = ["text", "image"];
   }
 }

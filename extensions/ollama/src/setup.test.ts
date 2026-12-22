@@ -335,6 +335,43 @@ describe("ollama setup", () => {
     );
   });
 
+  it.each([
+    { saved: "gemma4:latest", inputs: ["vision"], vision: true, expected: ["text", "image"] },
+    { saved: "gemma4", inputs: ["vision"], vision: true, expected: ["text", "image"] },
+    { saved: "gemma4", inputs: ["vision"], vision: false, expected: ["text"] },
+    { saved: "gemma4", inputs: [], vision: true, expected: ["text"] },
+  ])("checks a download after $saved ($inputs) with vision=$vision", async (test) => {
+    const oldModel = buildOllamaModelDefinition(test.saved, undefined, test.inputs);
+    const previous = { baseUrl: "http://old-host:11434", maxTokens: 4096, models: [oldModel] };
+    const cfg = { models: { providers: { ollama: previous } } };
+    const fetchMock = createOllamaFetchMock({
+      capabilities: { gemma4: test.vision ? ["completion", "vision"] : ["completion"] },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({
+      confirm: vi.fn().mockResolvedValueOnce(false),
+      progress: () => ({ update: vi.fn(), stop: vi.fn() }),
+    });
+    const result = await promptAndConfigureOllama({ cfg, prompter });
+
+    expect(prompter.confirm).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
+    const config = applyProviderAuthConfigPatch(cfg, result.config);
+    expect(config.models?.providers?.ollama).not.toHaveProperty("maxTokens");
+    await ensureOllamaModelPulled({
+      config,
+      model: "ollama/gemma4",
+      prompter,
+    });
+    const rows = config.models?.providers?.ollama?.models;
+    if (test.saved === "gemma4:latest") {
+      expect(rows?.find((row) => row.id === test.saved)).toEqual(oldModel);
+    }
+    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(test.expected);
+  });
+
   it("skips a broken model and continues setup when one inspection fails", async () => {
     const prompter = createLocalPrompter({ confirm: vi.fn() });
     const baseFetch = createOllamaFetchMock({
