@@ -12,7 +12,6 @@ import {
 import { recoverConfigFromLastKnownGoodCore } from "./io.observe-recovery.js";
 import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
 import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
-import { hashConfigRaw } from "./io.read-helpers.js";
 import { recoverConfigFromJsonRootSuffixWithContext } from "./io.recovery.js";
 import {
   prepareConfigRecoveryFromContext,
@@ -49,9 +48,12 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
     observedAt,
   });
   const lastGoodPath = `${configPath}.last-good`;
-  const lastGoodRaw = await deps.fs.promises.readFile(lastGoodPath, "utf-8").catch(() => null);
+  const readCopy = (file: string) => deps.fs.promises.readFile(file, "utf-8").catch(() => null);
+  const lastGoodRaw = await readCopy(lastGoodPath);
+  const copyPath = lastGoodRaw ? lastGoodPath : `${configPath}.bak`;
+  const copyRaw = lastGoodRaw || (await readCopy(copyPath));
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
-  const before = entry.lastKnownGood?.bytes ?? Buffer.byteLength(lastGoodRaw ?? "");
+  const before = entry.lastKnownGood?.bytes ?? Buffer.byteLength(copyRaw ?? "");
   const lastKnownGood = { gatewayMode: null, ...entry.lastKnownGood, bytes: before };
   const suspicious = resolveConfigObserveSuspiciousReasons({
     ...entry,
@@ -59,15 +61,10 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
     parsed,
     lastKnownGood,
   });
-  const canKeep = current.gatewayMode && collectPollutedSecretPlaceholders(parsed).length === 0;
   const notice =
-    !exists || !valid || !suspicious.length || (canKeep && lastGoodRaw === raw)
+    !exists || !valid || !suspicious.length || (current.gatewayMode && lastGoodRaw === raw)
       ? null
-      : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${
-          lastGoodRaw && hashConfigRaw(lastGoodRaw) === entry.lastPromotedGood?.hash
-            ? ` To go back, stop the Gateway and copy ${lastGoodPath} over it.${canKeep ? ` If the current file is right, copy it over ${lastGoodPath} and restart the Gateway.` : ""}`
-            : " Compare it with the backups beside it."
-        }`;
+      : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${copyRaw ? ` Compare it with ${copyPath}.` : ""}`;
   return { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice };
 }
 
