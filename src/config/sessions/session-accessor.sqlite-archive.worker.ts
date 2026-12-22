@@ -78,7 +78,8 @@ import type { ColdPreparationReply } from "./session-cold-storage-prepare-proces
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
-import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+import { transcriptEventJsonSql, transcriptPayloadRelation } from "./transcript-payload-read.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 type ArchiveWorkerData = (
   | SqliteArchiveOneShotWorkerData
@@ -108,11 +109,12 @@ function* readTranscriptArchiveRows(
     }
     return;
   }
+  assertTranscriptV2Coverage(database.db, sessionId);
   const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
   yield* iterateSqliteQuerySync(
     database.db,
     db
-      .selectFrom("transcript_events")
+      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
       .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc"),

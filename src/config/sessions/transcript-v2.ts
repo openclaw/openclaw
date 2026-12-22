@@ -53,27 +53,40 @@ export function replaceTranscriptV2Payload(
   payload: TranscriptPayloadRecord,
 ): void {
   releaseTranscriptV2Position(database, sessionId, seq);
+  insertTranscriptV2Payloads(database, sessionId, [{ seq, payload }]);
+}
+
+export function insertTranscriptV2Payloads(
+  database: EngineConnection,
+  sessionId: string,
+  rows: readonly { seq: number; payload: TranscriptPayloadRecord }[],
+): void {
+  if (!rows.length) {
+    return;
+  }
   const db = getNodeSqliteKysely<TranscriptV2Database>(database);
   const block = randomUUID();
-  if (!payload.event_utf8_bytes) {
-    throw new Error("Missing V2 replacement byte length");
-  }
-  executeSqliteQuerySync(
-    database,
-    db.insertInto("transcript_v2_cells").values({
+  const spans: TranscriptV2Database["transcript_v2_spans"][] = [];
+  const cells = rows.map(({ seq, payload }) => {
+    if (!payload.event_utf8_bytes) {
+      throw new Error("Missing V2 replacement byte length");
+    }
+    const last = spans.at(-1);
+    if (last && last.end_seq === seq) {
+      last.end_seq++;
+    } else {
+      spans.push({ session_id: sessionId, first_seq: seq, end_seq: seq + 1, block_id: block });
+    }
+    return {
       block_id: block,
       seq,
       event_json: payload.event_json,
       event_zstd: payload.event_zstd,
       event_utf8_bytes: payload.event_utf8_bytes,
-    }),
-  );
-  executeSqliteQuerySync(
-    database,
-    db
-      .insertInto("transcript_v2_spans")
-      .values({ session_id: sessionId, first_seq: seq, end_seq: seq + 1, block_id: block }),
-  );
+    };
+  });
+  executeSqliteQuerySync(database, db.insertInto("transcript_v2_cells").values(cells));
+  executeSqliteQuerySync(database, db.insertInto("transcript_v2_spans").values(spans));
 }
 
 export function releaseTranscriptV2Position(
@@ -81,44 +94,50 @@ export function releaseTranscriptV2Position(
   sessionId: string,
   seq: number,
 ): void {
+  releaseTranscriptV2Range(database, sessionId, seq, seq + 1);
+}
+
+export function releaseTranscriptV2Range(
+  database: EngineConnection,
+  sessionId: string,
+  first: number,
+  end: number,
+): void {
   if (!hasTranscriptV2Storage(database)) {
     return;
   }
   const db = getNodeSqliteKysely<TranscriptV2Database>(database);
-  const span = executeSqliteQueryTakeFirstSync(
+  const spans = executeSqliteQuerySync(
     database,
     db
       .selectFrom("transcript_v2_spans")
       .selectAll()
       .where("session_id", "=", sessionId)
-      .where("first_seq", "<=", seq)
-      .where("end_seq", ">", seq)
-      .orderBy("first_seq", "desc")
-      .limit(1),
-  );
-  if (!span) {
-    return;
-  }
-  if (seq + 1 < span.end_seq) {
-    executeSqliteQuerySync(
-      database,
-      db.insertInto("transcript_v2_spans").values({ ...span, first_seq: seq + 1 }),
-    );
-  }
-  if (seq === span.first_seq) {
-    executeSqliteQuerySync(
-      database,
-      db
-        .deleteFrom("transcript_v2_spans")
-        .where("session_id", "=", sessionId)
-        .where("first_seq", "=", seq),
-    );
-  } else {
+      .where("first_seq", "<", end)
+      .where("end_seq", ">", first),
+  ).rows;
+  for (const span of spans) {
+    if (span.first_seq >= first && span.end_seq <= end) {
+      executeSqliteQuerySync(
+        database,
+        db
+          .deleteFrom("transcript_v2_spans")
+          .where("session_id", "=", sessionId)
+          .where("first_seq", "=", span.first_seq),
+      );
+      continue;
+    }
+    if (span.first_seq < first && span.end_seq > end) {
+      executeSqliteQuerySync(
+        database,
+        db.insertInto("transcript_v2_spans").values({ ...span, first_seq: end }),
+      );
+    }
     executeSqliteQuerySync(
       database,
       db
         .updateTable("transcript_v2_spans")
-        .set({ end_seq: seq })
+        .set(span.first_seq < first ? { end_seq: first } : { first_seq: end })
         .where("session_id", "=", sessionId)
         .where("first_seq", "=", span.first_seq),
     );
@@ -127,7 +146,8 @@ export function releaseTranscriptV2Position(
       db
         .deleteFrom("transcript_v2_cells")
         .where("block_id", "=", span.block_id)
-        .where("seq", "=", seq)
+        .where("seq", ">=", Math.max(first, span.first_seq))
+        .where("seq", "<", Math.min(end, span.end_seq))
         .where((eb) =>
           eb.not(
             eb.exists(

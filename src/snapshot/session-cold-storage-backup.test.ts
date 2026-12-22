@@ -555,6 +555,182 @@ it("preserves a divergent fork when its parent goes cold and full state is resto
   );
 });
 
+it.each(["full archive capture", "SQLite snapshot"] as const)(
+  "%s restores a cold V2 parent and its shared hot fork without the source",
+  async (kind) => {
+    const state = await createOpenClawTestState({ layout: "state-only", scenario: "minimal" });
+    states.push(state);
+    const sourcePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+    const parent = { agentId: "main", storePath: sourcePath, sessionKey, sessionId: currentId };
+    const child = {
+      ...parent,
+      sessionKey: `${sessionKey}:v2-fork`,
+      sessionId: "v2-backup-child",
+    };
+    const shared = [
+      messageEvent("question", null, { role: "user", content: "Shared V2 question" }),
+      messageEvent("answer", "question", { role: "assistant", content: "Shared V2 answer" }),
+    ];
+    const parentTail = messageEvent("private-tail", "answer", {
+      role: "user",
+      content: "Parent only before backup",
+    });
+    const childTail = messageEvent("private-tail", "answer", {
+      role: "user",
+      content: "Child only before backup",
+    });
+    const parentEvents = [
+      { type: "session", version: 3, id: parent.sessionId },
+      ...shared,
+      parentTail,
+    ];
+    const childEvents = [
+      { type: "session", version: 3, id: child.sessionId },
+      ...shared,
+      childTail,
+    ];
+    await expect(
+      createSessionEntryWithTranscript(
+        parent,
+        () => ({
+          ok: true,
+          entry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+          transcriptEvents: parentEvents,
+        }),
+        { transcriptStorage: "v2" },
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      createSessionEntryWithTranscript(
+        child,
+        () => ({
+          ok: true,
+          entry: { sessionId: child.sessionId, updatedAt: Date.now() },
+          transcriptEvents: childEvents,
+          transcriptSourceId: parent.sessionId,
+        }),
+        { transcriptStorage: "v2" },
+      ),
+    ).resolves.toMatchObject({ ok: true });
+    const options = { agentId: "main", path: sourcePath };
+    await waitForSessionTranscriptIndexReconcile(options);
+    await closeOpenClawAgentDatabaseByPathAsync(sourcePath, "main");
+    {
+      using source = new DatabaseSync(sourcePath, { readOnly: true });
+      expect(
+        source.prepare("SELECT session_id FROM transcript_v2_heads ORDER BY session_id").all(),
+      ).toEqual([{ session_id: parent.sessionId }, { session_id: child.sessionId }]);
+      expect(
+        source
+          .prepare(
+            `SELECT cell.seq, COUNT(DISTINCT owner.session_id) AS owners
+             FROM transcript_v2_cells AS cell
+             JOIN transcript_v2_spans AS owner
+               ON owner.block_id = cell.block_id
+              AND owner.first_seq <= cell.seq AND owner.end_seq > cell.seq
+             WHERE cell.seq IN (1, 2)
+             GROUP BY cell.block_id, cell.seq ORDER BY cell.seq`,
+          )
+          .all(),
+      ).toEqual([
+        { seq: 1, owners: 2 },
+        { seq: 2, owners: 2 },
+      ]);
+    }
+    replaceSessionEntrySync(parent, {
+      ...loadSessionEntry(parent),
+      sessionId: parent.sessionId,
+      updatedAt: 1,
+    });
+    setTranscriptActivity(options, parent.sessionId);
+    await expect(
+      runSessionColdStorageMaintenance({ config: maintenanceConfig(sourcePath) }),
+    ).resolves.toEqual({ archivedTranscripts: 1, externalizedTranscripts: 0 });
+    expect(() => loadTranscriptEventsSync(parent)).toThrow(/cold storage/);
+    expect(loadTranscriptEventsSync(child)).toEqual(childEvents);
+
+    let restore: () => Promise<string>;
+    if (kind === "full archive capture") {
+      const runtime = createTestRuntime();
+      const archive = await backupCreateCommand(runtime, {
+        output: path.join(state.root, "v2-backup.tar.gz"),
+        includeWorkspace: false,
+      });
+      restore = async () => {
+        const restored = await backupRestoreCommand(runtime, {
+          archive: archive.archivePath,
+          target: path.join(state.root, "restored-v2-archive"),
+        });
+        return path.join(
+          restored.targetPath,
+          buildBackupArchivePath(archive.archiveRoot, sourcePath),
+        );
+      };
+    } else {
+      const provider = createLocalSqliteSnapshotProvider({
+        repositoryPath: path.join(state.root, "v2-snapshots"),
+      });
+      const snapshot = await provider.create({ path: sourcePath, identity });
+      restore = async () => {
+        const targetPath = path.join(state.root, "restored-v2.sqlite");
+        await provider.restoreFresh(snapshot.ref, targetPath);
+        return targetPath;
+      };
+    }
+    await closeOpenClawAgentDatabaseByPathAsync(sourcePath, "main");
+    await fs.rename(state.agentDir(), path.join(state.root, "original-v2-agent"));
+    await expect(fs.access(sourcePath)).rejects.toMatchObject({ code: "ENOENT" });
+    const restoredPath = await restore();
+    const restoredParent = { ...parent, storePath: restoredPath };
+    const restoredChild = { ...child, storePath: restoredPath };
+    expect(loadSessionEntry(restoredParent)?.sessionId).toBe(parent.sessionId);
+    expect(loadSessionEntry(restoredChild)?.sessionId).toBe(child.sessionId);
+    expect(() => loadTranscriptEventsSync(restoredParent)).toThrow(/cold storage/);
+    expect(loadTranscriptEventsSync(restoredChild)).toEqual(childEvents);
+    await restoreSessionColdTranscript(restoredParent);
+    await expect(loadTranscriptEvents(restoredParent)).resolves.toEqual(parentEvents);
+    await expect(loadTranscriptEvents(restoredChild)).resolves.toEqual(childEvents);
+
+    const parentNext = messageEvent("after-restore", "private-tail", {
+      role: "assistant",
+      content: "Parent only after restore",
+    });
+    const childNext = messageEvent("after-restore", "private-tail", {
+      role: "assistant",
+      content: "Child only after restore",
+    });
+    await appendTranscriptMessage(restoredParent, {
+      eventId: parentNext.id,
+      parentId: parentNext.parentId,
+      message: parentNext.message,
+    });
+    await expect(loadTranscriptEvents(restoredChild)).resolves.toEqual(childEvents);
+    await appendTranscriptMessage(restoredChild, {
+      eventId: childNext.id,
+      parentId: childNext.parentId,
+      message: childNext.message,
+    });
+    await expect(loadTranscriptEvents(restoredParent)).resolves.toMatchObject([
+      ...parentEvents,
+      parentNext,
+    ]);
+    await expect(loadTranscriptEvents(restoredChild)).resolves.toMatchObject([
+      ...childEvents,
+      childNext,
+    ]);
+    await waitForSessionTranscriptIndexReconcile({ ...options, path: restoredPath });
+    await closeOpenClawAgentDatabaseByPathAsync(restoredPath, "main");
+    using restored = new DatabaseSync(restoredPath, { readOnly: true });
+    expect(
+      restored
+        .prepare("SELECT session_id FROM transcript_v2_heads WHERE session_id = ?")
+        .get(child.sessionId),
+    ).toEqual({ session_id: child.sessionId });
+    expect(restored.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
+    expect(restored.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  },
+);
+
 it("restores detached session artifacts only with a full-state backup", async () => {
   const fixture = await createColdFixture();
   const { sourcePath } = fixture;

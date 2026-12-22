@@ -44,7 +44,8 @@ import {
   selectSessionColdBatch,
 } from "./session-cold-storage-selection.js";
 import { selectSessionTranscriptFtsRows } from "./session-transcript-fts.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { transcriptEventJsonSql, transcriptPayloadRelation } from "./transcript-payload-read.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 async function prepareExternalization(
   input: SessionColdBatchInput,
@@ -321,6 +322,7 @@ function prepareSessionColdArchiveInWorker(
           ) {
             throw new Error("Transcript changed before cold archive preparation");
           }
+          assertTranscriptV2Coverage(database.db, plan.sessionId);
           const db = getNodeSqliteKysely<DB>(database.db);
           const encodeRange = (sequences: number[]): void => {
             const firstSeq = sequences[0]!;
@@ -350,7 +352,7 @@ function prepareSessionColdArchiveInWorker(
               for (const row of iterateSqliteQuerySync(
                 database.db,
                 db
-                  .selectFrom("transcript_events")
+                  .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
                   .select([
                     "seq",
                     "created_at",

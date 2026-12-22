@@ -22,6 +22,7 @@ import {
   readTranscriptPayload,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
+import { releaseTranscriptV2Range } from "./transcript-v2.js";
 
 type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
@@ -137,6 +138,7 @@ export function retainSessionColdNavigationInTransaction(
       .where("seq", ">", afterSeq)
       .where("seq", "<=", slice.lastSeq),
   );
+  releaseTranscriptV2Range(database.db, sessionId, afterSeq + 1, slice.lastSeq + 1);
   if (slice.hasNavigatedPayloads) {
     executeSqliteQuerySync(
       database.db,

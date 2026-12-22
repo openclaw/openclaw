@@ -29,10 +29,25 @@ export function assertTranscriptV2Coverage(database: EngineConnection, sessionId
   if (!hasTranscriptV2Storage(database)) {
     return;
   }
-  const db = getNodeSqliteKysely<TranscriptV2Database & Pick<DB, "transcript_events">>(database);
+  const db = getNodeSqliteKysely<
+    TranscriptV2Database & Pick<DB, "transcript_events" | "session_transcript_cold_archives">
+  >(database);
   const head = executeSqliteQueryTakeFirstSync(
     database,
-    db.selectFrom("transcript_v2_heads").select("next_seq").where("session_id", "=", sessionId),
+    db
+      .selectFrom("transcript_v2_heads")
+      .select("next_seq")
+      .select((eb) =>
+        eb
+          .exists(
+            eb
+              .selectFrom("session_transcript_cold_archives as archive")
+              .select("archive.session_id")
+              .whereRef("archive.session_id", "=", "transcript_v2_heads.session_id"),
+          )
+          .as("cold"),
+      )
+      .where("session_id", "=", sessionId),
   );
   if (!head) {
     return;
@@ -46,6 +61,9 @@ export function assertTranscriptV2Coverage(database: EngineConnection, sessionId
   );
   if (!rows || rows.count !== head.next_seq || (rows.last ?? -1) !== head.next_seq - 1) {
     throw new Error("Incomplete V2 transcript: missing logical positions");
+  }
+  if (head.cold) {
+    return;
   }
   const missing = executeSqliteQueryTakeFirstSync(
     database,

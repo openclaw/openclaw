@@ -226,7 +226,15 @@ The first V1-only read-boundary layer is isolated from the feature: the existing
 
 The retained integration moves V2 detection and coverage into a read-only implementation and keeps SQL types with the schema owner. Seventy-one affected local tests and the same three Gateway scenarios passed after that extraction. Review found a stale E2E type-only import; it was redirected to the type's owner and the E2E typecheck passed. Runtime source remained identical to the replayed snapshot. This is the first separately reviewable layer, not the complete landing split or a performance improvement.
 
-Cold archive preparation and archive-backed history eviction still encounter physical payload readers and fail before live history is deleted. Whole-file SQLite backup appears to retain the new objects by construction, but a V2 restore round trip remains unproven. Mixed-format and cross-store lifecycle coverage, archive recovery, compatibility floors, integrated performance comparisons, remaining boundary extractions and the landing sequence remain unfinished. The fork planner still hydrates inherited payloads; removing that work is deferred. Keep the creation setting off on live installations.
+### Mixed stores and archive recovery, 2026-12-22
+
+Eight [mixed-format cases](../../src/config/sessions/session-transcript-mixed-format.test.ts) cover V1-to-V2 and V2-to-V1 prepared forks within and across stores, an independent V2-to-V2 cross-store copy, rejected creation and retry, and replay of direct-worker V2-to-V1 forks. Reopening under the opposite creation policy left existing histories in their original format and independently writable. This tests policy selection at the creation API, not a live configuration rollout. The direct parent-fork worker still has no V2 destination option.
+
+Cold preparation and archive-backed eviction both failed on V2 message rows before the archive readers used logical payloads. Cleanup now releases only the archived window's swept ranges. The cold marker keeps the verified archive authoritative during restore; the worker reconstructs private message cells before publishing hot history. The [lifecycle cases](../../src/config/sessions/session-transcript-v2-lifecycle.test.ts) verify reclamation, surviving-fork reads, append after restore, recovery after an interrupted batch and reopen, and visible failure followed by recovery when the archive is temporarily unavailable.
+
+Both [full-state backup and SQLite snapshot restore](../../src/snapshot/session-cold-storage-backup.test.ts) recovered a cold V2 parent and a divergent hot child with the original agent directory unavailable. Subsequent writes with matching event IDs remained independent. The 23 backup tests and 81 V1 cold-storage and eviction regressions passed. These checks used disposable stores and left the schema, reader floor and retention policy unchanged.
+
+Broader creation-policy coverage, compatibility floors, integrated performance comparisons, remaining boundary extractions and the landing sequence remain unfinished. The fork planner still hydrates inherited payloads; removing that work is deferred. Keep the creation setting off on live installations.
 
 ## Decision log
 

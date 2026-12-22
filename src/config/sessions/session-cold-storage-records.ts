@@ -18,6 +18,12 @@ import {
   type TranscriptPayloadRecord,
   type PreparedTranscriptPayload,
 } from "./transcript-payload.js";
+import { isTranscriptV2 } from "./transcript-v2-read.js";
+import {
+  insertTranscriptV2Payloads,
+  prepareTranscriptV2Payload,
+  releaseTranscriptV2Range,
+} from "./transcript-v2.js";
 
 export type SessionColdWriteRecord = SessionColdRecord & {
   preparedPayload?: PreparedTranscriptPayload;
@@ -29,6 +35,7 @@ function createColdEventInserter(
   mode: "restore" | "navigation",
 ) {
   type Row = TranscriptPayloadRecord & { session_id: string; seq: number; created_at: number };
+  const restoreV2 = mode === "restore" && isTranscriptV2(database.db, sessionId);
   const inserts = new Map<number, ReturnType<typeof prepareInsert>>();
   const prepareInsert = (count: number) =>
     prepareSqliteQuerySync<readonly Row[]>(database.db, (parameter) =>
@@ -76,17 +83,35 @@ function createColdEventInserter(
       insert = prepareInsert(rows.length);
       inserts.set(rows.length, insert);
     }
-    insert(
-      rows.map((row) => ({
+    const cells: { seq: number; payload: TranscriptPayloadRecord }[] = [];
+    const events = rows.map((row) => {
+      const payload =
+        mode === "navigation"
+          ? prepareColdTranscriptPayload(database.db, row.eventJson)
+          : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
+              .payload;
+      const navigation = restoreV2
+        ? prepareTranscriptV2Payload(database.db, row.eventJson, JSON.parse(row.eventJson), payload)
+        : undefined;
+      if (navigation) {
+        cells.push({ seq: row.seq, payload });
+      }
+      return {
         session_id: sessionId,
         seq: row.seq,
         created_at: row.createdAt,
-        ...(mode === "navigation"
-          ? prepareColdTranscriptPayload(database.db, row.eventJson)
-          : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
-              .payload),
-      })),
-    );
+        ...(navigation ?? payload),
+      };
+    });
+    insert(events);
+    if (restoreV2) {
+      const first = rows[0]!.seq;
+      if (rows.some((row, i) => row.seq !== first + i)) {
+        throw new Error("Incomplete V2 transcript: noncontiguous archive rows");
+      }
+      releaseTranscriptV2Range(database.db, sessionId, first, first + rows.length);
+      insertTranscriptV2Payloads(database.db, sessionId, cells);
+    }
   };
 }
 
