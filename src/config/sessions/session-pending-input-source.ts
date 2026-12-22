@@ -16,6 +16,7 @@ async function readPendingInputSource<T>(
   idempotencyKey: string,
   pendingOnly: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
+  requesterSettleOnly?: true,
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
@@ -37,6 +38,7 @@ async function readPendingInputSource<T>(
               sessionId,
               idempotencyKey,
               pendingOnly,
+              requesterSettleOnly,
             },
           },
           binding.authority,
@@ -74,6 +76,7 @@ async function readPendingInputSource<T>(
           sessionId,
           idempotencyKey,
           pendingOnly,
+          requesterSettleOnly,
         },
         env: captured.env,
         source: {
@@ -102,6 +105,26 @@ export type SubmittedInputWithSource = {
     userStopped: boolean;
   };
 };
+
+export async function hasCommittedRequesterSettleInput(
+  scope: PendingInputScope,
+  idempotencyKey: string,
+): Promise<boolean> {
+  return (
+    (await readPendingInputSource(
+      scope,
+      idempotencyKey,
+      false,
+      ({ current, pending, committed, committedRequesterSettle }) =>
+        current &&
+        !pending &&
+        (committedRequesterSettle === true ||
+          (committed?.provenance?.sourceTool === "subagent_settle" &&
+            readMessageIdempotencyKey(committed) === idempotencyKey)),
+      true,
+    )) ?? false
+  );
+}
 
 type SubmittedInputReadOptions = { includeSource: true; strictRetryComparison?: true };
 
