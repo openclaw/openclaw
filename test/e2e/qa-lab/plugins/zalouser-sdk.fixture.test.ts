@@ -8,7 +8,7 @@ afterEach(async () => {
   const results = await Promise.allSettled(
     cleanups
       .splice(0)
-      .reverse()
+      .toReversed()
       .map((stop) => stop()),
   );
   for (const result of results) {
