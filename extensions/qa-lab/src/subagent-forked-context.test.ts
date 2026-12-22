@@ -246,7 +246,13 @@ async function runForkEvidence(
             ? [projectedInput(projectedHistory)]
             : evidence === "instructions-only"
               ? [{ ...userInput(parentPrompt), role: "developer" }, userInput(currentTask)]
-              : [...history, userInput(`[Mon 2026-08-31 12:00 UTC] ${currentTask}`)];
+              : [
+                  ...history,
+                  userInput(`[Mon 2026-08-31 12:00 UTC] ${currentTask}`),
+                  userInput(
+                    "OpenClaw runtime context:\nSystem prompt update. The sections below replace earlier sections.\nEnd OpenClaw runtime context.",
+                  ),
+                ];
         const child = {
           cursor: 13,
           prompt: currentTask,
