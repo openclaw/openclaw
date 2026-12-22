@@ -35,9 +35,9 @@ import {
   type StagedCandidate,
 } from "./setup-inference-core.js";
 
-const rejectedKeyMessage = renderClassifiedAssistantRequestFailureCopy({
-  code: "api_key_rejected",
-});
+const rejectedKeyMessages = ["api_key_rejected", "api_key_expired"].map((code) =>
+  renderClassifiedAssistantRequestFailureCopy({ code }),
+);
 
 export type SetupCredentialActivationReceipt = {
   rollback: () => Promise<void>;
@@ -65,7 +65,7 @@ export async function withPreparedSetupCredentialAccess(
         return result;
       }
       const rejected =
-        (rejectedKeyMessage && result.error.includes(rejectedKeyMessage)) ||
+        rejectedKeyMessages.some((message) => message && result.error.includes(message)) ||
         (result.status === "auth" &&
           isRejectedApiKeyMessage(
             result.error.replace(/\b(?:x-api-key|api key you provided)\b/gi, "API key"),
