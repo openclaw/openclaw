@@ -48,6 +48,19 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "transcriptByteCompactionLatch",
 ] as const satisfies readonly (keyof InternalSessionEntry)[];
 
+/** Fork lineage for readers outside the Gateway; the recorded room stays internal. */
+export function projectPublicForkSource(
+  forkSource: InternalSessionEntry["forkSource"],
+): InternalSessionEntry["forkSource"] {
+  return (
+    forkSource && {
+      sessionKey: forkSource.sessionKey,
+      sessionId: forkSource.sessionId,
+      ...(forkSource.entryId ? { entryId: forkSource.entryId } : {}),
+    }
+  );
+}
+
 function stripPrivateSessionEntryFields(
   entry: InternalSessionEntry,
   identity: "public" | "execution",
@@ -73,6 +86,9 @@ function stripPrivateSessionEntryFields(
     ) {
       Reflect.deleteProperty(projected, key);
     }
+  }
+  if (identity === "public" && projected.forkSource) {
+    projected.forkSource = projectPublicForkSource(projected.forkSource);
   }
   if (identity === "public" && projected.createdActor) {
     projected.createdActor = resolveSessionCreatorActor(projected.createdActor);

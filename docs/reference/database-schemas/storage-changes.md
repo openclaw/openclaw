@@ -3461,3 +3461,12 @@ one), and the occurrence's admitted owner bit.
   check. Sessions spawned by the older Gateway behave as before this change.
 
 There is no SQL migration, table, column, index, or schema-version change.
+
+## Fork conversation scope
+
+A new fork of a channel group or channel session stores its room as
+`forkSource.conversationScope` (`{ channel, kind, id }`) in
+`session_nodes.entry_json`, written once by the shared fork-source builder.
+Scheduled runs the fork owns read it for the room's tool policy; public entries
+omit it. Older forks have none (no backfill), and older Gateways ignore it. No
+SQL or schema change.

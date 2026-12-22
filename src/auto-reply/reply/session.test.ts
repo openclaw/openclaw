@@ -58,6 +58,7 @@ import { maybeHandleResetCommand } from "./commands-reset.js";
 import { parseInlineSessionDirectives } from "./directive-handling.parse.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
+import { forkOrigin } from "./session-fork-origin.test-support.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import {
   registerSessionInitializationAdmissionTests,
@@ -528,10 +529,7 @@ describe("initSessionState thread forking", () => {
     expect(result.sessionEntry.totalTokensFresh).toBe(false);
 
     expect(result.sessionEntry.forkedFromParent).toBe(true);
-    expect(result.sessionEntry.forkSource).toEqual({
-      sessionKey: parentSessionKey,
-      sessionId: parentSessionId,
-    });
+    expect(result.sessionEntry.forkSource).toEqual(forkOrigin(parentSessionKey, parentSessionId));
     expect(result.sessionEntry).not.toHaveProperty("sessionFile");
     expect(result.sessionEntry.permissionMode).toBeUndefined();
     expect(result.sessionEntry.nativeRuntimeConsent).toBeUndefined();
@@ -601,10 +599,7 @@ describe("initSessionState thread forking", () => {
 
     expect(first.sessionEntry.sessionId).not.toBe("preseed-thread-session");
     expect(first.sessionEntry.forkedFromParent).toBe(true);
-    expect(first.sessionEntry.forkSource).toEqual({
-      sessionKey: parentSessionKey,
-      sessionId: parentSessionId,
-    });
+    expect(first.sessionEntry.forkSource).toEqual(forkOrigin(parentSessionKey, parentSessionId));
     expect(first.sessionEntry.totalTokens).toBeUndefined();
     expect(first.sessionEntry.totalTokensFresh).toBe(false);
     expect(first.sessionEntry.abortedLastRun).toBe(false);

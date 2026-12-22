@@ -1,6 +1,7 @@
 import { cliBackendSupportsSessionFork } from "../agents/cli-backends.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import { forkCliSessionBindings } from "../config/sessions/cli-session-binding.js";
+import { buildSessionForkSource } from "../config/sessions/session-entry-lineage.js";
 
 export function buildForkedGatewaySessionEntry(
   entry: SessionEntry,
@@ -14,10 +15,8 @@ export function buildForkedGatewaySessionEntry(
     sessionId: fork.sessionId,
     lifecycleRunId: undefined,
     lastRunId: undefined,
-    forkSource: previousEntry?.forkSource ?? {
-      sessionKey: parent.sessionKey,
-      sessionId: parent.entry.sessionId,
-    },
+    // Write-once: an existing fork keeps its recorded source and room.
+    forkSource: previousEntry?.forkSource ?? buildSessionForkSource(parent),
     ...(previousEntry?.sessionId && previousEntry.sessionId !== fork.sessionId
       ? { previousSessionId: previousEntry.sessionId }
       : {}),

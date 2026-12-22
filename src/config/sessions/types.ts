@@ -681,7 +681,24 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
-export type InternalSessionEntryCore = SessionEntryCore & {
+/** Room identity only: never resolved permissions or a sender. */
+export type SessionConversationScope = {
+  channel: string;
+  kind: "group" | "channel";
+  id: string;
+};
+
+/** Fork lineage as stored. Public entries carry only the SessionEntry fields. */
+export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource"]> & {
+  /**
+   * Room a Gateway fork belongs to, recorded once when the fork is created. Scheduled runs it
+   * owns apply that room's tool policy, as they do in the room's own session.
+   */
+  conversationScope?: SessionConversationScope;
+};
+
+export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
+  forkSource?: InternalSessionForkSource;
   /**
    * Written only by cron run preparation on a child-placement `:run:` row, so a
    * session the run spawns can resolve its memory audience through that parent.
@@ -763,11 +780,8 @@ export interface InternalSessionEntry extends InternalSessionEntryCore {}
 
 export function isTerminalSessionStatus(status: unknown): status is PersistedSessionRunStatus {
   return (
-    status === "done" ||
-    status === "failed" ||
-    status === "interrupted" ||
-    status === "killed" ||
-    status === "timeout"
+    typeof status === "string" &&
+    ["done", "failed", "interrupted", "killed", "timeout"].includes(status)
   );
 }
 

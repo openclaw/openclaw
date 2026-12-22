@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { InferResult } from "kysely";
 import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -79,6 +80,10 @@ function hydrateCanonicalRepairEntry(row: CanonicalRepairRow): SessionEntry {
           sessionKey: row.fork_source_session_key,
           sessionId: row.fork_source_session_id,
           ...(row.fork_source_entry_id ? { entryId: row.fork_source_entry_id } : {}),
+          // The room lives only in entry_json; repairs must not drop it.
+          ...(isRecord(record.forkSource) && record.forkSource.conversationScope
+            ? { conversationScope: record.forkSource.conversationScope }
+            : {}),
         }
       : undefined;
   const delivery =

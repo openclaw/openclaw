@@ -1,5 +1,8 @@
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
+import {
+  projectPublicForkSource,
+  projectPublicSessionEntry,
+} from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
@@ -83,6 +86,9 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
       Reflect.set(parent, key, child);
       pending.push(child);
     }
+  }
+  if (copied.forkSource) {
+    copied.forkSource = projectPublicForkSource(copied.forkSource);
   }
   return copied;
 }

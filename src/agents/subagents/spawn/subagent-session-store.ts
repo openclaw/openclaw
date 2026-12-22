@@ -36,6 +36,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "subagentRole"
   | "subagentControlScope"
   | "spawnedBy"
+  | "forkSource"
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
@@ -182,6 +183,7 @@ const capabilityFields = [
   "subagentRole",
   "subagentControlScope",
   "spawnedBy",
+  "forkSource",
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
@@ -200,6 +202,15 @@ function recordCapabilityRead(
       entry && capabilityFields.map((field) => ({ field, value: structuredClone(entry[field]) })),
   });
   return entry;
+}
+
+/** True for a read that needs worker preparation while no prepared read is active to supply it. */
+export function isUnpreparedSessionCapabilityRead(error: unknown): boolean {
+  return (
+    error instanceof SessionCapabilityReadRequired &&
+    !preparedReads.getStore() &&
+    !legacyReader.getStore()
+  );
 }
 
 class SessionCapabilityReadRequired extends Error {

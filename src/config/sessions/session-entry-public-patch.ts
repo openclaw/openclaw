@@ -61,10 +61,32 @@ function clearGenerationPrivateFieldsForRotatedSessionPatch(
     : publicPatch;
 }
 
-export function preserveGenerationPrivateFields(
+/** Public reads omit the fork's recorded room; an echoed lineage must not erase it. */
+function preserveForkConversationScope(
   persistedEntry: InternalSessionEntry,
   publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
+  const persisted = persistedEntry.forkSource;
+  const patched = publicPatch.forkSource;
+  if (
+    !persisted?.conversationScope ||
+    !patched ||
+    patched.sessionKey !== persisted.sessionKey ||
+    patched.sessionId !== persisted.sessionId
+  ) {
+    return publicPatch;
+  }
+  return {
+    ...publicPatch,
+    forkSource: { ...patched, conversationScope: persisted.conversationScope },
+  };
+}
+
+export function preserveGenerationPrivateFields(
+  persistedEntry: InternalSessionEntry,
+  inputPatch: Partial<SessionEntry>,
+): Partial<InternalSessionEntry> {
+  const publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
   const nextSessionId = Object.hasOwn(publicPatch, "sessionId")
     ? publicPatch.sessionId
     : persistedEntry.sessionId;

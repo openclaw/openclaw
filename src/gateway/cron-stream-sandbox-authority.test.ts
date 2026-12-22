@@ -13,9 +13,10 @@ import {
   loadTranscriptEvents,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { createAccountCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -652,3 +653,29 @@ it.each(["member", "owner", "definition"] as const)(
     });
   },
 );
+
+it("denies exec to a stream that runs in a fork of a restricted room", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    const ownerSessionKey = fixture.target.sessionKey;
+    fixture.config.channels = { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } };
+    Object.assign(fixture.job, {
+      owner: { sessionKey: ownerSessionKey, accountId: "default" },
+      scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+        ownerSessionKey,
+        ownerAccountId: "default",
+      }),
+    });
+    fixture.job.payload = { kind: "agentTurn", message: "watch", toolsAllow: ["exec"] };
+
+    (await fixture.prepare()).release();
+    fixture.replaceSession({
+      forkSource: {
+        sessionKey: "agent:main:telegram:group:dev",
+        sessionId: "room-session",
+        conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+      },
+    });
+
+    await expect(fixture.prepare()).rejects.toThrow("Sandbox stream session or resource changed");
+  });
+});

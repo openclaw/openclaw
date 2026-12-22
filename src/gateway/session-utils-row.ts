@@ -25,6 +25,7 @@ import {
 } from "../config/sessions.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
+import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -424,7 +425,7 @@ export function materializeSessionRow(
     createdSurface: entry?.createdSurface,
     ...projectSessionRowProfiles(input),
     createdAt: entry?.createdAt,
-    forkSource: entry?.forkSource,
+    forkSource: projectPublicForkSource(entry?.forkSource),
     previousSessionId: entry?.previousSessionId,
     kind: resolveGatewaySessionKind(key, entry),
     label: entry?.label,
