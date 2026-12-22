@@ -7,9 +7,11 @@ upstream actionlint. To try the derivative in a **trusted developer checkout**:
 pre-commit run --hook-stage manual actionlint-workflow-audit --all-files
 ```
 
-When editing `.github/actionlint.yaml` or `.github/actionlint.yml`, run from the
-checkout containing the edit, but take the hook and its baseline config from a
-separate, independently trusted clean checkout containing the matching policy:
+By default the hook reads `.github/actionlint.yaml` from the local
+`origin/main` ref, not from the working tree. Fetch trusted `origin/main` before
+running if you need its latest policy. To check a proposed config change with
+a specific trusted revision, run from the checkout containing the edit and
+select a separate, independently trusted clean checkout at that revision:
 
 ```sh
 export WORKFLOW_AUDIT_POLICY=/absolute/path/to/trusted-policy-checkout
@@ -17,11 +19,13 @@ pre-commit run --config "$WORKFLOW_AUDIT_POLICY/.pre-commit-config.yaml" \
   --hook-stage manual actionlint-workflow-audit --all-files
 ```
 
-The hook authenticates the launcher before executing it. The launcher checks the
-manifest, parser patch, baseline config, executable, ShellCheck archive and
-Pyflakes wheel. The manual check requires both external linters: Python steps
-are analyzed, not executed, using the hook's isolated Python and the verified
-wheel. Stock Workflow Sanity does not provision Pyflakes.
+With `WORKFLOW_AUDIT_POLICY` set, the hook uses the selected checkout's
+committed `HEAD` config. Proposed config files are checked for validity but do
+not set the scan policy. The hook authenticates the launcher, which verifies
+the manifest, parser patch, executable, ShellCheck archive and Pyflakes wheel.
+The manual scan reports ShellCheck diagnostics even when the stock path policy
+ignores them. Python steps are analyzed, not executed. Stock Workflow Sanity
+does not provision Pyflakes.
 
 The first run needs network access to build or download the pinned tools unless
 they have already been provisioned. For a disconnected run, provide the verified
