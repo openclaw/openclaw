@@ -2,12 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as notes from "../../packages/terminal-core/src/note.js";
 import * as workspaceAliases from "../agents/workspace-alias-rebind.js";
 import {
   mergeWorkspaceSetupState,
   readWorkspaceStateSnapshot,
   replaceWorkspaceAttestation,
 } from "../agents/workspace-state-store.js";
+import { applyCliProfileEnv } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
@@ -31,6 +33,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   closeOpenClawStateDatabaseForTest();
   await testState?.cleanup();
   testState = undefined;
@@ -89,6 +92,28 @@ async function repointAlias(params: { seedAttestedFile?: boolean; name?: string 
   link(replacement, alias);
   return { alias, original, replacement };
 }
+
+it.each<[string, string?, string?, string?]>([
+  ["openclaw"],
+  ["openclaw --profile work", "work"],
+  ["openclaw --profile default", "work", undefined, "default"],
+  ["openclaw --profile dev", "dev"],
+  ["openclaw --container demo", undefined, "demo"],
+])("keeps both repair commands scoped to %s", async (cli, profile, container, override) => {
+  const env = { OPENCLAW_PROFILE: profile };
+  if (override) {
+    applyCliProfileEnv({ profile: override, env });
+  }
+  vi.stubEnv("OPENCLAW_PROFILE", env.OPENCLAW_PROFILE);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+  const note = vi.spyOn(notes, "note").mockImplementation(() => {});
+  const cfg = buildAliasCfg((await repointAlias()).alias);
+  const [finding] = await collectRepointedWorkspaceAliasFindings(cfg);
+  const commands = `\`${cli} doctor --fix\` and confirm the move, or use \`${cli} doctor --fix --force\``;
+  expect(finding?.fixHint).toContain(commands);
+  await expect(runWorkspaceRepair(cfg, buildPrompter())).rejects.toThrow(commands);
+  expect(note).toHaveBeenCalledWith(expect.stringContaining(commands), "Workspace");
+});
 
 it.each(["configuration", "target"])("rechecks %s after confirmation", async (change) => {
   const { alias, original, replacement } = await repointAlias({ seedAttestedFile: true });

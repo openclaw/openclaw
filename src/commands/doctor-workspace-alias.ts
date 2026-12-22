@@ -8,6 +8,7 @@ import {
   type RepointedWorkspaceAliasFacts,
 } from "../agents/workspace-alias-rebind.js";
 import { listWorkspaceStateDirs } from "../agents/workspace-state-dirs.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshot } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -43,8 +44,6 @@ export type WorkspaceAliasFinding = {
 };
 
 const WORKSPACE_ALIAS_CHECK_ID = "core/doctor/workspace-alias";
-const REPAIR_HINT =
-  "If the same workspace moved, run `openclaw doctor --fix` and confirm the move, or use `openclaw doctor --fix --force`. Otherwise restore the original link or configure the intended workspace directly.";
 const REBIND_MESSAGES: Record<
   Exclude<Awaited<ReturnType<typeof rebindRepointedWorkspaceAlias>>, "rebound">,
   string
@@ -61,6 +60,12 @@ const REBIND_MESSAGES: Record<
   "configured-workspace-conflict":
     "Another workspace path still refers to the original location. Update the links for the moved workspace, then rerun doctor; no records were transferred.",
 };
+
+function formatWorkspaceAliasRepairHint(): string {
+  const fix = formatRecoveryCommand("openclaw doctor --fix");
+  const force = formatRecoveryCommand("openclaw doctor --fix --force");
+  return `If the same workspace moved, run \`${fix}\` and confirm the move, or use \`${force}\`. Otherwise restore the original link or configure the intended workspace directly.`;
+}
 
 export async function collectRepointedWorkspaceAliasFindings(
   cfg: OpenClawConfig,
@@ -85,7 +90,7 @@ export async function collectRepointedWorkspaceAliasFindings(
         category: "fix-now",
         docsUrl: "https://docs.openclaw.ai/cli/doctor/state-migrations",
         message,
-        fixHint: REPAIR_HINT,
+        fixHint: formatWorkspaceAliasRepairHint(),
       });
     }
     return findings;
@@ -139,7 +144,10 @@ async function maybeRepairRepointedWorkspaceAliases(params: {
             requiresInteractiveConfirmation: true,
           });
       if (!approved) {
-        note(`${description} No records were transferred. ${REPAIR_HINT}`, "Workspace");
+        note(
+          `${description} No records were transferred. ${formatWorkspaceAliasRepairHint()}`,
+          "Workspace",
+        );
         continue;
       }
       const outcome = await rebindRepointedWorkspaceAlias(
