@@ -750,7 +750,7 @@ src/gateway/conversation-turn.ts	1
 src/gateway/cron-creator-authority-grant.ts	12
 src/gateway/cron-stream-sandbox-authority.ts	4
 src/gateway/cron-stream-sandbox.ts	1
-src/gateway/dashboard-session-title.ts	6
+src/gateway/dashboard-session-title.ts	4
 src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
