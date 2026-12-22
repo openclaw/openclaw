@@ -1,10 +1,12 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { canSubmitBeforeChatHistory } from "../../lib/chat/commands.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
 } from "./chat-history-state.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
+import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { isChatBusy } from "./run-lifecycle.ts";
 
@@ -57,4 +59,23 @@ export async function waitForSubmittedRoute(host: ChatHost, sessionKey: string):
     return false;
   }
   return host.sessionKey === sessionKey;
+}
+
+export function canSubmitChatDraft(
+  host: ChatHost,
+  messageOverride?: string,
+  opts?: ChatSendSubmitOptions,
+) {
+  if (
+    isInitialChatHistoryUnavailable(host) &&
+    (opts?.intent ||
+      (!opts?.resumeQueuedMessageEditId &&
+        !canSubmitBeforeChatHistory(messageOverride ?? host.chatMessage)))
+  ) {
+    return false;
+  }
+  if (opts?.intent && chatProviderReviewRow(host)?.sendDisabledReason) {
+    return false;
+  }
+  return true;
 }

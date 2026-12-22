@@ -8,7 +8,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
@@ -47,6 +47,7 @@ import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
+  canSubmitChatDraft,
   reconnectSafeQueuedSendState,
   waitForSubmittedRoute,
 } from "./chat-send-eligibility.ts";
@@ -104,15 +105,7 @@ export async function handleSendChat(
     setChatError(host, t("chat.providerReview.pausedBody"));
     return undefined;
   }
-  if (
-    isInitialChatHistoryUnavailable(host) &&
-    (opts?.intent ||
-      (!opts?.resumeQueuedMessageEditId &&
-        !canSubmitBeforeChatHistory(messageOverride ?? host.chatMessage)))
-  ) {
-    return undefined;
-  }
-  if (opts?.intent && chatProviderReviewRow(host)?.sendDisabledReason) {
+  if (!canSubmitChatDraft(host, messageOverride, opts)) {
     return undefined;
   }
   const previousDraft = host.chatMessage;
@@ -345,11 +338,21 @@ export async function handleSendChat(
     ) {
       const submitKey = chatSubmitKey(host, "detached", message, attachmentsToSend);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
-        if (!(await waitForSubmittedRoute(host, submittedSessionKey))) {
-          return;
-        }
-        if (rejectOversizedAttachments()) {
-          return;
+        const request = chatOutboxOwner(host).admissions.beginRequest(
+          host,
+          submitGuardOptions.scope,
+          generateUUID(),
+        );
+        try {
+          if (
+            !(await waitForSubmittedRoute(host, submittedSessionKey)) ||
+            request.signal.aborted ||
+            rejectOversizedAttachments()
+          ) {
+            return;
+          }
+        } finally {
+          request.release();
         }
         const cleared = clearComposer("annotations");
         if (messageOverride == null) {

@@ -202,3 +202,35 @@ it.each([
     }
   },
 );
+
+it("does not send an /approve held by a pending model change after Stop", async () => {
+  const patch = createDeferred<SessionsPatchResult>();
+  const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+  initial.sessions[0]!.sessionId = "main";
+  const approval = "/approve approval-123 allow-once";
+  const host = modelHost({
+    currentSessionId: "main",
+    chatRunId: "active-run",
+    chatMessage: approval,
+    requestHandlers: {
+      "sessions.patch": () => patch.promise,
+      "sessions.list": initial,
+      "sessions.abort": { status: "aborted" },
+      "chat.send": { status: "started" },
+    },
+  });
+  await host.sessions.refresh({ agentId: "main", force: true });
+  const selection = switchChatModel(host, `openai/${model}`);
+  const send = handleSendChat(host);
+  try {
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await expect(selection).resolves.toBe(true);
+    await send;
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(host.chatMessage).toBe(approval);
+  } finally {
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.allSettled([selection, send]);
+  }
+});
