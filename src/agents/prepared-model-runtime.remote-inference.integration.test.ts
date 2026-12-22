@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { assert, afterEach, expect, it, vi } from "vitest";
 import { runPublishModelCatalog } from "../../scripts/publish-model-catalog.mts";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareModelPricingContext, resolveModelPricing } from "../model-catalog/pricing.js";
@@ -15,11 +16,17 @@ import { readRemoteModelCatalogAsync } from "../model-catalog/remote-store.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { resolveDecisionModelSetting } from "./decision-model-setting.js";
 import { resolveTieredModel } from "./embedded-agent-runner/model-resolution.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { buildAllowedModelSet } from "./model-selection.js";
+import {
+  mergeProviders,
+  mergeWithExistingProviderSecrets,
+  type ExistingProviderConfig,
+} from "./models-config.merge.js";
 import {
   catalogInput,
   createCatalogFixture,
@@ -449,4 +456,71 @@ it("keeps HF policy suffixes on the wire while using the router's base size", as
       });
     }
   });
+});
+
+it("carries registered HF chat size through refreshes without rewriting selected models", async ({
+  onTestFinished,
+}) => {
+  const provider = await registerSingleProviderPlugin(
+    await loadBundledProviderPlugin("huggingface"),
+  );
+  assert(provider.catalog);
+  const saved: Record<string, ExistingProviderConfig> = {};
+  const admitted: ExistingProviderConfig["models"] = [];
+  const id = "test/chat-4B";
+  const explicit = {
+    huggingface: {
+      baseUrl: "https://router.huggingface.co/v1",
+      models: [modelDefinition(id, { contextWindow: 32768 })],
+    },
+  };
+  const request = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("unexpected extra request"));
+  onTestFinished(() => {
+    request.mockRestore();
+  });
+  const small = 4_000_000_000;
+  const large = 70_000_000_000;
+  const ctx: Parameters<typeof provider.catalog.run>[0] = {
+    config: { models: { providers: explicit } },
+    env: {},
+    resolveProviderApiKey: () => ({ apiKey: "fixture", discoveryApiKey: "fixture" }),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+  };
+  for (const [counts, expected] of [
+    [[small, small], small],
+    [[large, small], undefined],
+    [[large], large],
+    [[undefined], undefined],
+  ] as const) {
+    const data = counts.map((parameterCount) => ({
+      id,
+      type: "chat",
+      parameterCount,
+      architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+      providers: [{ context_length: 65536 }],
+    }));
+    request.mockResolvedValueOnce(Response.json({ data }));
+    const result = await provider.catalog.run(ctx);
+    assert(result && "provider" in result);
+    expect(result.provider.models).toMatchObject([{ id, contextWindow: 65536 }]);
+    expect(result.provider.models[0]?.parameterCount).toBe(expected);
+    const merged = mergeWithExistingProviderSecrets({
+      nextProviders: mergeProviders({ implicit: { huggingface: result.provider }, explicit }),
+      existingProviders: saved,
+      secretRefManagedProviders: new Set(),
+    });
+    assert(merged.huggingface);
+    const { apiKey, ...route } = merged.huggingface;
+    assert(apiKey === undefined || typeof apiKey === "string");
+    saved.huggingface = { ...route, apiKey };
+    const row = saved.huggingface.models[0];
+    expect(row?.contextWindow).toBe(32768);
+    expect(row?.parameterCount).toBe(expected);
+    assert(row);
+    admitted.push(row);
+  }
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(admitted.map((row) => row.parameterCount)).toEqual([small, undefined, large, undefined]);
 });
