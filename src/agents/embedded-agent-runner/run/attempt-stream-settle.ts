@@ -555,7 +555,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     }
     const providerOptions = {
       ...options,
-      openclawThinkingExplicit: attempt.thinkingExplicit,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
     };
@@ -698,18 +697,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const serverToolClearingEnabled =
     contextPruning?.mode === "cache-ttl" &&
     isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
-  if (serverToolClearingEnabled) {
-    // One owner: the decision that suspends client-side pruning also hands the
-    // clearing request to the transport, so neither can happen without the other.
-    const baseStreamFn = session.agent.streamFn;
-    session.agent.streamFn = (model, context, options) => {
-      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
-      return baseStreamFn(model, context, requestOptions);
+  // Attach auth outermost so provider wrappers see the credential and explicit
+  // effort marker. Only request server clearing when client pruning is suspended.
+  const configuredStream = session.agent.streamFn;
+  session.agent.streamFn = wrapApiKey((model, context, options) => {
+    const providerOptions = {
+      ...options,
+      openclawThinkingExplicit: attempt.thinkingExplicit,
+      ...(serverToolClearingEnabled ? { cacheTtlPruning: { tools: contextPruning.tools } } : {}),
     };
-  }
-  // Agent turns carry no credential, and provider wrappers classify auth from
-  // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
-  session.agent.streamFn = wrapApiKey(session.agent.streamFn);
+    return configuredStream(model, context, providerOptions);
+  });
   if (suppressResponsesCompaction) {
     // Checkpoints already stored by older builds must not replace the engine's selection.
     session.agent.streamFn = wrapStreamFnWithMessageTransform(session.agent.streamFn, (messages) =>
