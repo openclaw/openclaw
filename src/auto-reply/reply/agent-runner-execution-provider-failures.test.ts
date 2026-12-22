@@ -1204,20 +1204,35 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
     const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
-    const payload = await rejectedPayload(
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new FailoverError(periodicLimitMessage, {
         reason: "rate_limit",
         provider: "anthropic",
         model: "claude-opus-4-1",
         rawError: periodicLimitMessage,
       }),
-      4,
+    );
+    const payload = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createNonDirectFailureSessionCtx(
+          expectDefined(NON_DIRECT_FAILURE_SURFACE_CASES[4], "failure surface"),
+        ),
+        followupRun: createFollowupRun({
+          config: {
+            ui: { prefs: { locale: "en" } },
+            agents: { defaults: { userTimezone: "UTC" } },
+          },
+        }),
+      }),
     );
     expect(payload.isError).toBe(true);
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).toContain("weekly limit");
-    expect(payload.text).toContain("resets 6pm");
+    expect(payload.text).toContain("retry in 18 hours");
+    expect(payload.text).toContain("Nov 26, 2026");
+    expect(payload.text).toContain("6:00 PM UTC");
     expect(payload.text).not.toContain("few minutes");
   });
 
