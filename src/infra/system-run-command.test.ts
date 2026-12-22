@@ -13,6 +13,9 @@ test("formats command arguments without losing whitespace", () => {
 test.each([
   { argv: ["busybox", "sh", "-c", "echo hi"], expected: "echo hi" },
   { argv: ["bash", "script.sh"], expected: null },
+  { argv: ["bash", "-c", "-o", "errexit", "-l", "--", "true"], expected: null },
+  { argv: ["bash", "--rcfile", "-i", "-c", "-e", "--", "true", "-i"], expected: "true" },
+  { argv: ["bash", "-c", "--", "-i"], expected: "-i" },
 ])("extracts the shell payload for $argv", ({ argv, expected }) => {
   expect(extractShellCommandFromArgv(argv)).toBe(expected);
 });

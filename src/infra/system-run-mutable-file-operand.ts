@@ -21,6 +21,8 @@ import {
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
+import { resolveExecFilePath } from "./executable-path.js";
+import { resolvePosixInlineCommand, resolveShellPositionalTargetIndex } from "./shell-inline-command.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   normalizePackageManagerExecToken,
@@ -58,7 +60,6 @@ import {
   isAmbiguousShellScriptPath,
   isLookupPreservingAssignment,
   resolvePosixShellOperand,
-  resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
@@ -402,7 +403,7 @@ async function resolveDirectScriptExecutableIndex(
   unwrapped: { argv: string[]; baseIndex: number },
   cwd: string | undefined,
 ): Promise<number | null> {
-  const executable = readTrimmedArgToken(unwrapped.argv, 0);
+  const executable = unwrapped.argv[0] ?? "";
   if (
     PACKAGE_MANAGER_EXECUTABLES.has(normalizeExecutableToken(executable)) ||
     !looksLikeExplicitPathToken(executable) ||
@@ -410,7 +411,7 @@ async function resolveDirectScriptExecutableIndex(
   ) {
     return null;
   }
-  const resolvedPath = path.resolve(cwd ?? process.cwd(), executable);
+  const resolvedPath = resolveExecFilePath(executable, cwd);
   return (await pathLooksMutableForShellPayload(resolvedPath)) ? unwrapped.baseIndex : null;
 }
 
@@ -430,8 +431,20 @@ async function resolveMutableFileOperandIndex(
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable)) {
       return null;
     }
-    const operand = resolvePosixShellScriptOperand(unwrapped.argv, executable);
-    return operand === null ? null : unwrapped.baseIndex + operand.index;
+    const operand = resolvePosixShellOperand(unwrapped.argv, executable);
+    if (!operand) {
+      return null;
+    }
+    if (!operand.inline) {
+      return unwrapped.baseIndex + operand.index;
+    }
+    const inline = resolvePosixInlineCommand(unwrapped.argv);
+    const index = resolveShellPositionalTargetIndex(unwrapped.argv, inline);
+    const target = index === null ? undefined : unwrapped.argv[index];
+    return index !== null && target?.includes("/") &&
+      (await pathLooksMutableForShellPayload(resolveExecFilePath(target, cwd)))
+      ? unwrapped.baseIndex + index
+      : null;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
@@ -599,7 +612,7 @@ async function shellStepNeedsStableBinding(
   if (!path.isAbsolute(firstToken)) {
     return true;
   }
-  const resolvedPath = path.resolve(cwd ?? process.cwd(), firstToken);
+  const resolvedPath = resolveExecFilePath(firstToken, cwd);
   if (await pathLooksMutableForShellPayload(resolvedPath)) {
     return true;
   }
@@ -617,7 +630,7 @@ async function requiresStableInterpreterBinding(
   ) {
     return true;
   }
-  const directExecutable = readTrimmedArgToken(unwrapped.argv, 0);
+  const directExecutable = unwrapped.argv[0] ?? "";
   if (
     looksLikeExplicitPathToken(directExecutable) &&
     !(await resolvesToExistingFile(directExecutable, cwd))

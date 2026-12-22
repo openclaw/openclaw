@@ -105,7 +105,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(allowed);
   });
 
-  it.each(["~", "~+", "~-"])(
+  it.each(["~", "~+", "~-", "./a[b"])(
     "keeps an interpreter below %s visible for inspection",
     async (prefix) => {
       const result = await evaluate(prefix + "/bin/python3 -c pass", {
@@ -123,6 +123,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "job[12]");
     makeExecutable(cwd, "job1");
+    makeExecutable(cwd, "job[12] ");
     const stable = makeExecutable(cwd, "stable");
     const script = makeExecutable(cwd, "job[12].ps1");
     const options = {
@@ -131,6 +132,12 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       allowlist: [{ pattern }, { pattern: stable }, { pattern: script }, { pattern: cwd + "/$" }],
     };
     for (const [command, allowed] of [
+      ['./"job[12] "', false],
+      ['./"job[12]"', true],
+      ['bash -c -e -- \'"$0"\u00a0"$@"\' ./stable 1', false],
+      ["bash -c -e -- '\"$0\"\u00a0' ./stable", false],
+      ["bash -c -e -- '\u00a0\"$0\"' ./stable", false],
+      ['bash -c -e -- \'"$0"\t"$@"\' ./stable 1', true],
       ['env ./"job"[12]', false],
       ['env ./"job[12]"', true],
       ["env ./stable *.txt", true],
@@ -150,6 +157,29 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       ['sh ./"stable "', false],
     ] as const) {
       expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(allowed);
+    }
+  });
+
+  it("checks the physical target of a literal path through a directory link", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const home = path.join(cwd, "home");
+    const literal = path.join(cwd, "~");
+    fs.mkdirSync(literal);
+    fs.mkdirSync(path.join(home, "subdir"), { recursive: true });
+    fs.symlinkSync("../home/subdir", path.join(literal, "link"));
+    const local = makeExecutable(literal, "job");
+    const other = makeExecutable(home, "job");
+    const env = { ...makePathEnv(cwd), HOME: home };
+    for (const [command, actual, neighbor] of [
+      ['"~"/job', local, other],
+      ['"~"/link/../job', other, local],
+      ["sh '~/link/../job'", other, local],
+      ["sh -c '\"$0\"' '~/link/../job'", other, local],
+    ] as const) {
+      const matches = async (pattern: string) =>
+        (await evaluate(command, { cwd, env, allowlist: [{ pattern }] })).allowlistSatisfied;
+      expect(await matches(neighbor), command).toBe(false);
+      expect(await matches(actual), command).toBe(true);
     }
   });
 

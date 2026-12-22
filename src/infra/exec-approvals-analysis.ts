@@ -60,8 +60,8 @@ export function resolvePlannedSegmentArgv(
   }
   const argv = [...baseArgv];
   const execution = segment.resolution?.execution;
-  const realPath = execution?.resolvedRealPath?.trim();
-  const lookupPath = execution?.resolvedPath?.trim();
+  const realPath = execution?.resolvedRealPath;
+  const lookupPath = execution?.resolvedPath;
   const resolvedExecutable =
     (options?.safeBin || (execution && isShellApplet(execution))) &&
     realPath &&

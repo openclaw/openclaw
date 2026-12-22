@@ -1040,6 +1040,20 @@ describe("mutable file operand binding", () => {
     });
   });
   it.runIf(process.platform !== "win32")(
+    "keeps a protected positional executable eligible through a shell wrapper",
+    async () => {
+      vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+      const shellCommand = "sh -c '\"$0\" \"$@\"' /bin/echo alpha '' beta";
+      const binding = await bind({
+        kind: "argv",
+        argv: ["/bin/bash", "-c", shellCommand],
+        shellCommand,
+      });
+      expect(scriptPaths(binding)).toEqual([]);
+      await expectRevalidation(binding);
+    },
+  );
+  it.runIf(process.platform !== "win32")(
     "binds protected executable identity without hashing or requiring one-shot approval",
     async () => {
       vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
@@ -1158,6 +1172,31 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(script, "# changed");
         await expectRevalidation(binding, cwd, false);
         fs.writeFileSync(script, "# initial");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["sh ./link/../job", "sh -c '\"$0\"' ./link/../job"])(
+    "rechecks the physical target of %s",
+    async (text) => {
+      await withTempDir("openclaw-system-run-binding-", async (raw) => {
+        const cwd = fs.realpathSync(raw);
+        fs.mkdirSync(path.join(cwd, "dir", "child"), { recursive: true });
+        fs.symlinkSync("dir/child", path.join(cwd, "link"));
+        const script = path.join(cwd, "dir", "job");
+        const neighbor = path.join(cwd, "job");
+        fs.writeFileSync(script, "true\n");
+        fs.writeFileSync(neighbor, "true\n");
+        const binding = await bind({ kind: "shell", text }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        fs.writeFileSync(neighbor, "false\n");
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false\n");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, "true\n");
         await expectRevalidation(binding, cwd);
       });
     },

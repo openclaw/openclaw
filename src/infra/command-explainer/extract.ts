@@ -288,7 +288,9 @@ function argvFromCommand(
     }
     const value = shellWordValue(nameNode, state.shell);
     uncertain = value.uncertain === true;
-    expandingExecutable = value.kind === "pattern" && nameNode.text.startsWith("~");
+    expandingExecutable =
+      value.kind === "pattern" &&
+      (nameNode.text.startsWith("~") || /\/[^/*?[{]+$/u.test(value.value));
     if (value.kind !== "literal" && !expandingExecutable) {
       return null;
     }

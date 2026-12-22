@@ -34,6 +34,7 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
+  resolvePosixInlineCommand,
   parseShellPositionalCarrier,
   POSIX_INLINE_COMMAND_FLAGS,
 } from "./shell-inline-command.js";
@@ -403,11 +404,7 @@ function canUseWrapperShellInvocation(
   ) {
     return false;
   }
-  return (
-    isShellExecutable(argv) &&
-    !hasPosixInteractiveStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS) &&
-    !hasPosixLoginStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS)
-  );
+  return isShellExecutable(argv) && !resolvePosixInlineCommand(argv).startup;
 }
 
 function wrapperPrefixForStep(step: CommandStep): string {

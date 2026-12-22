@@ -238,7 +238,29 @@ function isPowerShellOptionToken(token: string): boolean {
   return token.startsWith("-") || /^\/[A-Za-z][A-Za-z0-9]*$/.test(token);
 }
 
-export function resolveInlineCommandMatch(
+function isShellBoundaryWhitespace(charCode: number): boolean {
+  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
+}
+
+export function trimShellBoundaryWhitespace(command: string): string {
+  let start = 0;
+  let end = command.length;
+  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return command.slice(start, end);
+}
+
+function isPosixShortOption(token: string, option: string): boolean {
+  return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
+}
+
+export type PosixStartup = "login" | "interactive" | null;
+
+function scanInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
   options: {
@@ -248,7 +270,15 @@ export function resolveInlineCommandMatch(
     stopAtFirstNonOption?: boolean;
     valueOptions?: ReadonlySet<string>;
   } = {},
-): { command: string | null; valueTokenIndex: number | null } {
+): { command: string | null; valueTokenIndex: number | null; startup: PosixStartup } {
+  let startup: PosixStartup = null;
+  const noteStartup = (token: string) => {
+    if (token === "--interactive" || isPosixShortOption(token, "i")) {
+      startup = "interactive";
+    } else if (!startup && (token === "--login" || isPosixShortOption(token, "l"))) {
+      startup = "login";
+    }
+  };
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const scan = createShellOptionScanner(argv, options.allowCombinedC === true);
   const scanAfterC = options.allowCombinedC && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
@@ -263,12 +293,22 @@ export function resolveInlineCommandMatch(
     }
     const lower = normalizeLowercaseStringOrEmpty(token);
     const comparableToken = options.allowCombinedC ? token : lower;
+    if (comparableToken === "--") {
+      break;
+    }
+    if (options.allowCombinedC) {
+      noteStartup(token);
+    }
     const exact = flags.has(comparableToken);
     const combined =
       !exact && options.allowCombinedC ? parseCombinedCommandFlag(token, shell) : null;
     if (exact || combined) {
       if (combined && combined.attachedCommand !== null) {
-        return { command: combined.attachedCommand.trim() || null, valueTokenIndex: i };
+        return {
+          command: trimShellBoundaryWhitespace(combined.attachedCommand) || null,
+          valueTokenIndex: i,
+          startup,
+        };
       }
       let commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
       if (scanAfterC) {
@@ -281,6 +321,7 @@ export function resolveInlineCommandMatch(
           if (next.terminator) {
             break;
           }
+          noteStartup(next.token);
         }
       }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
@@ -291,8 +332,10 @@ export function resolveInlineCommandMatch(
               .map((arg) => arg.trim())
               .join(" ")
               .trim()
-          : argv[commandIndex]?.trim();
-      return { command: command ? command : null, valueTokenIndex };
+          : options.allowCombinedC
+            ? trimShellBoundaryWhitespace(argv[commandIndex] ?? "")
+            : argv[commandIndex]?.trim();
+      return { command: command || null, valueTokenIndex, startup };
     }
     if (terminator) {
       break;
@@ -311,11 +354,20 @@ export function resolveInlineCommandMatch(
     }
     i += options.allowCombinedC ? advancePosixInlineOptionScan(token, shell) : 1;
   }
-  return { command: null, valueTokenIndex: null };
+  return { command: null, valueTokenIndex: null, startup: null };
+}
+
+export function resolveInlineCommandMatch(...args: Parameters<typeof scanInlineCommand>) {
+  const { command, valueTokenIndex } = scanInlineCommand(...args);
+  return { command, valueTokenIndex };
+}
+
+export function resolvePosixInlineCommand(argv: readonly string[]) {
+  return scanInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true });
 }
 
 export function parseShellPositionalCarrier(command: string) {
-  const words = command.trim().split(/[^\S\r\n]+/u);
+  const words = trimShellBoundaryWhitespace(command).split(/[ \t]+/u);
   const start = words[0] === "exec" ? (words[1] === "--" ? 2 : 1) : 0;
   const slots: { position: string; quoted: boolean }[] = [];
   for (let i = start; i < words.length; i++) {
@@ -327,6 +379,22 @@ export function parseShellPositionalCarrier(command: string) {
     slots.push({ position, quoted: Boolean(match?.[1]) });
   }
   return slots.length ? slots : null;
+}
+
+export function resolveShellPositionalTargetIndex(
+  argv: readonly string[],
+  inline: { command: string | null; valueTokenIndex: number | null },
+  slots = inline.command ? parseShellPositionalCarrier(inline.command) : null,
+): number | null {
+  if (!slots || inline.valueTokenIndex === null) {
+    return null;
+  }
+  const index = inline.valueTokenIndex + 1;
+  const token = argv[index];
+  if (!token || (!slots[0]?.quoted && /[\s*?[]/u.test(token))) {
+    return null;
+  }
+  return index;
 }
 
 export function resolvePowerShellInlineCommandMatch(argv: string[]): {

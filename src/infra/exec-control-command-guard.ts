@@ -16,6 +16,7 @@ import {
   CommandExplanationUnsupportedControlCharacterError,
 } from "./command-explainer/tree-sitter-runtime.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
+import { trimShellBoundaryWhitespace } from "./shell-inline-command.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
@@ -94,22 +95,6 @@ function parseOpenClawChannelsLoginShellCommand(raw: string): boolean {
     (openclawArgv[1] === "channels" || openclawArgv[1] === "channel") &&
     openclawArgv[2] === "login"
   );
-}
-
-function isShellBoundaryWhitespace(charCode: number): boolean {
-  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
-}
-
-function trimShellBoundaryWhitespace(command: string): string {
-  let start = 0;
-  let end = command.length;
-  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
-    start += 1;
-  }
-  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
-    end -= 1;
-  }
-  return command.slice(start, end);
 }
 
 export async function detectUnsafeExecControlShellCommand(

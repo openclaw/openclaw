@@ -7,10 +7,29 @@ import { expandHomePrefix } from "./home-dir.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 
+export function resolveExecFilePath(file: string, cwd?: string): string {
+  const base = cwd?.trim() ? cwd : process.cwd();
+  if (process.platform !== "win32" && file.split("/").includes("..")) {
+    return path.isAbsolute(file) ? file : `${base}/${file}`;
+  }
+  return path.resolve(base, file);
+}
+
 export function resolveExecutablePathCandidate(
   rawExecutable: string,
-  options?: { cwd?: string; env?: NodeJS.ProcessEnv; requirePathSeparator?: boolean },
+  options?: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    requirePathSeparator?: boolean;
+    literalArgv?: boolean;
+  },
 ): string | undefined {
+  if (options?.literalArgv && process.platform !== "win32") {
+    if (rawExecutable.includes("/")) {
+      return resolveExecFilePath(rawExecutable, options.cwd);
+    }
+    return options.requirePathSeparator ? undefined : rawExecutable;
+  }
   const expanded = rawExecutable.startsWith("~")
     ? expandHomePrefix(rawExecutable, { env: options?.env })
     : rawExecutable;
@@ -214,13 +233,16 @@ export async function resolveExecutableFromPathEnvAsync(
 
 function* executableCandidateProbes(
   rawExecutable: string,
-  options?: { cwd?: string; env?: NodeJS.ProcessEnv; useCache?: boolean },
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv; useCache?: boolean; literalArgv?: boolean },
 ): Generator<string, string | undefined, boolean> {
   const candidate = resolveExecutablePathCandidate(rawExecutable, options);
   if (!candidate) {
     return undefined;
   }
-  if (candidate.includes("/") || candidate.includes("\\")) {
+  if (
+    candidate.includes("/") ||
+    ((!options?.literalArgv || process.platform === "win32") && candidate.includes("\\"))
+  ) {
     return (yield candidate) ? candidate : undefined;
   }
   const envPath =

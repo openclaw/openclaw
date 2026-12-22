@@ -1,4 +1,3 @@
-import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
@@ -18,6 +17,7 @@ import {
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
+import { resolveExecFilePath } from "./executable-path.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
@@ -722,9 +722,9 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       if (await isAmbiguousShellScriptPath(execution.rawExecutable, params.cwd)) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      const invocationPath = path.resolve(
-        params.cwd ?? process.cwd(),
+      const invocationPath = resolveExecFilePath(
         execution.resolvedPath ?? resolvedExecutable,
+        params.cwd,
       );
       let realPath: string;
       try {
@@ -914,10 +914,8 @@ export async function revalidateSystemRunMutableFileBinding(params: {
       !resolvedPath ||
       (await isAmbiguousShellScriptPath(resolution?.execution.rawExecutable ?? "", params.cwd)) ||
       resolvedPath !== operand.snapshot.path ||
-      path.resolve(
-        params.cwd ?? process.cwd(),
-        resolution?.execution.resolvedPath ?? resolvedPath,
-      ) !== operand.invocationPath
+      resolveExecFilePath(resolution?.execution.resolvedPath ?? resolvedPath, params.cwd) !==
+        operand.invocationPath
     ) {
       return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
     }

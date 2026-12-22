@@ -100,8 +100,11 @@ async function buildExecutableResolution(
     literalArgv?: boolean;
   },
 ): Promise<ExecutableResolution> {
-  const rawExecutable = params.literalArgv && /^~[\\/]/u.test(token) ? `./${token}` : token;
-  const resolvedPath = await resolveExecutableCandidatePath(rawExecutable, params);
+  const rawExecutable = token;
+  const resolvedPath = await resolveExecutableCandidatePath(rawExecutable, {
+    ...params,
+    literalArgv: true,
+  });
   const resolvedRealPath = await resolveExecutableRealPath(resolvedPath);
   const executableName = resolvedPath ? path.basename(resolvedPath) : rawExecutable;
   return {
@@ -192,8 +195,8 @@ export async function resolveCommandResolutionFromArgv(
   const plan = resolveExecWrapperTrustPlan(argv, undefined, platform);
   const effectiveArgv = plan.argv;
   const token = effectiveArgv[0] ?? "";
-  const rawExecutable = token.trim();
-  if (!rawExecutable) {
+  const rawExecutable = token;
+  if (!rawExecutable.trim()) {
     return null;
   }
   const posixShell = isPosixScriptShell(rawExecutable);
@@ -206,7 +209,7 @@ export async function resolveCommandResolutionFromArgv(
   };
   const execution =
     ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
-  const policyRawExecutable = plan.policyArgv[0]?.trim();
+  const policyRawExecutable = plan.policyArgv[0];
   return {
     kind: "command",
     execution,
@@ -302,13 +305,14 @@ function resolveExecutableCandidatePathFromResolution(
   if (resolution.resolvedPath) {
     return resolution.resolvedPath;
   }
-  const raw = resolution.rawExecutable?.trim();
+  const raw = resolution.rawExecutable;
   if (!raw) {
     return undefined;
   }
   return resolveExecutablePathCandidate(raw, {
     cwd,
     requirePathSeparator: true,
+    literalArgv: true,
   });
 }
 
@@ -316,7 +320,7 @@ export async function resolveExecutableTrustPath(
   resolution: ExecutableResolution | null | undefined,
   cwd?: string,
 ): Promise<string | undefined> {
-  const realPath = resolution?.resolvedRealPath?.trim();
+  const realPath = resolution?.resolvedRealPath;
   if (realPath) {
     return realPath;
   }
@@ -533,7 +537,7 @@ export function matchAllowlist(
   if (!resolution?.resolvedPath) {
     return null;
   }
-  const trustPath = resolution.resolvedRealPath?.trim() || resolution.resolvedPath;
+  const trustPath = resolution.resolvedRealPath || resolution.resolvedPath;
   const allowBasename = !hasPathSelector(resolution.rawExecutable);
   let resolvedBasename: string | undefined;
   let pathOnlyMatch: ExecAllowlistEntry | null = null;

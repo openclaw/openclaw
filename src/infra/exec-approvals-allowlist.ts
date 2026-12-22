@@ -67,6 +67,7 @@ import {
   POWERSHELL_WRAPPERS,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
+import { resolveExecFilePath } from "./executable-path.js";
 import { expandHomePrefix } from "./home-dir.js";
 import {
   hasKnownPackageManagerExecContextOptions,
@@ -76,7 +77,8 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   parseShellPositionalCarrier,
   isPowerShellInlineFileCommandFlag,
-  resolveInlineCommandMatch,
+  resolvePosixInlineCommand,
+  resolveShellPositionalTargetIndex,
   resolvePowerShellInlineCommandMatch,
 } from "./shell-inline-command.js";
 import { extractShellWrapperInlineCommand } from "./shell-wrapper-resolution.js";
@@ -358,8 +360,7 @@ function scriptArgvAt(
   ) {
     return null;
   }
-  const base = params.cwd?.trim() ? params.cwd : process.cwd();
-  return [path.isAbsolute(token) ? token : path.resolve(base, token), ...argv.slice(index + 1)];
+  return [resolveExecFilePath(token, params.cwd), ...argv.slice(index + 1)];
 }
 
 function resolvePowerShellFileScriptArgv(params: {
@@ -1245,25 +1246,19 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
 
-  const inlineMatch = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
+  const carriedIndex = resolveShellPositionalTargetIndex(
+    argv,
+    resolvePosixInlineCommand(argv),
+    params.carrier,
+  );
+  if (carriedIndex === null || (params.segment.firstExpansion ?? Infinity) <= carriedIndex) {
     return undefined;
   }
   if (!(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))) {
     return undefined;
   }
-
-  const carriedIndex = inlineMatch.valueTokenIndex + 1;
   const carriedExecutable = argv[carriedIndex];
-  if (
-    !carriedExecutable ||
-    carriedExecutable.trim() !== carriedExecutable ||
-    (params.segment.firstExpansion !== undefined &&
-      params.segment.firstExpansion <= carriedIndex) ||
-    (/[\s*?[]/u.test(carriedExecutable) && !params.carrier[0]?.quoted)
-  ) {
+  if (!carriedExecutable || carriedExecutable.trim() !== carriedExecutable) {
     return undefined;
   }
   const carriedTailArgv = argv.slice(carriedIndex + 1);
@@ -1280,11 +1275,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   }
 
   const resolution = await resolveCommandResolutionFromArgv(
-    [
-      carriedExecutable.startsWith("~/")
-        ? path.resolve(params.cwd ?? process.cwd(), carriedExecutable)
-        : carriedExecutable,
-    ],
+    [carriedExecutable],
     params.cwd,
     params.env,
     (params.platform ?? undefined) as NodeJS.Platform | undefined,

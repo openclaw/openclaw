@@ -697,6 +697,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "does not grant an interactive Bash launch from its builtin payload",
+    async () => {
+      const invoke = await runLocal({
+        command: ["/bin/bash", "--rcfile", "./startup", "-c", "-i", "true"],
+        security: "allowlist",
+        ask: "off",
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "allowlist miss");
+    },
+  );
+
   it("does not auto-review direct system.run approval misses without an approval plan", async () => {
     const tmp = fixtureDir("openclaw-system-run-auto-review-no-plan-");
     const executablePath = executable(tmp, "read-info");
@@ -2551,6 +2564,33 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "replays a direct executable grant only with the original empty argument",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-exec-empty-"));
+      const file = executable(cwd, "fixture");
+      const command = [file, "", "tail"];
+      const params = { cwd, command, security: "allowlist", ask: "on-miss" } as const;
+      approvalsStore.saveExecApprovals(allowlistPolicy());
+      const allowed = await runLocal({
+        ...params,
+        approvalDecision: "allow-always",
+        approved: true,
+      });
+      expectOk(allowed.sendInvokeResult);
+      const allowlist = loadExecApprovals().agents?.main?.allowlist?.filter(
+        (entry) => entry.pattern === file,
+      );
+      expect(allowlist).toHaveLength(1);
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      const replay = await runLocal(params);
+      expect(runArgv(replay.runCommand)).toEqual(command);
+      const omitted = await runLocal({ ...params, command: [file, "tail"] });
+      expect(omitted.runCommand).not.toHaveBeenCalled();
+      expectError(omitted.sendInvokeResult, "approval required");
+    },
+  );
 
   it("persists benign awk allow-always approvals in strict inline-eval mode without reopening inline carriers", async () => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
