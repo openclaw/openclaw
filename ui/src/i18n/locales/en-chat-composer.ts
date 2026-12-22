@@ -40,7 +40,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -248,7 +247,6 @@ const catalog = {
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",
-        applyingSettings: "Applying session settings",
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",

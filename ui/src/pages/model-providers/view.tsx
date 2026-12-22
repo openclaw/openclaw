@@ -37,7 +37,12 @@ import {
   ProviderRow,
   UnconnectedProviderRow,
 } from "./provider-row.tsx";
-import { hasVerifiedProvider, isProviderUsable, renderMutationMessage } from "./view-status.tsx";
+import {
+  hasVerifiedProvider,
+  isProviderUsable,
+  providerSignInRejected,
+  renderMutationMessage,
+} from "./view-status.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -165,19 +170,21 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 export function ModelProviders(props: ModelProvidersViewProps) {
   const connected = createMemo(() => {
     const ids = new Set<string>();
-    for (const card of props.cards.filter(isProviderUsable)) {
+    for (const card of props.cards) {
+      if (!isProviderUsable(card) || providerSignInRejected(card)) {
+        continue;
+      }
       for (const id of [card.id, ...card.credentialProviderIds]) {
         ids.add(canonicalModelAuthProviderId(id));
       }
     }
     return ids;
   });
+  const providerSetUp = () => props.cards.some(isProviderUsable);
   const first = createMemo<boolean | undefined>((previous) =>
-    props.providerDetailsReady === false || props.loading ? previous : connected().size === 0,
+    props.providerDetailsReady === false || props.loading ? previous : !providerSetUp(),
   );
   const available = (model: { available?: boolean }) => model.available !== false;
-  const providerSetUp = () =>
-    props.cards.some((card) => isProviderUsable(card) || card.profiles.length > 0);
   const savedDefaults = () => {
     const saved = props.defaultModels;
     return (

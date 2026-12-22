@@ -59,6 +59,17 @@ export type SidebarFilterMenuView = "root" | "specific-owner";
 
 export type SidebarFilterMenu = "peopleFilter" | "sessionSort" | "automationsFilter";
 
+export const SidebarMenuRenderer = lazy(
+  async () => {
+    const [renderer] = await Promise.all([
+      import("./sidebar-menus-render.tsx"),
+      PendingSessionCreate.preload(),
+    ]);
+    return renderer;
+  },
+  { export: "SidebarMenusRenderer" },
+);
+
 type SidebarMenusRenderer = typeof import("./sidebar-menus-render.tsx");
 type CatalogMenuView = ReturnType<ReturnType<typeof createSidebarCatalogMenu>["createView"]>;
 
@@ -126,17 +137,9 @@ export function createSidebarMenus(deps: {
   let pluginActionLifetime = new AbortController();
   let disposed = false;
   let catalogMenuView: CatalogMenuView | undefined;
-  const MenuRenderer = lazy(
-    async () => {
-      const [{ SidebarMenusRenderer, CatalogSessionMenu, createSessionMenuWork }] =
-        await Promise.all([import("./sidebar-menus-render.tsx"), PendingSessionCreate.preload()]);
-      return { SidebarMenusRenderer, CatalogSessionMenu, createSessionMenuWork };
-    },
-    { export: "SidebarMenusRenderer" },
-  );
-  const LazyCatalogMenu = lazy(MenuRenderer.preload, { export: "CatalogSessionMenu" });
+  const LazyCatalogMenu = lazy(SidebarMenuRenderer.preload, { export: "CatalogSessionMenu" });
   const menuRendererImport = createSidebarRendererLoader(async () => {
-    const renderer = await MenuRenderer.preload();
+    const renderer = await SidebarMenuRenderer.preload();
     if (!disposed) {
       sessionMenuWork = renderer.createSessionMenuWork(host, (work) =>
         setField("sessionMenuWork", work),
@@ -609,7 +612,7 @@ export function createSidebarMenus(deps: {
           }
         >
           <Boundary>
-            <MenuRenderer
+            <SidebarMenuRenderer
               menus={menus}
               host={view}
               avatars={agentMenuAvatars}

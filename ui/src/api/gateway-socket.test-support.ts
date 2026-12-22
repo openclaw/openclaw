@@ -102,6 +102,6 @@ export function getLatestWebSocket(): MockWebSocket {
 
 export function useNodeFakeTimers() {
   vi.useFakeTimers({
-    toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
 }

@@ -632,6 +632,7 @@ export function DevicePage() {
                     <button
                       type="button"
                       class="btn"
+                      aria-label={`${t("configPage.deviceSettings.openPanel")} ${t(`configPage.deviceSettings.panels.${panel()}`)}`}
                       onClick={() => capability?.openPanel(panel())}
                     >
                       {t("configPage.deviceSettings.openPanel")}
