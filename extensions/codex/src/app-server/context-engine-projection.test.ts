@@ -62,7 +62,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
       });
     const history = [textMessage("assistant", "old ".repeat(500)), recent];
     const cut = await render(history);
-    expect(cut.historyRecovery).toBe(true);
+    expect(cut.historyRecovery).toBeUndefined();
     expect(cut.promptText).not.toContain("sessions_search");
     expect(cut.promptText).toContain("last visible turn");
     expect(cut.promptText.endsWith("What should I change?")).toBe(true);
@@ -86,6 +86,41 @@ describe("projectContextEngineAssemblyForCodex", () => {
       );
       expect(existing.historyRecovery).toBe(true);
     }
+  });
+
+  it("keeps earlier corrections instead of trimming selected history to fit advice", async () => {
+    const params = {
+      assembledMessages: [
+        textMessage("assistant", "old ".repeat(500)),
+        textMessage("user", "Use 180 C, not 200 C"),
+        textMessage("assistant", "step ".repeat(120)),
+        textMessage("user", "next"),
+      ],
+      maxRenderedContextChars: 1024,
+      prompt: "What should I change?",
+    };
+    const original = await projectContextEngineAssemblyForCodex(params);
+    expect(original.promptText).toContain("Use 180 C, not 200 C");
+    expect(
+      await projectContextEngineAssemblyForCodex({ ...params, historyRecovery: true }),
+    ).toEqual(original);
+  });
+
+  it("keeps checkpoint images ahead of recovery advice when only the images fit", async () => {
+    const image = { type: "image" as const, mimeType: "image/png", data: "image-bytes" };
+    const result = await projectContextEngineAssemblyForCodex({
+      assembledMessages: [
+        ...summaryMessages("compaction", "Stored checkpoint"),
+        textMessage("user", "photo"),
+      ],
+      prompt: "What should I change?",
+      maxRenderedContextChars: IMAGE_BLOCK_TOKENS * 4 + 100,
+      prepareFileContext: async () => ({ images: [image] }),
+      historyRecovery: true,
+    });
+    expect(result.promptText).toContain("Stored checkpoint");
+    expect(result.imageGroups?.[0]?.images).toEqual([image]);
+    expect(result.historyRecovery).toBeUndefined();
   });
 
   it("omits native document images that exceed the context budget", async () => {

@@ -135,7 +135,6 @@ export async function projectContextEngineAssemblyForCodex(params: {
   const tail: Array<{
     text: string;
     separatorLength: number;
-    role: AgentMessage["role"];
     images?: ImageContent[];
   }> = [];
   let retainedImageChars = 0;
@@ -196,7 +195,6 @@ export async function projectContextEngineAssemblyForCodex(params: {
       tail.push({
         text: retained,
         separatorLength: separator.length,
-        role: message.role,
         ...(imagesFit && files?.images.length && retained.length === chunk.length
           ? { images: files.images }
           : {}),
@@ -207,48 +205,22 @@ export async function projectContextEngineAssemblyForCodex(params: {
   }
   const ordered = tail.toReversed();
   const retainedContext = ordered.map((entry) => entry.text).join("");
-  let fitted = truncateOlderContext(
+  const fitted = truncateOlderContext(
     retainedContext,
     maxRenderedContextChars - retainedImageChars,
     totalChars,
   );
-  let recovery = false;
-  const hasSummary = messages.some((message) => message.role === "compactionSummary");
   const guidanceBytes =
     Buffer.byteLength(
       JSON.stringify({ [HISTORY_RECOVERY_CONTEXT_KEY]: HISTORY_RECOVERY_CONTEXT }),
     ) +
     2 * HISTORY_RECOVERY_CONTEXT_KEY.length +
     16;
-  if (
+  const recovery =
     params.historyRecovery &&
-    (totalChars > maxRenderedContextChars - retainedImageChars || hasSummary)
-  ) {
-    const summaries = ordered.filter((entry) => entry.role === "compactionSummary");
-    const summariesFit =
-      !hasSummary ||
-      (summaries.length ===
-        messages.filter((message) => message.role === "compactionSummary").length &&
-        summaries.every((entry) => fitted.text.includes(entry.text)));
-    const budget = maxRenderedContextChars - retainedImageChars - guidanceBytes;
-    const candidate = truncateOlderContext(retainedContext, budget, totalChars);
-    const lastUser = ordered.findLastIndex((entry) => entry.role === "user");
-    const lastTurn = ordered
-      .slice(Math.max(0, lastUser))
-      .map((entry) => entry.text)
-      .join("");
-    if (
-      budget > 0 &&
-      summariesFit &&
-      candidate.text.endsWith(lastTurn) &&
-      ordered
-        .filter((entry) => entry.role === "compactionSummary")
-        .every((entry) => candidate.text.includes(entry.text))
-    ) {
-      fitted = candidate;
-      recovery = true;
-    }
-  }
+    (fitted.retainedStart > 0 ||
+      messages.some((message) => message.role === "compactionSummary")) &&
+    fitted.text.length + retainedImageChars + guidanceBytes <= maxRenderedContextChars;
   const imageGroups: CodexProjectedImageGroup[] = [];
   let offset = 0;
   for (const entry of ordered) {
