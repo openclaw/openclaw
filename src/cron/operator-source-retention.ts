@@ -81,6 +81,11 @@ export function retainCronOperatorSource(params: {
   }
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (!controlOnly && !fresh) {
+    if (params.executionChanged) {
+      throw new TypeError(
+        operatorRefusalText("automation-execution-source-required", "save this automation edit"),
+      );
+    }
     return { operatorSource: fresh, retention: "fresh" };
   }
   const compatibleRequester = !participantControl && sameRequester(previous.source, fresh);

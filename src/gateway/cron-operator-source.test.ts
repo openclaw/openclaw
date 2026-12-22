@@ -91,6 +91,38 @@ it("does not renew stale standing authority or retain changed execution for anot
   );
 });
 
+it("keeps direct-capture provenance when a control edit retains the original source", () => {
+  const parent = createTestCronOperatorSource("agent:main:once").source;
+  const source = {
+    version: 1 as const,
+    kind: "gateway" as const,
+    agentId: "main",
+    sourceRunId: "original",
+    snapshot: parent.snapshot,
+  };
+  const job: CronStoredJob = {
+    ...createHistoryJob("main", "agent:main:once"),
+    id: "once",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    state: {},
+    trigger: { script: "return { fire: true }", once: true },
+    operatorSource: { source, executionRevision: "", directGatewayCapture: true },
+  };
+  job.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(job);
+  const retained = retainCronControlSource({
+    job,
+    executionChanged: false,
+    context: createDirectChatContext(),
+    capture: {
+      operatorSource: { ...source, snapshot: { ...source.snapshot, profileId: "different" } },
+      directGatewayCapture: false,
+    },
+  });
+  expect(retained.operatorSource).toEqual(source);
+  expect(retained.directGatewayCapture).toBe(true);
+});
+
 it.each([false, true])(
   "retains participant limits through control-only edits (parentBound=%s)",
   (parentBound) => {

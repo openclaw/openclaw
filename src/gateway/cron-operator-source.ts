@@ -187,6 +187,7 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  directGatewayCapture?: boolean;
   usesStandingAuthority?: true;
   assertOperatorSourceCurrent?: () => void;
   disposeOperatorSource?: () => void;
@@ -214,6 +215,10 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     ...params.capture,
     usesStandingAuthority: true,
     operatorSource: retained.operatorSource,
+    directGatewayCapture:
+      retained.retention === "original"
+        ? previous?.directGatewayCapture
+        : params.capture.directGatewayCapture,
     assertOperatorSourceCurrent: () => {
       if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
         throw new Error(

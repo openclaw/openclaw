@@ -425,6 +425,44 @@ it("requires the saved Shared owner lineage for executable redeclarations", asyn
   expect((await storedJob(storePath, id)).payload).toMatchObject(executable.payload);
 });
 
+it.each(["script", "trigger"] as const)(
+  "requires fresh requester authority for %s state redeclarations",
+  async (kind) => {
+    const { cron, storePath } = await setup();
+    const input = declaration({
+      agentId: "ops",
+      ...(kind === "script"
+        ? { payload: { kind: "script", script: "return trigger.state" } }
+        : { trigger: { script: "return { fire: true }" } }),
+      state: { triggerState: { instruction: "original" } },
+    });
+    const source: NonNullable<CronAddOptions["operatorSource"]> = {
+      version: 1,
+      kind: "gateway",
+      agentId: "ops",
+      sourceRunId: "original",
+      snapshot: operatorRecoverySnapshotFixture("owner", "original"),
+    };
+    const { id } = await add(cron, input, { operatorSource: source });
+    const before = await storedJob(storePath, id);
+    const executable = { ...input, state: { triggerState: { instruction: "changed" } } };
+    await expect(add(cron, executable)).rejects.toThrow("original requester");
+    await expect(
+      add(cron, executable, {
+        operatorSource: {
+          ...source,
+          snapshot: { ...source.snapshot, profileId: "different" },
+        },
+      }),
+    ).rejects.toThrow("original requester");
+    expect(await storedJob(storePath, id)).toEqual(before);
+    await add(cron, executable, { operatorSource: source });
+    expect((await storedJob(storePath, id)).state.triggerState).toEqual(
+      executable.state.triggerState,
+    );
+  },
+);
+
 it("keeps the first creator across declaration convergence and restart", async () => {
   const { cron: writer, storePath } = await setup();
   const sourceConversation = {
