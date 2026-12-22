@@ -147,6 +147,26 @@ it("keeps ordinary child-load retries for folded children when expanded", async 
   expect(retry).toHaveBeenCalledWith(folded);
 });
 
+it("reports a collapsed failed child load only when it could hide a visible child", async () => {
+  const key = "agent:main:thread";
+  const { host, container } = createHost("chip");
+  host.sessionData.childSessionErrorsByParent = new Map([[key, "Could not load child chats"]]);
+  // Every child is a folded subagent, so the row has nothing to disclose.
+  const folded = {
+    ...projectSidebarSession({ key }),
+    children: [],
+    childSessionKeys: [],
+    childLoadParentKeys: [key],
+  };
+  const [current, setCurrent] = createSignal<ReturnType<typeof projectSidebarSession>>(folded);
+  mountSolid(() => <SessionTree host={host} session={current()} />, { container });
+  const error = () => container.querySelector(`[data-child-session-error="${key}"]`);
+  await waitForSolid(() => expect(container.querySelector(".sidebar-session-tree")).not.toBeNull());
+  expect(error()).toBeNull();
+  setCurrent({ ...folded, involvementParentKeys: [key] });
+  await waitForSolid(() => expect(error()).not.toBeNull());
+});
+
 it("paints the restored roster and workspace before live data arrives", async () => {
   const { host, dom } = await createCachedHost();
   host.sidebarAgentsMode = "roster";
