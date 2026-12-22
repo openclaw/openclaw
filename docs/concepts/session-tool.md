@@ -110,9 +110,11 @@ Template Add, are accepted.
 openclaw gateway run --dangerously-allow-worker-messages-as-user research
 ```
 
-As an admin, use a top-level chat you created with that agent. Chats an agent
-created for you don't qualify. Run this command and open the chat with
-the returned `key`.
+The Gateway refuses to delete this agent while the option names it. To delete it,
+restart the Gateway without the option first.
+
+As an admin, use a top-level chat you created yourself with that agent.
+Run this command and open the chat identified by `key`.
 
 ```sh
 openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
@@ -128,13 +130,12 @@ sends. Otherwise, use `sessions_send` with the returned `sessionKey`. A
 [narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session)
 limits those sends, including revisions.
 
-A top-level worker has no parent link. With a zero timeout, its answer stays in
-the worker chat; read it later with `sessions_history` if permitted, or use a
-positive timeout to wait inline. Resend an opening brief that never started
-after a restart.
+Top-level workers have no parent. With zero timeout, read replies later in
+the worker chat or with `sessions_history` if permitted. Positive timeouts
+wait inline. After restarting, resend any opening brief that never started.
 
-Stopping the coordinator cancels opening messages the worker hasn't accepted.
-After acceptance, stop the worker in its own chat.
+Stopping the coordinator cancels unaccepted opening messages. After acceptance,
+stop the worker in its own chat.
 
 If you steer the coordinator in dashboard chat, existing workers see your
 profile only if OpenClaw verifies you started the turn and sent every correction.

@@ -333,10 +333,13 @@ Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
 For per-file count ratchets, `--prune` lowers existing allowances and removes
-entries that reach zero. Counts inherited from the base commit can pass the
-local comparison without becoming new allowances. CI still reports the excess
-against the saved limits. If the base commit predates the baseline, pruning
-initializes it only when the working tree also lacks the file.
+entries that reach zero. CI and local checks reject unused allowances and
+growth beyond the effective allowance. Where the checker counts the base
+commit, that count can cover inherited excess in both the source and a
+proposed baseline. Review any increase in a saved allowance even when CI
+passes. Pruning never absorbs inherited excess. If the base commit predates
+the baseline, pruning initializes it only when the working tree also lacks
+the file.
 
 `pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
 pins outside the session-store owner. Direct `null`/`undefined` presence checks
@@ -352,10 +355,12 @@ behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
 On pull requests to `main`, pushes to `main`, and scheduled runs on `main`,
-CI reports new and existing findings as warnings in the job summary. This
-applies to the per-file limits for assertions, session identity, provider
-branches, UI calls, docs and timeouts, as well as mock factories, SQLite
-inventory growth, config entry counts, environment names and updater size.
+each selected check also reports differences from the saved per-file limits
+in the CI job summary.
+The checks for assertions, session identity, provider branches, UI calls, docs
+and timeouts still fail on violations. Findings for mock factories, SQLite
+inventory growth, config entry counts, environment names and updater size
+remain warnings on these runs.
 Local checks, including staged checks and pruning, keep their usual enforcement.
 The pre-commit check warns about an existing config count mismatch when both
 the config hash and the budget file match `HEAD`. Local `pnpm config:docs:check`

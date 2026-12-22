@@ -9,7 +9,11 @@ import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
-import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import {
+  finishUpdateRunAsync,
+  recordUpdateRunStepAsync,
+  reportReleaseCleanup,
+} from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -17,8 +21,8 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
-import { cleanUpReleases } from "./release-cleanup.js";
 import {
+  collectReleases,
   readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -172,7 +176,9 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 }
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
-  void cleanUpReleases(prefix, trial?.outcome ? trial.runId : undefined);
+  void collectReleases(prefix)
+    .catch((e: unknown) => ({ warnings: [`Release collection failed: ${String(e)}`] }))
+    .then(({ warnings }) => reportReleaseCleanup(warnings, trial?.outcome && trial.runId));
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
     trial?.outcome &&
