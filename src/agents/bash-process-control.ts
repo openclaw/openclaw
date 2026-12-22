@@ -15,6 +15,7 @@ import type { ReleasedProcess } from "../process/supervisor/types.js";
 import { captureAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import {
   removeNotifyOnExit,
+  forgetRecordedExitWake,
   getSession,
   listExecSessionsForCancellation,
   markCancellationRequested,
@@ -216,7 +217,11 @@ export function captureExecRequestCancellation(
 ) {
   const queued = peekExecRequestSystemEventEntries(target);
   const initialSessions = listExecSessionsForCancellation();
+  const services = initialSessions.filter(
+    (session) => session.wakeOwners && (session.notifyOnExit || session.notifyOnExitRemoval),
+  );
   const residualOwners = [
+    ...services.flatMap((session) => session.wakeOwners ?? []),
     ...initialSessions.flatMap((session) =>
       !session.exited || session.finalizing ? (readExecRequestOwners(session) ?? []) : [],
     ),
@@ -229,6 +234,7 @@ export function captureExecRequestCancellation(
     readExecRequestOwners(session)?.some((owner) => owners.has(owner)) === true;
   const capturedSessions = initialSessions.filter(matching);
   let cancelled = false;
+  let retirement: Promise<PromiseSettledResult<void | undefined>[]> | undefined;
   return {
     owners: [...owners],
     // Ancestry selects descendants without rewriting completed model receipts.
@@ -247,7 +253,13 @@ export function captureExecRequestCancellation(
         return false;
       }
       // An owner an earlier Stop already cancelled is not stopped again: report new work only.
-      const newlyCancelled = [...owners].some((owner) => !owner.signal.aborted);
+      const wakes = services.filter((session) =>
+        session.wakeOwners?.some((owner) => owners.has(owner)),
+      );
+      if (wakes.length) {
+        retirement = Promise.allSettled(wakes.map(retireExecExitWake));
+      }
+      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
       cancelExecRequestOwners([...owners]);
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
@@ -263,6 +275,7 @@ export function captureExecRequestCancellation(
       return newlyCancelled;
     },
     async settle() {
+      const failed = (await retirement)?.find((result) => result.status === "rejected");
       const stoppedOwners = new Set([...owners].filter((owner) => owner.signal.aborted));
       if (stoppedOwners.size === 0) {
         return;
@@ -282,6 +295,7 @@ export function captureExecRequestCancellation(
       }
       await Promise.all(pending);
       if (
+        failed ||
         [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
         sessions.some((session) => session.finalizationFailed || session.cleanupUncertain)
       ) {
@@ -291,4 +305,13 @@ export function captureExecRequestCancellation(
       }
     },
   };
+}
+
+function retireExecExitWake(session: ProcessSession) {
+  session.notifyOnExit = false;
+  delete session.wakeOwners;
+  removeNotifyOnExit(session);
+  forgetRecordedExitWake(session);
+  // H's durable finalize serializes just the notificationSettled flag, not process teardown.
+  return session.durable?.finalize();
 }

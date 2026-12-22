@@ -45,7 +45,7 @@ type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
 /** Opaque request ancestry retained by work admitted through a host capability. */
 export type ExecRequestCustody = Readonly<OwnedEvent>;
 
-function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+export function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
   const controller = new AbortController();
   return {
     identity: Object.freeze({ ...identity }),
@@ -267,4 +267,23 @@ export function execRequestAbortSignal(
   }
   const signals = owners.map((owner) => owner.signal);
   return AbortSignal.any(signal ? [signal, ...signals] : signals);
+}
+
+/** A service outlives the request; only its exit notification belongs to that request. */
+export function execProcessOwners(
+  independentService: boolean,
+  owners?: readonly ExecRequestOwner[],
+) {
+  return {
+    independentService,
+    requestOwners: independentService ? undefined : owners,
+    wakeOwners: independentService ? owners : undefined,
+  };
+}
+
+export function resolveExecToolOwners(defaults?: Pick<ExecRequestIdentity, "runId" | "sessionId">) {
+  return (
+    (defaults && readExecRequestOwners(defaults)) ??
+    captureExecRequestOwners({ runId: defaults?.runId, sessionId: defaults?.sessionId })
+  );
 }

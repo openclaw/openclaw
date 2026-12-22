@@ -15,7 +15,7 @@ import {
   rejectUnsafeExecControlShellCommand,
   rejectUnsafeExecLiveStateSqliteShellCommand,
 } from "../infra/exec-control-command-guard.js";
-import { captureExecRequestOwners, readExecRequestOwners } from "../infra/exec-request-context.js";
+import { execProcessOwners, resolveExecToolOwners } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { logInfo } from "../logger.js";
@@ -86,12 +86,7 @@ type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>
 export function createExecTool(defaults?: ExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
-  const requestOwners =
-    (defaults && readExecRequestOwners(defaults)) ??
-    captureExecRequestOwners({
-      runId: defaults?.runId,
-      sessionId: defaults?.sessionId,
-    });
+  const requestOwners = resolveExecToolOwners(defaults);
   const preparedRunEnvironment = resolveExecPreparedRunEnvironment(defaults);
   let subagentExecutionPromise: Promise<boolean> | undefined;
   const resolveSubagentExecution = () =>
@@ -564,8 +559,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           subagentSession,
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
-          requestOwners: params.background === true ? undefined : requestOwners,
-          independentService: params.background === true,
+          ...execProcessOwners(params.background === true, requestOwners),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
           agentId,

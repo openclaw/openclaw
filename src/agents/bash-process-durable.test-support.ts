@@ -32,6 +32,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
+import { captureExecRequestCancellation } from "./bash-process-control.js";
 import {
   disposeDurableProcesses,
   initializeDurableProcesses,
@@ -302,6 +303,11 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       tool.execute("running", { action: "poll", sessionId: id }),
     );
     assert.doesNotMatch(JSON.stringify(running.content), /completion wake is unavailable/);
+    const stop = captureExecRequestCancellation({ agentId: "main", sessionKey });
+    assert.equal(stop.cancel(), true);
+    await stop.settle();
+    assert.equal(hasExitWake(adopted), false);
+    assert.equal((await store.list())[0]?.notificationSettled, true);
     await tool.execute("kill", { action: "kill", sessionId: id });
     await waitForExecSession(adopted);
     const poll = await runWithSpawnBroker(undefined, () =>
@@ -319,7 +325,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
   });
 });
 
-void it("records a downtime exit and queues one unattributed session completion", async () => {
+void it("records a downtime exit with session-only wake custody and no originating turn", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
     const { id, content } = await launch(state, true);
@@ -357,7 +363,12 @@ void it("records a downtime exit and queues one unattributed session completion"
       assert.equal(events.length, 1);
       assert.match(events[0]!.text, /code 7/);
       assert.match(events[0]!.text, /worker final output/);
-      assert.equal(readExecRequestOwners(events[0]!), undefined);
+      const owners = readExecRequestOwners(events[0]!);
+      assert.deepEqual(
+        owners?.map((owner) => owner.identity),
+        [{ agentId: "main", sessionKey, sessionId }],
+      );
+      assert.equal(owners?.[0]?.turnRunIds.size, 0);
       await disposeDurableProcesses();
       resetProcessRegistryForTests();
       await initializeDurableProcesses();

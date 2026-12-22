@@ -78,6 +78,7 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  wakeOwners?: readonly import("../infra/exec-request-context.js").ExecRequestOwner[];
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */
   exitWakeAfterYield?: true;
   /** sessions_yield awaits this command, so its exit resumes the yielded origin run. */
@@ -199,6 +200,9 @@ let exitWakeRecorder: ExitWakeRecorder | undefined;
 /** The Gateway's durable store records wake-armed ordinary processes so a restart can report them. */
 export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
   exitWakeRecorder = recorder;
+}
+export function forgetRecordedExitWake(session: ProcessSession) {
+  exitWakeRecorder?.exited(session);
 }
 type ProcessChange = { sessionKey: string; agentId?: string };
 const changeListeners = new Set<(target: ProcessChange) => void>();

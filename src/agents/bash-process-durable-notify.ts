@@ -1,6 +1,7 @@
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import type { ProcessSession } from "./bash-process-registry.js";
@@ -60,6 +61,9 @@ export async function prepareAdoptedDurableProcessNotification(
     }
     // The chat key follows transcript successors; admission prepares current authority.
     session.notifySessionTarget = target;
+    session.wakeOwners ??= [
+      createExecRequestOwner({ agentId, sessionKey, sessionId: target.sessionId }),
+    ];
   } catch {
     session.notifyOnExit = false;
   }

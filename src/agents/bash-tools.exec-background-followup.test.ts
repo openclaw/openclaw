@@ -1,8 +1,8 @@
-import "../test-utils/prepare-compiled-subprocesses.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
@@ -45,6 +45,10 @@ import {
   openExecYieldResume,
 } from "./bash-tools.exec-notify.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import {
+  seedOrigin,
+  registerServiceWakeTests,
+} from "./bash-tools.exec-service-wake.test-support.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
   admitModelTurn,
@@ -130,20 +134,6 @@ afterEach(async () => {
 });
 
 afterAll(() => state?.cleanup());
-
-async function seedOrigin(sessionKey: string, spawnedBy?: string) {
-  await replaceSessionEntry(
-    { agentId: "main", sessionKey },
-    {
-      sessionId: sessionKey.replaceAll(":", "-"),
-      lifecycleRevision: "original",
-      updatedAt: Date.now(),
-      sessionStartedAt: Date.now(),
-      permissionMode: "full",
-      ...(spawnedBy ? { spawnedBy, spawnDepth: 1 } : {}),
-    },
-  );
-}
 
 async function completion(signal: AbortSignal) {
   const receipt = expectDefined(receipts.at(-1), "ordinary completion receipt");
@@ -1045,3 +1035,5 @@ test.for(["completed", "revoked", "missing"] as const)(
     }
   },
 );
+
+registerServiceWakeTests(() => state.workspaceDir, receipts, backgroundExec, waitForRelease);

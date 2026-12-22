@@ -236,6 +236,7 @@ export async function runExecProcess({
   sessionsYieldAvailable?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   requestOwners?: readonly ExecRequestOwner[];
+  wakeOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
   agentId?: string;
@@ -297,6 +298,7 @@ export async function runExecProcess({
         eventRouting: opts.eventRouting,
         notifyDeliveryContext: normalizeDeliveryContext(opts.notifyDeliveryContext),
         notifyOnExit: opts.notifyOnExit,
+        wakeOwners: opts.notifyOnExit ? opts.wakeOwners : undefined,
         notifyOnExitEmptySuccess: opts.notifyOnExitEmptySuccess === true,
         exitNotified: false,
         startedAt,

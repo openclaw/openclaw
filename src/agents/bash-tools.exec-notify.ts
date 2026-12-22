@@ -161,9 +161,16 @@ export function hasExecYieldWake(chat: ExecChat): boolean {
 }
 
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
-export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+export async function awaitExecsForYield(
+  sessions: readonly ProcessSession[],
+  runId?: string,
+  wakeOwners?: ProcessSession["wakeOwners"],
+) {
   const writes: Promise<void>[] = [];
   for (const session of sessions) {
+    if (session.independentService && wakeOwners) {
+      session.wakeOwners = wakeOwners;
+    }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {
       writes.push(write);
@@ -242,7 +249,7 @@ function prepareExecExitWake(
     session.resumesYieldedRun === false ||
     !session.notifyOnExit ||
     session.requestCancelled ||
-    readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
+    (session.wakeOwners ?? readExecRequestOwners(session))?.some((owner) => owner.signal.aborted) ||
     session.terminalPollObserved ||
     !session.sessionKey?.trim()
   ) {
@@ -302,7 +309,7 @@ async function notifyOnExit(
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
     },
-    readExecRequestOwners(session),
+    session.wakeOwners ?? readExecRequestOwners(session),
   );
   // A yielded hidden subagent resumes through an ordinary wake turn; otherwise it gets a passive notice.
   if (session.resumesYieldedRun || (!subagentSession && !isSubagentSessionKey(sessionKey))) {

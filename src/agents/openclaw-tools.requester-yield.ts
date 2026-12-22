@@ -1,4 +1,5 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
+import { captureExecRequestOwners } from "../infra/exec-request-context.js";
 import { isCronRunSessionKey, isCronSessionKey } from "../sessions/session-key-utils.js";
 import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
@@ -32,11 +33,16 @@ export function createRequesterYieldCallback(params: {
   requesterSessionKey?: string;
   requesterAgentId: string;
   requesterTurnRunId?: string;
+  sessionId?: string;
   processScopeKey?: string;
   swarmCollector?: boolean;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
 }): YieldCompletionClaim | undefined {
+  const wakeOwners = captureExecRequestOwners({
+    runId: params.requesterTurnRunId,
+    sessionId: params.sessionId,
+  });
   // A collector result is read by an explicit wait, never delivered by a requester
   // continuation, so a collector yield can only park the run its waiter is blocked
   // on. Reject before any claim source runs so no durable yield intent is recorded.
@@ -59,7 +65,7 @@ export function createRequesterYieldCallback(params: {
       if (execs.length === 0) {
         return { schedulerOwned: true };
       }
-      await awaitExecsForYield(execs);
+      await awaitExecsForYield(execs, undefined, wakeOwners);
       return { resumesInPlace: true };
     };
   }
@@ -134,7 +140,7 @@ export function createRequesterYieldCallback(params: {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (runtimeClaim === true || registryClaimed || execs.length > 0) {
-        await awaitExecsForYield(execs, params.requesterTurnRunId);
+        await awaitExecsForYield(execs, params.requesterTurnRunId, wakeOwners);
         return true;
       }
       if (taskChildrenPending) {
