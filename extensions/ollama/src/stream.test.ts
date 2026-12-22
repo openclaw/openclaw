@@ -9,6 +9,7 @@ import type { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { requestBodyText, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../test-support/message-fixtures.test-support.js";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
 import { createModel } from "../model.test-support.js";
 
@@ -600,6 +601,67 @@ type ThinkLevel = "off" | "high" | "max";
 type ThinkValue = string | boolean | undefined;
 
 describe("native Ollama reasoning", () => {
+  it.each(["local-a", "local-b"])("keeps native thinking separate on replay to %s", async (id) => {
+    const messages = [
+      { role: "user" as const, content: "Inspect", timestamp: 0 },
+      makeAgentAssistantMessage({
+        provider: "local",
+        api: "ollama",
+        model: "local-a",
+        stopReason: "toolUse",
+        content: [
+          { type: "thinking", thinking: "plan" },
+          { type: "thinking", thinking: "  " },
+          { type: "thinking", thinking: "hidden", redacted: true },
+          { type: "text", text: "answer" },
+          { type: "toolCall", id: "c1", name: "read", arguments: { path: "note" } },
+        ],
+      }),
+      makeTextToolResult("c1", "read", "ok", false, 1),
+    ];
+    const original = structuredClone(messages);
+    const body = await successfulRequest(
+      { ...STREAM_MODEL, provider: "local", id },
+      {},
+      { messages },
+    );
+    expect(body.model).toBe(id);
+    expect(body.messages).toEqual([
+      { role: "user", content: "Inspect" },
+      {
+        role: "assistant",
+        content: "answer",
+        thinking: "plan",
+        tool_calls: [{ id: "c1", function: { name: "read", arguments: { path: "note" } } }],
+      },
+      { role: "tool", content: "ok", tool_call_id: "c1", tool_name: "read" },
+    ]);
+    expect(messages).toStrictEqual(original);
+  });
+
+  it.each([
+    ["other", "ollama", "local-a", undefined, "plananswer"],
+    ["local", "openai-completions", "local-a", undefined, "plananswer"],
+    ["local", "ollama", "local-a", "signed", "plananswer"],
+    ["local", "anthropic-messages", "claude-opus-4-7", undefined, "answer"],
+  ] as const)("keeps %s/%s/%s (%s) replay", async (provider, api, model, signature, expected) => {
+    const prior = makeAgentAssistantMessage({
+      provider,
+      api,
+      model,
+      content: [
+        { type: "thinking", thinking: "plan", thinkingSignature: signature },
+        { type: "text", text: "answer" },
+      ],
+    });
+    const body = await successfulRequest(
+      { ...STREAM_MODEL, provider: "local", id: "local-b" },
+      {},
+      { messages: [prior] },
+    );
+    expect(body.messages).toEqual([{ role: "assistant", content: expected }]);
+  });
+
   it.each([
     ["explicit off", {}, "off", false],
     ["mapped effort", { thinkingLevelMap: { high: "true" } }, "high", true],

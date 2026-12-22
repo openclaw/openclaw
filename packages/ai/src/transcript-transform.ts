@@ -58,11 +58,8 @@ function transformAssistant<TApi extends Api>(
     modelId: message.model,
     responseModelId: message.responseModel,
   });
-  const sameModel =
-    replayMode === "preserve" ||
-    (message.provider === model.provider &&
-      message.api === model.api &&
-      message.model === model.id);
+  const sameProviderApi = message.provider === model.provider && message.api === model.api;
+  const sameModel = replayMode === "preserve" || (sameProviderApi && message.model === model.id);
   const blocks =
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
@@ -87,7 +84,15 @@ function transformAssistant<TApi extends Api>(
       if (!block.thinking?.trim()) {
         return [];
       }
-      return sameModel ? block : { type: "text" as const, text: block.thinking };
+      // Native Ollama retains a separate reasoning field across model switches.
+      // Never carry model-bound signatures or redactions between models.
+      if (
+        sameModel ||
+        (model.api === "ollama" && sameProviderApi && block.thinkingSignature === undefined)
+      ) {
+        return block;
+      }
+      return { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
       return sameModel ? block : { type: "text" as const, text: block.text };
