@@ -241,6 +241,7 @@ outside the effective policy.
 | Key                                   | Type                       | Default   | Description                                                        |
 | ------------------------------------- | -------------------------- | --------- | ------------------------------------------------------------------ |
 | `tools.toolSearch`                    | boolean or object          | unset     | Unset or `true`: structured `tools` mode. `false`: direct schemas. |
+| `agents.entries.*.tools.toolSearch`   | boolean                    | inherited | Override Tool Search activation for one agent.                     |
 | `tools.toolSearch.mode`               | `"tools"` \| `"directory"` | `"tools"` | Model-facing surface.                                              |
 | `tools.toolSearch.searchDefaultLimit` | integer                    | `8`       | Default results per query. Clamped to 1..`maxSearchLimit`.         |
 | `tools.toolSearch.maxSearchLimit`     | integer                    | `20`      | Maximum results per query. Clamped to 1-50.                        |

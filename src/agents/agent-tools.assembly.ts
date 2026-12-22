@@ -79,7 +79,7 @@ import {
 import {
   boundPreparedToolSearchConfig,
   listsFixedToolSet,
-  withAgentToolSearch,
+  resolveAgentToolSearchOverride,
 } from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
@@ -130,7 +130,12 @@ export function* assembleOpenClawCodingTools(
 
   const toolSearchConfig = options?.toolSearchConfig
     ? boundPreparedToolSearchConfig(options.toolSearchConfig)
-    : resolveToolSearchConfig(withAgentToolSearch(options?.config, agentId));
+    : resolveToolSearchConfig(
+        options?.config,
+        undefined,
+        undefined,
+        resolveAgentToolSearchOverride(options?.config, agentId),
+      );
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled

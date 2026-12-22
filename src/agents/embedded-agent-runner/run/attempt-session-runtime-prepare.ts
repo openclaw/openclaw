@@ -487,6 +487,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               sessionAgentId,
               toolSearchCatalogRef,
               toolSearchConfig,
+              toolSearchEnabledOverride: toolBase.toolSurfaceRuntime.plan.toolSearchEnabledOverride,
               toolSearchProfileDefaults,
               toolSearchRuntimeConfig,
               uncompactedEffectiveTools,

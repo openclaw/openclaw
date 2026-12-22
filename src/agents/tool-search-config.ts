@@ -91,26 +91,18 @@ export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSea
   return freezeToolSearchConfig(snapshot);
 }
 
-export function withAgentToolSearch(
+export function resolveAgentToolSearchOverride(
   config: OpenClawConfig | undefined,
   agentId?: string,
-): OpenClawConfig | undefined {
-  if (!config || !agentId) {
-    return config;
-  }
-  const enabled = readAgentConfigEntry(config, agentId)?.tools?.toolSearch;
-  if (enabled === undefined) {
-    return config;
-  }
-  const inherited = config.tools?.toolSearch;
-  const toolSearch = typeof inherited === "object" ? { ...inherited, enabled } : enabled;
-  return { ...config, tools: { ...config.tools, toolSearch } };
+) {
+  return config && agentId ? readAgentConfigEntry(config, agentId)?.tools?.toolSearch : undefined;
 }
 
 export function resolveToolSearchConfig(
   config?: OpenClawConfig,
   profileDefaults: Readonly<Partial<ModelProfileToolSearchDefaults>> = BASE_TOOL_SEARCH_DEFAULTS,
   recordLimitAdjustment?: (adjustment: ToolSearchLimitAdjustment) => void,
+  enabledOverride?: boolean,
 ): ToolSearchConfig {
   const setting = config?.tools?.toolSearch;
   const raw: Exclude<AuthoredToolSearchConfig, boolean> =
@@ -128,7 +120,7 @@ export function resolveToolSearchConfig(
     BASE_TOOL_SEARCH_DEFAULTS.searchDefaultLimit;
   return freezeToolSearchConfig(
     copyToolSearchConfig({
-      enabled: raw.enabled ?? configured,
+      enabled: enabledOverride ?? raw.enabled ?? configured,
       mode: raw.mode ?? profileDefaults.mode ?? BASE_TOOL_SEARCH_DEFAULTS.mode,
       ...clampToolSearchLimits(
         requestedMaxSearchLimit,

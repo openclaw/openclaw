@@ -12,7 +12,7 @@ import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { copyToolGrant } from "../tool-policy-shared.js";
 import { expandToolGroups } from "../tool-policy.js";
-import { resolveToolSearchConfig, withAgentToolSearch } from "../tool-search-config.js";
+import { resolveAgentToolSearchOverride, resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import { isClaudeServerSideTool } from "./prepare-claude.js";
 import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
@@ -340,7 +340,10 @@ export function withCliToolSearch(
     !availability ||
     params.disableTools ||
     availability.openClaw.length === 0 ||
-    !resolveToolSearchConfig(withAgentToolSearch(params.config, agentId)).enabled
+    !(
+      resolveAgentToolSearchOverride(params.config, agentId) ??
+      resolveToolSearchConfig(params.config).enabled
+    )
   ) {
     return params;
   }
