@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { gatewayCredentialScope } from "../../packages/gateway-client/src/gateway-origin-scope.js";
@@ -6,6 +8,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveOnboardingSetupTarget } from "../commands/onboard-agent-target.js";
 import * as firstAgentOnboarding from "../commands/onboard-first-agent.js";
 import type { OnboardMode, OnboardOptions } from "../commands/onboard-types.js";
+import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { ConfigMutationConflictError } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -57,10 +60,12 @@ export async function runSetupWizard(
   opts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  requestWelcome?: typeof requestOnboardingWelcome,
 ) {
   await runWizardWithPromptNavigation(
     prompter,
-    async (navigationPrompter) => await runSetupWizardOnce(opts, runtimeInput, navigationPrompter),
+    async (navigationPrompter) =>
+      await runSetupWizardOnce(opts, runtimeInput, navigationPrompter, requestWelcome),
   );
 }
 
@@ -68,6 +73,7 @@ async function runSetupWizardOnce(
   initialOpts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  requestWelcome?: typeof requestOnboardingWelcome,
 ) {
   let opts = initialOpts;
   const runtime = runtimeInput ?? defaultRuntime;
@@ -84,9 +90,6 @@ async function runSetupWizardOnce(
     : {};
   let setupConfigMergeBase = structuredClone(baseConfig);
   baseConfig = await requireRiskAcknowledgement({ opts, prompter, config: baseConfig });
-  // Ordinary onboard reruns must preserve existing agents.entries / bindings. Only
-  // explicit reset or import flows are allowed to shrink the config — see issue
-  // openclaw#84692.
   const commitSetupConfigFile = async (
     config: OpenClawConfig,
     optsLocal: WizardConfigWriteOptions = {},
@@ -182,9 +185,6 @@ async function runSetupWizardOnce(
         hint: t("wizard.setup.flowKeepModelHint"),
       }
     : undefined;
-  // Import flags are import intent. Non-interactive setup already routes them
-  // to the migration import; showing the mode prompt here would let the answer
-  // silently drop the requested import.
   const importIntent = Boolean(
     opts.importFrom?.trim() || opts.importSource?.trim() || opts.importSecrets,
   );
@@ -420,7 +420,6 @@ async function runSetupWizardOnce(
   }
   const remoteProbe = remoteUrl
     ? await onboardHelpers.probeGatewayReachable({
-        // Keep saved transport trust attached to its configured endpoint.
         url: !remoteUrlChanged && storedRemoteUrl ? storedRemoteUrl : remoteUrl,
         config: baseConfig,
         originScopedDeviceAuth: true,
@@ -476,6 +475,36 @@ async function runSetupWizardOnce(
     return;
   }
 
+  if (hasAuthoredRoster) {
+    const { agentId, agentDir } = resolveOnboardingSetupTarget(baseConfig);
+    const { preflightOpenClawDatabaseSchemas } =
+      await import("../state/openclaw-database-preflight.js");
+    const schemas = await preflightOpenClawDatabaseSchemas(
+      {
+        env: process.env,
+        agentAdmissionConfig: baseConfig,
+        configuredAgentDatabaseTargets: [
+          { agentId, path: path.join(agentDir, "openclaw-agent.sqlite") },
+        ],
+        configuredAgentDatabaseCandidatePaths: [],
+        preserveSourceArtifacts: true,
+      },
+      "runtime",
+    );
+    if (
+      schemas.pendingMigrations?.some(
+        (store) => store.kind === "agent" && store.agentId === agentId,
+      )
+    ) {
+      await prompter.outro(
+        t("wizard.setup.databaseUpgradeRequired", {
+          command: formatCliCommand("openclaw doctor --fix"),
+        }),
+      );
+      return runtime.exit(1);
+    }
+  }
+
   const workspaceInput =
     opts.workspace ??
     (flow === "quickstart"
@@ -491,7 +520,7 @@ async function runSetupWizardOnce(
     workspaceInput.trim() || onboardHelpers.DEFAULT_WORKSPACE,
   );
 
-  const { applyLocalSetupWorkspaceConfig, applySkipBootstrapConfig } =
+  const { applyLocalSetupWorkspaceConfig, applySkipBootstrapConfig, describeSetupToolProfile } =
     await import("../commands/onboard-config.js");
   const { workspaceDir, allowWorkspaceChange } = await resolveSetupWorkspaceSelection({
     baseConfig,
@@ -516,6 +545,7 @@ async function runSetupWizardOnce(
     opts.agentName,
     prompter,
     opts.nonInteractive,
+    { skipUi: opts.skipUi },
   );
   let nextConfig: OpenClawConfig = applyLocalSetupWorkspaceConfig(
     baseConfig,
@@ -531,7 +561,9 @@ async function runSetupWizardOnce(
       opts,
       prompter,
       runtime,
-      pendingAgent: firstAgent && { ...firstAgent, workspaceDir },
+      pendingAgent: hasAuthoredRoster
+        ? undefined
+        : { name: firstAgent?.name ?? "main", workspaceDir },
       preserveExistingModelSelection: keepExistingModelConfig,
       assertCurrent: assertConfigCurrent,
     });
@@ -547,12 +579,14 @@ async function runSetupWizardOnce(
     secretInputMode: opts.secretInputMode,
     prompter,
   });
+  if (allowWorkspaceChange) {
+    await fs.mkdir(workspaceDir, { recursive: true });
+  }
   const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
   const onboardingAgent = await ensureOnboardingAgent({
     config: gateway.nextConfig,
     workspace: workspaceDir,
     preserveCandidateRoster: usedImportFlow && hasAuthoredRoster,
-    // Pending setup choices must remain changes relative to the saved snapshot.
     baseConfig: setupConfigMergeBase,
     ...(stagedModelAuth?.authProfiles.length
       ? { expectedConfigHash: currentSetupSnapshot.hash ?? null }
@@ -561,7 +595,6 @@ async function runSetupWizardOnce(
   });
   if (onboardingAgent.configHash) {
     const createdAuthority = await readSetupConfigAuthority();
-    // Plugin validation can materialize different defaults from the same authored revision.
     if (createdAuthority.snapshot.hash !== onboardingAgent.configHash) {
       throw new ConfigMutationConflictError(
         "config changed after first-agent creation; rerun setup",
@@ -591,7 +624,6 @@ async function runSetupWizardOnce(
   const liveModelVerified = modelAuth.verified;
 
   if (!modelAuth.persisted) {
-    // Persist gateway/roster decisions only after the interactive verification boundary.
     const committed = await commitSetupConfigFile(nextConfig, {
       allowConfigSizeDrop: false,
     });
@@ -604,6 +636,8 @@ async function runSetupWizardOnce(
   } else {
     const { listChannelPlugins } = await import("../channels/plugins/index.js");
     const { createChannelSetupHooks, setupChannels } = await import("../flows/channel-setup.js");
+    const { storeChannelSetupCredentials } =
+      await import("../commands/channels/plugin-config-persistence.js");
     const channelSetup = createChannelSetupHooks({ runtime });
     const quickstartAllowFromChannels =
       flow === "quickstart"
@@ -611,6 +645,7 @@ async function runSetupWizardOnce(
             .filter((plugin) => plugin.meta.quickstartAllowFrom)
             .map((plugin) => plugin.id)
         : [];
+    const configBeforeChannels = nextConfig;
     nextConfig = await setupChannels(nextConfig, runtime, prompter, {
       allowIMessageInstall: true,
       allowSignalInstall: true,
@@ -621,6 +656,10 @@ async function runSetupWizardOnce(
       quickstartDefaults: flow === "quickstart",
       secretInputMode: opts.secretInputMode,
       onPostWriteHook: channelSetup.onPostWriteHook,
+    });
+    nextConfig = await storeChannelSetupCredentials({
+      cfg: nextConfig,
+      previousConfig: configBeforeChannels,
     });
     const committed = await commitSetupConfigFile(nextConfig, { allowConfigSizeDrop: false });
     await channelSetup.runPostWriteHooks(committed.path);
@@ -714,6 +753,10 @@ async function runSetupWizardOnce(
   nextConfig = committed.nextConfig;
   onboardingTarget = resolveOnboardingSetupTarget(nextConfig);
   await commitAppRecommendationResult?.();
+  const toolProfileLine = describeSetupToolProfile(nextConfig, onboardingTarget.agentId);
+  if (toolProfileLine) {
+    await prompter.note(toolProfileLine, "Tool profile");
+  }
 
   const { finalizeSetupWizard } = await import("./setup.finalize.js");
   const finalizeResult = await finalizeSetupWizard({
@@ -721,6 +764,7 @@ async function runSetupWizardOnce(
     opts,
     baseConfig,
     hadExistingConfig: snapshot.exists,
+    requestWelcome,
     nextConfig,
     workspaceDir: onboardingTarget.workspaceDir,
     settings: gateway.settings,

@@ -98,7 +98,6 @@ describe("AppSidebar session ownership", () => {
       expect(soloRow().querySelector("openclaw-session-owner-chip")).toBeNull();
       expect(sharedRow().querySelector(".session-owner-stack")).not.toBeNull();
 
-      // The complete count, not just the bounded sample, preserves collaboration.
       harness.publishList({
         result: {
           ...result,
@@ -203,7 +202,7 @@ describe("AppSidebar session ownership", () => {
 
   it.each(["truncated agents"])(
     "hides session-row owner avatars for one human with %s",
-    async (scenario) => {
+    async () => {
       const gateway = createGatewayHarness({} as GatewayBrowserClient);
       gateway.publish({
         selfUser: {
@@ -224,16 +223,9 @@ describe("AppSidebar session ownership", () => {
         row.participantCount = 1;
       }
       const ada = { type: "human" as const, id: "profile-ada", label: "Ada" };
-      const agent = { type: "agent" as const, id: "research", label: "Research" };
       result.owners = [ada];
-      if (scenario === "agent owner") {
-        result.owners.push(agent);
-        setEffectiveOwner(result.sessions[2]!, agent);
-      }
-      if (scenario === "agent participant" || scenario === "truncated agents") {
-        result.sessions[1]!.participants = [{ identity: { type: "agent", id: "research" } }];
-        result.sessions[1]!.participantCount = scenario === "truncated agents" ? 5 : 1;
-      }
+      result.sessions[1]!.participants = [{ identity: { type: "agent", id: "research" } }];
+      result.sessions[1]!.participantCount = 5;
       const { sidebar } = await mountSidebar(gateway.gateway, harness.sessions);
       harness.publishList({ result, agentId: "main" });
       await sidebar.updateComplete;
@@ -242,7 +234,6 @@ describe("AppSidebar session ownership", () => {
         sidebar.querySelector(".sidebar-recent-session openclaw-session-owner-chip"),
       ).toBeNull();
 
-      // A second human participant enables attribution even without another owner.
       harness.publishList({
         result: {
           ...result,
@@ -281,8 +272,6 @@ describe("AppSidebar session ownership", () => {
     }
     result.owners = [{ type: "human", id: "profile-bob", label: "Bob" }];
     const createdOrder = keys.slice(1);
-    // b1 and a1 tie at updatedAt 40; the ascending-key tie-break (mirroring
-    // the gateway list order) puts a1 first.
     const updatedOrder = [keys[2]!, keys[1]!, keys[3]!, keys[4]!];
     const peopleOrder = [keys[2]!, keys[4]!, keys[1]!, keys[3]!];
 
@@ -292,7 +281,7 @@ describe("AppSidebar session ownership", () => {
 
     let menu = await openSessionMenu(sidebar);
     expect(await sessionMenuChoice(menu, "sort:people")).toBeNull();
-    expect((await sessionMenuChoice(menu, "sort:created"))?.getAttribute("aria-selected")).toBe(
+    expect((await sessionMenuChoice(menu, "sort:updated"))?.getAttribute("aria-selected")).toBe(
       "true",
     );
     sidebar.dismissTransientMenus();
@@ -361,7 +350,7 @@ describe("AppSidebar session ownership", () => {
     );
   });
 
-  it("groups sessions by owner based on the live session-owner roster", async () => {
+  it("keeps owner sections tied to readable rows when the owner facet changes", async () => {
     const gateway = createGatewayHarness({} as GatewayBrowserClient);
     gateway.publish({
       hello: sessionSharingHello(false),
@@ -416,7 +405,6 @@ describe("AppSidebar session ownership", () => {
         ?.querySelector(".sidebar-recent-sessions__head")
         ?.getAttribute("draggable"),
     ).toBe("false");
-    // Derived person sections keep filtering in the shared Sessions toolbar.
     expect(ownerSections()[0]?.querySelector(".sidebar-session-group-actions")).toBeNull();
 
     result.owners = undefined;
@@ -442,12 +430,11 @@ describe("AppSidebar session ownership", () => {
     result.owners = [{ type: "human", id: "profile-zoe", label: "Zoe" }];
     harness.publishList({ result, agentId: "main" });
     await sidebar.updateComplete;
-    expect(ownerSections()).toHaveLength(0);
+    expect(ownerSections()).toHaveLength(2);
     menu = await openSessionMenu(sidebar);
-    expect(await sessionMenuChoice(menu, "grouping:person")).toBeNull();
-    expect(
-      (await sessionMenuChoice(menu, "grouping:category"))?.getAttribute("aria-selected"),
-    ).toBe("true");
+    expect((await sessionMenuChoice(menu, "grouping:person"))?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
     sidebar.dismissTransientMenus();
 
     result.owners = [
@@ -493,8 +480,6 @@ describe("AppSidebar session ownership", () => {
       sidebar.querySelector('openclaw-session-owner-chip span[title="Archived by Bob"]'),
     ).not.toBeNull();
     expect(sidebar.querySelector('span[title="Created by Ada"]')).toBeNull();
-    // Facepile dedup follows the rendered lead: the archivist chip is shown,
-    // so Bob is excluded while owner Ada must stay visible as a viewer.
     const archivedFacepile = sidebar.querySelector(
       '[data-session-key="agent:main:archived"] openclaw-viewer-facepile',
     ) as HTMLElementTagNameMap["openclaw-viewer-facepile"] | null;

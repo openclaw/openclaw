@@ -56,7 +56,6 @@ export async function commitMentionChanges(
       },
     );
   } catch (error) {
-    // A lost ordinary reply cannot undo its native commit or justify replaying the mutation.
     const facts = admission?.committed?.facts;
     if (
       isRecord(facts) &&

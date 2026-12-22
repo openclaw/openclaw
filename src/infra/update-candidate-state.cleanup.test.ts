@@ -6,12 +6,13 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive } from "../../test/helpers/process-wait.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { withRuntimePreload } from "../../test/helpers/runtime-preload.js";
+import * as logging from "../logging/logger.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as commands from "../process/exec.js";
 import { runCommandBuffered, runUtf8CommandWithTimeout } from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -22,8 +23,11 @@ import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { runtimeProcessScriptEntrypoints } from "./runtime-process-manifest.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
+import { removeTempDirectory } from "./sqlite-readonly-location-cleanup.js";
+import { createSqliteSnapshotStagingDirectorySync } from "./sqlite-snapshot-staging.js";
 import { prepareUpdateCandidateStateSnapshot } from "./update-candidate-snapshot.js";
 import { readUpdateStateSchemaVersions } from "./update-candidate-state.js";
+import { withStateInspectionCleanup } from "./update-candidate-state.process.js";
 import {
   captureUpdateCandidateDeadline,
   inventoryUpdateCandidateStateWorker,
@@ -31,16 +35,8 @@ import {
 } from "./update-candidate-state.test-support.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
-// A worker can exit before its side-channel receipt arrives. Its marker is
-// published before the fault or reply that settles the operation.
 async function fixtureEventBeforeSettlement(
   file: string,
   operation: PromiseLike<void | { value: unknown } | { error: unknown }>,
@@ -57,7 +53,7 @@ async function fixtureEventBeforeSettlement(
       throw error;
     });
   });
-  await Promise.race([receipts.waitFor(file, "ready"), settled]);
+  await Promise.race([getReceipts().waitFor(file, "ready"), settled]);
 }
 
 let root: string;
@@ -66,15 +62,13 @@ beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "candidate-cleanup-")));
 });
 afterEach(async () => {
-  // Vitest starts teardown while a timed-out body is still unwinding.
-  // Keep the fixture directory and mocks until its owned worker cleanup finishes.
   await workerSettlement;
   workerSettlement = undefined;
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
 
-async function createDatabase(file: string, sql = ""): Promise<void> {
+async function createDatabase(file: string, sql: string): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const db = openNodeSqliteDatabase(file);
   try {
@@ -140,7 +134,6 @@ it.each([
     const admitted =
       mode === "snapshot" ? await inventoryUpdateCandidateStateWorker(input) : undefined;
     if (scenario.readError && mode === "snapshot") {
-      // Inventory succeeds first; the instrumented snapshot owns the failed read and cleanup.
       await createDatabase(source, "CREATE TABLE agent_databases (not_path TEXT);");
     }
     const sentinel = path.join(cache, "unrelated.txt");
@@ -148,8 +141,6 @@ it.each([
     const sourceBytes = await fs.readFile(source);
     const sourceEntries = await fs.readdir(path.dirname(source));
     const preload = path.join(fixture, "deletion-fault.mjs");
-    // Successful publication consumes the payload; its staging directory still needs retirement.
-    // Versions and failed reads retain their payload-removal coverage.
     const removeDirectory = mode === "snapshot" && !scenario.readError;
     await fs.writeFile(
       preload,
@@ -194,7 +185,6 @@ it.each([
       };
     `,
     );
-    // The worker's file log goes to this fixture, not to a shared log.
     const log = path.join(fixture, "worker.log");
     const configPath = path.join(fixture, "openclaw.json");
     await fs.writeFile(configPath, JSON.stringify({ logging: { file: log, level: "warn" } }));
@@ -224,7 +214,6 @@ it.each([
     expect(attempts).toHaveLength(cleanup === "healthy" ? 1 : 2);
     expect(attempts.every((attempt) => attempt.before)).toBe(true);
     expect(attempts.at(-1)?.after).toBe(cleanup === "persistent");
-    // A copy that could not be removed waits for the Gateway sweep; it never fails the read.
     expect(retained).toHaveLength(cleanup === "persistent" ? 1 : 0);
     expect(result.code, result.stderr.toString()).toBe(scenario.readError ? 1 : 0);
     expect(result.stderr.toString()).not.toContain("snapshot cleanup failed");
@@ -256,6 +245,88 @@ function isMetadataInventoryCommand(argv: readonly string[]): boolean {
     (arg) => path.basename(arg) === runtimeProcessScriptEntrypoints.updateStateSizes.fileName,
   );
 }
+
+it.each([
+  { warnOnly: false, readError: false },
+  { warnOnly: true, readError: false },
+  { warnOnly: true, readError: true },
+])(
+  "preserves parent cleanup policy (warnOnly=$warnOnly, readError=$readError)",
+  async ({ warnOnly, readError }) => {
+    const staging = await fs.mkdtemp(path.join(root, "parent-staging-"));
+    const original = new Error("schema inspection failed");
+    const logger = logging.getChildLogger({ subsystem: "infra/sqlite-snapshot" });
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const remove = fsSync.rmSync;
+    let injected = false;
+    const fault = vi.spyOn(fsSync, "rmSync").mockImplementation((file, options) => {
+      if (String(file) !== staging) {
+        return remove(file, options);
+      }
+      injected = true;
+      throw Object.assign(new Error("parent snapshot removal denied"), { code: "EACCES" });
+    });
+    try {
+      const outcome = await capture(
+        withStateInspectionCleanup(
+          staging,
+          async () => {
+            if (readError) {
+              throw original;
+            }
+            return "inspected";
+          },
+          warnOnly ? { cleanupFailure: "warn" } : undefined,
+        ),
+      );
+      expect(injected).toBe(true);
+      if (warnOnly) {
+        expect(outcome).toEqual(readError ? { error: original } : { value: "inspected" });
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ path: staging, errorCode: "EACCES" }),
+          expect.stringContaining("snapshot cleanup failed"),
+        );
+      } else {
+        expect(outcome).toMatchObject({
+          error: { message: expect.stringContaining("snapshot cleanup failed") },
+        });
+        expect(warn).not.toHaveBeenCalled();
+      }
+      expect(fsSync.existsSync(staging)).toBe(true);
+    } finally {
+      fault.mockRestore();
+      expect(removeTempDirectory(staging)).toBe(true);
+    }
+  },
+);
+
+it.each(["payload", "unsettled"] as const)(
+  "retains interrupted inspection staging when %s custody is unresolved",
+  async (reason) => {
+    const staging = createSqliteSnapshotStagingDirectorySync(root);
+    const nested = await fs.mkdtemp(path.join(staging, "openclaw-sqlite-readonly-v2-"));
+    const payload = path.join(nested, "database.sqlite");
+    if (reason === "payload") {
+      await fs.writeFile(payload, "unowned payload");
+    }
+    await expect(
+      withStateInspectionCleanup(staging, async () => {
+        if (reason === "unsettled") {
+          throw new CommandProcessCleanupError();
+        }
+      }),
+    ).rejects.toThrow(
+      reason === "payload" ? "snapshot cleanup failed" : "Confirm that update workers have stopped",
+    );
+    expect(await fs.readdir(nested)).toEqual(reason === "payload" ? ["database.sqlite"] : []);
+    if (reason === "payload") {
+      expect(await fs.readFile(payload, "utf8")).toBe("unowned payload");
+    }
+    await fs.rm(nested, { recursive: true });
+    expect(removeTempDirectory(staging)).toBe(true);
+  },
+);
 
 function inspectionResult(
   value: unknown,
@@ -341,7 +412,6 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
           throw new Error("Schema inspection completed before its held worker response");
         }),
       ]);
-      // Modern inspection needs the external WAL bytes; legacy also needs shared's startup floor.
       elapsed = legacy ? 4_700_000 : 4_500_000;
       expect(signal.aborted).toBe(false);
       if (expires) {
@@ -452,7 +522,7 @@ it.runIf(process.platform !== "win32")(
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 // Metadata probes use the real core program; only the schema worker should hang.
 if (process.argv.some((arg) => path.basename(arg) === ${JSON.stringify(runtimeProcessScriptEntrypoints.updateStateSizes.fileName)})) {
   process.exit(spawnSync(process.execPath, process.argv.slice(2), { stdio: "inherit" }).status ?? 1);
@@ -493,7 +563,6 @@ setInterval(() => {}, 60_000);
       const cancellation = new Error("test cancellation");
       controller.abort(cancellation);
       await expect(operation).rejects.toBe(cancellation);
-      // Inspection rejects only after its owned command has closed.
       expect(isProcessAlive(pid)).toBe(false);
       const stagingRoot = await fs.readFile(stagingPath, "utf8");
       await expect(fs.stat(stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
@@ -528,7 +597,7 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
       `
       import fs from "node:fs";
       import sqlite from "node:sqlite";
-      ${fixtureReceiptClientSource(receipts.endpoint)}
+      ${fixtureReceiptClientSource(getReceipts().endpoint)}
       if (${JSON.stringify(failure)} !== "cooperative-cancel") process.on("SIGTERM", () => {});
       sqlite.backup = async function(source, destination) {
         fs.writeFileSync(destination, "partial private backup");
@@ -570,7 +639,6 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
         destination: string;
       };
       const scratch = path.dirname(path.dirname(child.destination));
-      // SQLite can publish an extended-length Windows path for the same scratch parent.
       expect(path.toNamespacedPath(path.dirname(scratch))).toBe(path.toNamespacedPath(root));
       expect(path.basename(scratch)).toMatch(/^openclaw-update-canary-/);
       if (failure === "cancel" || failure === "cooperative-cancel") {
@@ -590,9 +658,7 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
               : "synthetic destination full",
         );
       }
-      // Snapshot failure joins requireProcessTreeExtinction before removing scratch.
       expect(isProcessAlive(child.pid)).toBe(false);
-      // Both cooperative and forced termination confirm this owned process tree is gone.
       await expect(fs.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readdir(root)).not.toContain("unowned-cache");
       const db = openNodeSqliteDatabase(source, { readOnly: true });

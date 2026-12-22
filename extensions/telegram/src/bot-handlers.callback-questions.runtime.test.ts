@@ -1,4 +1,3 @@
-// Telegram question callback feedback tests.
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -82,6 +81,7 @@ describe("handleTelegramQuestionCallback", () => {
       handleTelegramQuestionCallback({
         callback,
         cfg: {} as never,
+        accountId: "default",
         senderId: "42",
         feedback,
       }),

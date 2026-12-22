@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   isMap,
   isScalar,
@@ -27,13 +28,11 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   }
   guardYamlSentinel(newValue, formatOcPath(path));
 
-  // Keep read/write addressing aligned for positional tokens and YAML key coercion.
   const match = resolveYamlOcPath(ast, path);
   if (match === null || match.kind === "root") {
     throw new OcPathEditError("unresolved");
   }
   const segments = match.path;
-  // Object-valued keys cannot retain their identity when the document is cloned.
   if (segments.some((segment) => segment !== null && typeof segment === "object")) {
     throw new OcPathEditError("unresolved");
   }
@@ -81,7 +80,6 @@ export function insertYamlOcPath(
       throw new OcPathEditError("unresolved");
     }
     guardSentinel(marker.key, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
-    // Match the same key spelling used by path resolution, including native scalar keys.
     if (
       parent.items.some(
         (pair) => String(isScalar(pair.key) ? pair.key.value : pair.key) === marker.key,
@@ -109,9 +107,28 @@ export function insertYamlOcPath(
   throw new OcPathEditError("unresolved");
 }
 
+function hasSameDocumentValue(a: string, b: string): boolean {
+  try {
+    const left = parseDocument(a, { prettyErrors: false });
+    const right = parseDocument(b, { prettyErrors: false });
+    if (left.errors.length > 0 || right.errors.length > 0) {
+      return false;
+    }
+    return isDeepStrictEqual(left.toJS(), right.toJS());
+  } catch {
+    return false;
+  }
+}
+
 function stringifyDoc(doc: Document.Parsed, raw: string): string {
   const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
-  return bom + doc.toString().replace(/\n/g, sourceLineEnding(raw));
+  const lineEnding = sourceLineEnding(raw);
+  const text = doc.toString().replace(/\n/g, lineEnding);
+  if (raw.endsWith("\n")) {
+    return bom + text;
+  }
+  const withoutTerminator = text.slice(0, -lineEnding.length);
+  return bom + (hasSameDocumentValue(text, withoutTerminator) ? withoutTerminator : text);
 }
 
 function formatInsertionMarker(
@@ -170,7 +187,6 @@ function cloneDoc(ast: YamlAst): {
         return { ...tag, stringify: preserveSource };
       }),
   });
-  // Retain exact numeric tokens without changing the parser's Number read contract.
   visit(cloned, {
     Scalar(_key, node) {
       if (typeof node.value === "number" && node.source !== undefined) {

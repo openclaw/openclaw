@@ -12,13 +12,14 @@ import {
 } from "../../daemon/service-layout.js";
 import { fingerprintGatewayServiceDefinition } from "../../daemon/service-rebind.js";
 import {
-  hasGatewayServiceDefinitionOverrides,
+  canPreserveGatewayServiceDefinitionOverrides,
   type GatewayServiceCommandConfig,
 } from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { createPackageIntegrityReader } from "../../infra/package-update-integrity.js";
 import { readBuiltGatewayBuildId } from "../../infra/update-git-runtime.js";
+import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { parsePackageOpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import {
@@ -56,7 +57,6 @@ async function nodeIdentity(nodeRunner: string): Promise<string> {
   ].join(":");
 }
 
-// Only runtime identity is captured; concurrent edits elsewhere in the package are best effort.
 async function readOriginalServiceFiles(params: {
   root: string;
   nodeRunner: string;
@@ -90,7 +90,6 @@ async function readOriginalServiceFiles(params: {
   };
 }
 
-/** The observation is data. Every use requires an independently live admitted executor. */
 export function originalServiceAuthority(run: UpdateCommandOptions["run"]): () => void {
   const executor = run?.executorFence;
   if (!run || !executor) {
@@ -185,7 +184,7 @@ export async function observeOriginalManagedServiceRuntime(
   assertCurrent();
   try {
     const root = await fs.realpath(verdict.root);
-    if (root === (await fs.realpath(params.root))) {
+    if (updateInstallRootsMatch(root, params.root)) {
       return undefined;
     }
     if (process.platform === "win32") {
@@ -213,7 +212,10 @@ export async function observeOriginalManagedServiceRuntime(
     if (!state.command) {
       throw new Error("Original service definition is unavailable.");
     }
-    if (hasGatewayServiceDefinitionOverrides(state.command) || state.command.reloadPending) {
+    if (
+      !canPreserveGatewayServiceDefinitionOverrides(state.command) ||
+      state.command.reloadPending
+    ) {
       throw new Error(
         "Original service has overrides that cannot be restored by the service writer.",
       );
@@ -233,7 +235,6 @@ export async function observeOriginalManagedServiceRuntime(
       version: files.packageIdentity.version,
       verified: false,
       definition,
-      // Disable refresh permission: recovery may use only this exact original definition.
       service: {
         serviceEnv: { ...before.serviceEnv },
         serviceManagerUid: before.serviceManagerUid,
@@ -241,7 +242,6 @@ export async function observeOriginalManagedServiceRuntime(
           ...verdict,
           root,
           refreshDefinition: false,
-          ...(runtimePinMigrationPending ? { requiresInstallRootRefresh: false } : {}),
         },
       },
       ...files,
@@ -276,7 +276,6 @@ export async function observeOriginalManagedServiceRuntime(
   }
 }
 
-/** Read current config and every registered/configured store, never restore pre-stop state. */
 export async function assertOriginalServiceStateCompatible(
   original: OriginalManagedServiceRuntime,
   assertCurrent: () => void,

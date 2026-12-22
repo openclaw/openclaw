@@ -10,7 +10,11 @@ import {
   controlUiSessionPath,
   type MockGatewayControls,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
-import { navigation, openInteractionPanel } from "./control-ui-interaction-navigation.ts";
+import {
+  frames as settle,
+  navigation,
+  openInteractionPanel,
+} from "./control-ui-interaction-navigation.ts";
 import type {
   InteractionEvidence,
   InteractionFixtureOverrides,
@@ -28,15 +32,6 @@ const workspaceHost = ".workspace-desktop";
 const mobileWorkspaceHost = ".chat-workspace-mobile";
 const workspaceRoot = "/synthetic/data-pages";
 const galleryHost = "openclaw-dashboards-page";
-
-async function settle(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
 
 function boardSnapshot(revision = 1, widgetCount = tabCount * widgetsPerTab): BoardSnapshot {
   return {
@@ -82,7 +77,6 @@ function boardSnapshot(revision = 1, widgetCount = tabCount * widgetsPerTab): Bo
   };
 }
 
-/** Saved core reports exercise the production board without synthetic iframe processes. */
 function createDataBoardFixture(
   widgetCount = tabCount * widgetsPerTab,
 ): InteractionFixtureOverrides {
@@ -121,7 +115,6 @@ function createGalleryFixture(): InteractionFixtureOverrides {
       createdActor: { type: "human", id: `author-${index % 10}`, label: `Author ${index % 10}` },
     })),
     methodResponses: {
-      // Gallery previews need only one saved widget each; the grid-volume fixture is separate.
       "board.get": {
         cases: Array.from({ length: galleryCount }, (_, index) => ({
           match: { sessionKey: `agent:main:data-gallery-${index}` },
@@ -246,8 +239,6 @@ async function assertWorkspacePopulation(gateway: MockGatewayControls) {
   if (expected.some((path) => !paths.has(path))) {
     throw new Error("Workspace fixture did not request all 20 directory listings");
   }
-  // These are the exact fixture responses requested through the production owner,
-  // not a count of mounted rows. Endpoint assertions below verify their presentation.
   return {
     requestedFolders: expected.length,
     requestedFixtureFiles: expected.reduce(
@@ -391,7 +382,6 @@ async function initialGalleryPreviews(page: Page, gateway: MockGatewayControls) 
   await settle(page);
   const previewWindow = await page.locator(galleryHost).evaluate((host) => {
     const cards = Array.from(host.querySelectorAll("[data-dashboard-session]"));
-    // Allow the preview's 200px margin and the grid's two overscan tracks.
     const margin = 200 + 2 * Math.max(...cards.map((card) => card.getBoundingClientRect().height));
     return cards
       .filter((card) => {
@@ -438,7 +428,6 @@ async function settleWorkspace(page: Page) {
 }
 
 async function mobileWorkspace(page: Page) {
-  // The Files panel can still be mounting after its layout-menu action resolves.
   return page.locator(".chat-pane-cache__pane--active .agent-chat__header--mobile").isVisible();
 }
 
@@ -475,7 +464,6 @@ async function expandWorkspace(page: Page, gateway: MockGatewayControls) {
       continue;
     }
     const path = directoryPath(index);
-    // Keyboard setup skips disclosure animation; measured expansion still clicks.
     await page.locator(workspaceHost).getByRole("button", { name: path, exact: true }).focus();
     await page.keyboard.press("Enter");
     await page
@@ -601,13 +589,11 @@ function workspaceSearchScenario(roundTripMs: 0 | 100): InteractionScenario {
       ? () => ({
           "sessions.files.list": async (params) => {
             if (isRecord(params) && params.search === "module-249") {
-              // Only this search RPC receives simulated RTT, not folder reads or assets.
               await new Promise<void>((resolve) => {
                 setTimeout(resolve, roundTripMs);
               });
               return workspaceSearchListing();
             }
-            // A handler replaces every static response for this method, including setup reads.
             const path = isRecord(params) && typeof params.path === "string" ? params.path : "";
             const listedPath = Array.from({ length: directoryCount }, (_, index) =>
               directoryPath(index),
@@ -669,7 +655,6 @@ function galleryRpcLatencyScenario(
     explicitOnly: true,
     expected: `${scenario.expected} Measured Gallery RPC responses are delayed by 100ms.`,
     createRequestHandlers: (defaults) => {
-      // The harness installs fresh handlers for each serial observation, before setup.
       measuring = false;
       delayedGalleryLists = 0;
       delayedPreviews = 0;
@@ -703,7 +688,6 @@ function galleryRpcLatencyScenario(
           ) {
             throw new Error("Expected a Gallery preview request");
           }
-          // Setup previews resolve normally; only reads issued during the action wait.
           if (measuring) {
             await new Promise<void>((resolve) => {
               setTimeout(resolve, 100);
@@ -716,7 +700,6 @@ function galleryRpcLatencyScenario(
     },
     prepare: async (page, gateway) => {
       await scenario.prepare(page, gateway);
-      // Pages has a separate active-only catalog under the same source.
       if (
         firstRender &&
         (
@@ -756,7 +739,6 @@ const galleryFirstRenderScenario: InteractionScenario = {
     await page.getByRole("link", { name: "Dashboards", exact: true }).click();
     await prepareGallery(page);
     const initialPreviews = await initialGalleryPreviews(page, gateway);
-    // Request receipt alone would finish before the preview response is rendered.
     await page
       .locator('[data-dashboard-session="agent:main:data-gallery-0"] openclaw-report-widget svg')
       .waitFor();
@@ -881,7 +863,6 @@ export const dataBoardScenarios: readonly InteractionScenario[] = [
     ...boardLiveUpdateScenario("data-board-live-update-staged", tabCount * widgetsPerTab, true),
     explicitOnly: true,
   },
-  // Current new-write cap; the existing 1,000-widget case is an over-cap stress fixture.
   boardLiveUpdateScenario("data-board-live-update-production", 48, true),
   boardLiveUpdateScenario(
     "data-board-live-update-rpc-delay-100ms",
@@ -956,7 +937,14 @@ export const dataBoardScenarios: readonly InteractionScenario[] = [
     rowSelector: "[data-dashboard-session]",
     prepare: prepareGallery,
     run: async (page) => {
-      await page.locator(`${galleryHost} input[type=search]`).fill("Data dashboard 0000");
+      const search = page.locator(`${galleryHost} input[type=search]`);
+      if (!(await search.isVisible())) {
+        await page
+          .locator(galleryHost)
+          .getByRole("button", { name: "Search dashboards", exact: true })
+          .click();
+      }
+      await search.fill("Data dashboard 0000");
       await page.locator('[data-dashboard-session="agent:main:data-gallery-999"]').waitFor();
       await page.waitForFunction(
         () => document.querySelectorAll("[data-dashboard-session]").length === 1,
@@ -973,17 +961,9 @@ export const dataBoardScenarios: readonly InteractionScenario[] = [
     rowSelector: "[data-dashboard-session]",
     prepare: prepareGallery,
     run: async (page) => {
-      const filter = page.locator(`${galleryHost} .dashboards-filter__trigger`);
-      if (await filter.isVisible()) {
-        await filter.click();
-        await page
-          .locator("#dashboards-filter-popover")
-          .getByRole("radio", { name: "Title A–Z", exact: true })
-          .click();
-        await page.keyboard.press("Escape");
-      } else {
-        await page.locator(`${galleryHost} select`).last().selectOption("title");
-      }
+      await page.locator(galleryHost).getByRole("button", { name: "Display", exact: true }).click();
+      await page.locator("#dashboards-display").getByLabel("Ordering").selectOption("title");
+      await page.keyboard.press("Escape");
       await page.waitForFunction(
         () =>
           document
@@ -1447,7 +1427,6 @@ export const dataBoardScenarios: readonly InteractionScenario[] = [
       const after = (await gateway.getRequests("sessions.files.get", request)).length;
       await page.keyboard.press("Enter");
       await gateway.waitForRequest("sessions.files.get", { after, match: request });
-      // Opening the first preview hides the tree; the reader toggle retains selection.
       await page.getByRole("button", { name: "Toggle file tree", exact: true }).click();
       await scroller.waitFor({ state: "visible" });
       await page.waitForFunction(

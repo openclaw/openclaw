@@ -8,6 +8,7 @@ import {
   toNormalizedUsage,
 } from "../../agents/embedded-agent-runner/usage-accumulator.js";
 import { deriveContextPromptTokens, hasBillableUsage } from "../../agents/usage.js";
+import { projectSessionBillingSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -17,7 +18,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { projectCronRunUsage } from "../run-telemetry.js";
 import type { CronRunTelemetry } from "../types.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
-import { DEFAULT_CONTEXT_TOKENS, hasNonzeroUsage } from "./run.runtime.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 const cronContextRuntimeLoader = createLazyImportLoader(() => import("./run-context.runtime.js"));
@@ -47,21 +48,12 @@ export function applyCronRunUsage(
   runs: readonly CronCompletedPromptRun[],
 ): CronRunTelemetry["usage"] {
   const usage = resolveCronRunUsage(runs);
-  if (!hasNonzeroUsage(usage) && !hasNonzeroUsage(runs.at(-1)?.runResult.meta?.agentMeta?.usage)) {
-    return undefined;
-  }
-  const input = usage?.input ?? 0;
-  const output = usage?.output ?? 0;
-  const cacheRead = usage?.cacheRead ?? 0;
-  const cacheWrite = usage?.cacheWrite ?? 0;
-  prepared.cronSession.sessionEntry.inputTokens = input;
-  prepared.cronSession.sessionEntry.outputTokens = output;
-  prepared.cronSession.sessionEntry.cacheRead = cacheRead;
-  prepared.cronSession.sessionEntry.cacheWrite = cacheWrite;
+  // Finalization already committed context after compaction. Only replace billing
+  // here, including a measured zero or an explicit report of unavailable usage.
+  Object.assign(prepared.cronSession.sessionEntry, projectSessionBillingSnapshot(usage, undefined));
   return projectCronRunUsage(usage);
 }
 
-/** Preserve each completed prompt's prices and diagnostics across a continuation. */
 export async function recordCronRunUsage(params: {
   prepared: PreparedCronRunContext;
   runs: readonly CronCompletedPromptRun[];
@@ -75,8 +67,9 @@ export async function recordCronRunUsage(params: {
   if (billableRuns.length === 0) {
     return;
   }
-  const { estimateAggregateUsageCost, resolveModelCostConfig } =
-    await import("../../utils/usage-format.js");
+  const { estimateAggregateUsageCostAsync } = await import("../../utils/usage-format.js");
+  const { captureModelCostPricing } = await import("../../model-catalog/usage-pricing.js");
+  let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
   let estimatedCostUsd: number | undefined = 0;
   let hasSessionUsage = false;
   for (const run of billableRuns) {
@@ -86,16 +79,17 @@ export async function recordCronRunUsage(params: {
     const diagnosticUsage = meta?.diagnosticUsage ?? usage;
     const provider = meta?.provider ?? run.fallbackProvider;
     const model = meta?.model ?? run.fallbackModel;
-    const costConfig = resolveModelCostConfig({
-      provider,
-      model,
-      config: prepared.cfgWithAgentDefaults,
-      agentDir: prepared.agentDir,
-    });
+    const prepareCost = async () =>
+      (
+        await (pricing ??= captureModelCostPricing(
+          prepared.cfgWithAgentDefaults,
+          prepared.agentDir,
+        ))
+      ).resolve(provider, model);
     if (hasBillableUsage(usage)) {
       hasSessionUsage = true;
       const cost = asNonNegativeFiniteNumber(
-        estimateAggregateUsageCost({ usage, cost: costConfig }),
+        await estimateAggregateUsageCostAsync({ usage, prepareCost }),
       );
       estimatedCostUsd =
         estimatedCostUsd !== undefined && cost !== undefined ? estimatedCostUsd + cost : undefined;
@@ -117,7 +111,7 @@ export async function recordCronRunUsage(params: {
         ? Math.max(bucketTotalTokens, diagnosticUsage.total)
         : bucketTotalTokens;
     const costUsd = asNonNegativeFiniteNumber(
-      estimateAggregateUsageCost({ usage: diagnosticUsage, cost: costConfig }),
+      await estimateAggregateUsageCostAsync({ usage: diagnosticUsage, prepareCost }),
     );
     const contextUsedTokens = deriveContextPromptTokens({
       lastCallUsage: meta?.lastCallUsage,
@@ -159,8 +153,7 @@ export async function recordCronRunUsage(params: {
       durationMs: run.runEndedAt - run.runStartedAt,
     });
   }
-  if (hasSessionUsage) {
-    // Missing prices stay unknown; repricing the sum with the final model would misbill earlier prompts.
+  if (hasSessionUsage && prepared.cronSession.sessionEntry.usageReport?.state !== "unavailable") {
     prepared.cronSession.sessionEntry.estimatedCostUsd = estimatedCostUsd;
   }
 }

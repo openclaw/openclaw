@@ -11,13 +11,15 @@ import {
   controlUiBundledSettingsStorageKey,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { assertSessionSectionCountAlignment } from "../test-helpers/control-ui-session-section-layout.ts";
 import { readTextTone } from "../test-helpers/rendered-colors.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eSuite,
-  expandCodingSection,
+  waitForSessionCatalog,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForMobileSidebarDrawerOpen } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Codex native session catalog",
@@ -128,7 +130,7 @@ suite.define(() => {
     await page.close();
   });
 
-  it("separates native catalogs from live Coding rows", async () => {
+  it("separates native catalogs from live chats", async () => {
     const page = await suite.browser.newPage({
       deviceScaleFactor: 2,
       viewport: { height: 900, width: 1280 },
@@ -190,10 +192,10 @@ suite.define(() => {
 
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await expandCodingSection(page, true);
+      await waitForSessionCatalog(page);
       const sessionGroups = page.locator(".sidebar-recent-sessions");
-      const workSection = sessionGroups.locator(':scope > [data-session-section="work"]');
-      const liveRows = workSection.locator(":scope > .sidebar-recent-sessions__list");
+      const otherSection = sessionGroups.locator(':scope > [data-session-section="ungrouped"]');
+      const liveRows = otherSection.locator(":scope > .sidebar-recent-sessions__list");
       const catalog = sessionGroups.locator(':scope > [data-session-section="catalog:codex"]');
       const claudeCatalog = sessionGroups.locator(
         ':scope > [data-session-section="catalog:claude"]',
@@ -224,7 +226,11 @@ suite.define(() => {
       });
       expect(groupGap).toBeGreaterThan(0);
       expect(Math.round(catalogBox!.y - (liveRowsBox!.y + liveRowsBox!.height))).toBe(groupGap);
-      await assertSessionSectionCountAlignment(page, ["work", "catalog:codex", "catalog:claude"]);
+      await assertSessionSectionCountAlignment(page, [
+        "ungrouped",
+        "catalog:codex",
+        "catalog:claude",
+      ]);
     } finally {
       await page.close();
     }
@@ -293,7 +299,7 @@ suite.define(() => {
 
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await expandCodingSection(page);
+      await waitForSessionCatalog(page);
       const section = page.locator('[data-session-section="catalog:codex"]');
       await section.waitFor({ state: "visible" });
       await expect
@@ -410,6 +416,57 @@ suite.define(() => {
     }
   });
 
+  it("starts a project's Show more on its session title column", async () => {
+    const page = await suite.browser.newPage({ viewport: { height: 900, width: 1440 } });
+    await installMockGateway(page, {
+      featureMethods: catalogMethods,
+      methodResponses: {
+        "sessions.catalog.list": {
+          catalogs: [
+            makeCatalog("codex", "Codex", [
+              makeHost(
+                "gateway:local",
+                "Local Codex",
+                Array.from({ length: 7 }, (_, index) =>
+                  makeNativeSession(`thread-${index + 1}`, `Project session ${index + 1}`, {
+                    cwd: "/Users/dev/openclaw",
+                  }),
+                ),
+              ),
+            ]),
+          ],
+        },
+      },
+    });
+
+    try {
+      await page.goto(`${suite.server.baseUrl}chat`);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        if (await page.locator(".shell--mobile-nav").count()) {
+          await navigationDrawerToggle(page).click();
+          await waitForMobileSidebarDrawerOpen(page);
+        }
+        await waitForSessionCatalog(page);
+        const project = page
+          .locator("openclaw-app-sidebar:visible .sidebar-session-catalog-project")
+          .first();
+        const showMore = project.locator(".sidebar-session-pagination__button");
+        await showMore.waitFor({ state: "visible" });
+        const titleLeft = await project
+          .locator(".sidebar-recent-session__title-row")
+          .first()
+          .evaluate((element) => element.getBoundingClientRect().left);
+        const showMoreLeft = await showMore.evaluate(
+          (element) => element.getBoundingClientRect().left,
+        );
+        expect(Math.abs(showMoreLeft - titleLeft)).toBeLessThan(0.5);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
   it("shows a catalog Load More rejection without losing the retry cursor", async () => {
     const page = await suite.browser.newPage();
     const pageErrors: string[] = [];
@@ -434,7 +491,7 @@ suite.define(() => {
 
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await expandCodingSection(page);
+      await waitForSessionCatalog(page);
       await expect
         .poll(async () => (await gateway.getRequests("sessions.catalog.list")).length)
         .toBe(1);
@@ -556,7 +613,7 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}chat`);
-      await expandCodingSection(page);
+      await waitForSessionCatalog(page);
       await page.getByText("External release check", { exact: true }).click();
       const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--visible");
       await browserExpect(pane.getByText(/The publication check failed/)).toBeVisible();
@@ -575,7 +632,9 @@ suite.define(() => {
         "failed",
         "Completed",
       ]);
-      await browserExpect(pane.locator(".chat-tool-term__cmd").nth(1)).toHaveText(`$${command}`);
+      await browserExpect(
+        pane.locator(".chat-tool-term__cmd").filter({ hasText: command }),
+      ).toHaveText(`$${command}`);
       await browserExpect(pane.locator(".chat-diff")).toHaveCount(1);
       expect((await pane.textContent())?.match(/\[Output truncated\]/g)).toHaveLength(1);
       await browserExpect(
@@ -642,7 +701,7 @@ suite.define(() => {
       },
     });
     await page.goto(`${suite.server.baseUrl}chat`);
-    await expandCodingSection(page);
+    await waitForSessionCatalog(page);
     await page.getByText("Release checklist", { exact: true }).click();
     const catalogPane = page
       .locator("openclaw-chat-pane.chat-pane-cache__pane--visible")

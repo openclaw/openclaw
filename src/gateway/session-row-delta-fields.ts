@@ -6,12 +6,19 @@ export type SessionRowDeltaFields = {
   readonly fieldCount: number;
 };
 
-type SessionRowDelta = { set: Record<string, unknown>; remove: string[] };
+type SessionRowDelta = {
+  patch: { set: Record<string, unknown>; remove: string[] };
+  encoding?: {
+    prefix: string;
+    suffix: string;
+    fixedBytes: number;
+    headers: Map<string, string>;
+  };
+};
 
 const preparedRows = new WeakMap<object, SessionRowDeltaFields>();
-const revisionSamples = new WeakMap<object, WeakRef<Record<string, unknown>>>();
+const publicationSamples = new WeakMap<object, WeakRef<Record<string, unknown>>>();
 
-/** Keep JSON's omission/null semantics while ignoring nested object key order. */
 function canonicalJson(value: unknown): string | undefined {
   return JSON.stringify(value, (_key, item: unknown) =>
     item && typeof item === "object" && !Array.isArray(item)
@@ -26,9 +33,6 @@ function hashJson(encoded: string | undefined): bigint | undefined {
   if (encoded === undefined) {
     return undefined;
   }
-  // Nine ASCII characters plus a leading sentinel fit in 64 bits. Build the
-  // first seven in an exact JS number, then append the remaining fourteen bits.
-  // Negative integers retain no text and cannot collide with unsigned SHA fingerprints.
   if (encoded.length <= 9) {
     let packed = 1;
     let tail = 0;
@@ -50,45 +54,40 @@ function hashJson(encoded: string | undefined): bigint | undefined {
         : -((BigInt(packed) << BigInt(7 * (encoded.length - 7))) | BigInt(tail));
     }
   }
-  // Accepted: a 64-bit collision can omit a changed field, ~2^-64 per comparison.
   return hash("sha256", encoded, "buffer").readBigUInt64BE();
 }
 
-// Frozen field identities survive row clock/revision changes; retain only their hashes.
 const fingerprintObject = memoizeFrozenPlainDataProjection((value: object) =>
   hashJson(canonicalJson(value)),
 );
 
-/** Presented row identity is immutable; fingerprints retain no row objects or text. */
 export function prepareSessionRowDeltaFields(
   row: Record<string, unknown>,
-  source?: Record<string, unknown>,
+  publicationIdentity?: object,
+  immutableSource?: Record<string, unknown>,
 ): SessionRowDeltaFields {
   const cached = preparedRows.get(row);
   if (cached) {
     return cached;
   }
-  // Reuse an existing presentation's vector without retaining its row or a second source vector.
-  const sample = source && revisionSamples.get(source)?.deref();
-  const sampleFields = sample && preparedRows.get(sample);
+  const sample =
+    immutableSource ??
+    (publicationIdentity && publicationSamples.get(publicationIdentity)?.deref());
+  const sampleFields =
+    (sample && preparedRows.get(sample)) ??
+    (immutableSource && prepareSessionRowDeltaFields(immutableSource));
   const fingerprints = new Map<string, number | boolean | null | bigint>();
   for (const field of Object.keys(row)) {
     const value = row[field];
-    if (sampleFields && value === sample[field]) {
-      const fingerprint = sampleFields.fingerprints.get(field);
-      if (fingerprint !== undefined) {
-        fingerprints.set(field, fingerprint);
-      }
-      continue;
-    }
-    if (value === null || typeof value === "boolean") {
-      fingerprints.set(field, value);
-    } else if (typeof value === "number") {
-      // JSON treats nonfinite numbers as null and both zero signs identically.
-      fingerprints.set(field, Number.isFinite(value) ? value : null);
-    } else {
+    if (value === null || typeof value === "boolean" || typeof value === "number") {
+      fingerprints.set(field, typeof value === "number" && !Number.isFinite(value) ? null : value);
+    } else if (value !== undefined) {
       const valueFingerprint =
-        typeof value === "object" ? fingerprintObject(value) : hashJson(JSON.stringify(value));
+        sampleFields && value === sample?.[field]
+          ? sampleFields.fingerprints.get(field)
+          : typeof value === "object"
+            ? fingerprintObject(value)
+            : hashJson(JSON.stringify(value));
       if (valueFingerprint !== undefined) {
         fingerprints.set(field, valueFingerprint);
       }
@@ -96,14 +95,12 @@ export function prepareSessionRowDeltaFields(
   }
   const prepared = { fingerprints, fieldCount: fingerprints.size };
   preparedRows.set(row, prepared);
-  // Keep one weak sample per immutable materialized revision; collected samples recompute normally.
-  if (source && !sample) {
-    revisionSamples.set(source, new WeakRef(row));
+  if (publicationIdentity) {
+    publicationSamples.set(publicationIdentity, new WeakRef(row));
   }
   return prepared;
 }
 
-/** A publication owns patches; identical recipient baselines share comparison work. */
 export function createSessionRowDeltaDiffer() {
   const pairs = new WeakMap<
     SessionRowDeltaFields,
@@ -136,7 +133,7 @@ export function createSessionRowDeltaDiffer() {
         remove.push(field);
       }
     }
-    const delta = { set, remove };
+    const delta: SessionRowDelta = { patch: { set, remove } };
     if (!next) {
       next = new WeakMap();
       pairs.set(previous, next);

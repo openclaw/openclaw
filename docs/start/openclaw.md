@@ -14,7 +14,7 @@ A connected agent is a capable one: depending on your tool policy it can run com
 
 - Always set `channels.whatsapp.allowFrom` (never run open-to-the-world on your personal Mac).
 - Use a dedicated WhatsApp number for the assistant.
-- Review the jobs in `openclaw automations list --all`. Setup creates an ordinary proactive-check job once for the ambient owner; disable it with `openclaw automations disable <job-id>` while you evaluate the setup. Immediate event-driven follow-ups can still run, so keep tool policy and sandboxing conservative until you trust the setup.
+- Review the jobs in `openclaw automations list --all`. Fresh setup leaves the **Proactive check** disabled; see [Proactive automations](#proactive-automations). Keep tool policy and sandboxing conservative until you trust the setup.
 
 ## Prerequisites
 
@@ -59,13 +59,11 @@ openclaw gateway --port 18789
 
 Now message the assistant number from your allowlisted phone.
 
-When onboarding finishes, OpenClaw auto-opens the dashboard and prints a clean (non-tokenized) link. If the dashboard prompts for auth, paste the configured shared secret into Control UI settings. Onboarding uses a token by default (`gateway.auth.token`), but password auth works too if you switched `gateway.auth.mode` to `password`. To reopen later: `openclaw dashboard`.
+To open the dashboard, run `openclaw dashboard`. If it asks for auth, paste the Gateway token (`gateway.auth.token`) or password into the Control UI settings.
 
 ## Give the agent a workspace (AGENTS)
 
-OpenClaw reads operating instructions and "memory" from its workspace directory.
-
-By default, OpenClaw uses `~/.openclaw/workspace` as the agent workspace, and creates it (plus starter `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`) automatically on onboarding or first agent run. Put environment-specific tool notes in the `## Tools` section of `AGENTS.md`. `BOOTSTRAP.md` is only created for a brand-new workspace and should not come back after you delete it. `MEMORY.md` is optional and never auto-created; when present, it loads for normal sessions. Subagent sessions only inject `AGENTS.md`.
+OpenClaw reads operating instructions and memory from its workspace, `~/.openclaw/workspace` by default. Onboarding or the first agent run creates it with starter `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, and `USER.md` files. Put notes about your tools in the `## Tools` section of `AGENTS.md`. `MEMORY.md` is optional. Subagents get only `AGENTS.md`.
 
 <Tip>
 Treat this folder like OpenClaw's memory and make it a git repo (ideally private) so your `AGENTS.md` and memory files are backed up. If git is installed, brand-new workspaces are auto-initialized with `git init`.
@@ -76,8 +74,6 @@ To create the workspace and config folders without running the full onboarding w
 ```bash
 openclaw setup --baseline
 ```
-
-(Bare `openclaw setup` is an alias for `openclaw onboard` and runs the full interactive wizard.)
 
 Full workspace layout + backup guide: [Agent workspace](/concepts/agent-workspace)
 Memory workflow: [Memory](/concepts/memory)
@@ -155,50 +151,37 @@ Example:
 
 ## Sessions and memory
 
-- Session rows, transcript rows, and metadata (token usage, last route, etc): `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
-- Legacy/archive transcript artifacts: `~/.openclaw/agents/<agentId>/sessions/`
-- Legacy row migration source: `~/.openclaw/agents/<agentId>/sessions/sessions.json`
-- `/new` or `/reset` starts a fresh session for that chat (configurable via `session.resetTriggers`). If sent alone, OpenClaw acknowledges the reset without invoking the model.
+- Sessions and transcripts are stored in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. See [Session state on disk](/reference/session-management-compaction/store).
+- `/new` or `/reset` starts a fresh session for that chat (configurable via `session.resetTriggers`).
 - `/compact [instructions]` compacts the session context and reports the remaining context budget.
 
 <a id="heartbeats-proactive-mode" />
 
 ## Proactive automations
 
-Proactive checks are ordinary editable [Automations](/automation/cron-jobs).
-Explicit setup provisions a default check once for the ambient owner, normally
-every 30 minutes. When that agent uses Anthropic OAuth/token authentication,
-including Claude CLI reuse, the provider's setup default is one hour. Later
-provider changes do not rewrite an existing job's schedule.
+Proactive checks are ordinary [Automations](/automation/cron-jobs). Fresh setup
+creates one that is disabled. Once enabled, it normally runs every 30 minutes, or
+every hour with Anthropic OAuth or token sign-in. It uses the agent's main
+conversation, sends results to your DM, and stays silent when nothing needs
+attention.
 
-The default check uses the owner's main conversation, gives foreground work
-priority, and delivers to a positively identified owner DM. Its instructions
-ask it to follow its scratch checklist and relevant context, avoid repeating old
-tasks, and return `NO_REPLY` when nothing needs attention. Edit its schedule,
-prompt, active hours, or delivery on the **Automations** page or through the CLI:
+Edit it on the **Automations** page or through the CLI:
 
 ```bash
 openclaw automations list --all
 openclaw automations show <job-id>
 openclaw automations edit <job-id> --every 30m
 openclaw automations scratch <job-id> --set "Check only for newly blocked work."
-openclaw automations disable <job-id>
+openclaw automations enable <job-id>
 ```
 
-The default job sets `skipIfScratchEmpty`: explicitly empty scratch (blank lines,
-comments, headings, fence markers, or empty checklist stubs) skips a run. Missing
-scratch still runs. Use `--direct-policy block` to block DM delivery, or
-`--no-deliver` to disable runner fallback delivery. These policies are stored on
-the job, not under agent heartbeat configuration.
+The scratch is the job's checklist. If it exists but has no real content, the run
+is skipped. Use `--direct-policy block` to block DM delivery, or `--no-deliver` to
+turn off automatic delivery.
 
-Run `openclaw doctor --fix` to migrate supported July 2026 and later heartbeat
-configuration and checklists. After migration, edit or remove the job itself;
-restarts, config reloads, and later Doctor runs do not recreate a deleted job.
-See [Heartbeat migration](/gateway/heartbeat).
-
-Checks run full agent turns, so shorter intervals use more tokens. Immediate
-events such as background exec completion use normal session execution and do
-not depend on a periodic job being enabled.
+Checks run full agent turns, so shorter intervals use more tokens. To move an
+older heartbeat setup to automations, run `openclaw doctor --fix`. See
+[Heartbeat migration](/gateway/heartbeat).
 
 ## Media in and out
 
@@ -214,7 +197,7 @@ Inbound attachments (images/audio/docs) can be surfaced to your command via temp
 The older `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}`
 names remain available as deprecated compatibility aliases.
 
-Outbound attachments from the agent use structured media fields on the message tool or reply payload, such as `media`, `mediaUrl`, `mediaUrls`, `path`, or `filePath`. Example message-tool arguments:
+The agent sends attachments with media fields on the message tool or reply payload: `media`, `mediaUrl`, `mediaUrls`, `path`, or `filePath`. Example message-tool arguments:
 
 ```json
 {
@@ -223,27 +206,21 @@ Outbound attachments from the agent use structured media fields on the message t
 }
 ```
 
-OpenClaw sends structured media alongside the text. Legacy final assistant replies may still be normalized for compatibility, but tool output, browser output, streaming blocks, and message actions do not parse text as attachment commands.
-
-If you must use a legacy final-reply `MEDIA:` line, keep it as standalone plain
-text. Markdown wrappers, code fences, and inline prose such as
-`**MEDIA:/path.png**`, `` `MEDIA:/path.png` ``, or
-`Here is the image: MEDIA:/path.png` stay text and do not attach media. See
+For the older `MEDIA:` line in replies, see
 [Rich output protocol](/reference/rich-output-protocol#legacy-media-lines).
 
-Local-path behavior follows the same file-read trust model as the agent:
+Which local files the agent can send:
 
-- If `tools.fs.workspaceOnly` is `true`, outbound local media paths stay restricted to the OpenClaw temp root, the media cache, agent workspace paths, and files generated in the active session sandbox. Files in sibling sandboxes remain inaccessible.
-- If `tools.fs.workspaceOnly` is `false`, outbound local media can use host-local files the agent is already allowed to read.
+- With `tools.fs.workspaceOnly: true`: files in the workspace, the OpenClaw temp directory, the media cache, and the session's own sandbox.
+- With `tools.fs.workspaceOnly: false`: also host files the agent can already read.
 - Local paths can be absolute, workspace-relative, or home-relative with `~/`.
-- Host-local sends still only allow media and supported document types (images, audio, video, PDF, Office documents including macro-enabled Excel `.xlsm`, and validated text documents such as Markdown/MD, TXT, JSON, YAML, and YML). This is an extension of the existing host-read trust boundary, not a secret scanner: if the agent can read a host-local `secret.txt` or `config.json`, it can attach that file when the extension and content validation match. File-type validation does not establish that an attached workbook's macros are safe to run.
+- Host files must be images, audio, video, PDF, Office documents (including `.xlsm`), archives (gzip, ZIP, tar, 7z), or text documents (Markdown, TXT, JSON, YAML).
 
-Keep sensitive files outside the agent-readable filesystem, or keep `tools.fs.workspaceOnly: true` for stricter local-path sends.
+<Warning>
+OpenClaw does not scan attachments for secrets or unsafe macros. If the agent can read `secret.txt` or `config.json`, it can send that file. Keep sensitive files where the agent cannot read them, or set `tools.fs.workspaceOnly: true`.
+</Warning>
 
-When the message tool cannot stage an attachment for the current conversation,
-its error identifies the file and the reported reason, such as a missing file or
-an unsupported local format. Being inside the workspace does not make every
-file type eligible for host-local attachment reads.
+If an attachment cannot be sent, the error names the file and the reason.
 
 ## Operations checklist
 
@@ -254,8 +231,10 @@ openclaw status --deep   # check channels (WhatsApp Web + Telegram + Discord + S
 openclaw health --json   # gateway health snapshot over the WS connection
 ```
 
-Logs live under `/tmp/openclaw/`: `openclaw-YYYY-MM-DD.log` for the default
-profile and `openclaw-<profile>-YYYY-MM-DD.log` for named profiles.
+Logs live under the selected state directory's `logs/` directory:
+`openclaw-YYYY-MM-DD.log` for the default profile and
+`openclaw-<profile>-YYYY-MM-DD.log` for named profiles. Use `openclaw logs`
+to discover the active path; see [log locations](/gateway/logging#where-logs-live).
 
 ## Next steps
 

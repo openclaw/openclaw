@@ -1,6 +1,7 @@
 import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
 import type { SessionUsageTimeSeries } from "../../../../src/shared/session-usage-timeseries-types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import {
   beginPanelRefresh,
   completePanelRefresh,
@@ -14,6 +15,16 @@ import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import {
+  isSessionKeyAddressable,
+  sessionNavigationTarget,
+  resolveSessionNavigationAgentId,
+} from "../../lib/sessions/route-navigation.ts";
+import {
+  isUiGlobalScopeConfigured,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
+import {
+  buildSessionUsageDateParams,
   requestSessionUsage,
   type SessionUsageQuery,
   type SessionUsageTarget,
@@ -47,8 +58,6 @@ function createUsageDetailRequest<T>(
       { signal },
     ) => ({
       target,
-      // Qualified keys can name disk-backed owners outside the configured roster.
-      // Keep key-only wire routing while retaining the full local target identity.
       data: await request(
         client,
         {
@@ -118,7 +127,7 @@ function createUsageDetailRequest<T>(
         void this.load(sessionKey);
       }
     },
-    load(sessionKey: string, refresh = true): Promise<void> {
+    load(sessionKey: string, refresh = true, supersede = false): Promise<void> {
       const client = gateway.client;
       if (!client || !gateway.connected) {
         return Promise.resolve();
@@ -133,8 +142,7 @@ function createUsageDetailRequest<T>(
         cancel();
         return Promise.resolve();
       }
-      // Routine overview refresh retains matching details, but never another owner's data.
-      if (!refresh && sameTarget) {
+      if (sameTarget && (!refresh || (pending && !supersede))) {
         return pending ?? Promise.resolve();
       }
       status = beginPanelRefresh(status);
@@ -163,21 +171,31 @@ export function createUsageDetails(
   const timeSeries = createUsageDetailRequest(
     notify,
     gateway,
-    (client, target) =>
-      client
-        .request<SessionUsageTimeSeries | undefined>("sessions.usage.timeseries", target)
-        .then((result) => result ?? null),
+    async (client, target, signal) => {
+      const { startDate, endDate, selectedDays, timeZone } = query();
+      const params = selectedDays?.length
+        ? { ...target, startDate, endDate, selectedDays, ...buildSessionUsageDateParams(timeZone) }
+        : target;
+      return (
+        (await client.request<SessionUsageTimeSeries | undefined>(
+          "sessions.usage.timeseries",
+          params,
+          { signal },
+        )) ?? null
+      );
+    },
     resolveTarget,
     clearTimeSeriesRange,
   );
   const sessionLogs = createUsageDetailRequest(
     notify,
     gateway,
-    async (client, target) => {
-      const payload = await client.request<{ logs?: unknown }>("sessions.usage.logs", {
-        ...target,
-        limit: 1000,
-      });
+    async (client, target, signal) => {
+      const payload = await client.request<{ logs?: unknown }>(
+        "sessions.usage.logs",
+        { ...target, limit: 1000 },
+        { signal },
+      );
       // SAFETY: sessions.usage.logs returns entries normalized by the Gateway's loadSessionLogs.
       return Array.isArray(payload.logs) ? (payload.logs as SessionLogEntry[]) : null;
     },
@@ -209,13 +227,35 @@ export function createUsageDetails(
     timeSeries,
     sessionLogs,
     session,
-    load(sessionKey: string, refreshAll = true, refreshSummary = false): void {
-      void session.load(sessionKey, refreshAll || refreshSummary);
-      void timeSeries.load(sessionKey, refreshAll);
-      void sessionLogs.load(sessionKey, refreshAll);
+    load(sessionKey: string, manualRefresh = false, refreshSummary = false): void {
+      void session.load(sessionKey, manualRefresh || refreshSummary, manualRefresh);
+      void timeSeries.load(sessionKey, manualRefresh, manualRefresh);
+      void sessionLogs.load(sessionKey, manualRefresh, manualRefresh);
     },
 
     cancel: () => requests.forEach((request) => request.cancel()),
     clear: () => requests.forEach((request) => request.clear()),
   };
+}
+
+export function resolveUsageConversationTarget(
+  context: ApplicationContext,
+  selectedSession: UsageSessionEntry | null,
+) {
+  const navigationDefaults = {
+    agentsList: context.agents.state.agentsList,
+    hello: context.gateway.snapshot.hello,
+  };
+  return selectedSession &&
+    isSessionKeyAddressable(selectedSession.key, isUiGlobalScopeConfigured(navigationDefaults))
+    ? sessionNavigationTarget({
+        face: "chat",
+        sessionKey: selectedSession.key,
+        basePath: context.basePath,
+        fallbackAgentId: resolveSessionNavigationAgentId(context, selectedSession.agentId),
+        mainKey: resolveUiConfiguredMainKey(navigationDefaults),
+        row: { key: selectedSession.key, displayName: selectedSession.label },
+        exactKey: true,
+      })
+    : null;
 }

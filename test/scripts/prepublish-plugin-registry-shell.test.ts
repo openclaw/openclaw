@@ -185,8 +185,6 @@ exit 17
         .join("\n");
       const bin = join(root, "bin");
       mkdirSync(bin);
-      // Keep the real survivor shell entry paths and npm resolution; only the
-      // application boundary is a CLI that installs its configured plugin.
       writeFileSync(
         join(bin, "openclaw"),
         `#!/usr/bin/env bash
@@ -233,6 +231,7 @@ check_gateway_probes() { test -n "$gateway_pid"; test -f "$READY"; }
 stop_gateway() { :; }
 phase() { shift; "$@"; }
 registry_before="$NPM_CONFIG_REGISTRY"
+serving_candidate_identity=""
 normalize_baseline
 if [ "$STAGE" = install ]; then
   install_baseline
@@ -308,11 +307,16 @@ node -e 'const assert=require("node:assert/strict"); for(const name of ["opencla
     },
   );
 
-  it.for(["run_negative_control", "run_positive_hops"])(
-    "isolates published setup before candidate update through %s",
-    async (caller, { signal }) => {
+  it.for([
+    { caller: "run_negative_control", bridgeFreeFirstHop: false, target: "stripped" },
+    { caller: "run_positive_hops", bridgeFreeFirstHop: false, target: "candidate" },
+    { caller: "run_positive_hops", bridgeFreeFirstHop: true, target: "stripped" },
+  ])(
+    "isolates published setup before $caller with $target target",
+    async ({ caller, bridgeFreeFirstHop, target }, { signal }) => {
       const version = "2026.8.1";
       const root = tempDirs.make("openclaw-first-hop-same-version-");
+      writeFileSync(join(root, "source.json"), JSON.stringify({ bridgeFreeFirstHop }));
       const fixture = registryFixture(root, ["openclaw", "@openclaw/ai"], version);
       const published = createTarball(root, root, "openclaw", "published.tgz", version, {
         dependencies: { "@openclaw/ai": version },
@@ -344,6 +348,7 @@ setup_lane() {
   baseline_installed=1
 }
 run_update() {
+  test "$2" = "$EXPECTED_TARGET" || exit 1
   test "$baseline_installed" = 1 || exit 1
   test "$NPM_CONFIG_REGISTRY" = "$registry_before" || exit 1
   test "$npm_config_registry" = "$registry_before" || exit 1
@@ -361,8 +366,9 @@ run_update() {
               CALLER: caller,
               ARTIFACT_DIR: root,
               ADMISSION_PROTOCOL: "0",
-              NEGATIVE_PACKAGE: "unused-before-update-boundary",
-              CANDIDATE_PACKAGE: "unused-before-update-boundary",
+              NEGATIVE_PACKAGE: "stripped",
+              CANDIDATE_PACKAGE: "candidate",
+              EXPECTED_TARGET: target,
               PUBLISHED_TARBALL: published,
               BASELINE_INSTALL: join(root, "baseline"),
               CANDIDATE_INSTALL: join(root, "candidate"),
@@ -400,12 +406,12 @@ run_update() {
       "scripts/prepublish-plugin-registry-artifact.mjs",
       "scripts/e2e/lib/plugins/npm-registry-server.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/docker/install-sh-common/version-parse.sh",
     ]) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
       copyFileSync(file, join(root, file));
     }
-    // Bootstrap is outside this wiring test; the registry and child lifetime are real.
     writeFileSync(
       join(bin, "npm"),
       '#!/bin/sh\nif [ "$1" = --version ]; then printf "12.0.2\\n"; fi\n',

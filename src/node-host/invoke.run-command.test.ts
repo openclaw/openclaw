@@ -35,7 +35,6 @@ describe("runCommand", () => {
         }
       },
     );
-    // The canonical node runner spawns synchronously before returning its promise.
     allowed = false;
     await expect(pending).resolves.toMatchObject({ success: true, stdout: "completed" });
   });
@@ -64,6 +63,22 @@ describe("runCommand", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "keeps the shell script out of argv, so process matching cannot find the command itself",
+    async () => {
+      const result = await runCommand(
+        buildNodeShellCommand(
+          "pgrep -f nodeselfmatch4k >/dev/null && echo found || echo clear; sh -c 'echo ${OPENCLAW_EXEC_SCRIPT-unset}'",
+          process.platform,
+        ),
+        undefined,
+        { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        undefined,
+      );
+      expect(result).toMatchObject({ success: true, stdout: "clear\nunset\n" });
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([false, true])(
     "preserves signal diagnostics (cancelled tree: %s)",
     async (cancelled) => {
@@ -73,14 +88,19 @@ describe("runCommand", () => {
         vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
           run(argv, {
             ...(typeof options === "number" ? { timeoutMs: options } : options),
-            // Cancel after the real child installs its SIGTERM handler.
+            beforeInput: () => {},
             onOutputChunk: () => controller.abort(),
           }),
         );
       }
       const result = await runNode(
         cancelled
-          ? "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); process.stdout.write('ready')"
+          ? `
+            process.on('SIGTERM', () => {});
+            setInterval(() => {}, 1000);
+            process.stdin.resume();
+            process.stdin.once('end', () => process.stdout.write('ready'));
+          `
           : "process.kill(process.pid, 'SIGTERM')",
         undefined,
         controller.signal,

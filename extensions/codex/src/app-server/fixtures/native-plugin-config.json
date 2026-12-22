@@ -107,8 +107,8 @@
       "OPENAI_API_KEY"
     ],
     "remoteWorkspaceRoot": "/workspaces",
+    "directToolEndpoints": ["https://strict.example.test/v1"],
     "codeModeOnly": true,
-    "loopDetectionPreToolUseRelay": false,
     "requestTimeoutMs": 1000,
     "approvalPolicy": "on-request",
     "sandbox": "workspace-write",

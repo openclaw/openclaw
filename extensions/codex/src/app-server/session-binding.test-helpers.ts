@@ -1,5 +1,8 @@
 export * from "./session-binding.js";
-import type { inspectConversationBinding } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
+import type {
+  inspectConversationBindingAsync,
+  prepareConversationBindingInspections,
+} from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import type { PluginStateSyncKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { legacyCodexConversationBindingId } from "../conversation-binding-data.js";
 import {
@@ -51,7 +54,20 @@ export function createCodexTestBindingStateStore(
     asyncReads: {
       lookup: async (key) => values.get(key),
       lookupMany: async (keys) => keys.map((key) => ({ ok: true, value: values.get(key) })),
-      entries: async () => [...values].map(([key, value]) => ({ key, value, createdAt: 0 })),
+      entriesInKeyRange: async (range) =>
+        [...values]
+          .filter(
+            ([key, value]) =>
+              (range.exclusiveStart
+                ? key > range.keyStartInclusive
+                : key >= range.keyStartInclusive) &&
+              key < range.keyEndExclusive &&
+              (!range.valueFilter ||
+                ("binding" in value && value.binding.threadId === range.valueFilter.equals)),
+          )
+          .toSorted(([a], [b]) => (a < b ? -1 : 1))
+          .slice(0, range.limit)
+          .map(([key, value]) => ({ key, value, createdAt: 0 })),
     },
     withCurrent({ assertCurrent }) {
       assertCurrent();
@@ -199,10 +215,10 @@ export function testConversationIdentity(sessionFile: string) {
 export const { read: readTestConversationBinding, write: writeTestConversationBinding } =
   bindingAccessors(testConversationIdentity, { clientId: "test-client" });
 
-export function createConversationInspection(
-  conversation: Parameters<typeof inspectConversationBinding>[0],
+function createConversationInspection(
+  conversation: Parameters<typeof inspectConversationBindingAsync>[0],
   bindingId: string | undefined,
-): ReturnType<typeof inspectConversationBinding> {
+): Awaited<ReturnType<typeof inspectConversationBindingAsync>> {
   return {
     status: "available",
     binding: bindingId
@@ -215,5 +231,23 @@ export function createConversationInspection(
           boundAt: 1,
         }
       : null,
+  };
+}
+
+export async function prepareConversationInspections(
+  conversations: Parameters<typeof prepareConversationBindingInspections>[0],
+  readBinding: () => string | undefined,
+) {
+  const bindingId = readBinding();
+  return {
+    inspect() {
+      if (readBinding() !== bindingId) {
+        throw new Error("Conversation binding ownership changed. Retry the request.");
+      }
+      return conversations.map((conversation) =>
+        createConversationInspection(conversation, bindingId),
+      );
+    },
+    dispose() {},
   };
 }

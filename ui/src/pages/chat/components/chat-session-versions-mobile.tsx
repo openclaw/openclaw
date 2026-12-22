@@ -3,18 +3,17 @@ import type { SessionBranch } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
-import { nextRadio, RadioMark } from "../../../components/solid/radio.tsx";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { nextRadio } from "../../../components/solid/radio-navigation.ts";
+import { RadioMark } from "../../../components/solid/radio.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import "./chat-session-versions-mobile.css";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 export type ChatSessionVersionsMobileProps = {
-  /** Connection/agent/session identity. Change it when the authoritative branch scope changes. */
   scopeKey: string;
-  /** Current owner facts, including retained data during refresh or a failed refresh. */
   branches: readonly SessionBranch[];
   query: { status: "loading" | "ready" } | { status: "error"; message: string };
   branchSwitchDisabledReason: string | null;
@@ -22,11 +21,9 @@ export type ChatSessionVersionsMobileProps = {
   onRetry?: () => void;
 };
 
-/** Interior only: the mobile host owns its header, navigation, retention and scrolling. */
 export function ChatSessionVersionsMobile(props: ChatSessionVersionsMobileProps) {
   const id = createUniqueId();
   const buttons = new Map<string, HTMLButtonElement>();
-  // Retain presentation order across active-first server responses, never branch facts.
   const order = createProjection<{ scopeKey: string; ids: string[] }>(
     (draft) => {
       const ids = props.branches.map((branch) => branch.leafEntryId);
@@ -100,7 +97,6 @@ export function ChatSessionVersionsMobile(props: ChatSessionVersionsMobileProps)
             if (!next) {
               return;
             }
-            // The sheet must not also scroll or switch panes on these keys.
             event.stopPropagation();
             event.preventDefault();
             if (props.branchSwitchDisabledReason) {

@@ -12,7 +12,7 @@ import {
   createTurn,
 } from "../auto-reply/reply/followup-delivery.test-helpers.js";
 import type { FollowupExecutionResult } from "../auto-reply/reply/followup-turn-execution.js";
-import type { FollowupRunnerParams } from "../auto-reply/reply/reply-agent-turn-preparation.js";
+import type { FollowupRunnerParams } from "../auto-reply/reply/reply-turn-admission.types.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -42,9 +42,8 @@ afterEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
-// Fixed model output; real followup accounting, reset, and durable recovery own delivery.
 it.each([false, true])(
-  "recovers an unsent ordinary followup only without reset (reset=%s)",
+  "recovers an unsent ordinary followup to the conversation key (reset=%s)",
   async (resetSession) => {
     const { dir, storePath } = await createSessionStoreDir();
     const sessionKey = "agent:main:reset-followup-durable";
@@ -182,7 +181,6 @@ it.each([false, true])(
       assert(retained, "Expected the unsent followup's durable owner");
       expect(retained.deliveryCompletion).toBeUndefined();
 
-      // Mirrors followup-runner's finally after delivery transfers to the queue.
       operation.complete();
 
       if (resetSession) {
@@ -206,20 +204,14 @@ it.each([false, true])(
         });
       await recover();
 
-      expect(visible).toEqual(resetSession ? [] : ["pre-reset answer"]);
-      expect(retained.sessionGeneration).toEqual({ ...scope, sessionId, lifecycleRevision });
-      if (resetSession) {
-        expect(log.warn).toHaveBeenCalledWith(
-          expect.stringContaining("original session generation no longer accepts"),
-        );
-      }
-      // Ordinary followups have no terminal receipt; send or permanent rejection retires the row.
+      expect(visible).toEqual(["pre-reset answer"]);
+      expect(retained.sessionGeneration).toEqual(scope);
       expect(
         getDeliveryQueueEntryStatus(outboundDeliveryQueueName(retained), retained.id, stateDir),
       ).toBeUndefined();
       expect(await loadUnfinishedDeliveries(stateDir)).toHaveLength(0);
       await recover();
-      expect(visible).toHaveLength(resetSession ? 0 : 1);
+      expect(visible).toHaveLength(1);
     } finally {
       operation.complete();
       typing.cleanup();

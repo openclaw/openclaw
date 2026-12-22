@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -30,7 +31,7 @@ import {
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { withDatabaseEngineSelection } from "./context.js";
 import { getPostgresPhysicalFacts } from "./physical-facts.js";
-import { readBackupEngineImage } from "./physical-store.js";
+import { readBackupEngineImage } from "./physical-store-inspection.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
@@ -47,7 +48,6 @@ describe.skipIf(!connection)("PostgreSQL plugin cohort backup restoration", () =
   const siblingNamespace = `restore_${randomUUID().replaceAll("-", "")}`;
   beforeAll(async () => {
     await sibling.connect();
-    // The complete orphan inventory must not include other suites' restores.
     await sibling.query(`CREATE DATABASE "${database}"`);
     await client.connect();
     await client.query(

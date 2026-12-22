@@ -1,42 +1,3 @@
-// Opt-in production-bundle benchmark; real delays model wire delivery, not test synchronization.
-// --cpu-profile: source-mapped reload/live/streaming tables and per-run/median cpu-profile.json.
-// --coverage: separate --untraced run without CPU profiling; retains thread CPU metrics.
-// --thread-cpu-time excludes renderer descheduling from CDP duration metrics.
-// Traces report coarse V8 module parse/compile CPU, not exhaustive compiler CPU.
-// javaScriptResources includes completed modulepreloads absent from V8 coverage.
-// --cpu-profile-compare <baseline cpu-profile.json>: profile and diff against that report.
-// --selector-stats: ranked boot CSS selectors (instrumentation overhead included).
-// --viewport desktop|mobile: 1719×1179 (default) or 390×844 browser viewport.
-// --allocations --untraced --live-events: collected-object renderer bytes per event.
-// --streaming-allocations: sampled allocation bytes including collected objects during deltas.
-// --streaming-content tool-code grows an expanded tool card and code fence together.
-// --streaming-panes 2 streams independent sessions in the native split layout.
-// Sampling inflates timings: never compare profiled runs with unprofiled runs.
-// --session-event-duration-ms 135000 --session-event-ancestor-refs extends the native churn.
-// Pair built bundles with --fixture-now-ms and --live-start-at-ms (one run per process).
-// OPENCLAW_CONTROL_UI_BUILD_ID supplies the matching identity outside a Git checkout.
-// --gateway-url uses real Gateway HTTP serving with synthetic bootstrap/RPC fixtures.
-// --gateway-http serves paired bundles, including layout cells, through the Gateway HTTP owner.
-// --first-load skips warm-up and clears client state; external Gateway URL runs stay single-sample.
-// --skip-long-session-heap-snapshots separates timing from heap-profiler conditioning.
-// --long-session-scroll-cycles 3 records post-GC memory after repeated full traversals.
-// --sidebar-persistent-children keeps expanded rows outside root windows for staggered handoff proof.
-// --boot-route chat|new|sessions|settings selects the measured reload destination.
-// --layout-matrix covers routes, themes, viewports and cold/warm reloads; --runs is per bundle/cell.
-// Repeat --layout-cell mobile:light:chat:cold to isolate cells with their matrix setup intact.
-// --sidebar-presentation adds badges/avatars; --sidebar-presentation-probe records visible waves.
-// --warm-reload-perf-probe records warm metrics without sidebar presentation observation.
-// --late-row-facts covers titled links, native/ticketed thumbnails, archive notice and avatars.
-// --critical-path captures usable-screen readiness and first Sessions/Settings/Cron/Agents visits.
-// Repeat --critical-path-route to narrow/order visits; HTTP throttling and RPC latency are separate.
-// --critical-path-intent-ms 150 includes hover/focus prefetch before route activation.
-// --settings-core-schema replays the server's core config schema, prepared before sampling.
-// Paint/CLS and static-shell geometry are recorded in presentation; --filmstrip-only saves frames.
-// --active-transcript-two-round appends new turns, then completes the pending tool after commit.
-// --transcript-witness distinguishes native saved/live text paint in warm Chat reloads.
-// --transcript-witness-hold also holds startup for saved paint: correctness only, never timing.
-// --details-processes observes populated warm Details with one synthetic running process.
-// --details-subagent-activity observes warm Details with one ordinary settled child session.
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -48,7 +9,6 @@ import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { buildSandboxHostPath } from "../src/agents/sandbox-host.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../src/gateway/control-ui-bootstrap-contract.ts";
 import { captureSessionRowGeneration } from "../src/gateway/session-row-identity.js";
-import { shareSidebarSessionRows } from "../src/gateway/session-row-presentation.js";
 import { normalizeControlUiBuildInfo } from "../ui/src/build-info-normalizers.ts";
 import { isChatHistoryState } from "../ui/src/lib/protocol-validators.generated/history-state.js";
 import { createColdLoadProbeInitScript } from "../ui/src/test-helpers/control-ui-cold-load-probes.ts";
@@ -79,6 +39,7 @@ import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway
 import { resolveColdLoadLatency } from "./lib/control-ui-bench-latency.ts";
 import {
   persistColdLoadWarmState,
+  qualifyDetailsSubagentsWarmState,
   restoreColdLoadWarmState,
 } from "./lib/control-ui-bench-warm-state.ts";
 import {
@@ -114,6 +75,7 @@ import {
   installWidgetReadiness,
 } from "./lib/control-ui-dashboard-probe.ts";
 import {
+  collectInteractionStyleSheets,
   summarizeInteractionSelectors,
   summarizeLongTaskCpuProfiles,
   type InteractionStyleSheet,
@@ -132,10 +94,18 @@ import {
   GATEWAY_HEAP_SAMPLE_INTERVAL,
   readGatewayHeapProfile,
 } from "./lib/gateway-bench-profile.ts";
+import { freeProofPort } from "./perf/warm-reload-admission.ts";
 import {
   installWarmReloadBrowserProbe,
+  proofRegions,
   summarizeDetailsGeometry,
 } from "./perf/warm-reload-browser-probe.ts";
+import {
+  launchWarmReloadBrowser,
+  calibrateWarmReloadPaintHolding,
+  startWarmReloadSurfaceCapture,
+} from "./perf/warm-reload-browser.ts";
+import { analyzeReloadFrames } from "./perf/warm-reload-frames.ts";
 import { installWarmReloadTranscriptProbe } from "./perf/warm-reload-transcript-probe.ts";
 type SidebarPresentationSnapshot = ReturnType<ReturnType<typeof sidebarPresentationProbe>["read"]>;
 
@@ -295,6 +265,8 @@ const { values } = parseArgs({
     "no-owner-probes": { type: "boolean", default: false },
     allocations: { type: "boolean", default: false },
     "warm-reload": { type: "boolean", default: false },
+    "visual-proofs": { type: "boolean", default: false },
+    "prime-reloads": { type: "string" },
     "transcript-witness": { type: "boolean", default: false },
     "active-transcript": { type: "boolean", default: false },
     "active-transcript-reader": { type: "boolean", default: false },
@@ -321,6 +293,7 @@ const { values } = parseArgs({
     "overlay-probe": { type: "boolean", default: false },
     untraced: { type: "boolean", default: false },
     "filmstrip-only": { type: "boolean", default: false },
+    "paint-holding": { type: "boolean", default: false },
     "layout-matrix": { type: "boolean", default: false },
     "layout-route": { type: "string", multiple: true, default: [] },
     "layout-cell": { type: "string", multiple: true, default: [] },
@@ -374,6 +347,7 @@ const { values } = parseArgs({
     "boot-route": { type: "string", default: "chat" },
     "cold-http-cache": { type: "boolean", default: false },
     coverage: { type: "boolean", default: false },
+    "coverage-after-ready-ms": { type: "string", default: "0" },
     "network-latency-ms": { type: "string" },
     "download-kbps": { type: "string" },
     "cpu-throttle": { type: "string" },
@@ -414,7 +388,6 @@ if (values["details-processes"] || values["details-subagent-activity"]) {
   if (!values["warm-reload"]) {
     throw new Error("Details workloads require warm-reload for the populated Details boundary");
   }
-  values["pane-chrome-probe"] = true;
 }
 if (values["pane-chrome-probe"] && !values["warm-reload"]) {
   throw new Error("pane-chrome-probe requires warm-reload for the first transcript paint boundary");
@@ -461,7 +434,6 @@ const cpuProfile = values["cpu-profile"] || Boolean(values["cpu-profile-compare"
 const performanceTimeDomain = values["thread-cpu-time"] ? "threadTicks" : "timeTicks";
 const allocations = values.allocations;
 const traced = !values.untraced && !values["filmstrip-only"];
-// Coverage and CPU sampling use separate CDP sessions with isolate-global coverage state.
 if (values.coverage && (traced || cpuProfile)) {
   throw new Error(
     "coverage requires --untraced without --cpu-profile or --cpu-profile-compare; run CPU sampling separately",
@@ -477,6 +449,19 @@ if (
 }
 const captureTrace = traced || values["filmstrip-only"];
 if (
+  values["paint-holding"] &&
+  (!values["warm-reload-perf-probe"] ||
+    !values.untraced ||
+    cpuProfile ||
+    captureTrace ||
+    values.coverage ||
+    values["compare-bundle-dir"].length > 0)
+) {
+  throw new Error(
+    "paint-holding requires one untraced warm-reload-perf-probe bundle without profiling",
+  );
+}
+if (
   values["long-session-trace"] &&
   (!values["long-session"] || !values.untraced || cpuProfile || values["filmstrip-only"])
 ) {
@@ -484,18 +469,21 @@ if (
     "long-session-trace requires long-session + untraced without CPU or filmstrip capture",
   );
 }
-// Keep startup and streaming untraced so their overhead cannot warm the scroll path.
 const captureLongSessionTrace = captureTrace || values["long-session-trace"];
 const colorScheme = values["color-scheme"];
 if (colorScheme !== undefined && colorScheme !== "light" && colorScheme !== "dark") {
   throw new Error("Expected color-scheme light or dark");
 }
 const viewportName = values.viewport;
-if (viewportName !== "desktop" && viewportName !== "mobile") {
-  throw new Error("Expected viewport desktop or mobile");
+if (!["desktop", "mobile", "1720x1180"].includes(viewportName)) {
+  throw new Error("Expected viewport desktop, mobile, or 1720x1180");
 }
 const viewport =
-  viewportName === "mobile" ? { width: 390, height: 844 } : { width: 1719, height: 1179 };
+  viewportName === "mobile"
+    ? { width: 390, height: 844 }
+    : viewportName === "1720x1180"
+      ? { width: 1720, height: 1180 }
+      : { width: 1719, height: 1179 };
 if (values["filmstrip-only"] && cpuProfile) {
   throw new Error("filmstrip-only excludes CPU profiling");
 }
@@ -590,7 +578,6 @@ if (
     "transcript-witness requires warm Chat without a layout matrix; hold requires transcript-witness without critical-path navigation",
   );
 }
-// Cold New has no Chat owner to complete registration, so omit the unused WeakMap shim.
 const captureOwnerRegistration = !values["no-owner-probes"] && (!firstLoad || bootRoute !== "new");
 const ownerProbes =
   captureOwnerRegistration && !cpuProfile && !allocations && !values["session-event-churn"];
@@ -719,6 +706,14 @@ if (values["chat-dashboard-route"] && face !== "dashboard") {
   throw new Error("chat-dashboard-route requires the dashboard face");
 }
 const captureMs = Number(values["capture-ms"]);
+const coverageAfterReadyMs = Number(values["coverage-after-ready-ms"]);
+if (
+  !Number.isFinite(coverageAfterReadyMs) ||
+  coverageAfterReadyMs < 0 ||
+  (coverageAfterReadyMs > 0 && !values.coverage)
+) {
+  throw new Error("coverage-after-ready-ms requires coverage and a nonnegative duration");
+}
 const transcriptMessages =
   values["transcript-messages"] === undefined
     ? values["long-session"]
@@ -821,6 +816,49 @@ if (
 ) {
   throw new Error("live-start-at-ms requires one live-events or streaming-reply run");
 }
+const interactiveCapture =
+  values["critical-path"] ||
+  values["live-events"] ||
+  values["streaming-reply"] ||
+  values["session-switch"] ||
+  values["overlay-probe"] ||
+  values["long-session"] ||
+  values["new-session-first-token"];
+const timingCapture =
+  values["warm-reload-perf-probe"] &&
+  bootRoute === "chat" &&
+  face === "chat" &&
+  values.untraced &&
+  !cpuProfile &&
+  !values.coverage &&
+  !values["thread-cpu-time"] &&
+  !captureTrace &&
+  !values["visual-proofs"] &&
+  !values["pane-chrome-probe"] &&
+  !values["row-facts"] &&
+  !values["late-row-facts"] &&
+  !values["sidebar-presentation-probe"] &&
+  !values["transcript-witness-hold"] &&
+  !values["active-transcript-reader"] &&
+  !values["active-transcript-two-round"] &&
+  !values["dashboard-paint-marker"] &&
+  !values["probe-dir"] &&
+  !values["layout-matrix"] &&
+  !interactiveCapture;
+const paneChromeRequested =
+  values["pane-chrome-probe"] || values["details-processes"] || values["details-subagent-activity"];
+const primeEligible =
+  values["paint-holding"] && !layoutCells.length && bootRoute === "chat" && !interactiveCapture;
+const primeReloads = Number(values["prime-reloads"] ?? (primeEligible ? "1" : "0"));
+if (!Number.isInteger(primeReloads) || primeReloads < 0 || primeReloads > 10) {
+  throw new Error("prime-reloads must be an integer from 0 to 10");
+}
+if (primeReloads > 0 && !primeEligible) {
+  throw new Error("prime-reloads requires a fixed-route unprofiled paint-holding capture");
+}
+const { shareSidebarSessionRows } = await import("../src/gateway/session-row-presentation.js");
+const timingCaptureKey = "openclaw-bench-timing-capture";
+const timingCaptureMs = captureMs || 2200;
 const artifactDir = path.resolve(values.output, new Date().toISOString().replaceAll(":", "-"));
 await mkdir(artifactDir, { recursive: true });
 const explicitBuildId = process.env.OPENCLAW_CONTROL_UI_BUILD_ID?.trim();
@@ -878,7 +916,6 @@ async function selectComparisonBundle(index: number, page?: Page) {
       }
       gateway.setServerBuildId(id);
     }, nextBuildId);
-    // Retire lazy imports from the old page before its assets leave the served root.
     await page.goto("about:blank");
   }
   if (gatewayHttpServer) {
@@ -941,7 +978,7 @@ const fixture = createControlUiTeamScaleFixture({
   archivedSession: values["archived-session"],
   paneChromeFacts: values["pane-chrome-facts"],
   detailsSessionFacts: values["details-session-facts"],
-  detailsSubagentActivity: values["details-subagent-activity"] ? 1 : undefined,
+  detailsSubagentActivity: values["details-subagent-activity"] ? 3 : undefined,
   transcriptMessages,
   richTranscript: values["long-session"],
   longSessionScenario: values["long-session"] ? longSessionScenario : undefined,
@@ -1015,10 +1052,17 @@ const chromiumArgs = [
     ? ["--enable-low-end-device-mode", "--js-flags=--max-old-space-size=128"]
     : []),
 ];
+let paintHoldingConfiguration:
+  | Awaited<ReturnType<typeof launchWarmReloadBrowser>>["configuration"]
+  | undefined;
+let paintHoldingCalibration:
+  | Awaited<ReturnType<typeof calibrateWarmReloadPaintHolding>>
+  | undefined;
 let sidebarLists = createTeamScaleSidebarListOwner(fixture.sidebarListInput);
 let runTransfer: "full" | "delta" = sidebarRowTransfer === "delta" ? "delta" : "full";
 let browser: Browser | undefined;
 const results = [];
+const priming = [];
 const waterfallArtifacts: Array<{
   file: string;
   capture: Awaited<ReturnType<typeof readCriticalPath>>;
@@ -1096,11 +1140,21 @@ try {
     serverBuildId: buildId,
     serverVersion: JSON.parse(await readFile("package.json", "utf8")).version,
   });
-  browser = await chromium.launch({
-    executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
-    headless: true,
-    args: chromiumArgs,
-  });
+  if (values["paint-holding"]) {
+    const launched = await launchWarmReloadBrowser(chromiumArgs);
+    browser = launched.browser;
+    paintHoldingConfiguration = launched.configuration;
+    paintHoldingCalibration = await calibrateWarmReloadPaintHolding(browser, {
+      port: await freeProofPort(),
+      directory: path.join(artifactDir, "paint-holding-calibration"),
+    });
+  } else {
+    browser = await chromium.launch({
+      executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
+      headless: true,
+      args: chromiumArgs,
+    });
+  }
   const context = await browser.newContext({
     viewport,
     isMobile: viewportName === "mobile",
@@ -1112,12 +1166,13 @@ try {
   const page = await context.newPage();
   await page.addInitScript("globalThis.__name = (fn) => fn");
   await page.addInitScript(
-    ({ bootRoute: measuredRoute }) => {
+    ({ bootRoute: measuredRoute, timingCaptureKey: captureModeKey }) => {
       if (window !== window.top || location.protocol === "about:") {
         return;
       }
       performance.setResourceTimingBufferSize(4096);
       const milestones = {
+        stopped: false,
         firstPaintMs: null as number | null,
         firstContentfulPaintMs: null as number | null,
         firstStaticShellMs: null as number | null,
@@ -1232,12 +1287,15 @@ try {
           }),
         );
       const sample = () => {
+        if (milestones.stopped) {
+          return;
+        }
         const route = location.pathname.split("/")[1] || measuredRoute;
         const readySelector =
           route === "new"
             ? ".new-session-page__message"
             : route === "sessions"
-              ? ".sessions-toolbar__refresh"
+              ? ".sessions-select"
               : route === "settings"
                 ? "#settings-font-chat"
                 : ".chat-pane-cache__pane--active .chat-virtual-row .chat-text";
@@ -1249,7 +1307,7 @@ try {
               Reflect.get(activePane, "transcriptReady") === true &&
               activePane.querySelector("textarea:not(:disabled)")
             : route === "sessions"
-              ? document.querySelector("openclaw-sessions-page .session-link")
+              ? document.querySelector("openclaw-sessions-page .session-row__main")
               : readyControl;
         if (
           milestones.firstRouteReadyMs === null &&
@@ -1348,9 +1406,11 @@ try {
           requestAnimationFrame(sample);
         }
       };
-      requestAnimationFrame(sample);
+      if (sessionStorage.getItem(captureModeKey) !== "timing") {
+        requestAnimationFrame(sample);
+      }
     },
-    { bootRoute },
+    { bootRoute, timingCaptureKey },
   );
   const rigProbeScript = values["probe-dir"]
     ? (
@@ -1404,7 +1464,6 @@ try {
   });
   const harnessWarnings: string[] = [];
   page.on("pageerror", (error) => {
-    // Playwright's serviceWorkers:block init script also runs in opaque sandbox frames.
     if (
       error.name === "SecurityError" &&
       error.message ===
@@ -1427,7 +1486,6 @@ try {
     ...prepared.assets,
   ]);
   if (gatewayHttpServer) {
-    // Native fixture HTTP keeps browser caching available for production assets.
     gatewayHttpServer.setFixtureReader((pathname, url) => {
       if (pathname === "/control-ui-config.json") {
         return {
@@ -1542,7 +1600,6 @@ try {
         history.replaceState(null, "", fixtureUrl);
       }
       if (bootstrap) {
-        // Keep real HTTP bytes/timing while the app consumes synthetic bootstrap data.
         const apply = () => {
           if (!document.documentElement) {
             return false;
@@ -1593,18 +1650,16 @@ try {
     },
   );
   const paneChromeScript =
-    values["pane-chrome-probe"] || values["warm-reload-perf-probe"]
+    paneChromeRequested || values["warm-reload-perf-probe"]
       ? `const __paneChrome = (${installPaneChromeProbe.toString()})(); Reflect.set(window, "__paneChrome", __paneChrome);`
       : "";
   const warmProbes =
     values["warm-reload"] || firstLoad
-      ? `\n${paneChromeScript}\n${values["active-transcript"] || values["archived-session"] || values["chat-dashboard-route"] ? `(${installWarmReloadTranscriptProbe.toString()})(${JSON.stringify(values["active-transcript-reader"] ? "reader" : "end")});` : ""}\n(${warmReloadProbe.toString()})(${JSON.stringify({ rowFacts: values["row-facts"], avatars: values["transcript-avatars"], lateRowFacts: values["late-row-facts"], witnesses: transcriptWitness?.witnesses })}, ${values["pane-chrome-probe"] ? "__paneChrome.sample" : "undefined"});`
+      ? `\n${paneChromeScript}\n${values["active-transcript"] || values["archived-session"] || values["chat-dashboard-route"] ? `(${installWarmReloadTranscriptProbe.toString()})(${JSON.stringify(values["active-transcript-reader"] ? "reader" : "end")});` : ""}\n(${warmReloadProbe.toString()})(${JSON.stringify({ rowFacts: values["row-facts"], avatars: values["transcript-avatars"], lateRowFacts: values["late-row-facts"], witnesses: transcriptWitness?.witnesses })}, ${paneChromeRequested ? "__paneChrome.sample" : "undefined"});`
       : "";
   const warmPerformanceProbe = values["warm-reload-perf-probe"]
-    ? `\nReflect.set(window, "__warmReloadProof", (${installWarmReloadBrowserProbe.toString()})(${JSON.stringify(face)}));`
+    ? `\nReflect.set(window, "__warmReloadProof", (${installWarmReloadBrowserProbe.toString()})(${JSON.stringify(face)}, false, false, sessionStorage.getItem(${JSON.stringify(timingCaptureKey)}) !== "timing"));`
     : "";
-  // Changed history must not replay the unchanged-cursor delta. Active reloads
-  // retain the server's bounded window instead of prepending the entire fixture.
   const historyCases = asNullableRecord(fixture.scenario.methodResponses?.["chat.history"])?.cases;
   const witnessHistory =
     transcriptWitness && Array.isArray(historyCases)
@@ -1707,15 +1762,13 @@ try {
     ? `\n(${installRotatingBoardTickets.toString()})(${JSON.stringify(fixture.board)}, window.openclawControlUiE2eGateway);`
     : "";
   await page.addInitScript({
-    content: `;(() => { if (window !== window.top || location.protocol === "about:") return; const __name = (fn) => fn; (${installWidgetReadiness.toString()})(); ${createControlUiMockGatewayInitScript(gatewayScenario)}\n${witnessInit}\n${rigProbeScript}\nwindow.__teamScaleSidebarLists = { apply: (mutation) => window.__teamScaleMutate(mutation) }; window.openclawControlUiE2eGateway.setRequestHandler("sessions.list", async ({ params, respond }) => respond(await window.__teamScaleList(params))); window.openclawControlUiE2eGateway.setRequestHandler("cron.list", async ({ params, respond }) => respond(await window.__teamScaleCronList(params)));\n${boardTickets}\n${createColdLoadProbeInitScript({ latencyMs, downloadKbps: values["critical-path"] || values["long-session"] || latencyProfile === "live-capped" ? downloadKbps : undefined, methodLatencyMs, sidebarQueryLatencyMs, omitHelloSelfPresence: values["omit-hello-self-presence"], connectNotBeforeMs, frameGapMs, events: fixture.events, liveEvents: fixture.liveEvents, liveHistory, ownerProbes, sidebarCounters })}\n${streamingReply ? createStreamingReplyProbeInitScript() : ""}\n${extraInitScripts.join("\n")}\n${warmProbes}${warmPerformanceProbe}${presentationProbes}${paritySettings} })();`,
+    content: `;(() => { if (window !== window.top || location.protocol === "about:") return; const __name = (fn) => fn; (${installWidgetReadiness.toString()})(); ${createControlUiMockGatewayInitScript(gatewayScenario)}\n${witnessInit}\n${rigProbeScript}\nwindow.__teamScaleSidebarLists = { apply: (mutation) => window.__teamScaleMutate(mutation) }; window.openclawControlUiE2eGateway.setRequestHandler("sessions.list", async ({ params, respond }) => respond(await window.__teamScaleList(params))); window.openclawControlUiE2eGateway.setRequestHandler("cron.list", async ({ params, respond }) => respond(await window.__teamScaleCronList(params)));\n${boardTickets}\n${createColdLoadProbeInitScript({ latencyMs, downloadKbps: values["critical-path"] || values["long-session"] || latencyProfile === "live-capped" ? downloadKbps : undefined, methodLatencyMs, sidebarQueryLatencyMs, omitHelloSelfPresence: values["omit-hello-self-presence"], connectNotBeforeMs, frameGapMs, events: fixture.events, liveEvents: fixture.liveEvents, liveHistory, ownerProbes, sidebarCounters })}\n${streamingReply ? createStreamingReplyProbeInitScript() : ""}\n${extraInitScripts.join("\n")}\n${timingCapture ? `if (sessionStorage.getItem(${JSON.stringify(timingCaptureKey)}) !== "timing") { ${warmProbes} }` : warmProbes}${warmPerformanceProbe}${presentationProbes}${paritySettings} })();`,
   });
   if (values["critical-path"]) {
     await page.addInitScript({
       content: `;(() => { if (window !== window.top || location.protocol === "about:") return; const __name = (fn) => fn; (${installCriticalPathProbe.toString()})(${JSON.stringify(bootRoute)}); })();`,
     });
   }
-  // Fetch the real public document; the init script selects the synthetic session.
-  // Session-entry authorization is outside this static-delivery benchmark.
   const shortSessionUrl = (namespace: "chat" | "dashboard") => {
     const pathname = buildControlUiSessionPath({
       namespace,
@@ -1761,7 +1814,6 @@ try {
     });
   }
   async function resetColdState(cdp: CDPSession, bundleIndex: number) {
-    // Retire pagehide writers before clearing the measured origin's persistent state.
     await page.goto("about:blank");
     await cdp.send("Storage.clearDataForOrigin", {
       origin: new URL(baseUrl).origin,
@@ -1769,7 +1821,6 @@ try {
     });
     await cdp.send("Network.clearBrowserCache");
     await selectComparisonBundle(bundleIndex);
-    // The empty same-origin document seeds only the existing mock's build identity.
     await page.route(coldResetUrl, (route) =>
       route.fulfill({ body: "", contentType: "text/html" }),
     );
@@ -1789,7 +1840,7 @@ try {
           route === "new"
             ? ".new-session-page__message"
             : route === "sessions"
-              ? ".sessions-toolbar__refresh"
+              ? ".sessions-select"
               : "#settings-font-chat";
         await page.locator(selector).waitFor();
         await page.waitForFunction((readySelector) => {
@@ -1812,7 +1863,6 @@ try {
         .locator(mobile ? ".agent-chat__header--mobile" : ".chat-pane__header")
         .first()
         .waitFor();
-      // A closed mobile drawer parks its sidebar rows; they are not part of responsive boot.
       if (!mobile) {
         if (values["session-event-ancestor-refs"]) {
           await page
@@ -2009,7 +2059,6 @@ try {
         database.close();
       }
     };
-    // Sticky live rows can exceed ten without an explicit Show more selection.
     if (values["sidebar-expanded"] && !(await page.evaluate(expansionSaved, { expanded: true }))) {
       await page
         .locator(".sidebar-session-content .sidebar-session-pagination__button")
@@ -2017,7 +2066,6 @@ try {
         .first()
         .click();
     }
-    // waitForFunction treats an async predicate's Promise as truthy.
     const deadline = Date.now() + 30_000;
     while (
       !(await page.evaluate(expansionSaved, {
@@ -2050,7 +2098,7 @@ try {
   };
   const qualifyDetails = async () => {
     if (!values["details-processes"] && !values["details-subagent-activity"]) {
-      return;
+      return null;
     }
     const details = page.locator(".chat-details:visible");
     if (!(await details.count())) {
@@ -2059,13 +2107,27 @@ try {
     if (values["details-processes"]) {
       await details.locator('[data-details-group="processes"] [data-process-id]').waitFor();
     }
-    if (values["details-subagent-activity"] && !values["archived-session"]) {
-      await details.locator(".chat-subagent-activity__row").first().waitFor();
-    }
     await details
       .locator('[data-details-group="automations"] .chat-summary__automation')
       .first()
       .waitFor();
+    if (values["details-subagent-activity"] && !values["archived-session"]) {
+      const rows = fixture.scenario.sessions!.flatMap((row) =>
+        row.parentSessionKey === fixture.selectedSessionKey &&
+        typeof row.label === "string" &&
+        row.label.startsWith("Synthetic child review ")
+          ? [{ key: row.key, label: row.label }]
+          : [],
+      );
+      const qualified = await page.waitForFunction(qualifyDetailsSubagentsWarmState, {
+        sessionKey: fixture.selectedSessionKey,
+        rows,
+      });
+      const receipt = await qualified.jsonValue();
+      await qualified.dispose();
+      return receipt;
+    }
+    return null;
   };
   const qualifyLateRowFacts = async () => {
     if (!fixture.lateRowFacts) {
@@ -2169,7 +2231,6 @@ try {
       await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
     }
     if (values["chat-dashboard-route"] || (face === "dashboard" && values["dashboard-widget"])) {
-      // Save the operator's dashboard-first layout through its normal action.
       if (
         (await page
           .locator("openclaw-board-view")
@@ -2203,10 +2264,10 @@ try {
     }
     await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor({ state: "attached" });
     await qualifyLateRowFacts();
-    await qualifyDetails();
+    const detailsSubagentsWarmState = await qualifyDetails();
     const { storage: warmStorage, ...snapshotSave } = await page.evaluate(
       persistColdLoadWarmState,
-      warmInput,
+      { ...warmInput, detailsSubagentsWarmState },
     );
     const passes = values["warm-reload"] ? 2 : 1;
     for (let index = 0; index < bundleSlots.length; index++) {
@@ -2217,7 +2278,6 @@ try {
         continue;
       }
       const primes: typeof snapshotSaves = [];
-      // Every arm starts from the same seed, then reloads its own projection before freezing it.
       for (let pass = 0; pass < passes; pass++) {
         await restoreColdLoadWarmState(page, storage, pass === 0 ? warmStates.at(-1) : storage);
         const reloadUrl = page.url();
@@ -2241,11 +2301,11 @@ try {
         );
         await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
         await qualifyLateRowFacts();
-        await qualifyDetails();
-        const { storage: captured, ...saved } = await page.evaluate(
-          persistColdLoadWarmState,
-          warmInput,
-        );
+        const primedDetailsSubagentsWarmState = await qualifyDetails();
+        const { storage: captured, ...saved } = await page.evaluate(persistColdLoadWarmState, {
+          ...warmInput,
+          detailsSubagentsWarmState: primedDetailsSubagentsWarmState,
+        });
         qualifyLateRowSnapshot(saved, index);
         storage = captured;
         primes.push(saved);
@@ -2274,6 +2334,10 @@ try {
       }
     }
     await restoreColdLoadWarmState(page, warmStorage, warmStates.at(-1));
+    if (values["paint-holding"]) {
+      await page.goto(url, { waitUntil: "domcontentloaded" });
+      await settle(bootRoute);
+    }
     if (values["sidebar-presentation-probe"]) {
       for (const [index, storage] of warmStates.entries()) {
         await writeFile(
@@ -2353,9 +2417,40 @@ try {
       await route.fallback();
     });
   }
-  for (let run = 0; run < runs; run++) {
+  const readWarmPerformance = async () =>
+    await page.evaluate(() => {
+      const probe: NonNullable<ReturnType<typeof installWarmReloadBrowserProbe>> = Reflect.get(
+        window,
+        "__warmReloadProof",
+      );
+      probe.stopped = true;
+      return {
+        timeOrigin: performance.timeOrigin,
+        capturedUntilMs: performance.now(),
+        helloPublishedMs: probe.helloPublishedMs,
+        helloHandledMs: probe.helloHandledMs,
+        fcpMs: probe.fcpMs,
+        firstPaintedRowsMs: probe.firstPaintedRowsMs,
+        firstDetailsPaintMs: probe.firstDetailsPaintMs,
+        finalRowsDomMs: probe.finalRowsDomMs,
+        firstDashboardContentDomMs: probe.firstDashboardContentDomMs,
+        allBoardWidgetsVisibleMs: probe.allBoardWidgetsVisibleMs,
+        cachedBoardLayoutMs: probe.cachedBoardLayoutMs,
+        boardWidgetSkeletonMs: probe.boardWidgetSkeletonMs,
+        loafBlockingMs: probe.loafBlockingMs,
+        loaf: probe.loaf,
+        cls: probe.cls,
+        marks: performance
+          .getEntriesByType("mark")
+          .map(({ name, startTime }) => ({ name, startTime })),
+      };
+    });
+  for (let capture = 0; capture < runs + primeReloads; capture++) {
+    const isPriming = capture < primeReloads;
+    const run = isPriming ? 0 : capture - primeReloads;
+    const runLabel = isPriming ? `prime-${capture + 1}` : `run-${run + 1}`;
+    const warmReloadOrdinal = values["warm-reload"] ? capture + 1 : undefined;
     const bundleIndex = run % bundleSlots.length;
-    // Compare every bundle under the same route and roster conditions.
     const bundleCycle = Math.floor(run / bundleSlots.length);
     const layoutCell = layoutCells[bundleCycle % layoutCells.length];
     const runRoute = layoutCell?.route ?? bootRoute;
@@ -2376,15 +2471,11 @@ try {
       );
       await page.emulateMedia({ colorScheme: layoutCell.colorScheme });
       if (!layoutCell.cold) {
-        // Cold Settings never opens the chat database. Let its native owner
-        // create the schema before restoring the saved warm fixture.
         await page.goto(chatUrl, { waitUntil: "domcontentloaded" });
         await settle("chat");
         await restoreColdLoadWarmState(page, warmStates[bundleIndex]!);
         await page.goto(chatUrl, { waitUntil: "domcontentloaded" });
         await settle("chat");
-        // Save through the native owner at this viewport. Reusing the desktop
-        // seed would measure a width-change restore instead of a warm reload.
         reloadStorage = (await page.evaluate(persistColdLoadWarmState, warmInput)).storage;
         if (runRoute !== "chat") {
           await page.goto(runUrl, { waitUntil: "domcontentloaded" });
@@ -2403,18 +2494,16 @@ try {
       const tables = summary.tables!;
       cpuPhases[phase] = tables;
       (cpuRuns[phase] ??= []).push(tables);
-      console.log(
-        formatCpuTables(`Run ${run + 1} ${phase} CPU (profiled; timings inflated)`, tables),
-      );
+      console.log(formatCpuTables(`${runLabel} ${phase} CPU (profiled; timings inflated)`, tables));
       console.log(
         `Mapped frames: ${mapped.mappedFrames}; unmapped asset frames: ${mapped.unmappedFrames}; sampled: ${summary.sampledMs.toFixed(1)} ms; idle: ${summary.idleMs.toFixed(1)} ms`,
       );
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.${phase}.cpuprofile`),
+        path.join(artifactDir, `${runLabel}.${phase}.cpuprofile`),
         JSON.stringify(mapped.profile),
       );
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.cpu-profile.json`),
+        path.join(artifactDir, `${runLabel}.cpu-profile.json`),
         JSON.stringify(cpuPhases, null, 2),
       );
       return { ...mapped, summary };
@@ -2441,7 +2530,17 @@ try {
           ],
         };
       }
-      await restoreColdLoadWarmState(page, reloadStorage!, layoutCell && reloadStorage);
+      await restoreColdLoadWarmState(
+        page,
+        reloadStorage!,
+        layoutCell && reloadStorage,
+        values["paint-holding"] ? cdp : undefined,
+      );
+    }
+    if (timingCapture) {
+      await page.evaluate((key) => sessionStorage.setItem(key, "timing"), timingCaptureKey);
+    }
+    if (!cold) {
       await selectComparisonBundle(bundleIndex, page);
     }
     runTransfer =
@@ -2449,6 +2548,29 @@ try {
         ? "delta"
         : "full";
     const requests: CriticalPathHttpRequest[] = [];
+    if (values["paint-holding"] && !(await page.locator(".chat-virtual-row").first().isVisible())) {
+      throw new Error(
+        "Paint-holding capture requires the complete old application, not the reset document",
+      );
+    }
+    if (values["paint-holding"]) {
+      await page.evaluate(() => {
+        const presentation = Reflect.get(window, "__coldLoadPresentation");
+        if (presentation) {
+          presentation.stopped = true;
+        }
+        const performanceProbe = Reflect.get(window, "__warmReloadProof");
+        if (performanceProbe) {
+          performanceProbe.stopped = true;
+        }
+        Reflect.get(window, "__warmReload")?.read();
+      });
+    }
+    const surfaceDirectory = path.join(artifactDir, `${runLabel}.surfaces`);
+    const finishSurfaces =
+      values["paint-holding"] && !timingCapture
+        ? await startWarmReloadSurfaceCapture(cdp, surfaceDirectory)
+        : undefined;
     if (firstLoad || values["cold-http-cache"] || values["critical-path"]) {
       await cdp.send("Network.enable");
     }
@@ -2485,19 +2607,7 @@ try {
     const rawTrace: unknown[] = [];
     const styleSheets = new Map<string, InteractionStyleSheet>();
     if (values["selector-stats"]) {
-      cdp.on(
-        "CSS.styleSheetAdded",
-        ({ header }: { header: InteractionStyleSheet & { styleSheetId: string } }) =>
-          styleSheets.set(header.styleSheetId, {
-            sourceURL: header.sourceURL,
-            origin: header.origin,
-            title: header.title,
-            startLine: header.startLine,
-            startColumn: header.startColumn,
-          }),
-      );
-      await cdp.send("DOM.enable");
-      await cdp.send("CSS.enable");
+      await collectInteractionStyleSheets(cdp, styleSheets);
     }
     let collectedTrace = rawTrace;
     cdp.on("Tracing.dataCollected", (data) => collectedTrace.push(...data.value));
@@ -2549,8 +2659,6 @@ try {
       try {
         await Promise.race([
           (async () => {
-            // A render-blocking baseline stylesheet can suppress animation frames.
-            // Allow a compositor turn without making its existence the proof prerequisite.
             await page.waitForTimeout(200);
             const staticShell = await page.evaluate(() => {
               const shell = document.querySelector("#openclaw-boot-shell");
@@ -2567,7 +2675,6 @@ try {
                   .map((entry) => entry.toJSON()),
               };
             });
-            // CDP captures compositor pixels without waiting for held stylesheet/font requests.
             const screenshot = await cdp.send("Page.captureScreenshot", { format: "png" });
             await writeFile(
               path.join(artifactDir, "boot-assets-held.png"),
@@ -2603,13 +2710,27 @@ try {
       values["critical-path"] ||
       values["new-session-first-token"] ||
       bootRoute !== "chat" ||
-      // Typing in the second pane changes the URL; restore the fixture's primary route.
       streamingPanes > 1 ||
       comparisonBundleDirs.length
     ) {
       await page.goto(runUrl, { waitUntil: "domcontentloaded" });
     } else {
       await page.reload({ waitUntil: "domcontentloaded" });
+    }
+    let timedPerformance: Awaited<ReturnType<typeof readWarmPerformance>> | undefined;
+    if (timingCapture) {
+      await page.waitForFunction((duration) => performance.now() >= duration, timingCaptureMs, {
+        polling: 250,
+        timeout: timingCaptureMs + 60_000,
+      });
+      timedPerformance = await readWarmPerformance();
+      if (
+        !timedPerformance.firstPaintedRowsMs ||
+        !timedPerformance.fcpMs ||
+        !timedPerformance.helloHandledMs
+      ) {
+        throw new Error(`Incomplete timing capture: ${JSON.stringify(timedPerformance)}`);
+      }
     }
     if (values["long-session"]) {
       const selector = ".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea";
@@ -2618,7 +2739,7 @@ try {
         await composer.waitFor({ state: "visible" });
       } catch (error) {
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.open-failure.json`),
+          path.join(artifactDir, `${runLabel}.open-failure.json`),
           JSON.stringify(
             {
               errors,
@@ -2630,7 +2751,7 @@ try {
             2,
           ),
         );
-        await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.open-failure.png`) });
+        await page.screenshot({ path: path.join(artifactDir, `${runLabel}.open-failure.png`) });
         throw error;
       }
       await page.waitForFunction((targetSelector) => {
@@ -2648,8 +2769,7 @@ try {
         undefined,
         { timeout: 10_000 },
       );
-      await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.saved-witness.png`) });
-      // Saved paint can precede startup, including its nested subscription response queue.
+      await page.screenshot({ path: path.join(artifactDir, `${runLabel}.saved-witness.png`) });
       const released = await page.waitForFunction(
         () => {
           const beforeRelease = Reflect.get(window, "__warmReload")?.witnesses();
@@ -2673,7 +2793,7 @@ try {
       witnessHold = await released.jsonValue();
       await released.dispose();
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.witness-hold.json`),
+        path.join(artifactDir, `${runLabel}.witness-hold.json`),
         JSON.stringify(
           {
             ...witnessReload,
@@ -2700,9 +2820,31 @@ try {
       }
     }
     if (values["late-row-facts"]) {
-      // Seeds are qualified above; best-effort live link prefetch can skip a reload.
       await page.evaluate(() => new Promise(requestAnimationFrame));
     }
+    if (values.coverage && coverageAfterReadyMs > 0) {
+      await page.waitForTimeout(coverageAfterReadyMs);
+    }
+    const coverageResources = values.coverage
+      ? await page.evaluate(() =>
+          performance.getEntriesByType("resource").flatMap((entry) => {
+            if (
+              !(entry instanceof PerformanceResourceTiming) ||
+              !/\.m?js$/u.test(new URL(entry.name).pathname)
+            ) {
+              return [];
+            }
+            return [
+              {
+                url: entry.name,
+                decodedBytes: entry.decodedBodySize,
+                encodedBytes: entry.encodedBodySize,
+                transferBytes: entry.transferSize,
+              },
+            ];
+          }),
+        )
+      : undefined;
     const coverage = values.coverage
       ? (await page.coverage.stopJSCoverage())
           .filter((entry) => controlUiScriptAssetUrl(entry.url, new URL("assets/", baseUrl)))
@@ -2715,14 +2857,14 @@ try {
       : undefined;
     if (coverage) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.coverage.json`),
+        path.join(artifactDir, `${runLabel}.coverage.json`),
         JSON.stringify(coverage, null, 2),
       );
     }
     if (historyValidatorDelayMs && historyValidatorRequests !== validatorRequestsBeforeReload + 1) {
       throw new Error("Measured reload did not request the delayed history validator exactly once");
     }
-    if (captureMs) {
+    if (captureMs && !timingCapture) {
       await page.waitForFunction((duration) => performance.now() >= duration, captureMs);
     }
     const criticalPath = criticalPathCpuBefore
@@ -2739,7 +2881,7 @@ try {
     const saveCriticalPath = async () => {
       if (criticalPath) {
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.critical-path.json`),
+          path.join(artifactDir, `${runLabel}.critical-path.json`),
           JSON.stringify(criticalPath, null, 2),
         );
       }
@@ -2854,7 +2996,7 @@ try {
     });
     if (firstLoad) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.requests.json`),
+        path.join(artifactDir, `${runLabel}.requests.json`),
         JSON.stringify(requests, null, 2),
       );
     }
@@ -2862,13 +3004,13 @@ try {
       throw new Error("Measured reload lacks the delayed validator resource timing");
     }
     const warmReload =
-      values["warm-reload"] || firstLoad
+      !timingCapture && (values["warm-reload"] || firstLoad)
         ? await page.evaluate(() => ({
             ...Reflect.get(window, "__warmReload").read(),
             transcriptRounds: Reflect.get(window, "__activeTranscriptRounds"),
           }))
         : undefined;
-    if (transcriptWitness) {
+    if (transcriptWitness && !timingCapture) {
       const observed = warmReload?.transcriptWitnesses;
       const finalWitnessVisible =
         values["active-transcript"] && !values["active-transcript-reader"]
@@ -2922,7 +3064,6 @@ try {
         (!values["active-transcript-reader"] ||
           warmReload?.transcriptStability?.frames[0]?.atMs < wire[0]?.atMs) &&
         (values["active-transcript"] || !observed.attached.saved) &&
-        // Chrome's one-shot text timing entry can precede the tail's scroll into view.
         (values["active-transcript-reader"] ||
           (values["active-transcript"]
             ? finalWitnessVisible &&
@@ -2933,7 +3074,7 @@ try {
             (entry: { phase: string }) => entry.phase === "completed-commit",
           ));
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.transcript-witness.json`),
+        path.join(artifactDir, `${runLabel}.transcript-witness.json`),
         JSON.stringify(
           {
             ...witnessReload,
@@ -2951,52 +3092,58 @@ try {
       );
       if (!valid) {
         await page.screenshot({
-          path: path.join(artifactDir, `run-${run + 1}.witness-failure.png`),
+          path: path.join(artifactDir, `${runLabel}.witness-failure.png`),
         });
         throw new Error(
           "Saved/live witness provenance or final live presentation was not established; see transcript-witness artifact",
         );
       }
     }
-    const paneChrome = values["pane-chrome-probe"]
-      ? {
-          ...(await page.evaluate(
-            (firstPaint) => Reflect.get(window, "__paneChrome").read(firstPaint),
-            warmReload?.milestones.firstTranscriptPaint ?? null,
-          )),
-          snapshotBytes: Buffer.byteLength(
-            JSON.stringify(
-              reloadStorage!.records.snapshots.find((record) =>
-                record.sessionKey.endsWith(`\u0000${fixture.selectedSessionKey}`),
-              )!.snapshot,
+    const paneChrome =
+      paneChromeRequested && !timingCapture
+        ? {
+            ...(await page.evaluate(
+              (firstPaint) => Reflect.get(window, "__paneChrome").read(firstPaint),
+              warmReload?.milestones.firstTranscriptPaint ?? null,
+            )),
+            snapshotBytes: Buffer.byteLength(
+              JSON.stringify(
+                reloadStorage!.records.snapshots.find((record) =>
+                  record.sessionKey.endsWith(`\u0000${fixture.selectedSessionKey}`),
+                )!.snapshot,
+              ),
             ),
-          ),
-        }
-      : undefined;
-    const warmReloadPerformance = values["warm-reload-perf-probe"]
-      ? await page.evaluate(() => {
-          const probe: NonNullable<ReturnType<typeof installWarmReloadBrowserProbe>> = Reflect.get(
-            window,
-            "__warmReloadProof",
-          );
-          probe.stopped = true;
-          return {
-            timeOrigin: performance.timeOrigin,
-            capturedUntilMs: performance.now(),
-            helloPublishedMs: probe.helloPublishedMs,
-            helloHandledMs: probe.helloHandledMs,
-            fcpMs: probe.fcpMs,
-            firstPaintedRowsMs: probe.firstPaintedRowsMs,
-            finalRowsDomMs: probe.finalRowsDomMs,
-            firstDashboardContentDomMs: probe.firstDashboardContentDomMs,
-            allBoardWidgetsVisibleMs: probe.allBoardWidgetsVisibleMs,
-            cachedBoardLayoutMs: probe.cachedBoardLayoutMs,
-            boardWidgetSkeletonMs: probe.boardWidgetSkeletonMs,
-            loafBlockingMs: probe.loafBlockingMs,
-            cls: probe.cls,
-          };
-        })
-      : undefined;
+          }
+        : undefined;
+    const warmReloadPerformance =
+      timedPerformance ??
+      (values["warm-reload-perf-probe"] ? await readWarmPerformance() : undefined);
+    if (finishSurfaces && warmReloadPerformance) {
+      const probe = await page.evaluate((selectors) => {
+        const state: NonNullable<ReturnType<typeof installWarmReloadBrowserProbe>> = Reflect.get(
+          window,
+          "__warmReloadProof",
+        );
+        return {
+          regions: Object.entries(selectors).flatMap(([name, selector]) => {
+            const rect = document.querySelector(selector)?.getBoundingClientRect();
+            return rect && rect.width && rect.height
+              ? [{ name, x: rect.x, y: rect.y, width: rect.width, height: rect.height }]
+              : [];
+          }),
+          masks: state.masks,
+          animationSamples: state.animationSamples,
+          paints: performance.getEntriesByType("paint").map((entry) => entry.toJSON()),
+          firstDetailsPaintMs: state.firstDetailsPaintMs,
+        };
+      }, proofRegions);
+      const frames = await finishSurfaces(warmReloadPerformance.timeOrigin);
+      const visual = await analyzeReloadFrames({ frames, ...probe, outputDir: surfaceDirectory });
+      await writeFile(
+        path.join(surfaceDirectory, "capture.json"),
+        JSON.stringify({ ...probe, ...warmReloadPerformance, visual }, null, 2),
+      );
+    }
     const detailsGeometry =
       (values["details-processes"] || values["details-subagent-activity"]) && paneChrome
         ? summarizeDetailsGeometry(paneChrome.detailsFrames)
@@ -3012,18 +3159,21 @@ try {
       : undefined;
     if (sidebarPresentation) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.sidebar-presentation.json`),
+        path.join(artifactDir, `${runLabel}.sidebar-presentation.json`),
         JSON.stringify(sidebarPresentation, null, 2),
       );
     }
     if (warmReloadPerformance) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.warm-perf.json`),
+        path.join(artifactDir, `${runLabel}.warm-perf.json`),
         JSON.stringify(
           {
             ...warmReloadPerformance,
-            measurement:
-              "Unprofiled timing requires untraced without cpu-profile or coverage; existing warm-reload probe metric definitions",
+            warmReloadOrdinal,
+            captureMode: timingCapture ? "timing" : "visual",
+            measurement: timingCapture
+              ? `${values["paint-holding"] ? "Real old-page" : "Legacy reset-document"} reload; Element Timing, Paint Timing and PerformanceObserver metrics without geometry, backtracking or compositor proof. Explicit init scripts remain additional instrumentation.`
+              : "Unprofiled timing requires untraced without cpu-profile or coverage; geometry and visual proof instrumentation is active",
           },
           null,
           2,
@@ -3032,14 +3182,16 @@ try {
     }
     if (cpuProfile) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.cpu-clock.json`),
+        path.join(artifactDir, `${runLabel}.cpu-clock.json`),
         JSON.stringify((await cdp.send("Performance.getMetrics")).metrics),
       );
     }
     await writeFile(
-      path.join(artifactDir, `run-${run + 1}.metrics.json`),
+      path.join(artifactDir, `${runLabel}.metrics.json`),
       JSON.stringify({
         ...metrics,
+        warmReloadOrdinal,
+        captureMode: timingCapture ? "timing" : "visual",
         layoutCell,
         variant: ["base", "candidate", "candidate-2"][bundleIndex],
         hostLoadAverage,
@@ -3058,24 +3210,24 @@ try {
       await cdp.send("Tracing.end");
       await complete;
     }
-    if (!layoutCells.length || run < layoutCells.length * bundleSlots.length) {
-      await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.png`) });
+    if (!timingCapture && (!layoutCells.length || run < layoutCells.length * bundleSlots.length)) {
+      await page.screenshot({ path: path.join(artifactDir, `${runLabel}.png`) });
     }
     if (captureTrace) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.trace.json`),
+        path.join(artifactDir, `${runLabel}.trace.json`),
         JSON.stringify({ traceEvents: rawTrace }),
       );
     }
     if (profile) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.cpuprofile`),
+        path.join(artifactDir, `${runLabel}.cpuprofile`),
         JSON.stringify(profile.profile),
       );
     }
     if (rigProbeScript) {
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.probes.json`),
+        path.join(artifactDir, `${runLabel}.probes.json`),
         JSON.stringify(await page.evaluate(readRigProbeSnapshot)),
       );
     }
@@ -3096,7 +3248,7 @@ try {
         },
         styleSheets,
       );
-      const artifact = `run-${run + 1}.selectors.json`;
+      const artifact = `${runLabel}.selectors.json`;
       await writeFile(path.join(artifactDir, artifact), JSON.stringify(selectors, null, 2));
       selectorStats = {
         artifact,
@@ -3118,16 +3270,19 @@ try {
       throw new Error("Filmstrip has no main-frame navigation timestamp");
     }
     if ((values["warm-reload"] || values["filmstrip-only"]) && screenshots.length) {
-      await mkdir(path.join(artifactDir, `run-${run + 1}.filmstrip`));
+      await mkdir(path.join(artifactDir, `${runLabel}.filmstrip`));
       for (const [index, frame] of screenshots.entries()) {
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.filmstrip`, `${index}-${frame.ts}.jpg`),
+          path.join(artifactDir, `${runLabel}.filmstrip`, `${index}-${frame.ts}.jpg`),
           Buffer.from(frame.data, "base64"),
         );
       }
     }
     const visual = await page.evaluate(
-      async ({ frames, navigationStartUs, marker }) => {
+      async ({ frames, navigationStartUs, marker, timingOnly }) => {
+        if (timingOnly) {
+          return undefined;
+        }
         const canvas = document.createElement("canvas");
         canvas.width = 344;
         canvas.height = 236;
@@ -3155,7 +3310,6 @@ try {
             navigationStartUs !== undefined &&
             frame.ts >= navigationStartUs
           ) {
-            // The fixture's chart color survives JPEG/downsampling; this reads compositor pixels.
             let markerPixels = 0;
             for (let index = 0; index < bytes.length; index += 4) {
               if (
@@ -3194,8 +3348,6 @@ try {
           }
           previous = pixels;
         }
-        // The earliest frame in the final stable suffix is a filmstrip estimate,
-        // not a paint timing entry. Ignore JPEG noise and sub-0.4% pixel changes.
         const finalFrame = filmstrip.at(-1);
         let visuallyCompleteUs = finalFrame?.ts;
         if (finalFrame) {
@@ -3240,13 +3392,14 @@ try {
         frames: screenshots,
         navigationStartUs: traceNavigationStartUs,
         marker: values["dashboard-paint-marker"],
+        timingOnly: timingCapture,
       },
     );
     if (
       captureTrace &&
       values["dashboard-paint-marker"] &&
       face === "dashboard" &&
-      visual.dashboardFirstVisiblePixelsMs === null
+      visual?.dashboardFirstVisiblePixelsMs === null
     ) {
       throw new Error("Filmstrip never captured the synthetic dashboard paint marker");
     }
@@ -3414,7 +3567,7 @@ try {
       } catch (error) {
         const progress = await page.evaluate(() => Reflect.get(window, "__streamingReply").read());
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.streaming-error.json`),
+          path.join(artifactDir, `${runLabel}.streaming-error.json`),
           JSON.stringify({ progress, errors, consoleErrors }, null, 2),
         );
         throw error;
@@ -3422,7 +3575,6 @@ try {
         streamingInput.abort();
         await nativeInput;
       }
-      // Freeze the workload before profiler/trace shutdown adds diagnostic tasks.
       await page.evaluate(() => Reflect.get(window, "__streamingReply").stop());
       let streamingAllocations;
       const allocationProfile = values["streaming-allocations"]
@@ -3450,13 +3602,13 @@ try {
         await cdp.send("Tracing.end");
         await complete;
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.streaming.trace.json`),
+          path.join(artifactDir, `${runLabel}.streaming.trace.json`),
           JSON.stringify({ traceEvents: streamingTrace }),
         );
         const frames = streamingTrace
           .map(prepareColdLoadTraceEvent)
           .filter((event) => event.name === "Screenshot" && event.args?.snapshot);
-        const directory = path.join(artifactDir, `run-${run + 1}.streaming.filmstrip`);
+        const directory = path.join(artifactDir, `${runLabel}.streaming.filmstrip`);
         await mkdir(directory);
         for (const [index, frame] of frames.entries()) {
           await writeFile(
@@ -3479,7 +3631,7 @@ try {
       streaming = { ...streaming, typing: streaming.typingByPane[0]! };
       if (allocationProfile) {
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.streaming.heapprofile`),
+          path.join(artifactDir, `${runLabel}.streaming.heapprofile`),
           JSON.stringify(allocationProfile),
         );
       }
@@ -3487,7 +3639,7 @@ try {
         throw new Error("Streaming reply produced no visible Markdown");
       }
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.streaming.json`),
+        path.join(artifactDir, `${runLabel}.streaming.json`),
         JSON.stringify(
           {
             head,
@@ -3502,7 +3654,7 @@ try {
           2,
         ),
       );
-      await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.streaming.png`) });
+      await page.screenshot({ path: path.join(artifactDir, `${runLabel}.streaming.png`) });
       for (const [index, typing] of streaming.typingByPane.entries()) {
         if (
           !typing.characters ||
@@ -3633,7 +3785,7 @@ try {
           });
         } catch (error) {
           await writeFile(
-            path.join(artifactDir, `run-${run + 1}.live-failure.json`),
+            path.join(artifactDir, `${runLabel}.live-failure.json`),
             JSON.stringify({
               error: String(error),
               metrics: await page.evaluate(() => Reflect.get(window, "__coldLoad").read()),
@@ -3649,7 +3801,7 @@ try {
       let allocationProfile;
       if (allocations) {
         const { profile: heapProfile } = await cdp.send("HeapProfiler.stopSampling");
-        const profilePath = path.join(artifactDir, `run-${run + 1}.live.heapprofile`);
+        const profilePath = path.join(artifactDir, `${runLabel}.live.heapprofile`);
         await writeFile(profilePath, JSON.stringify(heapProfile));
         allocationProfile = readGatewayHeapProfile(profilePath);
       }
@@ -3659,7 +3811,7 @@ try {
           await recordCpu("live", liveProfile.profile);
         } else {
           await writeFile(
-            path.join(artifactDir, `run-${run + 1}.live.cpuprofile`),
+            path.join(artifactDir, `${runLabel}.live.cpuprofile`),
             JSON.stringify(liveProfile.profile),
           );
         }
@@ -3672,7 +3824,7 @@ try {
         await liveComplete;
       }
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.live.trace.json`),
+        path.join(artifactDir, `${runLabel}.live.trace.json`),
         JSON.stringify({ traceEvents: liveTrace }),
       );
       const after = await readLivePresentation();
@@ -3697,7 +3849,6 @@ try {
         throw new Error("Ancestor-reference replay lost its raw baseline or rendered outcome");
       }
       const liveMetrics = await page.evaluate(() => Reflect.get(window, "__coldLoad").readLive());
-      // Independent coordinators drift; pair request starts within half their minimum cooldown.
       const pairedRefreshes = values["sidebar-list-churn"]
         ? liveMetrics.rpcs.filter(
             (rpc: LiveRpc) =>
@@ -3741,6 +3892,8 @@ try {
           ),
         ),
         head,
+        paintHoldingConfiguration,
+        paintHoldingCalibration,
         sidebarRowTransfer: values["sidebar-list-churn"] ? runTransfer : undefined,
         sidebarLists: sidebarReads,
         sidebarWindows:
@@ -3772,9 +3925,9 @@ try {
             }))
           : undefined,
       };
-      await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.live.png`) });
+      await page.screenshot({ path: path.join(artifactDir, `${runLabel}.live.png`) });
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.live.json`),
+        path.join(artifactDir, `${runLabel}.live.json`),
         JSON.stringify(live, null, 2),
       );
       if (pairedRefreshes !== undefined && pairedRefreshes < 3) {
@@ -3837,7 +3990,7 @@ try {
       await cdp.send("Tracing.end");
       await complete;
       await writeFile(
-        path.join(artifactDir, `run-${run + 1}.long-session.trace.json`),
+        path.join(artifactDir, `${runLabel}.long-session.trace.json`),
         JSON.stringify({ traceEvents: longSessionTrace }),
       );
     }
@@ -3850,12 +4003,10 @@ try {
       if (sidebarView !== "sessions") {
         await page.locator('[data-navigation-view="sessions"]').click();
       }
-      // Cold runs keep the default My sessions filter until this phase.
       await page.locator("#sidebar-session-owner-title").click();
       await page
         .locator('.sidebar-session-owner-filter [role="option"][data-value="involving-me"]')
         .click();
-      // The first non-main chat is in the initial Involving me page.
       const target = fixture.scenario.sessions![1]!;
       const link = page.locator(
         `.sidebar-recent-session[data-session-key="${target.key}"] a.sidebar-recent-session__link`,
@@ -3918,7 +4069,7 @@ try {
           rpcOffset,
         ),
       };
-      await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.session-switch.png`) });
+      await page.screenshot({ path: path.join(artifactDir, `${runLabel}.session-switch.png`) });
       if (criticalPath && switchCpuBefore) {
         criticalPath.push({
           ...(await readCriticalPath(page)),
@@ -3929,7 +4080,6 @@ try {
     }
     if (criticalPath) {
       for (const route of navigationRoutes) {
-        // Each route starts from its own settled boot owners, not a previous page's reads.
         sidebarLists = createTeamScaleSidebarListOwner(fixture.sidebarListInput);
         if (firstLoad) {
           await resetColdState(cdp, bundleIndex);
@@ -3964,11 +4114,10 @@ try {
           await complete;
           await recordCpu(route, routeProfile);
           await writeFile(
-            path.join(artifactDir, `run-${run + 1}.${route}.trace.json`),
+            path.join(artifactDir, `${runLabel}.${route}.trace.json`),
             JSON.stringify({ traceEvents: routeTrace }),
           );
         }
-        // Observe late shifts after timing/CPU capture without extending those measured intervals.
         await page.waitForTimeout(500);
         const presentationSnapshot: Pick<
           CriticalPathPresentation,
@@ -4019,7 +4168,7 @@ try {
         });
         const routeRequests = requests.slice(routeRequestsOffset);
         await writeFile(
-          path.join(artifactDir, `run-${run + 1}.${route}.requests.json`),
+          path.join(artifactDir, `${runLabel}.${route}.requests.json`),
           JSON.stringify(
             {
               timeOrigin: routeCapture.timeOrigin,
@@ -4033,12 +4182,12 @@ try {
           ),
         );
         waterfallArtifacts.push({
-          file: path.join(artifactDir, `run-${run + 1}.${route}.waterfall.html`),
+          file: path.join(artifactDir, `${runLabel}.${route}.waterfall.html`),
           capture: routeCapture,
           requests: routeRequests,
         });
         await saveCriticalPath();
-        await page.screenshot({ path: path.join(artifactDir, `run-${run + 1}.${route}.png`) });
+        await page.screenshot({ path: path.join(artifactDir, `${runLabel}.${route}.png`) });
       }
     }
     const newSessionFirstToken = values["new-session-first-token"]
@@ -4059,7 +4208,9 @@ try {
     const result = {
       newSessionFirstToken,
       layoutCell,
-      run: run + 1,
+      run: isPriming ? null : run + 1,
+      warmReloadOrdinal,
+      captureMode: timingCapture ? "timing" : "visual",
       hostLoadAverage,
       ...(comparisonBundleDirs.length
         ? {
@@ -4073,6 +4224,7 @@ try {
       ...metrics,
       threadCpu,
       coverage,
+      coverageResources,
       javaScriptResources: summarizeJavaScriptResources(metrics.http.waterfall, coverage),
       trace: bootTrace,
       selectorStats,
@@ -4108,9 +4260,11 @@ try {
       snapshotSave: snapshotSaves[bundleIndex],
       overlays,
     };
-    results.push(result);
-    // The preview server shares this process; keep full result serialization
-    // after the measured runs, in summary.json.
+    if (isPriming) {
+      priming.push(result);
+    } else {
+      results.push(result);
+    }
     console.log(
       JSON.stringify({
         run: result.run,
@@ -4196,6 +4350,16 @@ try {
             ? "Production Gateway HTTP handler; synthetic bootstrap, WebSocket RPC and fixture media. Immutable server asset caches stay warm per bundle."
             : "Vite production preview HTTP; synthetic bootstrap, WebSocket RPC and fixture media.",
         firstLoad,
+        captureMode: timingCapture ? "timing" : "visual",
+        harness: {
+          geometrySampler: !timingCapture,
+          screencast: values["paint-holding"] && !timingCapture,
+          rpcCensus: Boolean(values["probe-dir"]),
+          cpuProfiler: traced || cpuProfile,
+          externalInitScripts: extraInitScripts.length,
+          primingReloads: primeReloads,
+          firstMeasuredWarmOrdinal: values["warm-reload"] ? primeReloads + 1 : null,
+        },
         transcriptWitness: transcriptWitness
           ? {
               witnesses: transcriptWitness.witnesses,
@@ -4204,6 +4368,9 @@ try {
               snapshotMessageCount: transcriptWitness.snapshotMessageCount,
               twoRound: values["active-transcript-two-round"],
               totalMessages: transcriptWitness.totalMessages,
+              proofScope: timingCapture
+                ? "Workload fixture only; continuous witness and backtracking proofs are disabled"
+                : "Continuous saved/live witness and transcript stability proof",
               measurement: values["transcript-witness-hold"]
                 ? "held-correctness"
                 : "natural-timing",
@@ -4236,7 +4403,9 @@ try {
         sidebarPresentationProbe: values["sidebar-presentation-probe"],
         warmReloadPerfProbe: values["warm-reload-perf-probe"],
         performanceProbeScope: values["warm-reload-perf-probe"]
-          ? "Existing warm-reload-browser-probe metric definitions in the final document; tracing and profiling must be off for timing."
+          ? timingCapture
+            ? "Element Timing, Paint Timing and PerformanceObserver metrics in the final document; no geometry or complete-frame visual proof."
+            : "Existing warm-reload-browser-probe metric definitions with geometry and diagnostic instrumentation."
           : undefined,
         sidebarCachedParity: values["sidebar-cached-parity"],
         sidebarScrollTop: Number(values["sidebar-scroll-top"]),
@@ -4289,7 +4458,7 @@ try {
         fullUuidRoute: values["full-uuid-route"],
         offRosterRoute: values["off-roster-route"],
         frameGapMs,
-        captureMs,
+        captureMs: timingCapture ? timingCaptureMs : captureMs,
         sessionEventDurationMs,
         sessionEventAncestorRefs: values["session-event-ancestor-refs"],
         fixtureNowMs,
@@ -4297,6 +4466,7 @@ try {
         port,
         sandboxPort,
         results,
+        priming,
       },
       null,
       2,

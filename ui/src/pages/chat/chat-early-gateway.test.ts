@@ -18,6 +18,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 
 beforeEach(() => {
@@ -56,13 +57,7 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     status: "running" as const,
   };
   const history: ChatHistoryResult = {
-    messages: [
-      {
-        role: "user",
-        content: "Initial question",
-        __openclaw: { id: "boot-question", seq: 1 },
-      },
-    ],
+    messages: [untimedMessage("user", "Initial question", { id: "boot-question", seq: 1 })],
     sessionId: row.sessionId,
     sessionInfo: row,
     inFlightRun: { runId, text: "", startedAt: 1 },
@@ -86,15 +81,13 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "models.authStatus": { ts: 1, providers: [] },
     "sessions.branches.list": { branches: [] },
     "question.list": { questions: [] },
-    "taskSuggestions.list": { suggestions: [] },
     "session.suggestions.list": { suggestions: [] },
-    "sessions.companion.state": { exchanges: [] },
   });
   const {
     sessionKey: _key,
     agentId: _agent,
     ...initialHistory
-  } = chatHistoryRequestParams("chat.startup", key, undefined);
+  } = chatHistoryRequestParams("chat.startup", key, undefined, undefined, [], undefined, true);
   const options = { url: "ws://127.0.0.1:18789", token: "synthetic-token" };
   const early = new EarlyGateway(options, key, initialHistory, window.location.href);
   const socket = getLatestWebSocket();
@@ -136,18 +129,16 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       ...payload,
       state: "final",
       seq: 3,
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "Buffered answer." }],
-        __openclaw: { id: "boot-answer", runId },
-      },
+      message: untimedMessage("assistant", [{ type: "text", text: "Buffered answer." }], {
+        id: "boot-answer",
+        runId,
+      }),
     },
   });
 
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
   onTestFinished(() => early.client.stop());
   pane.sessionKey = key;
-  // The shared fixture starts connected; a newly mounted production pane has no claimed client.
   pane.connectedClient = null;
   expect(
     early.adopt({
@@ -155,7 +146,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       onEvent: (event) => emitGatewayEvent(event.event, event.payload),
     }),
   ).toBe(early.client);
-  // Run the production pane lifecycle, including its Gateway event listeners and history owner.
   getPaneTestRuntime(pane).start();
   await vi.advanceTimersByTimeAsync(0);
   await vi.dynamicImportSettled();

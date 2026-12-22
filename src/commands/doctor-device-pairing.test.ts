@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,6 +28,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { expectText } from "../test-utils/text-assertions.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
 
@@ -80,6 +82,7 @@ function pairedDevice(overrides: Partial<GatewayPairedDevice> = {}) {
 }
 
 describe("collectDevicePairingHealthFindings", () => {
+  const unreadablePath = path.join(os.homedir(), ".openclaw", "client", "credentials.sqlite");
   let collectDevicePairingHealthFindings: typeof import("./doctor-device-pairing.js").collectDevicePairingHealthFindings;
   const collect = (mode: "local" | "remote", healthOk = false) =>
     collectDevicePairingHealthFindings({ cfg: { gateway: { mode } }, healthOk });
@@ -256,21 +259,54 @@ describe("collectDevicePairingHealthFindings", () => {
 
       expect(findings).toHaveLength(1);
       const message = findings.map((finding) => finding.message).join("\n");
-      expect(message).toContain("stale device-token pattern");
-      expect(message).toContain("openclaw devices rotate");
+      expectText(message, ["stale device-token pattern", "openclaw devices rotate"]);
     });
   });
 
-  it("preserves pairing diagnostics when the token inventory read rejects", async () => {
-    await withApprovedOperatorPairing(async () => {
-      using inventory = vi
-        .spyOn(await import("../infra/device-auth-store.js"), "loadDeviceAuthTokens")
-        .mockRejectedValueOnce(new Error("synthetic inventory failure"));
+  it.each([
+    {
+      name: "device identity",
+      stub: async () =>
+        vi
+          .spyOn(
+            await import("../infra/device-identity-async.js"),
+            "loadDeviceIdentityIfPresentAsync",
+          )
+          .mockRejectedValueOnce(new Error("synthetic identity failure")),
+      message: "Could not read the local device identity",
+    },
+    {
+      name: "token inventory",
+      stub: async () =>
+        vi
+          .spyOn(await import("../infra/device-auth-store.js"), "loadDeviceAuthTokens")
+          .mockRejectedValueOnce(
+            new Error(`EACCES: permission denied, realpath '${unreadablePath}'`),
+          ),
+      message: `Could not read the local device auth token inventory, so local device token scopes were not checked: EACCES: permission denied, realpath '${path.join("~", ".openclaw", "client", "credentials.sqlite")}'`,
+    },
+  ] as const)(
+    "reports an unreadable local $name instead of a clean device check",
+    async ({ stub, message }) => {
+      await withApprovedOperatorPairing(async () => {
+        using rejected = await stub();
 
-      await expect(collect("local")).resolves.toEqual([]);
-      expect(inventory).toHaveBeenCalledOnce();
-    });
-  });
+        const findings = await collect("local");
+        expect(findings).toEqual([
+          expect.objectContaining({
+            severity: "warning",
+            category: "fix-now",
+            path: "identity.device-auth",
+            requirement: "local-device-auth-unreadable",
+            message: expect.stringContaining(message),
+            fixHint: expect.stringContaining("openclaw devices list"),
+          }),
+        ]);
+        expect(findings[0]?.message).not.toContain(unreadablePath);
+        expect(rejected).toHaveBeenCalledOnce();
+      });
+    },
+  );
 
   it.each([
     { role: "node", tokenScopes: ["operator.read"], recoveryOption: " --no-scopes" },
@@ -334,10 +370,7 @@ describe("collectDevicePairingHealthFindings", () => {
       expect.objectContaining({ method: "device.pair.list", sharedStateMode: "read-only" }),
     );
     expect(findings).toHaveLength(1);
-    expect(message).toContain("req-gateway-1");
-    expect(message).toContain("bad\\nname");
-    expect(message).not.toContain("\u001b");
-    expect(message).not.toContain("control-ui\tclient");
+    expectText(message, ["req-gateway-1", "bad\\nname"], ["\u001b", "control-ui\tclient"]);
   });
 
   it("quotes untrusted device pairing fields in suggested commands", async () => {

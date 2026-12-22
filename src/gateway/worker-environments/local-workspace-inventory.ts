@@ -3,18 +3,117 @@ import { createHash } from "node:crypto";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { splitNullBuffer } from "../../agents/worktrees/git-path-inventory.js";
 import { requireGitBuffer } from "../../agents/worktrees/git.js";
+import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
-import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
+import type { LocalWorkspaceSyncTarget } from "./local-workspace-checkpoint.js";
 import type {
+  LocalWorkspaceManifestRecord,
+  LocalWorkspaceManifestNode,
+} from "./local-workspace-manifest-tree.js";
+import type { LocalWorkspaceStore } from "./local-workspace-store.js";
+import type {
+  LocalWorkspaceManifestAction,
+  LocalWorkspacePreparedUpdate,
   LocalWorkspaceManifestValue,
   LocalWorkspaceProjection,
 } from "./local-workspace-store.types.js";
+import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import {
   serializeWorkerWorkspaceManifest,
   type WorkerWorkspaceManifest,
+  type WorkspaceManifestPathPolicy,
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
-import { buildCacheInputPaths } from "./workspace-path-exclusions.js";
+import {
+  buildCacheInputPaths,
+  IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
+} from "./workspace-path-exclusions.js";
+
+export function createLocalWorkspaceManifestReader(params: {
+  store: LocalWorkspaceStore;
+  current: () => LocalWorkspaceProjection;
+  owner: LocalWorkspaceOwner;
+  accept: (update: LocalWorkspacePreparedUpdate) => Promise<LocalWorkspaceProjection>;
+}) {
+  const repair = async () => {
+    const replacement = await params.store.manifest(params.current(), {
+      kind: "repair",
+      canonicalRoot: params.owner.worktree.path,
+    });
+    if (replacement.kind !== "replace") {
+      throw new Error("Local workspace baseline repair is missing");
+    }
+    await params.accept(replacement.update);
+  };
+  const probeUnchanged = async (
+    targets: readonly LocalWorkspaceSyncTarget[],
+    markProbe?: (target: LocalWorkspaceSyncTarget) => void,
+  ) => {
+    let row = params.store.get();
+    if (
+      !row?.baseline_ref ||
+      !row.tree_root_digest ||
+      row.pending_ref ||
+      row.journal_json ||
+      row.paused_runtimes_json
+    ) {
+      return undefined;
+    }
+    params.current();
+    let omissions: LocalWorkspaceStore["omissions"];
+    for (const target of targets) {
+      markProbe?.(target);
+      const selected = row;
+      const snapshot = await timeWorktreePreparationPhase(
+        target === "canonical" ? "synchronizeCanonical" : "synchronizeProjection",
+        async () => {
+          try {
+            return await params.store.manifest(selected, {
+              kind: "probe",
+              target,
+              omitOversizedFiles: target === "canonical" ? true : undefined,
+              canonicalRoot: params.owner.worktree.path,
+            });
+          } catch {
+            params.store.signal.throwIfAborted();
+            params.store.assertCurrent();
+            return undefined;
+          }
+        },
+      );
+      params.store.assertCurrent();
+      if (snapshot?.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
+        return undefined;
+      }
+      if (target === "canonical") {
+        omissions = snapshot.oversizedFiles;
+      }
+      if (snapshot.observation) {
+        row = await params.accept(snapshot.observation);
+      }
+    }
+    params.store.omissions = omissions;
+    return row.projection_path;
+  };
+  return {
+    repair,
+    probeUnchanged,
+    read: async (action: LocalWorkspaceManifestAction, assertCurrent?: () => void) => {
+      try {
+        return await params.store.manifest(params.current(), action, assertCurrent);
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !error.message.includes("Local workspace baseline nodes are missing")
+        ) {
+          throw error;
+        }
+        await repair();
+        return await params.store.manifest(params.current(), action, assertCurrent);
+      }
+    },
+  };
+}
 
 function decodeLocalWorkspaceGitPaths(listed: Buffer): string[] {
   if (!isUtf8(listed)) {
@@ -33,7 +132,27 @@ export function parseLocalWorkspaceSourcePaths(value: string): string[] {
   return paths;
 }
 
-/** Admit untracked source once, before any guest can change canonical ignore rules. */
+export async function readLocalWorkspaceGitExclusions(
+  root: string,
+  projection: string,
+  retainedPaths: ReadonlySet<string>,
+  selectedPath?: string,
+) {
+  const listed = await requireGitBuffer(root, [
+    `--work-tree=${projection}`,
+    "ls-files",
+    "--full-name",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    ...(selectedPath === undefined
+      ? ["--directory", "--", ...IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS]
+      : ["--", `:(literal)${selectedPath}`]),
+  ]);
+  return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
+}
+
 export async function admitLocalWorkspaceSourcePaths(params: {
   root: string;
   signal: AbortSignal;
@@ -48,11 +167,9 @@ export async function admitLocalWorkspaceSourcePaths(params: {
   return JSON.stringify([...new Set(decodeLocalWorkspaceGitPaths(listed))]);
 }
 
-/** Ignore changes are source edits, not authority to enroll canonical-only bytes. */
 export async function selectLocalWorkspaceCanonicalPaths(params: {
   root: string;
   admittedPaths?: readonly string[];
-  // Reuse authoritative host inputs read earlier in this operation.
   preparedPaths?: ReadonlySet<string>;
   baselinePaths?: ReadonlySet<string>;
   signal?: AbortSignal;
@@ -69,8 +186,6 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
       beforeRun: params.assertCurrent,
     });
     params.assertCurrent();
-    // Only the host owns this index; the guest has independent Git metadata. A
-    // host can deliberately admit a new path with git add, even if it is ignored.
     paths = new Set(params.admittedPaths);
     for (const entryPath of decodeLocalWorkspaceGitPaths(listed)) {
       paths.add(entryPath);
@@ -81,8 +196,6 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
       paths.add(entryPath);
     }
   }
-  // Set iteration visits added parents too, so each path needs only its immediate
-  // parent to include every ancestor omitted by Git or accepted from the guest.
   for (const entryPath of paths) {
     const separator = entryPath.lastIndexOf("/");
     if (separator !== -1) {
@@ -95,7 +208,7 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
 export async function prepareLocalWorkspaceBuildInputs(params: {
   worktree: Pick<ManagedWorktreeRecord, "path" | "repoRoot" | "removedAt" | "snapshotRef">;
   projection: Pick<LocalWorkspaceProjection, "source_paths_json" | "baseline_ref">;
-  signal: AbortSignal;
+  signal?: AbortSignal;
   assertCurrent: () => void;
   retainSourcePaths: (sourcePaths: string) => Promise<void>;
 }) {
@@ -118,14 +231,11 @@ export async function prepareLocalWorkspaceBuildInputs(params: {
       { signal, beforeRun: assertCurrent },
     );
     assertCurrent();
-    // Older archives lost later index membership. The snapshot owns these exact
-    // inputs, including derived-looking names, but not future directory contents.
     for (const entryPath of buildCacheInputPaths(decodeLocalWorkspaceGitPaths(archived))) {
       retained.add(entryPath);
       paths.add(entryPath);
     }
   }
-  // Keep acquired input custody when later recovery no longer has the checkout or archive.
   if (retained.size) {
     const admittedCount = admitted.length;
     const known = new Set(admitted);
@@ -152,7 +262,6 @@ type ArchiveBaselineInput = {
   assertCurrent: () => void;
 };
 
-/** Git archives omit accepted ignored leaves and empty directories; retain that overlay separately. */
 async function selectArchiveManifest(params: ArchiveBaselineInput) {
   const { signal, assertCurrent } = params;
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(params.snapshotCommit)) {
@@ -192,8 +301,42 @@ async function selectArchiveManifest(params: ArchiveBaselineInput) {
   };
 }
 
-function archiveDocument(manifest: WorkerWorkspaceManifest) {
-  const rawManifest = serializeWorkerWorkspaceManifest(manifest);
+export function localWorkspaceManifestDocument(
+  nodes: Iterable<LocalWorkspaceManifestNode>,
+  baseCommit: string,
+  retained?: string[],
+  pathPolicy: WorkspaceManifestPathPolicy = "current",
+) {
+  return archiveDocument(localWorkspaceManifestFromNodes(nodes, baseCommit, retained), pathPolicy);
+}
+
+export function localWorkspaceManifestFromNodes(
+  nodes: Iterable<LocalWorkspaceManifestNode>,
+  baseCommit: string,
+  retained?: string[],
+): WorkerWorkspaceManifest {
+  const manifest: WorkerWorkspaceManifest = {
+    version: 1,
+    baseCommit,
+    entries: [],
+    directories: [],
+    ...(retained ? { buildCacheInputs: retained } : {}),
+  };
+  for (const node of nodes) {
+    if (node.type === "directory") {
+      manifest.directories!.push(node.path);
+    } else {
+      manifest.entries.push(node);
+    }
+  }
+  return manifest;
+}
+
+function archiveDocument(
+  manifest: WorkerWorkspaceManifest,
+  pathPolicy: WorkspaceManifestPathPolicy = "current",
+) {
+  const rawManifest = serializeWorkerWorkspaceManifest(manifest, pathPolicy);
   return {
     rawManifest,
     manifestRef: "sha256:" + createHash("sha256").update(rawManifest).digest("hex"),
@@ -204,7 +347,6 @@ export async function captureLocalWorkspaceArchiveBaseline(params: ArchiveBaseli
   return archiveDocument(await selectArchiveManifest(params));
 }
 
-/** The worker consumes admitted nodes; full receipt bytes are needed only for an overlay. */
 export async function prepareLocalWorkspaceArchive(params: {
   root: string;
   snapshotCommit: string;

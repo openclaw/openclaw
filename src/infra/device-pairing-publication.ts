@@ -6,13 +6,15 @@ import {
   registerOpenClawStateDatabaseLifecycleListener,
 } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import type { PairedDeviceTokenIdentity } from "./device-pairing-core.types.js";
+import { isPairedDeviceTokenIdentityCurrent } from "./device-pairing-identity.js";
 import type {
   DevicePairingBinding,
   DevicePairingBindingFact,
   DevicePairingCommitReceipt,
   DevicePairingNodeSnapshot,
 } from "./device-pairing-read.types.js";
-import type { PairedDevice } from "./device-pairing.types.js";
+import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 type Publication = {
   identity: string;
@@ -60,7 +62,6 @@ const publications = resolveGlobalSingleton(
   },
 );
 
-/** Native pairing writers retire the node projection after their transaction commits. */
 export function invalidateDevicePairingNodeSnapshot(path: string): void {
   const publication = publications.get(path);
   if (publication) {
@@ -71,16 +72,20 @@ export function invalidateDevicePairingNodeSnapshot(path: string): void {
   }
 }
 
+function discardPublication(publication: Publication) {
+  for (const [alias, current] of publications) {
+    if (current === publication) {
+      publications.delete(alias);
+    }
+  }
+}
+
 export function captureDevicePairingPublication(admission: OpenClawStateDatabaseReadAdmission) {
   const path = admission.databasePath;
   const { identity } = admission;
   let publication = publications.get(identity.key) ?? publications.get(identity.canonicalPath);
   if (publication && publication.identity !== identity.key) {
-    for (const [alias, current] of publications) {
-      if (current === publication) {
-        publications.delete(alias);
-      }
-    }
+    discardPublication(publication);
     publication = undefined;
   }
   if (!publication) {
@@ -115,7 +120,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
         return undefined;
       }
       const device = captured.devices[deviceId];
-      // Public callers own mutable rows; never lend them the authorization publication.
       return device === undefined && !captured.complete
         ? undefined
         : structuredClone(device ?? null);
@@ -138,7 +142,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             bindings.set(deviceId, Object.freeze({ ...binding }));
           }
         }
-        // Complete receipts already carry the committed rows; discovery must not reread them.
         const paired = Object.values(captured.devices)
           .filter((device) => device !== null)
           .toSorted((a, b) => b.approvedAtMs - a.approvedAtMs);
@@ -167,8 +170,6 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
         captured.blocked = false;
         return true;
       }
-      // Rows are per-device facts: receipts and each device's own lookup refresh them, so a
-      // revision this cache missed leaves unrelated nodes known; only a full list replaces all.
       if (captured.revision !== revision) {
         captured.epoch++;
         captured.nodes = undefined;
@@ -201,15 +202,28 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
           captured.revision = receipt.revision;
           captured.blocked = false;
           captured.mutation = undefined;
-          // A reader admitted during this transaction cannot republish its older snapshot.
           captured.epoch++;
         },
-        finish(settled: boolean) {
-          if (settled && captured.mutation === mutation) {
+        finish(settled: boolean, nativeStopped?: Promise<void>) {
+          if (captured.mutation !== mutation) {
+            return;
+          }
+          if (settled) {
             captured.mutation = undefined;
             captured.epoch++;
-          } else if (!settled && captured.mutation === mutation) {
+          } else {
+            // A later delta cannot establish which rows survived an uncertain commit.
+            captured.rows.clear();
+            captured.devices = Object.create(null);
+            captured.nodes = undefined;
+            captured.revision = undefined;
+            captured.complete = false;
             captured.blocked = true;
+            void nativeStopped?.then(() => {
+              if (captured.mutation === mutation) {
+                discardPublication(captured);
+              }
+            });
           }
         },
       };
@@ -221,16 +235,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   };
 }
 
-/**
- * Unknown facts suppress use without declaring an otherwise live node revoked.
- * In-flight writes are not unknown: rows stay authoritative until COMMIT, and the pending
- * services below install a committed receipt before this read. Gateway revocations also
- * retire live clients directly.
- */
-export function getPublishedPairedDeviceBinding(
-  deviceId: string,
-  baseDir?: string,
-): DevicePairingBinding | null {
+function currentDevicePublication(deviceId: string, baseDir?: string): Publication {
   const path = resolveOpenClawStateSqlitePath(
     baseDir ? { ...process.env, OPENCLAW_STATE_DIR: baseDir } : process.env,
   );
@@ -245,6 +250,51 @@ export function getPublishedPairedDeviceBinding(
   ) {
     throw new Error("Device pairing authority requires a current worker publication");
   }
+  return publication;
+}
+
+export function getPublishedPairedDeviceBinding(
+  deviceId: string,
+  baseDir?: string,
+): DevicePairingBinding | null {
+  const publication = currentDevicePublication(deviceId, baseDir);
   const binding = publication.rows.get(deviceId);
   return binding ? { ...binding } : null;
+}
+
+function resolvePublishedPairedDeviceTokenExact(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): DeviceAuthToken | null {
+  const device = currentDevicePublication(identity.deviceId).devices[identity.deviceId];
+  const token = device?.tokens?.[role];
+  const granted = token?.scopes;
+  return device &&
+    token &&
+    granted &&
+    granted.length === scopes.length &&
+    granted.every((scope) => scopes.includes(scope)) &&
+    isPairedDeviceTokenIdentityCurrent(device, role, identity, scopes)
+    ? token
+    : null;
+}
+
+export function isPublishedPairedDeviceTokenExact(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): boolean {
+  return resolvePublishedPairedDeviceTokenExact(identity, role, scopes) !== null;
+}
+
+export function getPublishedPairedDeviceTokenGrant(
+  identity: PairedDeviceTokenIdentity,
+  role: string,
+  scopes: readonly string[],
+): Pick<DeviceAuthToken, "person" | "issuer"> | null {
+  const token = resolvePublishedPairedDeviceTokenExact(identity, role, scopes);
+  return token
+    ? { person: structuredClone(token.person), issuer: structuredClone(token.issuer) }
+    : null;
 }

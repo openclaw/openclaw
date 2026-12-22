@@ -1,4 +1,3 @@
-// Control UI tests cover plugin catalog browsing and lifecycle mutations.
 import path from "node:path";
 import {
   chromium,
@@ -10,6 +9,7 @@ import {
 import { describe, onTestFinished } from "vitest";
 import type { PluginsSearchResult } from "../../../../packages/gateway-protocol/src/schema/plugins.ts";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/version.js";
+import { createPluginDeclaredSurface } from "../../../../test/helpers/plugin-declared-surface.ts";
 import type {
   PluginCatalogItem,
   PluginDiscoveryDetailResult,
@@ -26,7 +26,6 @@ import {
   type ControlUiE2eServer,
 } from "../../test-helpers/control-ui-e2e.ts";
 import {
-  createPluginDeclaredSurface,
   discoveryCategories,
   discoveryResult,
   finalDiscoveryPageItems,
@@ -526,9 +525,22 @@ async function captureScreenshot(
     artifactDir = createControlUiE2eArtifactDir("plugins");
     artifacts.set(page, artifactDir);
   }
-  await (target === "viewport" ? page : page.locator(".content")).screenshot({
+  const clip =
+    target === "content"
+      ? await page.locator(".content").evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          return {
+            x: bounds.left + element.clientLeft,
+            y: bounds.top + element.clientTop,
+            width: element.clientWidth,
+            height: element.clientHeight,
+          };
+        })
+      : undefined;
+  await page.screenshot({
     animations: "disabled",
     caret: "hide",
+    clip,
     path: path.join(artifactDir, name),
   });
 }

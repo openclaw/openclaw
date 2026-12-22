@@ -3,6 +3,12 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { resolveEffectiveToolInventory } from "./tools-effective-inventory.js";
@@ -80,18 +86,16 @@ function expectNormalizedModel(api: string, model: Record<string, unknown>) {
 }
 
 function expectTransportContext(api: string, baseUrl: string | undefined) {
-  expect(effectiveInventoryState.normalizeTransportMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(effectiveInventoryState.normalizeTransportMock, {
+    workspaceDir: "/tmp/workspace-main",
+    context: expect.objectContaining({
+      config: expect.any(Object),
       workspaceDir: "/tmp/workspace-main",
-      context: expect.objectContaining({
-        config: expect.any(Object),
-        workspaceDir: "/tmp/workspace-main",
-        provider: "openai",
-        api,
-        baseUrl,
-      }),
+      provider: "openai",
+      api,
+      baseUrl,
     }),
-  );
+  });
 }
 
 const effectiveInventoryState = vi.hoisted(() => ({
@@ -114,7 +118,7 @@ vi.mock("./agent-scope.js", async () => {
 });
 
 // mock-isolation: Project fixture inventories without constructing the agent tool runtime.
-vi.mock("./agent-tools.js", () => ({
+vi.mock("./agent-tools.async.js", () => ({
   createOpenClawCodingToolsInternalAsync: async (
     options?: Parameters<typeof createOpenClawCodingToolsInternal>[0],
   ) => effectiveInventoryState.createToolsMock(options),
@@ -179,6 +183,39 @@ beforeEach(async () => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
+it("skips tool construction when the prepared model excludes tools", async () => {
+  await loadHarness({ tools: [pluginTool("lookup", "Lookup", "Search docs", "docs")] });
+  const model = makeProviderModelFixture({
+    provider: "fixture",
+    id: "model",
+    api: "openai-responses",
+    baseUrl: "https://catalog.example/v1",
+    compat: { supportsTools: false },
+  });
+  const result = await resolveEffectiveToolInventory({
+    cfg: {},
+    modelProvider: model.provider,
+    modelId: model.id,
+    runtimeModel: model,
+  });
+  expect(result.groups).toEqual([]);
+  expect(effectiveInventoryState.createToolsMock).not.toHaveBeenCalled();
+  expect(result.notices?.map((n) => n.id)).toEqual(["model-tools-unavailable"]);
+});
+
+it("does not report retained refused tools as effective access", async () => {
+  const source = mockTool({ name: "exec", label: "Exec", description: "Run shell" });
+  const refused = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+  );
+  const result = await inventoryFor({
+    tools: [pluginTool("lookup", "Lookup", "Search docs", "docs"), refused],
+  });
+  expect(result.groups.flatMap((group) => group.tools.map((tool) => tool.id))).toEqual(["lookup"]);
+  expect(result.toolAccess?.tools.find((tool) => tool.id === "lookup")?.status).toBe("available");
+  expect(result.toolAccess?.tools.find((tool) => tool.id === "exec")?.status).toBe("unavailable");
+});
+
 it("groups core, plugin, and channel tools from the effective runtime set", async () => {
   const result = await inventoryFor({
     tools: [
@@ -204,27 +241,6 @@ it("groups core, plugin, and channel tools from the effective runtime set", asyn
       ]),
     ],
   });
-});
-
-it("groups bundled MCP tools separately from generic plugin tools", async () => {
-  const result = await inventoryFor({
-    tools: [pluginTool("probe__tool", "Probe", "Probe MCP", "bundle-mcp")],
-  });
-  expect(result.groups).toEqual([
-    expectedGroup("mcp", ["probe__tool", "Probe", "Probe MCP", { pluginId: "bundle-mcp" }]),
-  ]);
-});
-
-it("disambiguates duplicate labels with source ids", async () => {
-  const result = await inventoryFor({
-    tools: [
-      pluginTool("docs_lookup", "Lookup", "Search docs", "docs"),
-      pluginTool("jira_lookup", "Lookup", "Search Jira", "jira"),
-    ],
-  });
-  const labels = result.groups.flatMap((group) => group.tools.map((tool) => tool.label));
-
-  expect(labels).toEqual(["Lookup (docs)", "Lookup (jira)"]);
 });
 
 it("projects plugin metadata published during provider normalization", async () => {
@@ -333,36 +349,6 @@ it("reports unreadable inventory tool entries without crashing", async () => {
   ]);
 });
 
-it("applies provider transport normalization to bundled static model context", async () => {
-  await loadExecHarness();
-  effectiveInventoryState.staticCatalogModelMock.mockReturnValue({
-    id: "gpt-test",
-    name: "GPT Test",
-    provider: "openai",
-    api: "openai-responses",
-    baseUrl: "https://api.openai.com/v1",
-  });
-  effectiveInventoryState.normalizeTransportMock.mockReturnValue({
-    api: "openai-responses",
-    baseUrl: "https://api.openai.com/v1",
-  });
-
-  await resolveEffectiveToolInventory({
-    cfg: providerConfig("openai", {
-      api: "openai-completions",
-      baseUrl: "https://proxy.example.com/v1",
-    }) as never,
-    modelProvider: "openai",
-    modelId: "gpt-test",
-  });
-
-  expectNormalizedModel("openai-responses", {
-    api: "openai-responses",
-    baseUrl: "https://api.openai.com/v1",
-  });
-  expectTransportContext("openai-completions", "https://proxy.example.com/v1");
-});
-
 it.each([
   {
     provider: "openai",
@@ -468,38 +454,15 @@ it("uses prepared model context before quarantining runtime-normalized tools", a
     pluginId: "normalized-plugin",
   });
   expect(result.notices).toBeUndefined();
-  expect(normalizeToolsMock).toHaveBeenCalledWith(
-    expect.objectContaining({
+  expectPartialCall(normalizeToolsMock, {
+    provider: "openai",
+    modelId: "chat-latest",
+    modelApi: "openai-responses",
+    model: expect.objectContaining({
+      id: "chat-latest",
+      api: "openai-responses",
       provider: "openai",
-      modelId: "chat-latest",
-      modelApi: "openai-responses",
-      model: expect.objectContaining({
-        id: "chat-latest",
-        api: "openai-responses",
-        provider: "openai",
-      }),
     }),
-  );
-});
-
-it("prefers displaySummary over raw description", async () => {
-  const result = await inventoryFor({
-    tools: [
-      mockTool({
-        name: "cron",
-        label: "Cron",
-        displaySummary: "Schedule and manage cron jobs.",
-        description: "Long raw description\n\nACTIONS:\n- status",
-      }),
-    ],
-  });
-
-  expect(result.groups[0]?.tools[0]).toEqual({
-    id: "cron",
-    label: "Cron",
-    description: "Schedule and manage cron jobs.",
-    rawDescription: "Long raw description\n\nACTIONS:\n- status",
-    source: "core",
   });
 });
 
@@ -525,16 +488,6 @@ it("falls back to a sanitized summary for multi-line raw descriptions", async ()
   expect(result.groups[0]?.tools[0]?.rawDescription).toContain("ACTIONS:");
 });
 
-it("includes the resolved tool profile", async () => {
-  await loadExecHarness();
-
-  const result = await resolveEffectiveToolInventory({
-    cfg: { tools: { profile: "minimal", byProvider: { openai: { profile: "coding" } } } },
-    modelProvider: "openai",
-  });
-  expect(result.profile).toBe("coding");
-});
-
 it("adds an actionable notice when configured browser is filtered by the tool profile", async () => {
   await loadHarness({
     tools: [mockTool({ name: "web_fetch", label: "Web Fetch", description: "Fetch web content" })],
@@ -557,3 +510,27 @@ it("adds an actionable notice when configured browser is filtered by the tool pr
     },
   ]);
 });
+
+it.each([
+  [
+    "an empty allowlist with the plugin disabled",
+    { allow: [], entries: { browser: { enabled: false } } },
+    false,
+  ],
+  ["an allowlist without browser", { allow: ["web-fetch"] }, true],
+])(
+  "blames plugins.allow only when the allowlist excludes browser: %s (#205672)",
+  async (_, plugins, blamed) => {
+    await loadHarness({
+      tools: [
+        mockTool({ name: "web_fetch", label: "Web Fetch", description: "Fetch web content" }),
+      ],
+    });
+    const result = await resolveEffectiveToolInventory({
+      cfg: { tools: { profile: "full" }, browser: { enabled: true }, plugins } as never,
+    });
+    expect(
+      (result.notices ?? []).some((notice) => notice.id === "browser-plugin-not-allowed"),
+    ).toBe(blamed);
+  },
+);

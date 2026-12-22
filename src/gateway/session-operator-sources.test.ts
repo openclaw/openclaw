@@ -1,20 +1,49 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { emitResetCommandHooks } from "../auto-reply/reply/commands-reset-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-owner.js";
 import { installSessionActorMemoryEntry } from "../config/sessions/session-actor-memory-entry-install.js";
 import { createSessionActorMemoryState } from "../config/sessions/session-actor-memory-state.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../state/user-channel-identities.js";
+import {
+  ensureOpenClawIdUserProfile,
+  linkOpenClawIdUserProfile,
+} from "../state/user-profile-openclaw-id.worker.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import {
+  ensureProfileForEmail,
+  ensureProfileForTailscaleIdentity,
+} from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
+import {
+  guardBrowserChannel,
+  setOpenClawIdMemberAccountLookup,
+  setOpenClawIdTunnelPrincipalLookup,
+  type OpenClawIdTunnelPrincipal,
+} from "./openclaw-id/tunnel-principal.js";
+import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { restoreScheduledAutomationOperator } from "./operator-run-recovery.js";
 import {
   pairedOperator,
   persistDevices,
   recoveryFixture,
 } from "./operator-run-recovery.test-support.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { triggerSessionPatchHook } from "./session-patch-hooks.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
@@ -43,19 +72,70 @@ async function recordedFixture(stateDir: string, scopes: string[]) {
 it("admits an untiered person's session work only through their recorded, current source", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const { admit, record } = await recordedFixture(stateDir, ["operator.write"]);
-    await expect(admit()).rejects.toThrow("no current run authority");
+    await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
 
     await record();
     const admitted = await admit();
     try {
-      // The original connection's scopes, never an administrator substitute.
       expect(admitted.authority.scopes).toEqual(["operator.write"]);
-      expect(admitted.authority.assertCurrent).not.toThrow();
     } finally {
       admitted.release();
     }
 
     persistDevices(stateDir, [], "both");
+    await expect(admit()).rejects.toThrow();
+  }));
+
+it("admits a restart wake for a Tailscale Control UI person whose browser key was never paired", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const profile = ensureProfileForEmail("tailscale-principal@example.test");
+    const fixture = await recoveryFixture(stateDir, profile.id, {
+      device: pairedOperator(),
+      tokenlessDevice: true,
+    });
+    const config: OpenClawConfig = {
+      gateway: { auth: { mode: "token", token: "fixture-token", allowTailscale: true } },
+    };
+    fixture.setConfig(config);
+    fixture.client.authPolicy = captureGatewayAuthPolicy(config, {
+      role: "operator",
+      authMethod: "tailscale",
+      verifiedIdentity: "tailscale-principal@example.test",
+    });
+    persistDevices(stateDir, [], "both");
+    const admit = () =>
+      prepareSessionPrincipalRunAuthority({
+        context: fixture.context,
+        profileId: profile.id,
+        ...fixture.target,
+        sessionPrincipal: true,
+      });
+    await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
+
+    const message = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client: captureAgentTurnPrincipal(fixture.client),
+        context: fixture.context,
+        sourceAuthority: null,
+      }),
+      "new message admission",
+    );
+    try {
+      await recordSessionOperatorSource({ ...fixture.target, authority: message.authority, log });
+    } finally {
+      message.release();
+    }
+    const wake = await admit();
+    try {
+      expect(wake.authority.scopes).toEqual(["operator.admin"]);
+    } finally {
+      wake.release();
+    }
+
+    fixture.setConfig({
+      gateway: { auth: { mode: "token", token: "fixture-token", allowTailscale: false } },
+    });
     await expect(admit()).rejects.toThrow();
   }));
 
@@ -71,14 +151,11 @@ it("keeps recorded sources across transcript rotation and defers to configured r
     expect(rotated?.operatorSources?.[profile.id]?.scopes).toEqual(["operator.admin"]);
 
     const reader: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        scopes: ["operator.read"],
+        agents: "*",
+        sessions: { others: "none" },
+      }),
     };
     fixture.setConfig(reader);
     await expect(
@@ -90,6 +167,80 @@ it("keeps recorded sources across transcript rotation and defers to configured r
         sessionPrincipal: true,
       }),
     ).rejects.toThrow("no current run authority");
+  }));
+
+it("fills in a sender's own source without replacing anyone's saved source", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { profile, fixture } = await recordedFixture(stateDir, ["operator.write"]);
+    const read = async () =>
+      (await readSessionEntryReadOnlyInWorker(fixture.target))?.operatorSources ?? {};
+    const seed = (sources: InternalSessionEntry["operatorSources"]) =>
+      patchSessionEntryCore(fixture.target, () => ({ operatorSources: sources }), {
+        skipMaintenance: true,
+      });
+    const owner = { type: "human", id: "owner" } as const;
+    assignSessionOwner(fixture.target, { owner, assignedBy: owner });
+    const send = () =>
+      recordSessionOperatorSource({
+        ...fixture.target,
+        authority: fixture.sourceAuthority,
+        keepExisting: true,
+        log,
+      });
+    const saved = (profileId: string) => ({ ...fixture.snapshot, profileId });
+    // The owner's source is the oldest of a full set.
+    const others = Object.fromEntries(
+      ["owner", ...Array.from({ length: 7 }, (_, index) => `person-${index}`)].map((id) => [
+        id,
+        saved(id),
+      ]),
+    );
+    await seed(others);
+    await send();
+    const filled = await read();
+    expect(filled[profile.id]?.scopes).toEqual(["operator.write"]);
+    expect(filled.owner).toEqual(others.owner);
+    expect(filled["person-0"]).toBeUndefined();
+    expect(filled["person-6"]).toEqual(others["person-6"]);
+
+    const own = { ...saved(profile.id), scopes: ["operator.sessions.write"] };
+    await seed({ [profile.id]: own });
+    await send();
+    expect((await read())[profile.id]).toEqual(own);
+
+    const ended = {
+      kind: "member" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      accountId: "acct",
+      role: "worker",
+      authority: { v: 2, clawId: "claw", generation: "g1", grantId: "replaced" } as const,
+    };
+    for (const unusable of [
+      { ...own, scopes: [] },
+      { ...own, scopes: ["operator.read", "operator.talk"] },
+      { ...own, openclawIdPrincipal: ended },
+      {
+        ...own,
+        participationCeiling: {
+          kind: "send" as const,
+          profileId: profile.id,
+          sessionKey: "agent:main:invited",
+          tools: ["read"],
+          permission: "guarded" as const,
+          source: {
+            agentId: "main",
+            sessionId: "invited",
+            lifecycleRevision: null,
+            creatorProfileId: "owner",
+            root: stateDir,
+          },
+        },
+      },
+    ]) {
+      await seed({ [profile.id]: unusable });
+      await send();
+      expect((await read())[profile.id]).toEqual(filled[profile.id]);
+    }
   }));
 
 it("keeps an incognito session's recorded sources through reset but not into a new node", () => {
@@ -162,3 +313,241 @@ it("keeps recorded sources out of reset and patch hook payloads", async () => {
   expect(JSON.stringify(seen)).not.toContain("operatorSources");
   expect(entry.operatorSources).toBe(sources);
 });
+
+it.each([
+  { enforced: false, preserve: false },
+  { enforced: false, preserve: true },
+  { enforced: true, preserve: false },
+  { enforced: true, preserve: true },
+])(
+  "retains member agent and session authority for session turns ($enforced, $preserve)",
+  ({ enforced, preserve }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const profile = ensureProfileForEmail("member-source@example.test");
+      const principal = {
+        kind: "member" as const,
+        peerKey: `iroh:${"ab".repeat(32)}`,
+        accountId: "member",
+        role: "limited",
+        authority: { clawId: "claw", rootPub: "root", listedSeq: 1 },
+      };
+      const config: OpenClawConfig = {
+        gateway: {
+          openclawId: { enabled: true },
+          roles: {
+            ...(enforced ? { default: "reader" } : {}),
+            definitions: {
+              limited: {
+                scopes: ["operator.read", "operator.write"],
+                agents: ["main"],
+                sessions: { others: "none" },
+              },
+              reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
+            },
+          },
+        },
+      };
+      setUserProfileRole(profile.id, "limited");
+      linkOpenClawIdUserProfile(
+        { profileId: profile.id, accountId: principal.accountId, email: null },
+        {},
+      );
+      setOpenClawIdMemberAccountLookup((accountId) => accountId === principal.accountId);
+      setRuntimeConfigSnapshot(config);
+      setOpenClawIdTunnelPrincipalLookup(() => principal);
+      try {
+        const fixture = await recoveryFixture(stateDir, profile.id, {
+          config,
+          scopes: ["operator.read", "operator.write"],
+          openclawIdPrincipal: principal,
+        });
+        await recordSessionOperatorSource({
+          ...fixture.target,
+          authority: fixture.sourceAuthority,
+          log,
+        });
+        const admitted = await prepareSessionPrincipalRunAuthority({
+          context: fixture.context,
+          profileId: profile.id,
+          ...fixture.target,
+          sessionPrincipal: true,
+          ...(preserve ? { preserveRecordedSource: true as const } : {}),
+        });
+        try {
+          const client = createOperatorClient({
+            profileId: profile.id,
+            scopes: [...admitted.authority.scopes],
+          });
+          client.internal = { operatorRunAuthority: admitted.authority };
+          expect(
+            authorizeGatewaySessionCreation({ cfg: config, client, agentId: "foreign" }),
+          ).toMatchObject({ code: "FORBIDDEN" });
+          expect(admitted.authority.rolePolicy?.sessionAccessCap).toBe("none");
+          expect(admitted.authority.openclawIdPrincipal).toEqual(principal);
+        } finally {
+          admitted.release();
+        }
+      } finally {
+        setOpenClawIdTunnelPrincipalLookup(undefined);
+        setOpenClawIdMemberAccountLookup(undefined);
+      }
+    }),
+);
+
+async function roleOnlyTurn(stateDir: string, profileId: string) {
+  const config: OpenClawConfig = {
+    gateway: {
+      openclawId: { enabled: true },
+      roles: {
+        default: "worker",
+        definitions: {
+          worker: { agents: "*", scopes: ["operator.write"], sessions: { others: "none" } },
+        },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  setUserProfileRole(profileId, "worker");
+  const { context, target } = await recoveryFixture(stateDir, profileId, {
+    config,
+    scopes: ["operator.write"],
+  });
+  return async () => {
+    const admitted = await prepareSessionPrincipalRunAuthority({
+      context,
+      profileId,
+      ...target,
+      sessionPrincipal: true,
+    });
+    admitted.release();
+    return admitted.authority.scopes;
+  };
+}
+
+it("stops role-only session turns once a person's only sign-in has ended", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = ensureOpenClawIdUserProfile(
+      { accountId: "acct", email: "person@id.example.test" },
+      {},
+    );
+    const turn = await roleOnlyTurn(stateDir, id);
+    try {
+      // OpenClaw ID is still starting, so membership is unknown rather than ended.
+      await expect(turn()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+      setOpenClawIdMemberAccountLookup((account) => account === "acct");
+      expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdMemberAccountLookup(() => false);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+      setOpenClawIdOwnerAccountResolver(() => "acct");
+      expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdOwnerAccountResolver(undefined);
+
+      const channel = { channelId: "telegram", accountId: "default", senderId: "42" };
+      linkUserChannelIdentity(id, channel);
+      expect(await turn()).toEqual(["operator.write"]);
+      unlinkUserChannelIdentity(id, channel);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdOwnerAccountResolver(undefined);
+    }
+  }));
+
+it.each([
+  ["email", () => ensureProfileForEmail("person@example.test")],
+  ["Tailscale passkey", () => ensureProfileForTailscaleIdentity({ login: "person@passkey" })],
+])("keeps role-only session turns for a former member who still has %s sign-in", (_, create) =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = create();
+    linkOpenClawIdUserProfile({ profileId: id, accountId: "acct", email: null }, {});
+    const turn = await roleOnlyTurn(stateDir, id);
+    setOpenClawIdMemberAccountLookup(() => false);
+    // A failed OpenClaw ID load must not affect another way in.
+    setOpenClawIdTunnelPrincipalLookup(
+      () => undefined,
+      () => Promise.reject(new Error("membership storage is unavailable")),
+    );
+    try {
+      expect(await turn()).toEqual(["operator.write"]);
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdTunnelPrincipalLookup(undefined);
+    }
+  }),
+);
+
+it("saves a v2 member's automation source without scopes and keeps their own", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const profile = ensureProfileForEmail("v2-member@example.test");
+    const config: OpenClawConfig = {
+      gateway: {
+        openclawId: { enabled: true },
+        roles: {
+          default: "worker",
+          definitions: {
+            worker: {
+              agents: "*",
+              scopes: ["operator.read", "operator.write", "operator.cron"],
+              sessions: { others: "none" },
+            },
+          },
+        },
+      },
+    };
+    setUserProfileRole(profile.id, "worker");
+    setRuntimeConfigSnapshot(config);
+    linkOpenClawIdUserProfile({ profileId: profile.id, accountId: "acct", email: null }, {});
+    const grant = { v: 2, clawId: "claw", generation: "g1", grantId: "member" } as const;
+    let current: typeof grant | undefined = grant;
+    const principal: OpenClawIdTunnelPrincipal = Object.freeze({
+      kind: "member",
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      accountId: "acct",
+      role: "worker",
+      authority: grant,
+    });
+    guardBrowserChannel(principal, () => true);
+    setOpenClawIdMemberAccountLookup((id) => current !== undefined && id === "acct");
+    setOpenClawIdTunnelPrincipalLookup(
+      () => undefined,
+      undefined,
+      () => current,
+    );
+    try {
+      const fixture = await recoveryFixture(stateDir, profile.id, {
+        config,
+        scopes: ["operator.write", "operator.cron"],
+        openclawIdPrincipal: principal,
+      });
+      const admit = () =>
+        prepareSessionPrincipalRunAuthority({
+          context: fixture.context,
+          profileId: profile.id,
+          ...fixture.target,
+          sessionPrincipal: true,
+        });
+      const recordAutomation = async () => {
+        const run = await restoreScheduledAutomationOperator({
+          source: { kind: "gateway", snapshot: fixture.snapshot },
+          context: fixture.context,
+          assertCurrent() {},
+        });
+        await recordSessionOperatorSource({ ...fixture.target, authority: run.authority, log });
+        run.release();
+      };
+      await recordAutomation();
+      await expect(admit()).rejects.toMatchObject({ refusal: "role-denies" });
+
+      const own = expectDefined(await fixture.restore(), "member's own turn");
+      await recordSessionOperatorSource({ ...fixture.target, authority: own.authority, log });
+      own.release();
+      await recordAutomation();
+      (await admit()).release();
+
+      current = undefined;
+      await expect(admit()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    } finally {
+      setOpenClawIdTunnelPrincipalLookup(undefined);
+      setOpenClawIdMemberAccountLookup(undefined);
+    }
+  }));

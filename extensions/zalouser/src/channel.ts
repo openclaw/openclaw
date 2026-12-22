@@ -63,12 +63,13 @@ import { resolveZalouserDmSessionScope } from "./session-scope.js";
 import { createZalouserSetupWizardProxy, zalouserSetupContract } from "./setup-core.js";
 import { createZalouserPluginBase } from "./shared.js";
 import { collectZalouserStatusIssues } from "./status-issues.js";
-import type { ZcaFriend } from "./types.js";
+import type { ZaloSendOptions, ZcaFriend } from "./types.js";
 
 const ZALOUSER_TEXT_CHUNK_LIMIT = 2000;
 
 type ZalouserSendMediaContext = ChannelMessageSendTextContext & {
   mediaUrl?: string;
+  mediaAccess?: ZaloSendOptions["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
 };
@@ -91,7 +92,6 @@ function resolveZalouserGroupPolicyScope(params: ChannelGroupContext) {
     buildZalouserGroupCandidates({
       groupId: params.groupId,
       groupChannel: params.groupChannel,
-      // The adapter falls back to the "*" entry when no candidate matches.
       allowNameMatching: isDangerousNameMatchingEnabled(account.config),
     }),
   );
@@ -103,6 +103,7 @@ async function sendZalouserFromContext({
   mediaUrl,
   accountId,
   cfg,
+  mediaAccess,
   mediaLocalRoots,
   mediaReadFile,
   signal,
@@ -120,6 +121,7 @@ async function sendZalouserFromContext({
     onPlatformSendDispatch,
     isGroup: target.isGroup,
     mediaUrl,
+    mediaAccess,
     mediaLocalRoots,
     mediaReadFile,
     mediaMaxBytes: account.mediaMaxBytes,
@@ -236,7 +238,6 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
             throw new Error("Zalouser react requires threadId (or to/chatId).");
           }
           const target = parseZalouserOutboundTarget(rawTarget);
-          // Core may materialize the ambient ID into `to`; trust only the matching channel context.
           const isGroup =
             typeof params.isGroup === "boolean"
               ? params.isGroup
@@ -485,9 +486,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
               accountId: account.accountId,
               profile: userInfo,
             });
-          } catch {
-            // ignore probe errors
-          }
+          } catch {}
           const statusSink = createAccountStatusSink(ctx);
           ctx.log?.info(`[${account.accountId}] starting zalouser provider${userLabel}`);
           const { monitorZalouserProvider } = await import("./monitor.js");

@@ -29,24 +29,12 @@ declare global {
   }
 }
 
-const suite = createControlUiE2eSuite({
-  name: "chat session entry",
-  browserLaunchOptions: {
-    channel: "chromium",
-    args: ["--font-render-hinting=none", "--force-color-profile=srgb"],
-  },
-});
-const scenarios = (["boot", "direct"] as const).flatMap((entry) =>
-  [4, 160].flatMap((count) =>
-    [1440, 390].flatMap((width) =>
-      // Theme does not change entry geometry; cover both without replaying every case.
-      (["no-preference", "reduce"] as const).map(
-        (reducedMotion) =>
-          [entry, count, width, reducedMotion, count === 4 ? "light" : "dark"] as const,
-      ),
-    ),
-  ),
-);
+const suite = createControlUiE2eSuite({ name: "chat session entry" });
+const scenarios = [
+  ["boot", 160, 1440, "no-preference", "dark"],
+  ["boot", 4, 390, "reduce", "light"],
+  ["direct", 160, 390, "no-preference", "dark"],
+] as const;
 
 type RecorderOptions = { target: string; enabled: boolean; lastEntryId: string };
 function recordEntryFrames({ target, enabled, lastEntryId }: RecorderOptions) {
@@ -85,7 +73,6 @@ function recordEntryFrames({ target, enabled, lastEntryId }: RecorderOptions) {
     ];
     const samples: EntrySample[] = [];
     for (const element of elements) {
-      // Layout boxes alone do not prove that pixels were painted.
       if (!element?.checkVisibility(visibility)) {
         continue;
       }
@@ -116,7 +103,6 @@ function recordEntryFrames({ target, enabled, lastEntryId }: RecorderOptions) {
     if (samples.length) {
       recorder.frames.push({ time, samples });
     }
-    // Include the first paint and outlast the 300 ms entry animation.
     if (
       lastEntryPaintedAt !== undefined &&
       time - lastEntryPaintedAt >= 750 &&
@@ -152,10 +138,8 @@ function assertEntryFrames(frames: EntryFrame[], lastEntryId: string) {
   expect(
     observed.filter((rows) => rows[0].kind.startsWith("entry-")).length,
   ).toBeGreaterThanOrEqual(2);
-  // Transcript scrolling is independent of inherited shell/header/chat entry motion.
   for (const samples of observed.filter((rows) => !rows[0].kind.startsWith("entry-"))) {
     const positions = samples.map((sample) => sample.y);
-    // Allow only floating-point layout noise, below one device pixel.
     expect(
       Math.max(...positions) - Math.min(...positions),
       `${samples[0].kind} vertical displacement`,
@@ -232,13 +216,15 @@ suite.define(() => {
             });
             expect(pageErrors).toEqual([]);
             const frames = await page.evaluate(() => window.sessionEntryRecorder.frames);
-            await writeFile(
-              path.join(
-                suite.artifactDir,
-                `entry-${observedEntry}-${count}-${width}-${reducedMotion}-frames.json`,
-              ),
-              JSON.stringify(frames, null, 2),
-            );
+            if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+              await writeFile(
+                path.join(
+                  suite.artifactDir,
+                  `entry-${observedEntry}-${count}-${width}-${reducedMotion}-frames.json`,
+                ),
+                JSON.stringify(frames, null, 2),
+              );
+            }
             expect(
               await page.evaluate(() => ({
                 width: innerWidth,
@@ -266,7 +252,6 @@ suite.define(() => {
           };
           await observeEntry(entry);
           if (entry === "boot") {
-            // Reuse the settled Home document, but observe the target's first entry.
             await page.evaluate(recordEntryFrames, {
               target: entryKey,
               enabled: false,

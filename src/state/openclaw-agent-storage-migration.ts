@@ -3,6 +3,8 @@ import { migrateMemoryIndexStorage } from "../../packages/memory-host-sdk/src/ho
 import { migrateSessionCostUsageRollupStorage } from "../infra/session-cost-usage-cache-migration.js";
 import { TRANSCRIPT_FTS_ROW_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import * as maintenanceAuthority from "./openclaw-agent-db-lease.js";
+import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
+import { withoutAgentOptionalReferencesIndex } from "./openclaw-agent-storage-schema.js";
 import { migrateDeployedTranscriptFtsRowsInTransaction } from "./openclaw-agent-transcript-fts-schema.js";
 import { migrateTranscriptPayloadStorageInTransaction } from "./openclaw-agent-transcript-payload-migration.js";
 
@@ -12,6 +14,11 @@ export function migrateAgentStorageInTransaction(
   previousVersion: number,
   warnings: string[],
 ): void {
+  maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
+  migrateMemoryIndexStorage(db, {
+    renewAuthority: maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
+    onWarning: (warning) => warnings.push(warning),
+  });
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   if (previousVersion === TRANSCRIPT_FTS_ROW_SCHEMA_VERSION) {
     migrateDeployedTranscriptFtsRowsInTransaction(db, schemaSql);
@@ -25,18 +32,14 @@ export function migrateAgentStorageInTransaction(
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   migrateTranscriptPayloadStorageInTransaction(db, schemaSql);
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
-  migrateMemoryIndexStorage(db, {
-    renewAuthority: maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
-    onWarning: (warning) => warnings.push(warning),
-  });
-  maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
   migrateSessionCostUsageRollupStorage(
     db,
     maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent,
   );
   maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
-  db.exec(schemaSql);
-  // Keep native 64-bit rowids, duplicate message IDs and FTS tie ordering intact.
+  // has_optional_references is added later in the v26 JSON-predicate migration;
+  // repairCanonicalSqliteIndexes installs this index from canonical schemaSql afterward.
+  db.exec(withoutAgentColdCleanupMarks(withoutAgentOptionalReferencesIndex(schemaSql)));
   if (previousVersion !== TRANSCRIPT_FTS_ROW_SCHEMA_VERSION) {
     db.exec(`
     INSERT INTO session_transcript_fts_rows (id, session_id, message_id)

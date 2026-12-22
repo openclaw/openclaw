@@ -3,7 +3,6 @@ import type { ApplicationContext } from "../../ui/src/app/context.ts";
 type TranscriptWitness = { messageId: string; rowKey: string; text: string };
 export type TranscriptWitnesses = { saved: TranscriptWitness; live: TranscriptWitness };
 
-/** Browser-only diagnostic, serialized after the mock socket and wire-delay probe. */
 export function warmReloadProbe(
   input: {
     rowFacts?: boolean;
@@ -146,10 +145,12 @@ export function warmReloadProbe(
     notices: string[];
     avatars: string[];
   }> = [];
-  const imageFact = (image: HTMLImageElement) => [
+  const imageSource = (image: HTMLImageElement) =>
     image.getAttribute("src")?.startsWith("blob:")
       ? image.getAttribute("src")
-      : image.getAttribute("src")?.split("?", 1)[0],
+      : image.getAttribute("src")?.split("?", 1)[0];
+  const imageFact = (image: HTMLImageElement) => [
+    imageSource(image),
     image.complete && image.naturalWidth > 0,
     image.naturalWidth,
     image.naturalHeight,
@@ -257,18 +258,28 @@ export function warmReloadProbe(
     `${element.localName}${element.classList.length ? `.${[...element.classList].join(".")}` : ""}`;
   observe("element", (entries) => {
     for (const entry of entries) {
-      // Element Timing is implemented by Chromium but absent from lib.dom.
       const paint = entry as ElementPaint;
-      const row = paint.element?.closest(".chat-virtual-row");
-      const witness = paint.element ? witnessElements.get(paint.element) : undefined;
       if (
-        (paint.identifier !== "openclaw-transcript" &&
-          (!witness || paint.identifier !== `openclaw-transcript-${witness.source}`)) ||
-        !row ||
         !paint.element ||
         paint.renderTime <= 0 ||
         paint.intersectionRect.width <= 0 ||
         paint.intersectionRect.height <= 0
+      ) {
+        continue;
+      }
+      if (
+        paint.identifier === "openclaw-details" &&
+        paint.element.closest(".chat-details-session")
+      ) {
+        milestones.firstDetailsPaint ??= paint.renderTime;
+        continue;
+      }
+      const row = paint.element.closest(".chat-virtual-row");
+      const witness = witnessElements.get(paint.element);
+      if (
+        (paint.identifier !== "openclaw-transcript" &&
+          (!witness || paint.identifier !== `openclaw-transcript-${witness.source}`)) ||
+        !row
       ) {
         continue;
       }
@@ -309,7 +320,6 @@ export function warmReloadProbe(
       }
     }
   });
-  // Correlate completion tasks with their actual cache owner in diagnostic traces.
   const databasePrototype: {
     transaction: (
       this: IDBDatabase,
@@ -332,7 +342,6 @@ export function warmReloadProbe(
     });
     return result;
   };
-  // Preserve the native method so each probe call can pass its actual store as this.
   const storePrototype: {
     get: (
       this: IDBObjectStore,
@@ -448,7 +457,7 @@ export function warmReloadProbe(
     const regions = new Map<string, number>();
     const textRoots = new Set<Element>();
     const addedRoots = new Set<Element>();
-    const textSelector = input.lateRowFacts ? ".chat-text, .chat-notice" : ".chat-text";
+    const textSelector = `.chat-text, .chat-details-session${input.lateRowFacts ? ", .chat-notice" : ""}`;
     for (const record of records) {
       const element =
         record.target instanceof Element ? record.target : record.target.parentElement;
@@ -501,11 +510,10 @@ export function warmReloadProbe(
         }
       }
     }
-    // Tag direct text owners before paint. A row/container attribute does not
-    // cover descendant block text, and a DOM/rAF timestamp is not presentation.
     for (const root of textRoots) {
       const row = root.closest(".chat-virtual-row");
-      if (!row) {
+      const details = root.closest(".chat-details-session");
+      if (!row && !details) {
         continue;
       }
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -514,7 +522,7 @@ export function warmReloadProbe(
         const parent = text.parentElement;
         const textContent = text.textContent;
         if (textContent?.trim() && parent && !parent.hasAttribute("elementtiming")) {
-          const rowKey = row.getAttribute("data-virtual-row-key");
+          const rowKey = row?.getAttribute("data-virtual-row-key");
           const source = witnesses
             ? (["saved", "live"] as const).find(
                 (kind) =>
@@ -523,14 +531,17 @@ export function warmReloadProbe(
                   [...addedRoots].some((added) => added === parent || added.contains(parent)),
               )
             : undefined;
-          // Only a fresh text owner may become a witness. Never relabel an already-painted node.
           if (source && rowKey) {
             witnessElements.set(parent, { source, rowKey });
             mark(source === "saved" ? "firstSavedWitnessDom" : "firstLiveWitnessDom");
           }
           parent.setAttribute(
             "elementtiming",
-            source ? `openclaw-transcript-${source}` : "openclaw-transcript",
+            details
+              ? "openclaw-details"
+              : source
+                ? `openclaw-transcript-${source}`
+                : "openclaw-transcript",
           );
         }
       }
@@ -640,7 +651,7 @@ export function warmReloadProbe(
             JSON.stringify([
               frame.className,
               frame.getAttribute("style"),
-              [...frame.querySelectorAll("img")].map(imageFact),
+              [...frame.querySelectorAll("img")].map(imageSource),
             ]),
           ),
           notices: [...thread.querySelectorAll<HTMLElement>(factSelectors.canonicalNotices!)].map(
@@ -692,7 +703,9 @@ export function warmReloadProbe(
                       element.className,
                       element.getAttribute("style"),
                       element.getAttribute("aria-description"),
-                      [...element.querySelectorAll("img")].map(imageFact),
+                      [...element.querySelectorAll("img")].map((image) =>
+                        part === "images" ? imageSource(image) : imageFact(image),
+                      ),
                     ]
                   : []),
               ]),
@@ -727,7 +740,6 @@ export function warmReloadProbe(
               });
             }
           } else if (!previous) {
-            // A new row's complete first frame is the baseline, never an addition.
             firstRowFacts.push({
               rowKey: row.getAttribute("data-virtual-row-key"),
               cached,
@@ -751,7 +763,6 @@ export function warmReloadProbe(
             const rowKey = row.getAttribute("data-virtual-row-key");
             const rect = rowBounds?.get(row) ?? row.getBoundingClientRect();
             if (rowKey && rect.bottom > bounds.top && rect.top < bounds.bottom) {
-              // Keep the last cached frame, after initial virtualizer positioning.
               cachedAnchor = {
                 at: performance.now(),
                 rowKey,
@@ -869,8 +880,6 @@ export function warmReloadProbe(
       const textRoots = [
         ...(thread?.querySelectorAll(".chat-virtual-row .chat-text") ?? []),
       ].filter((element) => element.textContent?.trim());
-      // Capture-only eligibility explains missing Element Timing without turning
-      // a DOM observation or compositor-only reveal into a measured text paint.
       const paintable = textRoots.some((element) => {
         if (!bounds || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
           return false;
@@ -882,7 +891,6 @@ export function warmReloadProbe(
         );
       });
       const firstPaint = milestones.firstTranscriptPaint ?? milestones.firstTranscript;
-      // The rAF sample immediately before presentation owns that painted frame.
       const firstPaintedFrame =
         firstPaint === undefined ? -1 : lateFrames.findLastIndex((frame) => frame.at <= firstPaint);
       const paintedLateFrames =

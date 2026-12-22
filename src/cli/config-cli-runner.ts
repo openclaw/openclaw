@@ -25,6 +25,7 @@ import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../gateway/config-reload-settings.js";
 import { danger, info } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -117,14 +118,10 @@ export async function runConfigOperations(params: {
   currentExpectation?: ConfigSetCurrentExpectation;
   beforePersistentApply?: () => void;
   databaseOnly?: true;
-  /**
-   * Replaces the local file write when another process owns the state root.
-   * Receives the authored config before and after the change; may return a reload hint.
-   */
-  commit?: (change: {
-    previous: OpenClawConfig;
-    next: OpenClawConfig;
-  }) => Promise<string | undefined>;
+  commit?: (
+    change: { previous: OpenClawConfig; next: OpenClawConfig },
+    replaceObjectPaths: PathSegment[][],
+  ) => Promise<{ hint?: string; warnings: readonly string[] }>;
 }) {
   const { runtime, operations, options } = params;
   if (
@@ -204,7 +201,6 @@ export async function runConfigOperations(params: {
       }
     };
   }
-  // Mutate resolved config so runtime defaults never leak into the authored file.
   const next = structuredClone(snapshot.resolved) as Record<string, unknown>;
   const modelNormalizationOptions = {
     pluginMetadataSnapshot: mutationStart.writeOptions.basePluginMetadataSnapshot,
@@ -239,8 +235,6 @@ export async function runConfigOperations(params: {
       writePath[1] === "entries" &&
       writePath.length === 4 &&
       writePath[3] === "id";
-    // Renaming moves the entire entry. Validate its surviving fields under the new
-    // identity, but retain the exact authored write path for persistence.
     const setPath = normalizeConfigMutationExplicitSetPath(
       renamesAgent ? writePath.slice(0, 3) : writePath,
     );
@@ -260,7 +254,6 @@ export async function runConfigOperations(params: {
     }
     if (operation.mutation === "delete") {
       const writePath = recordOperation(operation);
-      // Capture identity before the splice changes legacy roster positions.
       const deletesCanonicalAgent =
         operation.setPath.length === 3 &&
         operation.setPath[0] === "agents" &&
@@ -305,11 +298,9 @@ export async function runConfigOperations(params: {
         unsetPaths.push(writePath);
       }
       if (unsetResult.removed) {
-        // Deleting a keyed agent entry is the explicit removal the roster-loss guard requires.
         if (writePath.length === 3 && writePath[0] === "agents" && writePath[1] === "entries") {
           allowedAgentRosterRemovals.push(String(writePath[2]));
         }
-        // Canonical agent IDs (even numeric IDs) are keys, not list indices.
         const arrayIndex =
           unsetResult.leafContainer === "array" &&
           !deletesCanonicalAgent &&
@@ -322,8 +313,6 @@ export async function runConfigOperations(params: {
           arrayIndex,
         );
         explicitSetPaths = remapSuppliedPathsAfterDelete(explicitSetPaths, writePath, arrayIndex);
-        // Validation follows surviving values after a splice, too. Keep removed
-        // operations in history for deletion policy and preview counts.
         for (const applied of appliedOperations) {
           const [survivingPath] = remapSuppliedPathsAfterDelete(
             [applied.setPath],
@@ -337,7 +326,6 @@ export async function runConfigOperations(params: {
       }
       continue;
     }
-    // Only ambiguous numeric segments need schema to distinguish missing maps from arrays.
     const needsMutationSchema =
       !params.databaseOnly &&
       params.successMode !== "patch" &&
@@ -374,8 +362,6 @@ export async function runConfigOperations(params: {
     explicitSetPaths.push(recordOperation(operation));
   }
   roster.finish();
-  // A later operation can recreate a deleted path, including through a roster alias.
-  // Only final deletions may be replayed by the persistence owner.
   unsetPaths = unsetPaths.filter((path) => !getAtPath(next, path).found);
   const removedGatewayAuthPaths: string[] = [];
   const touchedMode = operations.some(({ requestedPath }) =>
@@ -440,7 +426,6 @@ export async function runConfigOperations(params: {
     });
   }
   const normalizedExplicitSetPaths = explicitSetPaths.map(normalizeConfigMutationExplicitSetPath);
-  // Parent merge paths own policy, but inherited children are not caller-authored values.
   const resolutionEnv = mutationStart.writeOptions.envSnapshotForRestore ?? process.env;
   const preparedValues = prepareConfigWriteValues({
     snapshot,
@@ -478,7 +463,6 @@ export async function runConfigOperations(params: {
       previousEnv: preparedPreviousValues.resolutionEnv,
     };
   }
-  // Refuse before any offline write or Gateway-routed patch, including an equal value.
   const workshopPolicyRefusal = findSkillWorkshopPolicyWriteRefusal({
     previousConfig: authoredPreviousConfig,
     nextConfig: authoredNextConfig,
@@ -514,7 +498,6 @@ export async function runConfigOperations(params: {
 
   let committedHint: string | undefined;
   if (params.commit) {
-    // The local writer enforces immutable config at its write; a routed commit checks here.
     assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
     assertCurrentExpectation?.();
     params.beforePersistentApply?.();
@@ -528,9 +511,17 @@ export async function runConfigOperations(params: {
       unsetPaths: resolveManagedUnsetPathsForWrite(unsetPaths),
       env: resolutionEnv,
     });
-    committedHint = await params.commit(change);
+    const replaceObjectPaths = appliedOperations
+      .filter(
+        ({ mutation, value }) => (options.replace || mutation === "replace") && isRecord(value),
+      )
+      .map(({ setPath }) => setPath);
+    const committed = await params.commit(change, replaceObjectPaths);
+    committedHint = committed.hint;
+    for (const warning of committed.warnings) {
+      runtime.error(warning);
+    }
     if (change.clearedSessionStoreOwner) {
-      // The local writer reports this itself; the Gateway's writer reports only to its own log.
       runtime.error(
         "Cleared agents.defaults.sessionStore.agentId because session.store changed. Set that owner path explicitly to assign the destination store's owner.",
       );
@@ -657,11 +648,13 @@ export function handleConfigMutationError(params: {
     writeRuntimeJson(params.runtime, formatCliJsonFailure(message));
   }
   if (isConfigValidationFailedError(params.err)) {
-    params.runtime.error("Config change declined. No settings were saved.");
-    params.runtime.error(terminalText`${message}`);
-    params.runtime.error(
-      `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
-    );
+    withoutFileLogging(() => {
+      params.runtime.error("Config change declined. No settings were saved.");
+      params.runtime.error(terminalText`${message}`);
+      params.runtime.error(
+        `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
+      );
+    });
   } else {
     params.runtime.error(
       danger(

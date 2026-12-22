@@ -20,6 +20,7 @@ import * as pluginArtifactIdentity from "../plugins/plugin-runtime-artifact-iden
 import { createInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
 import { resolveSystemAgentConfiguredRouteFromConfig as resolveSystemAgentConfiguredRouteFromConfigImpl } from "./inference-route.js";
+import { describeSystemAgentConfigConflict } from "./setup-config-snapshot.js";
 import { resolvePersistentApplyInference as resolvePersistentApplyInferenceImpl } from "./setup-inference.js";
 import {
   installSystemAgentClaudeCliBackendTestFixture,
@@ -279,18 +280,9 @@ function opaqueHarnessAuth(route: ConfiguredRoute, backendId = "codex") {
   };
 }
 
-async function opaqueHarnessBinding(
-  baseConfig: OpenClawConfig,
-  options: { configuredAuto?: boolean; backendId?: string } = {},
-) {
+async function opaqueHarnessBinding(baseConfig: OpenClawConfig) {
   const route = await requireRoute(baseConfig, "embedded");
-  const configuredRoute = options.configuredAuto
-    ? ({ ...route, agentHarnessRuntimeOverride: "auto" } satisfies ConfiguredRoute)
-    : route;
-  const binding = await createBinding(
-    configuredRoute,
-    opaqueHarnessAuth(configuredRoute, options.backendId),
-  );
+  const binding = await createBinding(route, opaqueHarnessAuth(route));
   return { binding };
 }
 
@@ -405,9 +397,6 @@ describe("verified OpenClaw inference binding", () => {
   });
 
   it("reuses the successful model transport facts for owner re-resolution", async () => {
-    // The successful run already resolved the model under its selected auth
-    // plan. Revalidation must carry that exact tuple forward instead of
-    // repeating catalog and provider discovery in the authority hot path.
     const { route, authFingerprint, resolveAuth } = await envAuthFixture();
     vi.spyOn(modelAuth, "resolveApiKeyForProviderCore").mockImplementation(resolveAuth);
     const binding = await createBinding(route, {
@@ -649,6 +638,7 @@ describe("verified OpenClaw inference binding", () => {
 
     expect(binding.execution).toMatchObject({ agentHarnessRuntimeOverride: "openclaw" });
     expect(binding.auth.agentHarnessId).toBe("openclaw");
+    expect(describeSystemAgentConfigConflict(binding.execution.runConfig)).toBeUndefined();
   });
 
   it("rejects an opaque harness with no trusted manifest owner", async () => {

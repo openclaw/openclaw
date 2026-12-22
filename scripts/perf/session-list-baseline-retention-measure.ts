@@ -1,24 +1,3 @@
-/**
- * Day-shaped list-owner retention and conditional-response measurement (no DB/Gateway).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-baseline-retention-measure.ts \
- *   --clients 70 --rounds 8 --mode cpu --output .local/baselines-cpu.json
- * --module <saved-session-list-view-cache.ts> substitutes only that owner while
- * preserving canonical imports. Repeat with --clients 10/35/70 and --mode allocation (16 KiB V8 samples), in
- * AB/BA order. Reject pairs whose start/end one-minute host load exceeds 40.
- *
- * 25k synthetic rows, 22 viewers/70 connections, seven views per connection,
- * limit 200, and one changed recent row per round. Uses the real selection,
- * cache, delta encoder and frame serializer. Query/audience keys are explicit
- * fixture identities; this does not test authorization or the production key
- * builder. Presentation is synthetic immutable rows; its CPU is excluded.
- * Entry pairs and presented rows remain upstream-owned across cache.clear().
- * Actual cache retention is the post-GC heap+arrayBuffer decrease on clear,
- * outside timing; it excludes shared objects still owned by the roster.
- * Acceptance: fewer unknown-base/full responses, identical reconstructed rows
- * and conditional bytes for identical retained baselines, bounded added heap,
- * and no controlled adverse CPU/allocation change. Revisions are opaque random
- * IDs, so the cross-revision digest contains row contents, not revision tokens.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -31,12 +10,16 @@ import { transformSync } from "esbuild";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import type { EntryRow } from "../../src/gateway/session-row-projection-record.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
     module: { type: "string" },
     clients: { type: "string", default: "70" },
     rounds: { type: "string", default: "8" },
+    sessions: { type: "string", default: "25000" },
+    limit: { type: "string", default: "200" },
     mode: { type: "string", default: "cpu" },
     output: { type: "string" },
   },
@@ -79,8 +62,12 @@ const { buildSubagentSessionListReadIndex } =
 hook.deregister();
 const clients = Number(values.clients);
 const rounds = Number(values.rounds);
+const sessions = Number(values.sessions);
+const limit = Number(values.limit);
 assert(Number.isSafeInteger(clients) && clients > 0 && clients <= 70);
 assert(Number.isSafeInteger(rounds) && rounds > 0);
+assert(Number.isSafeInteger(sessions) && sessions >= 44);
+assert(Number.isSafeInteger(limit) && limit > 0);
 assert(values.mode === "cpu" || values.mode === "allocation");
 assert(globalThis.gc, "Run with --expose-gc for retained-heap attribution");
 const viewers = Math.ceil((clients * 22) / 70);
@@ -140,6 +127,7 @@ function put(index: number, updatedAt: number) {
     id: identity(row),
     key,
     agentId: "main",
+    storePath: row.storeTarget.storePath,
     row: selectionRow(row),
     scope: "session-entry",
   });
@@ -159,25 +147,25 @@ function put(index: number, updatedAt: number) {
     }),
   );
 }
-for (let index = 0; index < 25_000; index++) {
+for (let index = 0; index < sessions; index++) {
   put(index, now + index);
 }
 const queryMix = (viewer: string): SessionsListParams[] => [
-  { rowMode: "sidebar", source: "sidebar", limit: 200, ownerFirst: true },
-  { rowMode: "sidebar", source: "sidebar", limit: 200, ownerId: viewer },
-  { rowMode: "sidebar", source: "sidebar", limit: 200, involvingMe: true },
+  { rowMode: "sidebar", source: "sidebar", limit, ownerFirst: true },
+  { rowMode: "sidebar", source: "sidebar", limit, ownerId: viewer },
+  { rowMode: "sidebar", source: "sidebar", limit, involvingMe: true },
   {
     rowMode: "sidebar",
     source: "sidebar",
-    limit: 200,
+    limit,
     spawnedBy: `agent:main:parent-${viewer.slice(7)}`,
   },
-  { rowMode: "compact", source: "chat-pane", limit: 200, archived: "all" },
-  { rowMode: "sidebar", source: "agent-roster", limit: 200, archived: "all", excludeDock: true },
+  { rowMode: "compact", source: "chat-pane", limit, archived: "all" },
+  { rowMode: "sidebar", source: "agent-roster", limit, archived: "all", excludeDock: true },
   {
     rowMode: "compact",
     source: "sessions-page",
-    limit: 200,
+    limit,
     archived: "all",
     excludeDock: true,
     includeGlobal: true,
@@ -221,12 +209,6 @@ const stop = onTrustedInternalDiagnosticEvent((event) => {
 const flush = async () => {
   await setImmediate();
   await waitForDiagnosticEventsDrained();
-};
-const collect = async () => {
-  for (let pass = 0; pass < 3; pass++) {
-    await flush();
-    globalThis.gc!();
-  }
 };
 function selected(query: Query, retain: boolean) {
   const view = retain && !query.opts.spawnedBy ? cache.get(query.selectionKey) : undefined;
@@ -284,8 +266,8 @@ function read(query: Query) {
   return reply;
 }
 function churn(round: number) {
-  const index = 24_991 - (round % 22);
-  put(index, now + 25_000 + round);
+  const index = sessions - 9 - (round % 22);
+  put(index, now + sessions + round);
   const key = `agent:main:baseline-${index}`;
   for (const view of cache.values()) {
     view.selection = undefined;
@@ -305,20 +287,26 @@ try {
       read(query);
     }
   }
-  await collect();
+  await collectGarbage(3, flush);
   for (const cause of Object.keys(retirements)) {
     delete retirements[cause];
   }
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16_384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16_384);
   }
   const misses: Record<string, number> = {};
+  const sources: Record<
+    string,
+    {
+      reads: number;
+      misses: number;
+      fullResponseBytes: number;
+      wireBytes: number;
+      cpuMs: number;
+    }
+  > = {};
   let wireBytes = 0,
+    fullResponseBytes = 0,
     fullResponses = 0,
     deltas = 0,
     unchanged = 0;
@@ -329,10 +317,19 @@ try {
     churn(round);
     for (const connection of queries) {
       for (const query of connection) {
+        const source = (sources[query.opts.source ?? "unspecified"] ??= {
+          reads: 0,
+          misses: 0,
+          fullResponseBytes: 0,
+          wireBytes: 0,
+          cpuMs: 0,
+        });
+        const callCpu = process.threadCpuUsage();
         const reply = read(query);
         const miss = getSessionListBaseMiss(reply);
         if (miss) {
           misses[miss] = (misses[miss] ?? 0) + 1;
+          source.misses++;
         }
         if (reply.rowsUnchanged) {
           unchanged++;
@@ -342,7 +339,16 @@ try {
           fullResponses++;
         }
         const encoded = frame(reply);
-        wireBytes += typeof encoded === "string" ? Buffer.byteLength(encoded) : encoded.byteLength;
+        const bytes = typeof encoded === "string" ? Buffer.byteLength(encoded) : encoded.byteLength;
+        wireBytes += bytes;
+        source.wireBytes += bytes;
+        source.reads++;
+        if (!reply.rowsUnchanged && !reply.rowsDelta) {
+          fullResponseBytes += bytes;
+          source.fullResponseBytes += bytes;
+        }
+        const callCpuDelta = process.threadCpuUsage(callCpu);
+        source.cpuMs += (callCpuDelta.user + callCpuDelta.system) / 1000;
       }
     }
     await flush();
@@ -356,15 +362,21 @@ try {
         0,
       )
     : null;
-  await collect();
+  await collectGarbage(3, flush);
   const retained = process.memoryUsage();
   const finalEstimatedBytes = estimatedBytes,
     finalRetainedViews = retainedViews;
   const measuredRetirements = { ...retirements };
   let selectionPairRefs = 0,
     selectionFacetRefs = 0,
-    partitions = 0;
+    partitions = 0,
+    historyBytes = 0,
+    encodedBytes = 0,
+    largestViewBytes = 0;
   for (const view of cache.values()) {
+    historyBytes += view.historyRefs * 8 + (view.rowHistory?.length ?? 0) * 160;
+    encodedBytes += view.encodedBytes ?? 0;
+    largestViewBytes = Math.max(largestViewBytes, view.bytes);
     const selections = [
       ...(view.partitions?.values() ?? []),
       ...(view.selection ? [view.selection] : []),
@@ -381,11 +393,10 @@ try {
     }
   }
   cache.clear();
-  await collect();
+  await collectGarbage(3, flush);
   const cleared = process.memoryUsage();
   const digest = createHash("sha256");
   let differentialCases = 0;
-  // Independent fresh selection checks are outside the measured/cache-retention window.
   for (const query of queries[0]!) {
     const fresh = selected(query, false).entries.map(([key]) => presented.get(key)!);
     const response = read(query);
@@ -414,8 +425,10 @@ try {
       distinctKeys: declaredKeys.size,
       corpusRows: rows.size,
       rounds,
+      limit,
       listReads: clients * 7 * rounds,
       misses,
+      sources,
       fullResponses,
       deltas,
       unchanged,
@@ -424,6 +437,10 @@ try {
       selectionFacetRefs,
       partitions,
       wireBytes,
+      fullResponseBytes,
+      historyBytes,
+      encodedBytes,
+      largestViewBytes,
       finalEstimatedBytes,
       finalRetainedViews,
       retainedHeapBytes: retained.heapUsed - cleared.heapUsed,

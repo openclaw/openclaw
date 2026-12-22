@@ -17,12 +17,16 @@ import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
 } from "../process/exec-result.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import { withContentGitSlot } from "./git-content-budget.js";
+import { runWorkspaceGitCommand } from "./git-exec.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
+import { isLocalOnlyGit, withLocalOnlyGit } from "./git-transport-policy.js";
 import { restoreGitWorkerFailure, serializeGitWorkerFailure } from "./git-worker-context.js";
 import type {
   GitWorkerCommand,
@@ -31,9 +35,17 @@ import type {
   GitWorkerReply,
   GitWorkerResult,
 } from "./git-worker-contract.js";
-import { GIT_WORKER_HOST_BATCH_LIMIT } from "./git-worker-contract.js";
+import {
+  captureGitCheckoutDiscovery,
+  GIT_WORKER_HOST_BATCH_LIMIT,
+  WORKSPACE_GIT_INPUT_REFUSED,
+} from "./git-worker-contract.js";
+import { resolveEnvironmentValue } from "./process-env.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import { createWorkerMutationAuthority } from "./worker-mutation-authority.js";
+import { tryAcquireWorkerComputePermits } from "./worker-task-capacity.js";
 import {
   WorkerTaskError,
   createOwnedWorkerTaskPool,
@@ -49,8 +61,10 @@ const POOL_OWNERS = [
   "summary",
   "content",
   "workspace",
+  "workspaceReconciliationOutput",
   "worktrees",
   "worktreeMaintenance",
+  "worktreeAdmissionEviction",
 ] as const;
 type GitWorkerRuntime = Partial<Record<(typeof POOL_OWNERS)[number], GitPool>> & {
   pending: Set<Promise<unknown>>;
@@ -58,9 +72,14 @@ type GitWorkerRuntime = Partial<Record<(typeof POOL_OWNERS)[number], GitPool>> &
 };
 const MAX_PENDING_OPERATIONS = 128;
 const WORKER_PHASE_TIMEOUT_MS = 30 * 60_000;
+let reportedMissingWorkspaceGitBroker = false;
 const log = createSubsystemLogger("git/worker");
 const operationDiagnostics = channel("openclaw.git.operation");
 const SPAWN_OPERATIONS = {
+  "github.profile-token": "github.identity",
+  "github.profile-stage": "github.identity",
+  "github.profile-refresh": "github.identity",
+  "checkout.bootstrap-workspace": "repository.identities",
   "repository.identities": "repository.identities",
   "repository.branches": "repository.branches",
   "checkout.revision": "checkout.revision",
@@ -80,7 +99,6 @@ const SPAWN_OPERATIONS = {
   "worktree.provisioning-inspection": "worktree.provision",
   "worktree.git-size": "worktree.inspect",
   "worktree.checkout-transition-size": "worktree.inspect",
-  "worktree.directory-size": "worktree.inspect",
   "workspace.artifacts": "workspace.inventory",
   "workspace.inventory.select": "workspace.inventory",
   "workspace.inventory.existing": "workspace.inventory",
@@ -89,9 +107,10 @@ const SPAWN_OPERATIONS = {
   "workspace.manifest.local": "workspace.manifest",
   "workspace.manifest.capture": "workspace.manifest",
   "workspace.manifest.base-refresh": "workspace.manifest",
-  "workspace.manifest.equal": "workspace.manifest",
   "workspace.manifest.snapshot": "workspace.manifest",
   "workspace.manifest.document": "workspace.manifest",
+  "workspace.manifest.initial": "workspace.manifest",
+  "workspace.manifest.template": "workspace.manifest",
   "workspace.manifest.reference": "workspace.manifest",
   "workspace.manifest.parse": "workspace.manifest",
   "workspace.manifest.paths": "workspace.manifest",
@@ -106,6 +125,11 @@ const SPAWN_OPERATIONS = {
   "workspace.manifest.tree-input": "workspace.manifest",
   "workspace.manifest.remote-capture": "workspace.manifest",
   "workspace.reconcile.preflight": "workspace.manifest",
+  "workspace.reconcile.patch": "workspace.manifest",
+  "workspace.reconcile.ownership": "workspace.manifest",
+  "workspace.reconcile.apply": "workspace.manifest",
+  "workspace.reconcile.recover": "workspace.manifest",
+  "workspace.reconcile.temporary": "workspace.manifest",
 } satisfies Record<keyof GitWorkerOperations, GitProcessOperation>;
 
 function runtime(): GitWorkerRuntime {
@@ -115,7 +139,6 @@ function runtime(): GitWorkerRuntime {
     (state) => {
       state.closing ??= (async () => {
         await Promise.all(POOL_OWNERS.map((owner) => state[owner]?.close() ?? Promise.resolve()));
-        // Worker termination alone does not settle its parent-owned Git processes.
         await Promise.allSettled(state.pending);
         for (const owner of POOL_OWNERS) {
           state[owner] = undefined;
@@ -133,27 +156,31 @@ function poolFor(
   command: GitWorkerCommand,
   contentRead: boolean,
   interactive: boolean,
+  foregroundWorktreeEviction: boolean,
 ): GitPool {
   const owner = interactive
     ? "summary"
-    : command.type === "worktree.snapshot" ||
-        command.type === "worktree.cleanup-inspection" ||
-        command.type === "worktree.cleanup-fingerprint" ||
-        command.type === "worktree.eviction-classify" ||
-        command.type === "worktree.eviction-repositories" ||
-        command.type === "worktree.eviction-purge"
-      ? "worktreeMaintenance"
-      : command.type.startsWith("worktree.")
-        ? "worktrees"
-        : command.type.startsWith("workspace.")
-          ? "workspace"
-          : contentRead
-            ? "content"
-            : "reads";
-  // Preparation can hold the allocation lease; unrelated maintenance must not block it.
-  // Each worktree lane stays serial; host allocation and shared-ref guards still own writes.
-  // Metadata likewise stays responsive while diffs or snapshots await slow Git work.
-  // Summary polls and their revision scans share one worker outside the full-content queue.
+    : foregroundWorktreeEviction ||
+        (command.type === "worktree.eviction-repositories" && command.input.includeHeads === false)
+      ? "worktreeAdmissionEviction"
+      : command.type === "worktree.snapshot" ||
+          command.type === "worktree.eviction-purge" ||
+          command.type === "worktree.cleanup-inspection" ||
+          command.type === "worktree.cleanup-fingerprint" ||
+          command.type === "worktree.eviction-classify" ||
+          command.type === "worktree.eviction-repositories"
+        ? "worktreeMaintenance"
+        : command.type.startsWith("worktree.") ||
+            command.type === "github.profile-stage" ||
+            command.type === "github.profile-refresh"
+          ? "worktrees"
+          : command.type === "workspace.reconcile.patch"
+            ? "workspaceReconciliationOutput"
+            : command.type.startsWith("workspace.")
+              ? "workspace"
+              : contentRead
+                ? "content"
+                : "reads";
   return (state[owner] ??= createOwnedWorkerTaskPool(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.gitOperations),
@@ -165,28 +192,28 @@ function poolFor(
             : owner === "workspace"
               ? "compute"
               : "writer",
-      // Summary's singleton keeps the reader heap bound; overlay retains three manifests.
       workerOptions:
-        owner === "summary" || owner === "workspace"
+        owner === "summary" || owner === "workspace" || owner === "workspaceReconciliationOutput"
           ? { resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 } }
           : undefined,
-      // Discovery refreshes and PR polls can leave readers idle for just over a minute.
       idleTimeoutMs: owner === "reads" ? 120_000 : undefined,
       sharedCompute: owner === "workspace",
     },
-    // Other owners retain checkout observations whose lifetime includes idle expiry.
-    owner === "content" || owner === "workspace" ? { retainOneIdleWorker: true } : undefined,
+    owner === "content" || owner === "workspace" || owner === "workspaceReconciliationOutput"
+      ? { retainOneIdleWorker: true }
+      : undefined,
   ));
 }
 
 export type GitWorkerOperationOptions = {
+  idleIoPriority?: boolean;
+  foregroundWorktreeEviction?: boolean;
   diffTiming?: DiffReadTiming;
   inputBytes?: number;
-  /** Move task-owned inputs at admission and again when the worker receives them. */
   transferList?: (command: GitWorkerCommand) => readonly Transferable[];
   signal?: AbortSignal;
   assertCurrent?: () => void;
-  /** Host-owned Git policy; the broker still owns authority and process settlement. */
+  onNotification?: () => boolean;
   git?: {
     text: typeof runGitBytes;
     buffered: typeof runGitBuffered;
@@ -202,7 +229,25 @@ export type GitWorkerOperationOptions = {
   ) => Promise<GitWorktreeEffectResult> | GitWorktreeEffectResult;
 };
 
-/** The host retains processes and authority; workers own bounded inventory and projection work. */
+function checkoutConfigPaths(env: NodeJS.ProcessEnv) {
+  const globalConfig = resolveEnvironmentValue(env, "GIT_CONFIG_GLOBAL");
+  const home = resolveEnvironmentValue(env, "HOME") || os.homedir();
+  const xdg = resolveEnvironmentValue(env, "XDG_CONFIG_HOME") || path.join(home, ".config");
+  const paths = globalConfig
+    ? [globalConfig]
+    : [path.join(home, ".gitconfig"), path.join(xdg, "git", "config")];
+  let gitSearchPath: string | undefined;
+  if (!/^(?:1|true|yes|on)$/i.test(resolveEnvironmentValue(env, "GIT_CONFIG_NOSYSTEM") ?? "")) {
+    const system = resolveEnvironmentValue(env, "GIT_CONFIG_SYSTEM");
+    if (system) {
+      paths.push(system);
+    } else {
+      gitSearchPath = resolveEnvironmentValue(env, "PATH") ?? "";
+    }
+  }
+  return { paths, gitSearchPath };
+}
+
 export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   command: Command,
   options: GitWorkerOperationOptions = {},
@@ -216,15 +261,15 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   }
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
-  // Capture inputs and environment at admission; neither queued callers nor reused workers own them.
   const transferList = options.transferList?.(command);
   const admitted = transferList
     ? structuredClone(command, { transfer: [...new Set(transferList)] })
     : structuredClone(command);
-  const baseEnv = { ...process.env };
-  // Pooled workers do not inherit later environment changes. Git discovery
-  // overrides must disable direct metadata reads for this admission too.
+  const filesystemOnly =
+    admitted.type.startsWith("github.profile-") || admitted.type === "checkout.bootstrap-workspace";
+  const baseEnv = filesystemOnly ? {} : { ...process.env };
   admitted.filesystemRefs =
+    !filesystemOnly &&
     options.git === undefined &&
     !Object.entries(baseEnv).some(
       ([key, value]) =>
@@ -232,6 +277,10 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
         (/^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_CEILING_DIRECTORIES|GIT_DISCOVERY_ACROSS_FILESYSTEM|GIT_NAMESPACE|GIT_SHALLOW_FILE|GIT_GRAFT_FILE|GIT_REPLACE_REF_BASE|GIT_NO_REPLACE_OBJECTS|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_CONFIG_PARAMETERS)$/i.test(
           key,
         ) ||
+          (admitted.type === "checkout.revision" &&
+            (admitted.input.scope === "diff" || admitted.input.scope === "context") &&
+            /^GIT_CONFIG_COUNT$/i.test(key) &&
+            Number(value) !== 0) ||
           (/^(HOME|XDG_CONFIG_HOME|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)$/i.test(key) &&
             /[\r\n]/u.test(value))),
     )
@@ -245,6 +294,9 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
           )
           .digest("hex")
       : undefined;
+  if (admitted.type === "checkout.revision" && admitted.input.scope === "context") {
+    admitted.input = { ...admitted.input, ...checkoutConfigPaths(baseEnv) };
+  }
   const operation = executeOperation(state, admitted, baseEnv, {
     ...options,
     git: options.git ? { text: options.git.text, buffered: options.git.buffered } : undefined,
@@ -261,15 +313,59 @@ async function executeOperation(
   baseEnv: NodeJS.ProcessEnv,
   options: GitWorkerOperationOptions,
 ): Promise<GitWorkerResult> {
+  const brokerEligible =
+    process.platform === "linux" &&
+    baseEnv.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim() !== "stdin" &&
+    (command.type === "workspace.reconcile.patch" ||
+      command.type === "workspace.reconcile.apply" ||
+      command.type === "workspace.reconcile.recover");
+  const brokerCandidate =
+    brokerEligible && supportsSpawnBrokerCommandTransport() ? getSpawnBroker() : undefined;
+  const workspaceBroker =
+    brokerCandidate &&
+    (await brokerCandidate.ready().then(
+      () => true,
+      () => false,
+    ))
+      ? brokerCandidate
+      : undefined;
+  command.workspaceGitBroker = workspaceBroker ? true : undefined;
+  if (brokerEligible && !workspaceBroker && !reportedMissingWorkspaceGitBroker) {
+    reportedMissingWorkspaceGitBroker = true;
+    log.warn("Workspace Git spawn broker unavailable. Using the Git worker.");
+  }
+  const localOnlyGit = isLocalOnlyGit();
   const observedAt = operationDiagnostics.hasSubscribers ? performance.now() : undefined;
+  const branchRead =
+    command.type === "pull-request.branch-facts" ||
+    command.type === "pull-request.branch-comparison";
   const contentRoot =
     command.type === "checkout.diff" || command.type === "checkout.baseline"
       ? command.input.cwd
-      : command.type === "pull-request.branch-facts" ||
-          command.type === "pull-request.branch-comparison"
+      : branchRead
         ? command.input.root
         : undefined;
   const contentRead = contentRoot !== undefined;
+  const checkoutCwd =
+    command.type === "checkout.context"
+      ? command.input.root
+      : branchRead
+        ? (command.input.sourceCwd ?? command.input.root)
+        : contentRoot;
+  if (checkoutCwd !== undefined) {
+    if (!branchRead) {
+      command.checkoutDiscovery = captureGitCheckoutDiscovery(baseEnv);
+    }
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE"]) {
+      const value = resolveEnvironmentValue(baseEnv, key);
+      if (value && !path.isAbsolute(value)) {
+        const base = path.isAbsolute(checkoutCwd)
+          ? checkoutCwd
+          : `${process.cwd()}${path.sep}${checkoutCwd}`;
+        baseEnv[key] = `${base}${path.sep}${value}`;
+      }
+    }
+  }
   const interactive =
     (command.type === "checkout.diff" && command.input.summaryOnly === true) ||
     (command.type === "checkout.revision" && command.input.scope === "diff");
@@ -277,7 +373,6 @@ async function executeOperation(
     command.type === "worktree.snapshot" || command.type === "worktree.snapshot-verify-exact";
   const contentGit = contentRead || snapshot;
   if (snapshot) {
-    // Missing snapshot objects must preserve the checkout, never start a promisor fetch.
     baseEnv.GIT_NO_LAZY_FETCH = "1";
     baseEnv.GIT_ALLOW_PROTOCOL = "";
   }
@@ -324,9 +419,16 @@ async function executeOperation(
   let outcome: "returned" | "threw" = "threw";
   const hostWork = new Set<Promise<WorkerTaskResponse>>();
   const temporaryDirectories = new Set<string>();
+  const computeGrants = new Map<number, () => void>();
+  let computeGrantSequence = 0;
   const hostErrors = new Map<number, unknown>();
   let cleanupFailure: Error | undefined;
   let errorSequence = 0;
+  const inputCancellation =
+    workspaceBroker &&
+    (command.type === "workspace.reconcile.apply" || command.type === "workspace.reconcile.recover")
+      ? new AbortController()
+      : undefined;
   const request = async (value: unknown, signal: AbortSignal): Promise<WorkerTaskResponse> => {
     try {
       signal.throwIfAborted();
@@ -334,8 +436,21 @@ async function executeOperation(
       const effect = value as GitWorkerHostRequest;
       let result: unknown;
       const transferList: Transferable[] = [];
-      if (effect.type === "git.text" || effect.type === "git.buffer") {
-        // The parent owns the operation identity; worker batches cannot relabel their launches.
+      if (effect.type === "git.workspace") {
+        if (!workspaceBroker) {
+          throw new Error("Workspace Git operation has no admitted spawn broker");
+        }
+        result = await runWithSpawnBroker(workspaceBroker, () =>
+          withGitProcessOperation(SPAWN_OPERATIONS[command.type], () =>
+            runWorkspaceGitCommand(
+              effect.input,
+              baseEnv,
+              inputCancellation ? AbortSignal.any([signal, inputCancellation.signal]) : signal,
+              temporaryDirectories,
+            ),
+          ),
+        );
+      } else if (effect.type === "git.text" || effect.type === "git.buffer") {
         const queuedAt = measure ? performance.now() : 0;
         const execute = async () => {
           const startedAt = measure ? performance.now() : 0;
@@ -356,7 +471,14 @@ async function executeOperation(
                   beforeRun: options.assertCurrent,
                   killProcessTree: true,
                   lowerPriority: contentGit,
+                  idleIoPriority: options.idleIoPriority,
                 };
+                if (runOptions.env && checkoutCwd !== undefined) {
+                  runOptions.env = {
+                    GIT_CONFIG_COUNT: resolveEnvironmentValue(baseEnv, "GIT_CONFIG_COUNT"),
+                    ...runOptions.env,
+                  };
+                }
                 if (effect.type === "git.text") {
                   const textOutput = await (options.git?.text ?? runGitBytes)(
                     effect.input.cwd,
@@ -406,7 +528,6 @@ async function executeOperation(
                 }
                 const name = args[i] ?? "";
                 slowestGitCommand = {
-                  // Only fixed command names may escape; never paths, refs, config, or stderr.
                   command:
                     /^(diff|ls-files|rev-parse|rev-list|merge-base|cat-file|symbolic-ref|for-each-ref|version|log|show|hash-object)$/.test(
                       name,
@@ -439,9 +560,32 @@ async function executeOperation(
         result = { ...output, stdout, stderr };
         transferList.push(stdout.buffer, stderr.buffer);
       } else if (effect.type === "git.temporary-directory") {
-        const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-git-operation-"));
+        const workspace = effect.input.workspace;
+        const directory = await fs.mkdtemp(
+          workspace
+            ? path.join(
+                resolvePreferredOpenClawTmpDir(),
+                workspace === "apply" ? "openclaw-no-git-" : `openclaw-workspace-${workspace}-`,
+              )
+            : path.join(os.tmpdir(), "openclaw-git-operation-"),
+        );
         temporaryDirectories.add(directory);
         result = directory;
+      } else if (effect.type === "compute.acquire") {
+        const grant = tryAcquireWorkerComputePermits(effect.input.requested);
+        if (grant.count > 0) {
+          const grantId = ++computeGrantSequence;
+          computeGrants.set(grantId, grant.release);
+          result = { grantId, granted: grant.count };
+        } else {
+          result = { grantId: 0, granted: 0 };
+        }
+      } else if (effect.type === "compute.release") {
+        const release = computeGrants.get(effect.input.grantId);
+        if (release) {
+          computeGrants.delete(effect.input.grantId);
+          release();
+        }
       } else if (effect.type === "workspace.inventory.write") {
         if (!options.onInventoryChunk) {
           throw new Error("Workspace inventory has no active output owner");
@@ -469,7 +613,6 @@ async function executeOperation(
         timeoutMs: WORKER_PHASE_TIMEOUT_MS,
       };
     } catch (error) {
-      // Cancellation can discard this reply, even after hostWork forgets the settled batch.
       if (hasCommandProcessCleanupError(error)) {
         cleanupFailure ??=
           error instanceof Error ? error : new CommandProcessCleanupError({ cause: error });
@@ -484,6 +627,12 @@ async function executeOperation(
       };
     }
   };
+  const authority =
+    command.type === "github.profile-refresh"
+      ? createWorkerMutationAuthority(() => options.assertCurrent?.(), options.signal)
+      : undefined;
+  command.mutationAuthority = authority?.buffer;
+  const onNotification = authority?.onNotification ?? options.onNotification;
   try {
     const enqueuedAt = measure ? performance.now() : 0;
     const input = measure
@@ -496,12 +645,26 @@ async function executeOperation(
           return command;
         }
       : command;
-    const reply = await poolFor(state, command, contentRead, interactive).run(input, {
+    const reply = await poolFor(
+      state,
+      command,
+      contentRead,
+      interactive,
+      options.foregroundWorktreeEviction === true,
+    ).run(input, {
       inputBytes: options.inputBytes,
       transferList: options.transferList,
       signal: options.signal,
       timeoutMs: WORKER_PHASE_TIMEOUT_MS,
-      // Host exchanges retain the command's own deadline and process-tree cleanup.
+      onNotification: inputCancellation
+        ? (value) => {
+            if (value === WORKSPACE_GIT_INPUT_REFUSED) {
+              inputCancellation.abort();
+            } else {
+              onNotification?.();
+            }
+          }
+        : onNotification,
       onRequest: (value, context) => {
         if (firstHostRequest) {
           firstHostRequest = false;
@@ -518,7 +681,11 @@ async function executeOperation(
           throw new Error("Invalid Git worker request batch");
         }
         const pending = Promise.all(
-          value.input.requests.map((item) => request(item, context.signal)),
+          value.input.requests.map((item) =>
+            localOnlyGit
+              ? withLocalOnlyGit(() => request(item, context.signal))
+              : request(item, context.signal),
+          ),
         ).then((replies): WorkerTaskResponse => ({
           input: replies.map((response) => response.input),
           transferList: [...new Set(replies.flatMap((response) => response.transferList ?? []))],
@@ -528,6 +695,7 @@ async function executeOperation(
       },
     });
     timing?.markPhase();
+    authority?.throwIfRefused();
     if (!reply.ok) {
       if (reply.error.origin !== undefined && hostErrors.has(reply.error.origin)) {
         throw hostErrors.get(reply.error.origin);
@@ -541,13 +709,19 @@ async function executeOperation(
     }
     outcome = "returned";
     return reply.value;
+  } catch (error) {
+    authority?.throwIfRefused();
+    throw error;
   } finally {
+    for (const release of computeGrants.values()) {
+      release();
+    }
+    computeGrants.clear();
+    authority?.dispose();
     let cleanupSucceeded = false;
     try {
-      // A cancellation may terminate the worker before its host callback completes.
       await Promise.allSettled(hostWork).then(() => {
         if (cleanupFailure) {
-          // Unconfirmed native work may still use these artifacts; leave them for recovery.
           throw cleanupFailure;
         }
         return Promise.all(

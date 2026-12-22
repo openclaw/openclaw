@@ -1,5 +1,3 @@
-// Gateway call tests cover connection detail resolution, local/remote URL choice,
-// auth token assembly, device identity, and client command metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -382,6 +380,22 @@ afterEach(() => {
 });
 
 describe("callGateway url resolution", () => {
+  it("rejects an in-process session target before opening a socket", async () => {
+    await expect(
+      callGateway({
+        method: "sessions.delete",
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: "agent:main:subagent:bound",
+          sessionId: "bound-session",
+          storePath: "/state/agent.sqlite",
+        },
+      }),
+    ).rejects.toThrow("bound session mutation target requires in-process Gateway dispatch");
+    expect(lastClientOptions).toBeNull();
+    expect(lastRequestOptions).toBeNull();
+  });
+
   it("binds an observed local endpoint without replacing its authentication", async () => {
     setGatewayNetworkDefaults();
     const expected = "ws://127.0.0.1:18789";
@@ -394,8 +408,6 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.url).toBe(expected);
     expect(lastClientOptions?.token).toBe("fixture-local-token");
 
-    // The user's snapshot names the first endpoint; a later CLI invocation
-    // reloads configuration before applying its selected-session edit.
     setGatewayConfig({
       mode: "remote",
       remote: { url: "wss://replacement.example/ws", token: "fixture-replacement-token" },
@@ -465,7 +477,12 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.edgeAuthHeaders).toBeUndefined();
   });
 
-  it("reconnects with admin only after sessions.create cwd returns structured escalation", async () => {
+  it.each([
+    { method: "sessions.create", params: { cwd: "/outside/configured/workspaces" } },
+    { method: "cron.run" },
+    { method: "cron.update" },
+    { method: "cron.remove" },
+  ])("retries $method on missing admin scope", async ({ method, params }) => {
     const scopeAttempts: Array<readonly string[] | undefined> = [];
     gatewayClientRequest = async () => {
       scopeAttempts.push(lastClientOptions?.scopes);
@@ -485,12 +502,9 @@ describe("callGateway url resolution", () => {
     };
     setLocalLoopbackGatewayConfig();
 
-    await expect(
-      callGatewayCli({
-        method: "sessions.create",
-        params: { cwd: "/outside/configured/workspaces" },
-      }),
-    ).resolves.toEqual({ key: "agent:main:dashboard:created" });
+    await expect(callGatewayCli({ method, params })).resolves.toEqual({
+      key: "agent:main:dashboard:created",
+    });
 
     expect(scopeAttempts).toEqual([["operator.write"], ["operator.admin"]]);
   });
@@ -656,6 +670,10 @@ describe("callGateway url resolution", () => {
         });
       }
       if (failure === "different origin") {
+        await expect(request).rejects.toThrow(
+          /on the gateway host.*`openclaw devices approve --latest`.*preview.*review.*`openclaw devices approve <requestId>`.*approve.*retry/isu,
+        );
+        await expect(request).rejects.toThrow("Control UI (Settings -> Devices)");
         expect(loadOriginDeviceTokenMock).toHaveBeenCalledWith({
           gatewayScope: "wss://second.example/rpc",
           deviceId: deviceIdentityState.value.deviceId,
@@ -914,6 +932,8 @@ describe("buildGatewayConnectionDetails", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).not.toContain("user:pass");
       expect((error as Error).message).not.toContain("secret-token");
+      expect((error as Error).message).toContain("Tailscale Serve for HTTPS remote access");
+      expect((error as Error).message).not.toContain("Funnel");
     }
   });
 });
@@ -1089,7 +1109,8 @@ describe("callGateway error details", () => {
               },
             )
           : Object.assign(new Error(`connect ${code} 127.0.0.1:18789`), { code });
-      const request = callGateway({ method: "health" });
+      const onDispatch = vi.fn();
+      const request = callGateway({ method: "health", onDispatch });
       await waitForFast(() => expect(lastClientOptions).not.toBeNull());
       lastClientOptions?.onClose?.(1006, "", {
         phase: "pre-hello",
@@ -1099,11 +1120,12 @@ describe("callGateway error details", () => {
         connectError: cause,
       });
       const error = await request.catch((caught: unknown) => caught);
+      expect(onDispatch).not.toHaveBeenCalled();
       if (failure === "upgrade rejection") {
         expect(error).toBe(cause);
       } else {
         expect(isGatewayTransportError(error)).toBe(true);
-        expect(error).toMatchObject({ kind: "closed" });
+        expect(error).toMatchObject({ kind: "closed", requestDispatched: false });
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);
@@ -1147,7 +1169,7 @@ describe("callGateway error details", () => {
     },
   );
 
-  registerGatewayCallDeadlineTests(() => {
+  registerGatewayCallDeadlineTests(makeStubGatewayHello, () => {
     startMode = "silent";
     setLocalLoopbackGatewayConfig();
     return {
@@ -1160,7 +1182,7 @@ describe("callGateway error details", () => {
         gatewayClientStopAndWait = stop;
       },
       startCalls: () => startCalls,
-      hello: () => lastClientOptions?.onHelloOk?.(makeStubGatewayHello()),
+      client: () => lastClientOptions,
     };
   });
 
@@ -1597,4 +1619,3 @@ describe("callGateway password resolution", () => {
     expect(lastClientOptions).toMatchObject({ token, password });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

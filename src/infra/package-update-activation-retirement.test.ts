@@ -55,7 +55,6 @@ describe.skipIf(process.platform === "win32")("verified package cleanup", () => 
         if (boundary === "rollback") {
           expect(await transaction!.rollback(fence.assertCurrent)).toMatchObject({ exitCode: 0 });
         } else {
-          // Recreate the durable cut after displacement, before publication.
           fs.renameSync(f.packageRoot, path.join(anchor, "candidate"));
           const journal = openPackageActivationJournal(anchor);
           journal.transition(
@@ -111,7 +110,6 @@ describe.skipIf(process.platform === "win32")("verified package cleanup", () => 
       const reported = vi.fn().mockImplementationOnce(() => {
         throw new Error("reporting interrupted before archival");
       });
-      // A lost repair claim stops settlement before any report, journal or file change.
       const owner = () => assert.fail("repair claim lost");
       await expect(
         settlePendingPackageActivation(f.packageRoot, reported, undefined, { owner }),

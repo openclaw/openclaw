@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderResearchDocument } from "./evidence.js";
 import type { ResearchJob } from "./job-state.js";
-import { projectResearchJob } from "./view-projection.js";
+import { projectResearchJob, projectResearchJobSummary } from "./view-projection.js";
 
 const job: ResearchJob = {
   version: 1,
@@ -18,10 +18,73 @@ const job: ResearchJob = {
   recovery: "ready",
 };
 
+const managed: NonNullable<ResearchJob["result"]> = {
+  version: 1,
+  engine: "managed",
+  status: "partial",
+  report: "Café [x]",
+  sources: [],
+  findings: [],
+  gaps: ["Unresolved"],
+  limitations: [],
+  usage: { modelCalls: 0, searches: 0, fetches: 0, reportedTokens: 0, tokensComplete: false },
+  route: { model: "managed", runtime: "managed-service" },
+};
+
 describe("retained research view projection", () => {
+  it("lists jobs without reading the report or projecting evidence", () => {
+    const summary = projectResearchJobSummary({
+      ...job,
+      state: "partial",
+      result: {
+        ...managed,
+        get report(): string {
+          throw new Error("Unexpected report access");
+        },
+        get sources(): never {
+          throw new Error("Unexpected evidence access");
+        },
+      },
+    });
+    expect(summary).toStrictEqual({
+      jobId: job.id,
+      title: job.request.question,
+      state: "partial",
+      phase: "partial",
+      summary: job.progress,
+      createdAt: job.createdAt,
+      counts: undefined,
+    });
+    expect(projectResearchJob(job)).not.toHaveProperty("counts");
+  });
+  it("encodes only reports with candidate ranges and only once per detail", () => {
+    const url = "https://example.org";
+    const unplaced = [{ url }, { url, startByte: 1, endByte: 1 }];
+    const placed = [
+      ...unplaced,
+      { url, startByte: 0, endByte: 5 },
+      { url, startByte: 6, endByte: 9 },
+    ];
+    const from = vi.spyOn(Buffer, "from");
+    try {
+      const encodings = () =>
+        from.mock.calls.filter(([input]: readonly unknown[]) => input === managed.report).length;
+      projectResearchJob({ ...job, result: { ...managed, providerCitations: unplaced } });
+      expect(encodings()).toBe(0);
+      const result = { ...managed, providerCitations: placed };
+      const first = projectResearchJob({ ...job, result });
+      expect(encodings()).toBe(1);
+      result.report = "short";
+      const next = projectResearchJob({ ...job, result });
+      expect(next.citations).toEqual([{ sourceId: "P3", startByte: 0, endByte: 5 }]);
+      expect(next.revision).not.toBe(first.revision);
+    } finally {
+      from.mockRestore();
+    }
+  });
   it("keeps unknown counts absent, distinguishes cancellation requests, and never resumes unknown submission", () => {
-    const queued = projectResearchJob(job);
-    expect(queued.counts).toBeUndefined();
+    const queued = projectResearchJob({ ...job, request: { question: `${"x".repeat(159)}🙂` } });
+    expect([queued.title, queued.counts]).toEqual(["x".repeat(159), undefined]);
     expect(queued.actions).toEqual(["cancel"]);
     const pending = projectResearchJob({ ...job, state: "paused", cancelRequested: true });
     expect(pending.state).toBe("paused");
@@ -89,29 +152,25 @@ describe("retained research view projection", () => {
       ...job,
       state: "partial",
       result: {
-        version: 1,
-        engine: "managed",
-        status: "partial",
-        report: "Café [x]",
-        sources: [],
-        findings: [],
-        gaps: ["Unresolved"],
-        limitations: [],
-        usage: { modelCalls: 0, searches: 0, fetches: 0, reportedTokens: 0, tokensComplete: false },
-        route: { model: "managed", runtime: "managed-service" },
+        ...managed,
         providerCitations: [
           { url: "https://example.org", startByte: 6, endByte: 9 },
           { url: "https://example.net" },
           { url: "https://bad.example", startByte: 4, endByte: 5 },
           { url: "https://outside.example", startByte: 0, endByte: 900 },
+          { url: "https://split.example", startByte: 0, endByte: 4 },
+          { url: "https://valid.example", startByte: 3, endByte: 5 },
         ],
       },
     });
     expect(view.counts).toBeUndefined();
-    expect(view.sources).toHaveLength(4);
+    expect(view.sources).toHaveLength(6);
     expect(
       view.sources.every((source) => source.provenance === "provider-cited" && !source.excerpt),
     ).toBe(true);
-    expect(view.citations).toEqual([{ sourceId: "P1", startByte: 6, endByte: 9 }]);
+    expect(view.citations).toEqual([
+      { sourceId: "P1", startByte: 6, endByte: 9 },
+      { sourceId: "P6", startByte: 3, endByte: 5 },
+    ]);
   });
 });

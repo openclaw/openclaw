@@ -2,18 +2,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { createWorkerSqliteIntegrityGate } from "../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js";
+import { createWorkerSqliteSchemaBirthGate } from "../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { hasSqliteDatabaseSchemaAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import type { SqliteWorkerOperations } from "../infra/sqlite-worker-store.js";
 import { openOpenClawAgentSqliteWorkerStoreV2 } from "../state/openclaw-agent-worker-store.js";
 import { agentWorkerStoreFixtureEntrypoint } from "../state/openclaw-agent-worker-store.runtime.test-support.js";
 import type { AgentWorkerFixtureOperations } from "../state/openclaw-agent-worker-store.test-support.js";
@@ -22,20 +20,38 @@ import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { onceMessage, type rpcReq, testState } from "./test-helpers.js";
 
 const worker = vi.hoisted(() => ({
-  gate: undefined as ReturnType<typeof createWorkerSqliteIntegrityGate> | undefined,
+  gate: undefined as ReturnType<typeof createWorkerSqliteSchemaBirthGate> | undefined,
+  databasePath: undefined as string | undefined,
 }));
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  const { observeWorkerSqliteIntegrity } =
+  const { observeWorkerSqliteSchemaBirth } =
     await import("../config/sessions/session-accessor.sqlite-integrity-counter.test-support.js");
   return {
     ...actual,
-    Worker: observeWorkerSqliteIntegrity(actual.Worker, () => worker.gate),
+    Worker: observeWorkerSqliteSchemaBirth(actual.Worker, () => worker.gate),
   };
 });
 
-worker.gate = createWorkerSqliteIntegrityGate();
+vi.mock("../infra/sqlite-worker-store.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/sqlite-worker-store.js")>();
+  return {
+    ...actual,
+    openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
+      ...[options, custody]: Parameters<typeof actual.openAgentDatabaseSqliteWorkerStore>
+    ) {
+      return actual.openAgentDatabaseSqliteWorkerStore<Operations>(
+        options.databasePath === worker.databasePath
+          ? { ...options, isolation: "external" }
+          : options,
+        custody,
+      );
+    },
+  };
+});
+
+worker.gate = createWorkerSqliteSchemaBirthGate();
 const { openClient } = setupSessionCreateTestHarness();
 type CreateSessionReply = Awaited<ReturnType<typeof rpcReq<{ key: string; sessionId: string }>>>;
 
@@ -46,7 +62,7 @@ test.for(["new database", "interrupted empty database"])(
       gate: PromiseLike<T>,
       work: PromiseLike<unknown>,
       message: string,
-    ) => withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+    ) => waitForGate(gate, work, message, signal);
     const agentId = scenario === "new database" ? "firstbirth-new" : "firstbirth-interrupted";
     const stateDir = resolveStateDir();
     const storeAt = (id: string) => path.join(stateDir, "agents", id, "sessions", "sessions.json");
@@ -55,10 +71,10 @@ test.for(["new database", "interrupted empty database"])(
       path.join(root, "agents", agentId, "agent", "openclaw-agent.sqlite");
     const configuredDatabasePath = databaseAt(stateDir);
     const databasePath = databaseAt(await fs.realpath(stateDir));
+    const { ws } = await openClient();
     testState.sessionStorePath = storeAt("{agentId}");
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, [agentId]: {} } };
     setRuntimeConfigSnapshot(loadGatewayTestConfig());
-    const { ws } = await openClient();
     if (scenario === "interrupted empty database") {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       await fs.writeFile(databasePath, "");
@@ -66,6 +82,7 @@ test.for(["new database", "interrupted empty database"])(
 
     const gate = worker.gate!;
     gate.arm(databasePath);
+    worker.databasePath = databasePath;
     const nativeWorker = await openOpenClawAgentSqliteWorkerStoreV2<AgentWorkerFixtureOperations>(
       { agentId, path: databasePath },
       { version: 2, assertCurrent() {} },
@@ -82,14 +99,14 @@ test.for(["new database", "interrupted empty database"])(
       dispatched: number;
     }>();
     let observeDiscovery = false;
-    const run = vi.spyOn(sessionReaders.targetDiscoveryLane.pool, "run");
+    const run = vi.spyOn(sessionReaders.sessionStoreLane.pool, "run");
     const original = sessionReaders.withSessionHistoryWorkerReadCandidates;
     const readCandidates = vi
       .spyOn(sessionReaders, "withSessionHistoryWorkerReadCandidates")
       .mockImplementation((candidates, operation, lane, requestSignal) => {
         const observe =
           observeDiscovery &&
-          lane === sessionReaders.targetDiscoveryLane &&
+          lane === sessionReaders.sessionStoreLane &&
           candidates.some((candidate) => candidate.physicalPath === databasePath);
         return original(
           candidates,
@@ -114,9 +131,8 @@ test.for(["new database", "interrupted empty database"])(
       await beforeSettlement(
         gate.entered,
         opening,
-        "Agent schema creation did not reach its integrity gate",
+        "Agent schema creation did not reach its empty database gate",
       );
-      // Catalog admission precedes canonical schema creation at this worker gate.
       expect(hasSqliteDatabaseSchemaAdmissionForPath(databasePath)).toBe(true);
       const key = `agent:${agentId}:dashboard:first-birth`;
       observeDiscovery = true;
@@ -139,9 +155,13 @@ test.for(["new database", "interrupted empty database"])(
       gate.release();
       await withinTest(opening, signal);
       const result = await withinTest(creating, signal);
-      // A second unadmitted path would defer dispatch even without joining schema birth.
       expect(observed.candidates).toEqual([
-        { path: configuredDatabasePath, physicalPath: databasePath },
+        {
+          path: configuredDatabasePath,
+          physicalPath: databasePath,
+          identity: undefined,
+          scope: undefined,
+        },
       ]);
       expect(result).toMatchObject({ ok: true, payload: { key, sessionId: expect.any(String) } });
       expect(observed.dispatched, "Discovery must wait for the canonical agent schema").toBe(0);
@@ -155,6 +175,7 @@ test.for(["new database", "interrupted empty database"])(
       expect(entry?.sessionId).toBe(result.payload?.sessionId);
     } finally {
       gate.release();
+      worker.databasePath = undefined;
       await Promise.allSettled([opening, creating]);
       await nativeWorker.close();
       readCandidates.mockRestore();

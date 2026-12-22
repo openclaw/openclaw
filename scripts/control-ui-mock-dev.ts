@@ -31,22 +31,22 @@ import type {
   UpdateAvailable,
   UpdateScheduleState,
 } from "../ui/src/api/types.ts";
-import { activityPulseBoundaries } from "../ui/src/pages/activity/activity-pulse-window.ts";
-import type { ActivityTimeFilter } from "../ui/src/pages/activity/session-activity.ts";
+import {
+  ACTIVITY_TIME_FILTERS,
+  timeFilterDays,
+} from "../ui/src/pages/activity/session-activity.ts";
+import { createControlUiChatHistoryMessage as chatHistoryMessage } from "../ui/src/test-helpers/control-ui-chat-history-fixtures.ts";
 import {
   controlUiSessionPath,
   createControlUiMockBootstrapConfig,
   createControlUiMockGatewayInitScript,
   createControlUiMockSameOriginGatewayScript,
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
+import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 import {
   prepareNativePluginMockGatewayScenario,
   type NativeControlUiMockGatewayScenario,
 } from "../ui/src/test-helpers/control-ui-plugin-e2e.ts";
-import {
-  createControlUiChatHistoryMessage as chatHistoryMessage,
-  createControlUiMockSessionRow as sessionRow,
-} from "../ui/src/test-helpers/control-ui-session-fixtures.ts";
 import { workboardUi } from "../ui/src/test-helpers/control-ui-workboard-fixture.ts";
 import { buildWorkboardMocks } from "../ui/src/test-helpers/control-ui-workboard-fixtures.ts";
 import { installWorkboardBoardMock } from "../ui/src/test-helpers/control-ui-workboard-mocks.ts";
@@ -90,6 +90,11 @@ import {
   startSessionDesignSandbox,
   type SessionDesignSandbox,
 } from "./control-ui-mock-session-design.ts";
+import {
+  buildSessionsHubFixture,
+  SESSIONS_HUB_AVATAR_IMAGES,
+  SESSIONS_HUB_ROLES,
+} from "./control-ui-mock-sessions-hub.ts";
 import { skillLibraryMockInitScript } from "./control-ui-mock-skill-library.ts";
 import { skillWorkshopMockInitScript } from "./control-ui-mock-skill-workshop.js";
 import { buildProfileUsageMocks } from "./control-ui-mock-usage.ts";
@@ -111,6 +116,7 @@ const FIXTURES = [
   "plugins-dense",
   "reactions",
   "session-design",
+  "sessions-hub",
   "sidebar-roster",
   "startup-pending",
   "swarm",
@@ -141,7 +147,6 @@ const MOCK_ACTOR_MIRA: SessionActorFixture = {
   id: "profile-mira",
   label: "Mira",
 };
-// Rows carry explicit owners the way the gateway projects createdActor fallbacks.
 const MOCK_SESSION_OWNERS: readonly SessionActorFixture[] = [MOCK_ACTOR_PETER, MOCK_ACTOR_MIRA];
 const MOCK_PROFILE_PARTICIPANTS = {
   mira: { identity: { type: "profile", id: "profile-mira" }, label: "Mira" },
@@ -465,7 +470,6 @@ function pagedSessionsListResponse(
     ...(owners ? { owners } : {}),
     offset: normalizedOffset,
     path: "",
-    // Cases select membership; canonical metadata comes from the scenario's rows.
     sessions: page.map(({ key }) => ({ key })),
     totalCount: sessions.length,
     ts: Date.now(),
@@ -572,8 +576,6 @@ function buildActivitySessionRows(baseTime: number) {
   );
 }
 
-// Model Providers settings fixtures: auth state plus live plan/quota/billing
-// snapshots so the /settings/model-providers page renders fully in the mock.
 function buildSessionDiffMock(): SessionsDiffResult {
   const appPatch = [
     "diff --git a/ui/src/ui/views/chat.ts b/ui/src/ui/views/chat.ts",
@@ -941,7 +943,6 @@ const MCP_RECORD_SCHEMA = {
   additionalProperties: { type: ["string", "number", "boolean"] },
 };
 
-/** The Gateway's `mcp` schema shape, so one server's fields render as they really do. */
 const MCP_CONFIG_SCHEMA = {
   type: "object",
   title: "MCP",
@@ -1000,7 +1001,6 @@ const MCP_CONFIG_SCHEMA = {
   },
 };
 
-/** What a warm session reports: one server listed its tools, one needs a look. */
 const MCP_EFFECTIVE_TOOLS = {
   agentId: "main",
   profile: "full",
@@ -1026,23 +1026,33 @@ const MCP_EFFECTIVE_TOOLS = {
   ],
 };
 
-/**
- * Small but coherent config fixture so the schema-driven settings pages are
- * demoable: `config.schema` covers a boolean, an enum, numbers, and strings
- * across a few real section keys, and `config.get` returns a matching
- * snapshot with the hash `config.set`/`config.apply` are guarded by.
- */
 function buildConfigMocks(
-  options: { fullSchema?: boolean; swarmEnabled?: boolean; workboardEnabled?: boolean } = {},
+  options: {
+    fullSchema?: boolean;
+    swarmEnabled?: boolean;
+    workboardEnabled?: boolean;
+    uiTheme?: string;
+    roleDefinitions?: Record<string, unknown>;
+  } = {},
 ) {
   const config = {
     logging: { level: "info", consoleTimestamps: true },
     messages: { queueLimit: 5, responsePrefix: "" },
-    gateway: { port: 18789, bind: "127.0.0.1", publicOrigin: "https://gateway.example" },
+    gateway: {
+      port: 18789,
+      bind: "127.0.0.1",
+      publicOrigin: "https://gateway.example",
+      ...(options.roleDefinitions ? { roles: { definitions: options.roleDefinitions } } : {}),
+    },
     agents: { defaults: { thinkingDefault: "medium" } },
     commands: { native: "auto", nativeSkills: "auto" },
     models: { mode: "merge" },
-    ui: { prefs: { locale: "en" } },
+    ui: {
+      prefs: {
+        locale: "en",
+        ...(options.uiTheme ? { theme: options.uiTheme, themeMode: "system" } : {}),
+      },
+    },
     ...(options.swarmEnabled ? { tools: { swarm: true } } : {}),
     ...(options.workboardEnabled ? { plugins: { entries: { workboard: { enabled: true } } } } : {}),
     channels: {
@@ -1164,8 +1174,6 @@ function buildConfigMocks(
         properties: {
           port: { type: "integer", title: "Port", minimum: 1, maximum: 65535 },
           bind: { type: "string", title: "Bind address" },
-          // Zod's .url() emits `format`; keep one such leaf in the fixture so the
-          // form stays provably editable for plugin URL/email settings.
           publicOrigin: { type: "string", title: "Public origin", format: "uri" },
         },
       },
@@ -1197,8 +1205,6 @@ function buildConfigMocks(
           },
         },
       },
-      // Channel settings are the one schema surface the channels page renders,
-      // so the fixture keeps both tiers represented.
       channels: {
         type: "object",
         title: "Channels",
@@ -1215,9 +1221,6 @@ function buildConfigMocks(
                 title: "Group policy",
                 enum: ["allowlist", "open", "off"],
               },
-              // Channel-specific leaves carry their help from the plugin's own
-              // uiHints in production; the fixture uses schema descriptions,
-              // which resolve through the same field-meta fallback.
               selfChatMode: {
                 type: "string",
                 title: "Self chat mode",
@@ -1252,8 +1255,6 @@ function buildConfigMocks(
       },
     },
   };
-  // The schema the Gateway generates, so every generated settings form shows its real labels,
-  // help and tiers. Channels keep the fixture's entry: plugins supply theirs at runtime.
   const full = options.fullSchema ? buildConfigSchemaCore() : null;
   if (full) {
     Object.assign(config, {
@@ -1303,13 +1304,9 @@ function buildConfigMocks(
             },
           }
         : schema,
-      // Resolve tiers and shared channel help the way the gateway does so the
-      // mock reproduces the real split and subtext instead of bare labels.
       uiHints: applySharedChannelFieldHelp(
         applyResolvedConfigTierHints(
           full ? (full.schema as typeof schema) : schema,
-          // Seed with base hints so the mock carries the gateway's labels,
-          // help, and docsUrl metadata instead of bare tier scaffolding.
           full?.uiHints ??
             applyConfigTierHints(buildBaseHints(), { includePluginOwnedChannels: true }),
         ),
@@ -1333,7 +1330,6 @@ function buildScrollableChatHistory(baseTime: number): unknown[] {
     ];
   }).flat();
 
-  // Paired tool calls/results exercise the collapsed activity rollup.
   const workTurnBase = baseTime + 31 * 60_000;
   messages.push(
     chatHistoryMessage(
@@ -1772,10 +1768,8 @@ async function createChatPickerScenario(
       workspacePath: file.path,
       previewKind: "text",
       contentEncoding: "utf8",
-      // Fake CAS token so the file panel offers edit mode against the mock.
       hash: mockFileHash(file.content),
     };
-    // Session rows use relative paths; workspace browser rows request absolute paths.
     return [
       sessionFileCase(previewFile),
       sessionFileCase(previewFile, `${sessionWorkspaceRoot}/${file.path}`),
@@ -1811,9 +1805,6 @@ async function createChatPickerScenario(
     source: "session-transcript",
     download: { mode: "bytes" },
   };
-  // Five-zone sidebar fixture: main session (hidden behind the identity card,
-  // its child promoted to Threads), threads with a running tree, group rows,
-  // and a worktree row for the Coding zone.
   const mainChildRow = sessionRow(
     "agent:main:lisbon-trip",
     "Lisbon trip planning",
@@ -1894,44 +1885,13 @@ async function createChatPickerScenario(
   const activitySessions: Array<
     ReturnType<typeof sessionRow> & Pick<GatewaySessionRow, "createdAt" | "owner" | "participants">
   > = buildActivitySessionRows(activityTime);
-  function activitySessionsListResponse(time: ActivityTimeFilter, minutes?: number) {
-    const cutoff = minutes === undefined ? undefined : activityTime - minutes * 60_000;
-    const rows = activitySessions.filter(
-      (row) => cutoff === undefined || sessionActivityTimestamp(row) >= cutoff,
+  function activitySessionsListResponse(minutes: number) {
+    const cutoff = activityTime - minutes * 60_000;
+    return pagedSessionsListResponse(
+      activitySessions.filter((row) => sessionActivityTimestamp(row) >= cutoff),
+      0,
+      MOCK_SESSION_OWNERS,
     );
-    const boundaries = activityPulseBoundaries(time, activityTime);
-    const people = new Set(
-      rows.flatMap((row) => {
-        const ownerId = row.owner?.actor.id;
-        return [
-          ...(ownerId ? [ownerId] : []),
-          ...(row.participants ?? []).map((participant) => participant.identity.id),
-        ];
-      }),
-    );
-    return {
-      ...pagedSessionsListResponse(rows, 0, MOCK_SESSION_OWNERS),
-      activityPulse: {
-        since: boundaries[0]!,
-        until: boundaries[boundaries.length - 1]!,
-        buckets: boundaries.slice(0, -1).map(
-          (start, index) =>
-            rows.filter((row) => {
-              const timestamp = sessionActivityTimestamp(row);
-              return timestamp >= start && timestamp < boundaries[index + 1]!;
-            }).length,
-        ),
-        sessions: rows.length,
-        ...(cutoff === undefined
-          ? {}
-          : {
-              started: rows.filter((row) => row.createdAt !== undefined && row.createdAt >= cutoff)
-                .length,
-            }),
-        people: people.size,
-        running: rows.filter((row) => row.hasActiveRun).length,
-      },
-    };
   }
   const dashboardGallerySessions =
     fixture === "dashboards"
@@ -1972,7 +1932,6 @@ async function createChatPickerScenario(
         agentId: agent.id,
         isMain: true,
         lastMessagePreview: agent.preview,
-        // The agent roster subtitle reads the last assistant message, not the generic preview.
         lastAssistantMessage: {
           text: agent.preview,
           timestamp: rosterTime - (index + 1) * 720_000,
@@ -2112,7 +2071,6 @@ async function createChatPickerScenario(
       status: "failed",
       lastRunError: "Model access expired: openai/gpt-5-mini",
     }),
-    // Running rows with participants exercise the paired run trace in the lead slot.
     sessionRow("agent:main:release-prep", "Release 2026.9.4 preparation", baseTime - 82_000, {
       createdActor: MOCK_ACTOR_PETER,
       execCwd: "/Users/demo/Work/openclaw",
@@ -2175,8 +2133,6 @@ async function createChatPickerScenario(
         repoRoot: "~/Projects/openclaw",
       },
     }),
-    // Second repo plus a spawned worktree checkout so the sidebar's
-    // Project grouping shows several sections and the worktree fold.
     sessionRow("agent:main:clawdbot-vite", "Vite upgrade spike", baseTime - 160_000, {
       worktree: {
         id: "wt-clawdbot-vite",
@@ -2228,14 +2184,11 @@ async function createChatPickerScenario(
     model: "claude-sonnet-4-6",
     modelProvider: "anthropic",
   });
-  // Profile fixtures track the real clock so streaks and the trailing-year
-  // heatmap stay filled no matter when the mock harness runs.
   const profileUsage = buildProfileUsageMocks(Date.now());
   const modelProviders = buildModelProviderMocks(Date.now());
   const richAttention = fixture === "approval";
   const cronMocks = buildCronMocks(fixture === "session-design" ? baseTime : Date.now(), {
     richAttention,
-    // With the auth warning and the seeded failed and overdue jobs: 47 System rows.
     ...(fixture === "inbox" ? { failedBacklog: 44 } : {}),
     ...(fixture === "sidebar-roster" ? { secondAgentId: "forge" } : {}),
     ...(fixture === "session-design" ? { sessionKey: "agent:main:main" } : {}),
@@ -2284,6 +2237,8 @@ async function createChatPickerScenario(
     fullSchema: fixture === "config-full",
     swarmEnabled: fixture === "swarm",
     workboardEnabled: fixture === "workboard" || fixture === "workboard-states",
+    uiTheme: process.env.MOCK_UI_THEME,
+    roleDefinitions: fixture === "sessions-hub" ? SESSIONS_HUB_ROLES : undefined,
   });
   const fixtureSessionKey =
     fixture === "approval"
@@ -2414,17 +2369,11 @@ async function createChatPickerScenario(
     serverBuildId: "mock",
     updateSchedule,
     updateAvailable: updateFixture?.available ?? null,
-    // Advertised Gateway methods gate session actions (see
-    // ui/src/lib/session-method-access.ts). Omitting the mutation methods left
-    // every session context-menu row disabled, so the harness could not show
-    // the menu operators actually see. browser.request/terminal.open likewise
-    // gate the chat header's panel toggles, which stayed invisible here.
     featureMethods: [
       "browser.request",
       "chat.abort",
       "chat.history",
       "chat.send",
-      // Only this fixture's forms are for editing; the others stay read-only as before.
       ...(fixture === "config-full" ? ["config.apply", "config.set"] : []),
       "config.patch",
       "config.schema",
@@ -2459,6 +2408,7 @@ async function createChatPickerScenario(
       "sessions.fork",
       "sessions.groups.delete",
       "sessions.groups.list",
+      "sessions.groups.create",
       "sessions.groups.put",
       "sessions.groups.rename",
       "sessions.patch",
@@ -2518,11 +2468,7 @@ async function createChatPickerScenario(
           ]
         : []),
     ],
-    // Terminal has a second gate beyond the advertised method (see
-    // ui/src/lib/terminal-availability.ts).
     terminalEnabled: true,
-    // The mock rows span several owners; advertise the multi-identity policy
-    // so people-aware UI (People sort, Person grouping) is exercisable here.
     hasMultipleSessionSharingIdentities: true,
     historyMessages,
     sessionReactions: {
@@ -2574,8 +2520,6 @@ async function createChatPickerScenario(
         ? workboardMocks.cardSessionHistories
         : {}),
     },
-    // Lights up the footer facepile and who's-online roster; the email-only
-    // entry keeps the roster's no-display-name row exercised.
     presenceUsers: [
       ...(fixture === "avatars"
         ? MOCK_AVATAR_PROFILES.map(({ id, name }) => ({
@@ -2587,8 +2531,6 @@ async function createChatPickerScenario(
       {
         self: true,
         id: selfProfile.id,
-        // A resolved viewer identity switches direct threads to gutter avatars;
-        // only the reactions fixture emulates an identity-resolving Gateway.
         ...(fixture === "reactions" || fixture === "inbox"
           ? { identity: { type: "profile", id: selfProfile.id } }
           : {}),
@@ -2644,8 +2586,6 @@ async function createChatPickerScenario(
       },
       "progressCard.get": { card: null },
       "users.self": { profile: selfProfile },
-      // Talk settings page pickers: realtime catalog with the model/voice
-      // suggestion lists the gateway emits for provider entries.
       "talk.catalog": {
         modes: ["realtime", "stt-tts", "transcription"],
         transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
@@ -2693,10 +2633,6 @@ async function createChatPickerScenario(
           ],
         },
       },
-      // Coding session catalogs so the sidebar's catalog sections (header
-      // right-click menu, hide/restore preference) are exercised in the mock.
-      // Ids must match registered plugin catalogs (`claude`, `codex`) or the
-      // sidebar cannot resolve bundled brand marks.
       ...buildSessionCatalogMocks(baseTime),
       "system.info": {
         machineName: "Mock-Workstation",
@@ -2750,7 +2686,6 @@ async function createChatPickerScenario(
           },
         })),
       },
-      // Systems requests backup status on open; an empty status keeps its panel renderable.
       "backup.status": { targets: [], schedules: [], locations: [] },
       "environments.list": {
         environments: [
@@ -2812,8 +2747,6 @@ async function createChatPickerScenario(
             : []),
         ],
       },
-      // config.set/config.apply are served statefully by the mock gateway
-      // (raw persists, hash advances) because config.get ships a raw fixture.
       "config.get": configMocks.get,
       "config.set": configMocks.set,
       "config.apply": configMocks.apply,
@@ -2821,8 +2754,6 @@ async function createChatPickerScenario(
       "tools.effective": MCP_EFFECTIVE_TOOLS,
       "openclaw.chat.history": custodianHistory,
       "openclaw.changes.list": custodianChanges,
-      // The sidebar recovers pending questions through question.list after the
-      // hello handshake, so this remains visible after a mock-page refresh.
       "question.list": {
         questions: [
           {
@@ -2851,8 +2782,6 @@ async function createChatPickerScenario(
       "plugin.approval.resolve": { ok: true },
       "sessions.patch": { ok: true },
       "sessions.diff": buildSessionDiffMock(),
-      // The worktrees page assumes the gateway contract shape; without this
-      // fixture the mock's {} fallback surfaces as a TypeError banner.
       "worktrees.list": {
         worktrees: [
           {
@@ -3272,8 +3201,6 @@ async function createChatPickerScenario(
           },
         ],
       },
-      // Saturated-main fixture so the debug page and overlay render queued and
-      // group-budget states, not just idle lanes.
       "diagnostics.lanes": {
         ts: baseTime,
         lanes: [
@@ -3357,7 +3284,6 @@ async function createChatPickerScenario(
       "last-heartbeat": { ts: baseTime },
       "sessions.list": {
         cases: [
-          // Child fetches must precede the catch-all page case (subset match).
           {
             match: { spawnedBy: "agent:main:main" },
             response: pagedSessionsListResponse([mainChildRow, ...swarmChildRows], 0),
@@ -3372,20 +3298,13 @@ async function createChatPickerScenario(
             ...searchPrefixes("claude-sonnet-4-6"),
             ...searchPrefixes("anthropic"),
           ]),
-          ...(
-            [
-              ["24h", 1440],
-              ["7d", 10080],
-              ["30d", 43200],
-            ] as const
-          ).map(([time, activeMinutes]) => ({
-            match: { includePeople: true, sortBy: "activity", activeMinutes },
-            response: activitySessionsListResponse(time, activeMinutes),
-          })),
-          {
-            match: { includePeople: true, sortBy: "activity" },
-            response: activitySessionsListResponse("all"),
-          },
+          ...ACTIVITY_TIME_FILTERS.map((time) => {
+            const activeMinutes = timeFilterDays(time) * 1440;
+            return {
+              match: { includePeople: true, sortBy: "activity", activeMinutes },
+              response: activitySessionsListResponse(activeMinutes),
+            };
+          }),
           ...buildSessionListCases(
             fixture === "sidebar-roster" ? sessions : [...sessions, ...archivedSessions],
             {},
@@ -3443,8 +3362,6 @@ async function createChatPickerScenario(
         {
           event: "agent",
           payload: {
-            // replace: the demo replays the same snapshot each cycle; without
-            // it the controller's cumulative-length dedupe drops the repeats.
             data: { replace: true, text: "Rebasing onto main and rerunning the sidebar suite." },
             runId: NARRATION_DEMO_RUN_ID,
             sessionKey: NARRATION_DEMO_SESSION_KEY,
@@ -3497,6 +3414,69 @@ async function createChatPickerScenario(
     scenario.sessions = rosterSessions;
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [];
+  }
+  if (fixture === "sessions-hub") {
+    const hub = buildSessionsHubFixture(Date.now());
+    scenario.sessions = hub.sessions;
+    scenario.models = [...modelProviders.models, ...hub.models];
+    scenario.featureMethods = [
+      ...(scenario.featureMethods ?? []),
+      "projects.add",
+      "projects.list",
+      "projects.register",
+      "projects.remove",
+      "projects.rename",
+    ];
+    scenario.repeatingSessionEvents = { events: [] };
+    scenario.sessionGroups = [...hub.groups];
+    scenario.bootstrapPreferences = {
+      profileId: selfProfile.id,
+      entries: { "ui.railShortcuts": hub.pins },
+    };
+    scenario.methodResponses = {
+      ...scenario.methodResponses,
+      "agents.list": {
+        agents: hub.agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          identity: {
+            name: agent.name,
+            theme: agent.theme,
+            emoji: agent.emoji,
+            avatar: "avatar" in agent ? agent.avatar : undefined,
+          },
+          model: { primary: "example/model-small" },
+        })),
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+      },
+      "agent.identity.get": {
+        cases: hub.agents.map((agent) => ({
+          match: { agentId: agent.id },
+          response: {
+            agentId: agent.id,
+            name: agent.name,
+            theme: agent.theme,
+            emoji: agent.emoji,
+            ...("avatar" in agent
+              ? { avatar: agent.avatar, avatarStatus: "local" }
+              : { avatarStatus: "none" }),
+          },
+        })),
+      },
+      "sessions.list": { cases: buildSessionListCases(hub.sessions, {}, hub.owners) },
+      "worktrees.list": { worktrees: hub.worktrees },
+      "worktrees.sessionOwners": {
+        sessions: hub.sessions.map((row) => ({
+          requestedKey: row.key,
+          key: row.key,
+          agentId: row.key.split(":")[1] ?? "main",
+          label: row.label,
+        })),
+      },
+      "projects.list": { projects: hub.projects },
+    };
   }
   if (fixture === "inbox") {
     const mentionSenders = [
@@ -3696,8 +3676,6 @@ async function createMockGatewayPlugin(
   }
   let gatewayInit = createControlUiMockGatewayInitScript(prepared.scenario);
   if (fixture === "session-design") {
-    // Bind this harness option in the browser, where a forwarded host/port and TLS are known.
-    // Replace a controlled JSON literal, not the harness implementation or a global socket owner.
     gatewayInit = gatewayInit.replace(
       JSON.stringify("__SESSION_DESIGN_BROWSER_RFB_PREFIX__"),
       'new URL("/__fixtures/session-design/desktop?", window.location.origin).href.replace(/^http/, "ws")',
@@ -3708,7 +3686,6 @@ async function createMockGatewayPlugin(
   const newAgentWelcome = await buildNewAgentWelcome({
     engine: { noteAssistantMessage: () => {} },
   });
-  // The mock session owner resolves "main" to the scenario's normalized mainSessionKey.
   const processSessionKey = prepared.scenario.sessionKey?.trim() || "main";
   const statefulInitScript = escapeScriptContent(
     createControlUiPreviewInitScript(newAgentWelcome, processSessionKey) +
@@ -3782,6 +3759,19 @@ async function createMockGatewayPlugin(
       : "";
   return {
     configureServer(server) {
+      if (fixture === "sessions-hub") {
+        server.middlewares.use((req, res, next) => {
+          const pathname = new URL(req.url ?? "/", "http://openclaw.invalid").pathname;
+          const image = SESSIONS_HUB_AVATAR_IMAGES[pathname];
+          if (!image) {
+            next();
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader("content-type", "image/svg+xml");
+          res.end(image);
+        });
+      }
       if (fixture === "avatars") {
         const avatarFills = new Map(
           MOCK_AVATAR_PROFILES.map(({ fill, id }) => [`/api/users/${id}/avatar`, fill]),
@@ -3840,14 +3830,11 @@ async function createMockGatewayPlugin(
         res.end(bootstrapBody);
       });
     },
-    // ui/vite.config.ts registers a placeholder bootstrap-config middleware and
-    // config-file plugins load first, so without "pre" its stub answers every
-    // request and the scenario's bootstrap fields never reach the app.
     enforce: "pre",
     name: "openclaw-control-ui-mock-gateway",
     transformIndexHtml(html) {
       const rosterPreferenceScript = `<script data-openclaw-sidebar-roster>
-        ${fixture === "sidebar-roster" ? 'localStorage.setItem("openclaw:control-ui:community-invite:v2", JSON.stringify({ dismissedAtMs: Date.now() }));' : ""}
+        ${fixture === "sidebar-roster" ? 'localStorage.setItem("openclaw:control-ui:community-invite:v3", JSON.stringify({ dismissedAtMs: Date.now() }));' : ""}
         if (new URLSearchParams(location.search).get("sidebarAgents") === "roster") {
           const gatewayUrl = window["__OPENCLAW_NATIVE_CONTROL_AUTH__"].gatewayUrl;
           const key = "openclaw.control.settings.v1:" + gatewayUrl;
@@ -4029,13 +4016,9 @@ const scenario = await createChatPickerScenario(options.fixture);
 if (options.operatorScopes) {
   scenario.operatorScopes = options.operatorScopes;
 }
-// Vite replaces its deps cache when fixture plugins or mode change. Concurrent
-// mocks need separate owners so one startup cannot invalidate another's modules.
 const cacheRoot = path.join(repoRoot, ".artifacts", "control-ui-mock-vite");
 await mkdir(cacheRoot, { recursive: true });
 const cacheDir = await mkdtemp(path.join(cacheRoot, "server-"));
-// Vite's SIGTERM handler calls process.exit() after closing, bypassing finally.
-// The process owns this cache, so its exit hook is the single cleanup path.
 process.once("exit", () => rmSync(cacheDir, { recursive: true, force: true }));
 let server: ViteDevServer | undefined;
 let sessionDesignSandbox: Awaited<ReturnType<typeof startSessionDesignSandbox>> | undefined;
@@ -4116,7 +4099,6 @@ try {
     ),
   );
 
-  // Vite can exit from its signal handler; close the auxiliary listener with its HTTP owner too.
   server.httpServer?.once("close", () => {
     void sessionDesignSandbox?.close();
   });

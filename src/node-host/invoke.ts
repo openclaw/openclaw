@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  getLegacyExecApprovalsAgentError,
   minSecurity,
   maxAsk,
   normalizeExecApprovals,
@@ -112,8 +113,6 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
   if (typeof params.cwd !== "string") {
     return params;
   }
-  // Resolve before approval planning so the plan, policy, and spawn all bind
-  // the same canonical node-local directory instead of trusting a URI at exec time.
   const resolved = resolveNodeHostedSkillDirectory(params.cwd, nodeId);
   return resolved ? { ...params, cwd: resolved } : params;
 }
@@ -148,13 +147,13 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       .map((candidate) => candidate.sourceSegment);
     complete = segments.length === candidates.length;
   } else {
-    const analysis = analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
+    const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
       return { complete: false, patterns: [] };
     }
     segments = analysis.segments;
   }
-  const coverage = resolveAllowAlwaysPatternCoverage({
+  const coverage = await resolveAllowAlwaysPatternCoverage({
     segments,
     cwd,
     env: params.env,
@@ -252,8 +251,6 @@ function createNodeHostInvocationClient(
       params?: unknown,
       opts?: Parameters<NodeHostClient["request"]>[2],
     ): Promise<T> {
-      // Superseded invocations share their replacement's Gateway id, so late
-      // results, progress, and events must not outlive invocation ownership.
       if (
         signal.aborted &&
         (method === "node.invoke.result" ||
@@ -297,6 +294,7 @@ export async function handleInvoke(
       gatewayUrl: runtime.gatewayUrl,
       gatewayTlsFingerprint: runtime.gatewayTlsFingerprint,
       gatewayCloudflareAccess: runtime.gatewayCloudflareAccess,
+      io: runtime.pluginCommandIo,
       signal: runtime.signal,
     });
     const result = workerSupervisorResult.handled
@@ -377,6 +375,11 @@ export async function handleInvoke(
         if (!params.file || typeof params.file !== "object") {
           throw new Error("INVALID_REQUEST: exec approvals file required");
         }
+        const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+        if (legacyAgentError) {
+          await response.invalid(legacyAgentError);
+          return;
+        }
         normalized = normalizeExecApprovals(params.file);
       } catch (err) {
         await response.invalid(err);
@@ -386,7 +389,6 @@ export async function handleInvoke(
       let snapshot: ExecApprovalsSnapshot;
       let context: ReturnType<typeof captureOpenClawStateWorkerContext>;
       try {
-        // A stale save must not initialize state before its base hash is checked.
         context = captureOpenClawStateWorkerContext();
         snapshot = await readExecApprovalsSnapshotAsync(context);
         assertCurrent();
@@ -519,6 +521,7 @@ export async function handleInvoke(
             ? await invokeNodeWorkerComputerCommand({
                 paramsJSON: frame.paramsJSON,
                 computer: runtime.workerComputer!,
+                serverCapabilities: invocationClient.serverCapabilities,
                 invoke: (innerCommand, paramsJSON) =>
                   invokePlugin(innerCommand, paramsJSON, undefined, invokeContext),
               })
@@ -530,7 +533,6 @@ export async function handleInvoke(
         return;
       }
     } catch (err) {
-      // Only the exact current owner's exact framed failure may bypass its aborted-client fence.
       const failureResponse = runtime.canReportAbortedFailure?.(err)
         ? createNodeInvokeResponder(client, frame)
         : response;
@@ -556,8 +558,6 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
-        // Omitted caller policy retains the approval-preparation contract. A caller can
-        // narrow local policy, but cannot turn a restrictive node into an ordinary launch.
         const bindApproval =
           params.security === undefined ||
           params.ask === undefined ||
@@ -566,7 +566,7 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const prepared = buildSystemRunApprovalPlan(params, bindApproval);
+        const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
         if (!prepared.ok) {
           await response.error(
             "INVALID_REQUEST",
@@ -593,6 +593,7 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
+          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
@@ -645,16 +646,12 @@ export async function handleInvoke(
       sendNodeEvent: async (event, payload) => {
         try {
           await invocationClient.request("node.event", buildNodeEventParams(event, payload));
-        } catch {
-          // ignore: node events are best-effort
-        }
+        } catch {}
       },
       sendInvokeResult: response.send,
       preferMacAppExecHost,
     });
   } catch (err) {
-    // Gateway events launch this handler without awaiting it. Consume unexpected
-    // failures here so one bad request cannot terminate the node-host process.
     logWarn(
       `node host invoke failed (command=${frame.command ?? "unknown"}, id=${frame.id}): ${String(err)}`,
     );

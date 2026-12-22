@@ -9,6 +9,7 @@ type BootstrapFixtureScenario = Pick<
   ControlUiBootstrapConfig,
   | "basePath"
   | "assistantName"
+  | "assistantAvatar"
   | "assistantAgentId"
   | "serverVersion"
   | "serverBuildId"
@@ -18,6 +19,8 @@ type BootstrapFixtureScenario = Pick<
   | "terminalEnabled"
   | "cliAgentsEnabled"
   | "pluginAssetsRequireAuth"
+  | "openclawIdEnabled"
+  | "audioRecordingsEnabled"
 > & {
   bootstrapPreferences?: ControlUiBootstrapConfig["preferences"];
   methodResponses: Record<string, unknown>;
@@ -32,6 +35,8 @@ export function buildControlUiMockBootstrapConfig(
   return {
     preferences: normalizedScenario.bootstrapPreferences,
     pluginAssetsRequireAuth: normalizedScenario.pluginAssetsRequireAuth,
+    openclawIdEnabled: normalizedScenario.openclawIdEnabled,
+    audioRecordingsEnabled: normalizedScenario.audioRecordingsEnabled,
     pluginFrameGrants: (normalizedScenario.pluginAssetsRequireAuth
       ? (nativeCatalog?.plugins ?? [])
       : []
@@ -44,7 +49,7 @@ export function buildControlUiMockBootstrapConfig(
     automaticallyFetchFavicons: normalizedScenario.automaticallyFetchFavicons,
     communityInvite: normalizedScenario.communityInvite,
     assistantAgentId: normalizedScenario.assistantAgentId,
-    assistantAvatar: "",
+    assistantAvatar: normalizedScenario.assistantAvatar,
     assistantName: normalizedScenario.assistantName,
     basePath: normalizedScenario.basePath,
     devGitBranch: normalizedScenario.devGitBranch || undefined,
@@ -56,7 +61,6 @@ export function buildControlUiMockBootstrapConfig(
   };
 }
 
-/** Serve the same authenticated document seed as the Gateway, before app code starts. */
 export async function installControlUiMockBootstrapDocument(
   page: Page,
   bootstrap: ControlUiBootstrapConfig,

@@ -17,13 +17,18 @@ import {
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../../infra/runtime-worker-url.js";
-import { TUNNEL_EXIT_UNAVAILABLE, type TunnelReadyMessage } from "../tunnel-ipc.js";
+import {
+  parseTunnelToGatewayMessage,
+  TUNNEL_EXIT_UNAVAILABLE,
+  type TunnelReadyMessage,
+} from "../tunnel-ipc.js";
 import { createTunnelSupervisor, type TunnelSupervisor } from "../tunnel-supervisor.js";
 import { loadIrohBinding, type IrohBinding } from "./addon.js";
+import { FrameReader, writeFrame } from "./frames.js";
+import { ed25519PublicKeyHex, loadOrCreateEndpointKey, stagedKeyPath } from "./keyfile.js";
+import { BROWSER_CHANNEL_ALPN_BYTES } from "./server.js";
 import { createTunnelTestClient } from "./tunnel-client.test-support.js";
 
-// Runs the real tunnel child (production entry, supervisor launch path) against a
-// stand-in Gateway on a Unix socket. Needs the iroh binding; skipped without it.
 let binding: IrohBinding | undefined;
 try {
   binding = loadIrohBinding();
@@ -221,7 +226,6 @@ describe.skipIf(!binding)("tunnel child", () => {
   it("closes a live connection with revoked when membership drops the key", async () => {
     const { client, session } = await admittedClient();
     try {
-      // connect() resolves before the server admits; one exchange proves admission.
       expect((await session.http("GET", "/echo", [])).head.status).toBe(200);
       supervisor.pushMembership(2, []);
       const closed = await session.conn.closed();
@@ -231,7 +235,6 @@ describe.skipIf(!binding)("tunnel child", () => {
     }
   });
 
-  // Without forced termination, a serving child must still leave once the Gateway goes.
   it.each(["disconnect", "SIGTERM"] as const)(
     "exits 0 by itself after %s",
     async (how) => {
@@ -268,7 +271,132 @@ describe.skipIf(!binding)("tunnel child", () => {
   );
 });
 
-// Forks the production child entry the way its supervisor does.
+describe.skipIf(!binding)("tunnel child for a linked claw", () => {
+  const supervisors: TunnelSupervisor[] = [];
+  afterAll(async () => {
+    await Promise.all(supervisors.map((started) => started.stop()));
+  });
+
+  async function startBound(keyPath: string, expected: string) {
+    const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
+    const bound = createTunnelSupervisor({
+      launch: { entry, execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1) },
+      startMessage: () => ({
+        type: "start",
+        relayUrl: "http://127.0.0.1:9/",
+        keyPath,
+        expectedEndpointKey: expected,
+        bindAddr: "127.0.0.1:0",
+        ingress: { socketPath: path.join(dir, "ingress.sock"), proxyToken: PROXY_TOKEN },
+        forwardedProto: "https",
+      }),
+      log: { info: () => {}, warn: () => {} },
+    });
+    supervisors.push(bound);
+    bound.start();
+    await vi.waitFor(() => expect(["running", "key_refused"]).toContain(bound.status().state), {
+      timeout: 20_000,
+    });
+    return bound.status();
+  }
+
+  it("serves on the key file that holds the bound K_srv", async () => {
+    const keyPath = path.join(dir, "bound", "endpoint.key");
+    const expected = `iroh:${ed25519PublicKeyHex((await loadOrCreateEndpointKey(keyPath)).key)}`;
+    expect(await startBound(keyPath, expected)).toMatchObject({
+      state: "running",
+      endpointKey: expected,
+    });
+  }, 30_000);
+
+  it("promotes a staged K_srv that the binding names", async () => {
+    const keyPath = path.join(dir, "staged", "endpoint.key");
+    await loadOrCreateEndpointKey(keyPath);
+    const { key: next } = await loadOrCreateEndpointKey(stagedKeyPath(keyPath));
+    const expected = `iroh:${ed25519PublicKeyHex(next)}`;
+    expect(await startBound(keyPath, expected)).toMatchObject({
+      state: "running",
+      endpointKey: expected,
+    });
+    expect(fs.readFileSync(keyPath)).toEqual(next);
+    expect(fs.existsSync(stagedKeyPath(keyPath))).toBe(false);
+  }, 30_000);
+
+  it("stays off without creating a key when the bound K_srv is gone", async () => {
+    const keyPath = path.join(dir, "lost", "endpoint.key");
+    const expected = `iroh:${ed25519PublicKeyHex((await loadOrCreateEndpointKey(keyPath)).key)}`;
+    fs.rmSync(keyPath);
+    expect(await startBound(keyPath, expected)).toEqual({
+      state: "key_refused",
+      reason: "keys_missing",
+    });
+    expect(fs.readdirSync(path.dirname(keyPath))).toEqual([]);
+  }, 30_000);
+});
+
+it.skipIf(!binding)(
+  "keeps the parent channel ID until the admitted browser disconnects",
+  async () => {
+    const child = forkChild();
+    const endpoint = await loadIrohBinding().bind({
+      secretKey: crypto.getRandomValues(new Uint8Array(32)),
+      ipTransports: false,
+      bindAddr: "127.0.0.1:0",
+    });
+    const started = Promise.withResolvers<TunnelReadyMessage>();
+    const released = Promise.withResolvers<number>();
+    const requests: string[] = [];
+    child.on("message", (raw) => {
+      const message = parseTunnelToGatewayMessage(raw);
+      if (message?.type === "ready") {
+        started.resolve(message);
+      } else if (message?.type === "channel-hello") {
+        requests.push(`${message.type}:${message.id}`);
+        child.send({ type: "channel-challenge", id: message.id, challenge: new Uint8Array(4659) });
+      } else if (message?.type === "channel-response") {
+        requests.push(`${message.type}:${message.id}`);
+        child.send({ type: "channel-accepted", id: message.id, receipt: new Uint8Array(4627) });
+      } else if (message?.type === "channel-cancel") {
+        released.resolve(message.id);
+      }
+    });
+    try {
+      child.send({
+        type: "start",
+        browserChannel: true,
+        relayUrl: "http://127.0.0.1:9/",
+        keyPath: path.join(dir, "channel", "endpoint.key"),
+        bindAddr: "127.0.0.1:0",
+        ingress: { socketPath: path.join(dir, "ingress.sock"), proxyToken: PROXY_TOKEN },
+        forwardedProto: "https",
+      });
+      child.send({ type: "membership", seq: 1, admitted: [`iroh:${endpoint.id()}`] });
+      const info = await started.promise;
+      const conn = await endpoint.connect(info.endpointKey.slice(5), BROWSER_CHANNEL_ALPN_BYTES, {
+        directAddrs: info.directAddrs.filter((a) => a.startsWith("127.0.0.1:")),
+      });
+      const { send, recv } = await conn.openBi();
+      const reader = new FrameReader(recv);
+      await writeFrame(send, new Uint8Array(32));
+      expect((await reader.next())?.length).toBe(4659);
+      await writeFrame(send, new Uint8Array(4691));
+      await send.finish();
+      expect((await reader.next())?.length).toBe(4627);
+      expect(await reader.next()).toBeNull();
+      expect(requests).toEqual(["channel-hello:1", "channel-response:1"]);
+      conn.close(0, "done");
+      expect(await released.promise).toBe(1);
+    } finally {
+      await endpoint.close();
+      if (child.connected) {
+        const exited = once(child, "exit");
+        child.disconnect();
+        await exited;
+      }
+    }
+  },
+);
+
 function forkChild() {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
   return fork(fileURLToPath(entry), [], {
@@ -278,7 +406,6 @@ function forkChild() {
   });
 }
 
-// The production child must leave on its own, with the status its supervisor reads.
 describe.skipIf(binding)("tunnel child without the iroh binding", () => {
   it("exits by itself as transport unavailable", async () => {
     const child = forkChild();

@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
+import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
 type ProjectionInput = Parameters<SidebarSessionProjection["project"]>[0];
 
@@ -14,6 +17,62 @@ beforeEach(() => {
   projection = new SidebarSessionProjection();
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("reuses the held Home lookup across routed lineage changes", () => {
+  const key = vi.fn(() => " AGENT:MAIN:MAIN ");
+  const home = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+    updatedAt: 1,
+  };
+  const rows = [home];
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  key.mockClear();
+  expect(
+    projection.mainSessionRow("main", rows, {
+      key: "agent:main:other",
+      kind: "direct",
+      updatedAt: 1,
+    }),
+  ).toBe(home);
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  expect(key).not.toHaveBeenCalled();
+  const successor = { key: "agent:main:main", kind: "direct" as const, updatedAt: 2 };
+  expect(projection.mainSessionRow("main", [successor], null)).toBe(successor);
+  expect(projection.mainSessionRow("agent:work:main", rows, successor)).toBeNull();
+  expect(projection.mainSessionRow("main", [], successor)).toBe(successor);
+});
+
+it("reuses one roster across interleaved Home keys without holding lineage", () => {
+  const key = vi.fn(() => "agent:main:chat");
+  const chat = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+  };
+  const main = { key: "main", kind: "direct" as const };
+  const work = { ...main, key: "AGENT:WORK:MAIN" };
+  const rows = [main, chat, work, { ...work, key: "agent:work:main" }];
+  const missing = { ...main, key: "agent:other:main" };
+
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(projection.mainSessionRow(missing.key, rows, missing)).toBe(missing);
+  expect(key).toHaveBeenCalledTimes(1);
+  key.mockClear();
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(projection.mainSessionRow(missing.key, rows, null)).toBeNull();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [missing, chat, work, main], null)).toBe(missing);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [...rows, missing], null)).toBe(missing);
+});
+
 const project = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput> = {}) =>
   projection.project(projectionInput(rows, overrides));
 const sectionIds = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>
@@ -42,11 +101,13 @@ function projectionInput(
 ): ProjectionInput {
   return {
     rows,
-    selectedSessionKey: null,
+    route: NO_SIDEBAR_ROUTE_SELECTION,
     grouping: "category",
     knownGroups: [],
     collapsedSections: new Set(),
     emptyGroupsMode: "filtering",
+    showEmptyOther: false,
+    draggingPinToOther: false,
     ownerFilter: null,
     visibleSessionLimits: new Map(),
     sortMode: "created",
@@ -59,6 +120,30 @@ function projectionInput(
     ...overrides,
   };
 }
+
+it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
+  const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
+  const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;
+  const rows = [
+    sessionRow("oc-review", { workContext: openclaw, category: "Review" }),
+    sessionRow("cb-review", { workContext: crabbox, category: "Review" }),
+    sessionRow("oc-direct", { workContext: openclaw }),
+  ];
+  const result = project(rows, {
+    grouping: "project",
+    nestProjectGroups: true,
+    collapsedSections: new Set([projectSessionGroupId(crabbox.path, "Review")]),
+  });
+  expect(result.visibleRows.map(({ label }) => label)).toEqual(["oc-direct", "oc-review"]);
+  expect(
+    result.sections
+      .filter((section) => section.project)
+      .map(({ totalRowCount, visibleRowCount }) => [totalRowCount, visibleRowCount]),
+  ).toEqual([
+    [1, 1],
+    [2, 2],
+  ]);
+});
 
 const narrate = (session: SidebarRecentSession, line: string) =>
   project([session], {
@@ -118,7 +203,6 @@ describe("SidebarSessionProjection personal pins", () => {
         projectionInput(rows, { grouping, pinnedKeys }),
       );
       const ungrouped = sections.find((section) => section.id === "ungrouped")!;
-      // Archived pins stay in place so the archived view can still list them.
       expect(ungrouped.rows.map((row) => row.key)).toEqual([
         "agent:main:archived",
         "agent:main:plain",
@@ -148,6 +232,75 @@ it("hides empty filtered native groups and preserves other section owners", () =
   expect(unfiltered.sections.map(({ id }) => id)).toContain("category:Empty");
   expect(unfiltered.sections[0]).toMatchObject({ totalRowCount: 1, visibleRowCount: 0 });
   expect(sectionIds(rows, { ...input, emptyGroupsMode: "never" })).toContain("category:Empty");
+});
+
+it("continues native Other on scroll only with grouping set to none", () => {
+  const rows = Array.from({ length: 20 }, (_, index) => sessionRow(`row-${index}`));
+  const alpha = rows.map((row) => ({ ...row, category: "Alpha" }));
+  const continues = (sessions: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>
+    project(sessions, overrides).sections.map(({ id, continuesOnScroll }) => [
+      id,
+      continuesOnScroll,
+    ]);
+  expect(continues(rows, { grouping: "none" })).toEqual([["ungrouped", true]]);
+  expect(continues(rows, {})).toEqual([["ungrouped", false]]);
+  expect(continues(alpha, { knownGroups: ["Alpha"] })).toEqual([["category:Alpha", false]]);
+  expect(continues(rows, { grouping: "none", catalogIds: ["external"] })).toEqual([
+    ["ungrouped", true],
+    ["catalog:external", false],
+  ]);
+  expect(
+    continues(alpha, { knownGroups: ["Alpha"], showEmptyOther: true, statusFilter: "all" }),
+  ).toEqual([
+    ["category:Alpha", false],
+    ["ungrouped", false],
+  ]);
+});
+
+it("retains off-page public chats when an Incognito checkout is on page one", () => {
+  const publicRows = Array.from({ length: 30 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const privateRow = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const saved = snapshotSections(project([privateRow, ...publicRows]).sections, new Set());
+  expect(saved.sections[0]?.rows).toHaveLength(14);
+  expect(saved.sections[0]?.totalRowCount).toBe(30);
+  expect(JSON.stringify(saved)).not.toContain("private");
+});
+
+it("counts only public chats in a saved page with an off-page Incognito checkout", () => {
+  const rows = Array.from({ length: 15 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const hidden = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const { sections } = project([...rows, hidden]);
+  expect(sections[0]?.totalRowCount).toBe(16);
+  const saved = snapshotSections(sections, new Set());
+  expect(saved.sections[0]?.totalRowCount).toBe(15);
+  expect(JSON.stringify(saved)).not.toContain("private");
+  expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");
+});
+
+it.each([false, true])("signals hidden work without changing page order (peer: %s)", (peer) => {
+  const rows = [
+    ...Array.from({ length: 15 }, (_, i) => sessionRow(`chat-${i}`)),
+    sessionRow("running"),
+    sessionRow("selected"),
+  ];
+  if (peer) {
+    rows.push(sessionRow("peer", { category: "Team" }));
+  }
+  const route = markSidebarRoute("selected", "selected");
+  const other = () =>
+    project(rows, { route }).sections.find((section) => section.id === "ungrouped");
+  const before = other();
+  expect(before?.renderHeader).toBe(peer);
+  expect(before?.hiddenRunning).toBe(false);
+  rows[15] = sessionRow("running", { workSession: true, yieldWaitReasons: ["background-command"] });
+  expect(other()?.hiddenRunning).toBe(true);
+  rows[15] = sessionRow("running");
+  expect(other()?.hiddenRunning).toBe(false);
+  rows[15] = runningRow({ workSession: true });
+  const after = other();
+  expect(after?.hiddenRunning).toBe(true);
+  expect(after?.rows.map((r) => r.key)).toEqual(before?.rows.map((r) => r.key));
+  expect(after?.rows.at(-1)?.key).toBe("selected");
 });
 
 it("retains unloaded group destinations until the session list establishes their contents", () => {
@@ -204,75 +357,43 @@ it("promotes newly created sessions without losing the order of existing peers",
   ]);
 });
 
-it("reveals newly added children while preserving a manual collapse through ordinary updates", () => {
+it("preserves Show more as background children change", () => {
   const parent = parentRow("first", "second");
-  project([sessionRow(parent.key)]);
   project([parent]);
-  expect(projection.children.isExpanded(parent.key)).toBe(true);
-  expect(projection.children.toggle(parent.key)).toEqual({ expanded: false });
-
-  project([parentRow("second", "first")]);
-  expect(projection.children.isExpanded(parent.key)).toBe(false);
-
-  // Compare identities, not counts: one child can replace another between snapshots.
-  project([parentRow("second", "third")]);
-  expect(projection.children.isExpanded(parent.key)).toBe(true);
-
+  projection.children.toggle(parent.key);
   projection.children.showMore(parent.key);
-  project([parentRow("second", "third", "fourth")]);
+  project([parentRow("second", "third")]);
   expect(projection.children.isFullyShown(parent.key)).toBe(true);
 });
 
-it.each(["route placeholder", "restored collapse"])(
-  "baselines children from a %s before revealing additions",
-  (origin) => {
-    if (origin === "route placeholder") {
-      project([sessionRow("parent")], { listLoaded: false });
-    } else {
-      projection.children.restore([{ key: "parent", childrenDisplayMode: "collapsed-by-user" }]);
-    }
-    project([parentRow("first")]);
-    expect(projection.children.isExpanded("parent")).toBe(false);
-    project([parentRow("first", "second")]);
-    expect(projection.children.isExpanded("parent")).toBe(true);
-  },
-);
-
-it("preserves restored expansion through the live handoff but clears it on a later connection", () => {
+it("keeps explicit disclosure through the live handoff without restoring ambiguous old opens", () => {
   const rows = [
     sessionRow("expanded"),
     sessionRow("fully-shown"),
-    sessionRow("collapsed", { containsActiveDescendant: true }),
-    sessionRow("untouched", { containsActiveDescendant: true }),
+    sessionRow("collapsed"),
+    sessionRow("old-open"),
   ];
   project([]);
+  projection.children.toggle("expanded");
   projection.children.restore([
-    { key: "expanded", childrenDisplayMode: "expanded" },
+    { key: "expanded", childrenDisplayMode: projection.children.capture("expanded") },
     { key: "fully-shown", childrenDisplayMode: "expanded-fully" },
     { key: "collapsed", childrenDisplayMode: "collapsed-by-user" },
-    { key: "untouched", childrenDisplayMode: projection.children.capture("untouched") },
+    { key: "old-open", childrenDisplayMode: "expanded" },
   ]);
   expect(projection.children.isExpanded("expanded")).toBe(true);
   expect(projection.children.isFullyShown("fully-shown")).toBe(true);
+  expect(projection.children.isExpanded("old-open")).toBe(false);
   const liveConnection = {};
   project(rows, { connectionIdentity: liveConnection, listSource: {} });
   expect(projection.children.isExpanded("expanded")).toBe(true);
   expect(projection.children.isFullyShown("fully-shown")).toBe(true);
-  expect(projection.children.isExpanded("collapsed")).toBe(false);
-  expect(projection.children.isExpanded("untouched")).toBe(true);
+  expect(projection.children.capture("collapsed")).toBe("collapsed-by-user");
+  expect(projection.children.isExpanded("old-open")).toBe(false);
   project(rows, { connectionIdentity: {} });
   expect(projection.children.isExpanded("expanded")).toBe(false);
   expect(projection.children.isFullyShown("fully-shown")).toBe(false);
-  expect(projection.children.isExpanded("collapsed")).toBe(true);
-});
-
-it("keeps an explicitly collapsed parent closed when a later descendant becomes active", () => {
-  const active = sessionRow("parent", { containsActiveDescendant: true });
-  project([active]);
-  expect(projection.children.toggle(active.key)).toEqual({ expanded: false });
-  project([sessionRow("parent")]);
-  project([active]);
-  expect(projection.children.isExpanded("parent")).toBe(false);
+  expect(projection.children.capture("collapsed")).toBeUndefined();
 });
 
 it("forgets expansion when a session disappears before returning", () => {
@@ -332,22 +453,13 @@ it("never leaks a held backing-work subtitle into a catalog display that omits o
 
 it("reveals late active ancestry once per navigation without changing other disclosure choices", () => {
   const treeProjection = new SidebarSessionProjection();
-  const leaf = sessionRow("leaf", { active: true, visuallyActive: true });
-  const middle = sessionRow("middle", {
-    children: [leaf],
-    childSessionKeys: [leaf.key],
-    containsActiveDescendant: true,
-  });
-  const root = sessionRow("root", {
-    children: [middle],
-    childSessionKeys: [middle.key],
-    containsActiveDescendant: true,
-  });
+  const leaf = sessionRow("leaf");
+  const middle = sessionRow("middle", { children: [leaf], childSessionKeys: [leaf.key] });
+  const root = sessionRow("root", { children: [middle], childSessionKeys: [middle.key] });
   const runningChild = sessionRow("unrelated-running", { hasActiveRun: true });
   const unrelated = sessionRow("unrelated", {
     children: [runningChild],
     childSessionKeys: [runningChild.key],
-    containsActiveDescendant: true,
   });
   treeProjection.children.restore(
     [root, middle, unrelated].map(({ key }) => ({
@@ -358,7 +470,14 @@ it("reveals late active ancestry once per navigation without changing other disc
   const projectTree = (
     rows: SidebarRecentSession[],
     selectedSessionKey: string | null = leaf.key,
-  ) => treeProjection.project(projectionInput(rows, { selectedSessionKey }));
+  ) =>
+    treeProjection.project(
+      projectionInput(rows, {
+        route: selectedSessionKey
+          ? markSidebarRoute(selectedSessionKey, selectedSessionKey)
+          : NO_SIDEBAR_ROUTE_SELECTION,
+      }),
+    );
   projectTree([sessionRow(root.key), unrelated]);
   expect(treeProjection.children.isExpanded(root.key)).toBe(false);
   projectTree([root, unrelated]);
@@ -370,14 +489,10 @@ it("reveals late active ancestry once per navigation without changing other disc
   projectTree([root, unrelated]);
   expect(treeProjection.children.isFullyShown(root.key)).toBe(true);
   expect(treeProjection.children.isExpanded(middle.key)).toBe(false);
-  // A partial refresh is not a navigation away from the selected session.
   projectTree([
     {
       ...root,
-      containsActiveDescendant: false,
-      children: [
-        { ...middle, children: [], loadingChildren: true, containsActiveDescendant: false },
-      ],
+      children: [{ ...middle, children: [], loadingChildren: true }],
     },
     unrelated,
   ]);
@@ -391,15 +506,17 @@ it("reveals late active ancestry once per navigation without changing other disc
 
 it("keeps the selected descendant's root visible beyond the first sidebar page", () => {
   const treeProjection = new SidebarSessionProjection();
-  const selected = sessionRow("selected", { active: true, visuallyActive: true });
+  const selected = sessionRow("selected");
   const ancestor = sessionRow("older-ancestor", {
     childSessionKeys: [selected.key],
     children: [selected],
-    containsActiveDescendant: true,
   });
   const quietRoots = Array.from({ length: 30 }, (_, index) => sessionRow("quiet-" + index));
   const projected = treeProjection.project(
-    projectionInput([...quietRoots, ancestor], { grouping: "none" }),
+    projectionInput([...quietRoots, ancestor], {
+      grouping: "none",
+      route: markSidebarRoute(selected.key, selected.key),
+    }),
   );
   expect(treeProjection.children.isExpanded(ancestor.key)).toBe(true);
   expect(projected.sections.flatMap(({ rows }) => rows.map(({ key }) => key))).toContain(

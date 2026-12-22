@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI reasoning stream follow" });
 
-// Adapted from leapdragon's scroll regression; layout is the observable contract.
 suite.define(() => {
   it("follows reasoning, respects a reader scrolling up, and resumes at the end", async () => {
     await suite.withPage(
@@ -52,7 +52,10 @@ suite.define(() => {
         };
 
         await streamReasoning(24);
+        await pane.getByRole("button", { name: "Reasoning", exact: true }).click();
         await expect.poll(async () => (await geometry()).scrollHeight).toBeGreaterThan(480);
+        await thread.hover();
+        await page.mouse.wheel(0, 100_000);
         await expect.poll(async () => (await geometry()).distanceFromEnd).toBeLessThanOrEqual(8);
         await streamReasoning(12);
         await expect.poll(async () => (await geometry()).distanceFromEnd).toBeLessThanOrEqual(8);
@@ -60,6 +63,7 @@ suite.define(() => {
         await thread.hover();
         await page.mouse.wheel(0, -240);
         await expect.poll(async () => (await geometry()).distanceFromEnd).toBeGreaterThan(100);
+        await waitForTranscriptScrollIdle(thread);
         const released = await geometry();
         await streamReasoning(12);
         await expect

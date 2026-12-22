@@ -1,14 +1,19 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
+  getSqliteDatabaseAdmissionSourceForPath,
+  prepareSqliteDatabaseAdmissionAsync,
   readSqliteDatabaseScopedWriteTokenForPath,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
+import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   assertAgentDatabaseTerminalOpenAllowed,
   revalidateAgentDatabaseTerminalOpenAsync,
 } from "../../state/openclaw-agent-db-terminal.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { observeSessionTranscriptDatabase } from "./prepared-session-store.js";
 import {
   prepareSqliteTranscriptReadScope,
   toDatabaseOptions,
@@ -33,6 +38,7 @@ import type { SessionTranscriptContextSelection } from "./session-history-read.t
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import type { SessionTranscriptMaintenanceRead } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptCohort } from "./session-transcript-read-cohort.js";
+import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 import {
   resolveSessionTranscriptReadFence,
   resolveSqliteSessionTranscriptReadFence,
@@ -41,7 +47,7 @@ import {
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import {
   historyLane,
-  targetDiscoveryLane,
+  sessionStoreLane,
   type SessionHistoryWorkerLane,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -53,9 +59,10 @@ import {
   type SessionTranscriptCurrentTurnEntryRequest,
 } from "./session-transcript-worker.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
-import { cloneTranscriptView } from "./transcript-snapshot.js";
+import { freezeTranscriptSnapshot } from "./transcript-snapshot.js";
 import {
   captureSessionTranscriptTargetBinding,
+  sameSessionTranscriptTargetBinding,
   type CapturedSessionTranscriptTargetBinding,
 } from "./transcript-target-binding.js";
 import {
@@ -66,10 +73,24 @@ import {
 type PendingHydration = {
   promise: Promise<PreparedSessionTranscriptHydration>;
   signal?: AbortSignal;
-  readers: number;
 };
-// Only in-flight reads share transport work; completed snapshots belong to the actor replica.
 const pendingHydrations = new WeakMap<SessionHistoryWorkerLane, Map<string, PendingHydration>>();
+
+export type SessionTranscriptHydrationReuse = {
+  target: SessionTranscriptRuntimeTarget;
+  identity: DatabaseFileIdentity;
+  admission: ReturnType<typeof resolveSessionTranscriptReadFence>;
+  snapshot: Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>["snapshot"];
+};
+
+function ownHydration(prepared: PreparedSessionTranscriptHydration) {
+  freezeTranscriptSnapshot(prepared.snapshot);
+  if (prepared.kind === "bounded") {
+    delete prepared.residentRows;
+    freezeTrustedJsonSnapshot(prepared.transcript);
+  }
+  return Object.freeze(prepared);
+}
 
 type SessionTranscriptHydrationReader = {
   target: CapturedSessionTranscriptTargetBinding;
@@ -78,6 +99,8 @@ type SessionTranscriptHydrationReader = {
   readCohort?: (
     selection: NonNullable<SessionEntryCohortRequest["transcript"]>,
     consume: (prepared: PreparedSessionTranscriptHydration) => void,
+    readBeforeWriteSettlement?: boolean,
+    reuse?: SessionTranscriptHydrationReuse,
   ) => Promise<void>;
   readCurrentTurnEntry: (
     request: SessionTranscriptCurrentTurnEntryRequest,
@@ -93,7 +116,6 @@ type SessionTranscriptHydrationReader = {
   >;
 };
 
-/** Capture identity before queueing; a missing file remains the creation owner's responsibility. */
 export function prepareSessionTranscriptHydration(
   source: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv },
   limits?: SessionTranscriptContextSelection,
@@ -121,42 +143,44 @@ export function prepareSessionTranscriptHydration(
               primaryConversation: await resolveCurrentSessionPrimaryConversation(memory.target),
             };
           }
-          return prepared;
+          return ownHydration(prepared);
         }
         memory.assertCurrent();
-        return limits
-          ? {
-              kind: "bounded",
-              snapshot: {
-                activeLeafEntryId: null,
-                version: version(),
-                events: [],
-                opaqueParents: new Map(),
-                parents: new Map(),
-                firstKeptRanges: new Map(),
-                persistedSuffixStartSeq: 0,
-                boundaryCount: 0,
-                serializedBytes: 0,
-                totalEvents: 0,
-                transcriptMutationAt: null,
-                truncated: false,
-                completeActivePath: true,
+        return ownHydration(
+          limits
+            ? {
+                kind: "bounded",
+                snapshot: {
+                  activeLeafEntryId: null,
+                  version: version(),
+                  events: [],
+                  opaqueParents: new Map(),
+                  parents: new Map(),
+                  firstKeptRanges: new Map(),
+                  persistedSuffixStartSeq: 0,
+                  boundaryCount: 0,
+                  serializedBytes: 0,
+                  totalEvents: 0,
+                  transcriptMutationAt: null,
+                  truncated: false,
+                  completeActivePath: true,
+                },
+                ...(options?.compaction
+                  ? {
+                      compaction: {
+                        sessionTarget: memory.target,
+                        entry: undefined,
+                        runtimeEntry: undefined,
+                        primaryConversation: undefined,
+                      },
+                    }
+                  : {}),
+              }
+            : {
+                kind: "full",
+                snapshot: { events: [], eventJson: [], eventSeqs: [], version: version() },
               },
-              ...(options?.compaction
-                ? {
-                    compaction: {
-                      sessionTarget: memory.target,
-                      entry: undefined,
-                      runtimeEntry: undefined,
-                      primaryConversation: undefined,
-                    },
-                  }
-                : {}),
-            }
-          : {
-              kind: "full",
-              snapshot: { events: [], eventJson: [], eventSeqs: [], version: version() },
-            };
+        );
       },
       readCurrentTurnEntry: async (request) => {
         if (!memory.missing) {
@@ -172,6 +196,9 @@ export function prepareSessionTranscriptHydration(
         memory.assertCurrent();
         return {
           kind: "transcript-maintenance",
+          ...(request.operation === "code-mode-store" && request.leafEntryId === null
+            ? { store: { writes: new Map(), incremental: false } }
+            : {}),
           ...(request.operation === "custom-branch" && request.leafEntryId === null
             ? { events: [] }
             : {}),
@@ -194,6 +221,7 @@ export function prepareSessionTranscriptHydration(
     };
   }
   const target = captureSessionTranscriptTargetBinding(source);
+  const selectedTarget = { ...target };
   const contextLimits = limits ? { ...limits } : undefined;
   const receipt = resolveSessionTranscriptReadFence(target);
   const admission = receipt ? { ...receipt } : undefined;
@@ -228,7 +256,6 @@ export function prepareSessionTranscriptHydration(
               () => readInWorker(owner, resolvedScope),
             );
           } finally {
-            // An absent-store reply must not hide a revoked read owner.
             owner.assertCurrent();
           }
         },
@@ -272,16 +299,19 @@ export function prepareSessionTranscriptHydration(
     if (!prepared) {
       return undefined;
     }
+    const databasePath =
+      hot.target.database.kind === "file" ? hot.target.database.nativeLocation : target.storePath;
+    observeSessionTranscriptDatabase(selectedTarget, databasePath);
     runWithSessionTranscriptReadFence(admission, () =>
       resolveSqliteSessionTranscriptReadFence({
-        database: { path: target.storePath },
+        database: { path: databasePath },
         ...target,
       }),
     );
     if (selection) {
       const transcript = readSessionActorTranscriptAnchors(
         hot,
-        { agentId: target.agentId, path: target.storePath, sessionId: target.sessionId },
+        { agentId: target.agentId, path: databasePath, sessionId: target.sessionId },
         selection,
         retained?.tail,
         retained?.anchors,
@@ -289,9 +319,7 @@ export function prepareSessionTranscriptHydration(
       if (!transcript) {
         return undefined;
       }
-      prepared.transcript = structuredClone(transcript);
-    } else {
-      delete prepared.transcript;
+      return ownHydration({ ...prepared, transcript });
     }
     return prepared;
   };
@@ -321,27 +349,76 @@ export function prepareSessionTranscriptHydration(
     owner: SessionHistoryWorkerDatabase,
     input: Parameters<SessionHistoryWorkerDatabase["readTranscript"]>[0],
     readerLane = lane ?? historyLane,
+    reuse?: SessionTranscriptHydrationReuse,
   ): Promise<PreparedSessionTranscriptHydration> => {
     const resolved = input.resolvedScope;
+    const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
+    observeSessionTranscriptDatabase(selectedTarget, databasePath);
     const retained = input.compaction ? undefined : retainedRead(input.transcript, resolved);
     if (retained) {
       return retained;
     }
-    // Full exports stream into caller-owned channels; compaction also carries live entry facts.
     if (!contextLimits || "compaction" in contextLimits || input.compaction) {
       return owner.readTranscript(input, signal);
+    }
+    const selection = input.transcript;
+    if (
+      reuse &&
+      input.expectedIdentity &&
+      input.expectedIdentity.key === reuse.identity.key &&
+      input.expectedIdentity.birthtime === reuse.identity.birthtime &&
+      selection?.replayValidation &&
+      selection.sessionKey === resolved.sessionKey &&
+      reuse.admission === receipt &&
+      sameSessionTranscriptTargetBinding(reuse.target, selectedTarget)
+    ) {
+      try {
+        const transcript = await owner.readAnchors(
+          {
+            resolved: { ...resolved, sessionKey: selection.sessionKey },
+            expectedIdentity: input.expectedIdentity,
+            preparedEntry: input.preparedEntry,
+            selection: { ...selection, contextValidation: { version: reuse.snapshot.version } },
+          },
+          signal,
+        );
+        if (transcript.contextValidated && transcript.replayValidated === "current") {
+          return ownHydration({ kind: "bounded", snapshot: reuse.snapshot, transcript });
+        }
+      } catch (error) {
+        if (!(error instanceof SessionTranscriptReadFenceError)) {
+          throw error;
+        }
+      }
     }
     const load = () =>
       owner.readTranscript(input, signal).then((prepared) => {
         retainRead(prepared, resolved);
-        return prepared;
+        return ownHydration(prepared);
       });
+    const admittedSource = getSqliteDatabaseAdmissionSourceForPath(databasePath);
+    const preparedSource = await prepareSqliteDatabaseAdmissionAsync({
+      location: databasePath,
+      identity: admittedSource && {
+        ...admittedSource.identity,
+        canonicalPath: admittedSource.canonicalPath,
+      },
+      expectedIdentity: input.expectedIdentity,
+      assertCurrent: () => {
+        signal?.throwIfAborted();
+        owner.assertCurrent();
+      },
+    });
+    if (!preparedSource?.key.startsWith("file:")) {
+      return load();
+    }
     const revision = readSqliteDatabaseScopedWriteTokenForPath(
-      resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
+      databasePath,
       [
         ...(resolved.sessionKey ? collectSessionEntryLookupKeys(resolved.sessionKey) : []),
         sqliteSessionIdWriteScope(resolved.sessionId),
       ],
+      preparedSource,
     );
     if (!revision) {
       return load();
@@ -352,12 +429,11 @@ export function prepareSessionTranscriptHydration(
     let shared = pending.get(key);
     if (!shared) {
       const promise = load();
-      shared = { promise, signal, readers: 0 };
+      shared = { promise, signal };
       pending.set(key, shared);
       const forget = () => pending.delete(key);
       void promise.then(forget, forget);
     }
-    shared.readers++;
     try {
       const prepared = await racePromiseWithAbortSignal(
         shared.promise,
@@ -365,16 +441,13 @@ export function prepareSessionTranscriptHydration(
         (aborted) => aborted.reason,
       );
       signal?.throwIfAborted();
-      // Earlier receivers detach before the last receiver takes the original envelope.
-      return shared.readers > 1 ? cloneTranscriptView(prepared) : prepared;
+      return prepared;
     } catch (error) {
       signal?.throwIfAborted();
       if (shared.signal?.aborted && shared.signal !== signal) {
         return readPrepared(owner, input, readerLane);
       }
       throw error;
-    } finally {
-      shared.readers--;
     }
   };
   const read: SessionTranscriptHydrationReader["read"] = async (options) => {
@@ -395,7 +468,7 @@ export function prepareSessionTranscriptHydration(
     );
   };
   const readCohort: SessionTranscriptHydrationReader["readCohort"] = contextLimits
-    ? (selection, consume) => {
+    ? (selection, consume, readBeforeWriteSettlement, reuse) => {
         return withSessionTranscriptReadSource(
           target,
           async ({ scope, resolved, owner, expectedIdentity, assertCurrent: assertSource }) => {
@@ -404,13 +477,14 @@ export function prepareSessionTranscriptHydration(
               agentId: resolved.databaseAgentId ?? resolved.agentId,
               path: scope.storePath,
               env: scope.env,
+              expectedIdentity,
             };
-            // Restoration needs the writer too; leave FIFO before handling a cold miss.
             await readRestoredSessionTranscriptInWorker(
               { scope, resolved, owner, assertCurrent: assertSource },
               () =>
                 readSessionTranscriptCohort(
                   database,
+                  resolved,
                   () =>
                     readPrepared(
                       owner,
@@ -424,9 +498,11 @@ export function prepareSessionTranscriptHydration(
                         preparedEntry: readOwnedSessionTranscriptEntry(target),
                         caller,
                       },
-                      targetDiscoveryLane,
+                      sessionStoreLane,
+                      reuse,
                     ),
                   (prepared) => {
+                    observeSessionTranscriptDatabase(selectedTarget, database.path);
                     const consumed = consume(prepared);
                     if (isPromiseLike(consumed)) {
                       void Promise.resolve(consumed).catch(() => {});
@@ -436,12 +512,12 @@ export function prepareSessionTranscriptHydration(
                   assertSource,
                   signal,
                   "history.hydration",
+                  readBeforeWriteSettlement,
                 ),
             );
           },
           signal,
-          // Keep discovery separate from the bounded history worker.
-          targetDiscoveryLane,
+          sessionStoreLane,
         );
       }
     : undefined;
@@ -452,6 +528,7 @@ export function prepareSessionTranscriptHydration(
       entryId: input.entryId,
       version: { ...input.version },
       includeEntry: input.includeEntry,
+      allowLaterAppends: input.allowLaterAppends,
     };
     return readInOwner((owner, resolvedScope) =>
       owner.readCurrentTurnEntry({ ...request, target, resolvedScope, admission }, signal),
@@ -470,7 +547,7 @@ export function prepareSessionTranscriptHydration(
       owner.readLatestActiveMessage({ target, resolvedScope, admission }, signal),
     );
   return {
-    target,
+    target: selectedTarget,
     read,
     readCohort,
     readCurrentTurnEntry,

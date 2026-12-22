@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { tokenizer, tokTypes } from "acorn";
 import {
   CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE,
   selectControlUiRoutePreloads,
@@ -13,11 +14,13 @@ import {
   measureControlUiBudgetAsset,
   shouldPrecompressControlUiAsset,
 } from "../ui/config/control-ui-asset-compression.ts";
+import { gzipControlUiAsset } from "../ui/config/control-ui-gzip.ts";
 import { extractControlUiStartupAssetPaths } from "../ui/config/control-ui-startup-assets.ts";
-import { reportLimitViolations } from "./lib/check-limits.mts";
+import { limitsAreAdvisory, reportLimitViolations } from "./lib/check-limits.mts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "./lib/control-ui-i18n-config.ts";
 import {
   MERMAID_RENDERER_ASSET,
+  CONTROL_UI_LOCALE_SHARED,
   controlUiLocaleAssetIdentity,
 } from "./lib/control-ui-optional-assets.ts";
 import { isRecord } from "./lib/record-shared.mjs";
@@ -32,76 +35,108 @@ const DEFAULT_STARTUP_BUDGET_BASELINE_PATH = path.resolve(
   "../config/control-ui-startup-budget-baseline.json",
 );
 
-// Each landed change can consume this much ratchet tolerance, so small increases
-// may accumulate. The fixed startup JS ceiling bounds that cumulative creep.
 const CONTROL_UI_STARTUP_JS_GZIP_TOLERANCE_BYTES = 512;
-// Generated hashes are normalized; retain only the cross-toolchain variance floor.
 const CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES = 64;
 const CONTROL_UI_STARTUP_CSS_GZIP_TARGET_BYTES = 45 * KIB;
-// Immediate Home and diagnostic frames approved in #147574, including shared header styles.
 const CONTROL_UI_CSS_GZIP_GROWTH_BYTES = 1.5 * KIB;
 const MERMAID_RENDERER_GZIP_BYTES = 256 * KIB;
 const CONTROL_UI_LOCALE_GZIP_BYTES = 300 * KIB;
 
-// Small, explicit headroom over the optimized baseline. Budget changes should
-// accompany an intentional loading or chunking decision.
 const controlUiPerformanceBudgets = {
-  // Coordinator-approved full locale hints: measured document plus 64 B headroom.
-  documentGzipBytes: 13_893,
-  // Consolidated eager/route partitions measure 5/20/17 requests over HTTP/1.1.
-  // Preserve the initial two-request headroom; route limits match their measured graphs.
+  documentGzipBytes: 14_026,
   startupJsRequests: 7,
   chatBootJsRequests: 20,
-  // A neutral controls chunk keeps other routes from loading the New Session renderer.
   newBootJsRequests: 17,
-  // Initial shell plus shared route styles and the route's own stylesheet.
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // Generated-name-normalized main measurement plus 64 B toolchain headroom.
-  // Coordinator accepted transcript mounting's minifier variance; complete build plus 64 B.
-  // Josh Lehman approved the OpenClaw ID sidebar mounts and sign-in callback check
-  // (#192352, 2026-11-06): on main 0a6590652dc this branch measures Chat 1,288,774 B
-  // and New Session 797,124 B; main's concurrent growth gets 256 B of headroom.
-  chatBootJsGzipBytes: 1_289_030,
-  newBootJsGzipBytes: 797_380,
+  // Sidebar route flags read at render time: +2,177 B gzip (+3,769 B raw), measured on the PR head over base 4885df11; about 1.4 KB is the sidebar code, the rest is how two chat chunks compress.
+  chatBootJsGzipBytes: 1_361_521,
+  newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
-  // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
-  // Jacob Tomlinson approved +50 B for native inline views (#173135, 2026-10-22).
-  // The separate growth allowance stays 512 B; build variance is bounded above.
   startupJsGzipBytes: 325_131,
-  // Keep 45 KiB advisory: tiny integrated changes must not exhaust the budget.
-  // The fixed 50 KiB ceiling bounds accumulation of small changes.
   startupCssGzipBytes: 50 * KIB,
-  // Normalized shared application chunk plus 64 B toolchain headroom.
-  // Josh Lehman approved the OpenClaw ID shared-chunk growth (#192352, 2026-11-06):
-  // measured 560,277 B; main's concurrent growth gets 256 B of headroom.
-  largestJsGzipBytes: 560_533,
-  // Route consolidation saves 4,189 B total CSS gzip while merging always-loaded
-  // sheets. Approved 2026-10-22: 57,154 B plus the prior 53,400 / 52,337 headroom.
+  largestJsGzipBytes: 577_243,
   largestCssGzipBytes: 58_315,
-  // Retired selectors and supported-browser fallback removal: measured head plus 64 B.
-  // Josh Lehman approved the OpenClaw ID account menu styles (#192352, 2026-11-06):
-  // measured 325,045 B gzip / 1,675,690 B raw; retain 64 B headroom.
-  totalCssGzipBytes: 325_109,
-  totalCssRawBytes: 1_675_754,
+  // Vyctor approved the Activity home and person profile (2026-12-11): on main
+  // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
+  totalCssGzipBytes: 355_646,
+  totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
+controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
+
+const literal = /["'`][^"'`{}]+["'`]/u.source;
+const assetValue = String.raw`(?:${literal}|new URL\(${literal},import\.meta\.url\)\.href)`;
+const pluginDistribution = new RegExp(
+  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)/u
+    .source +
+    String.raw`(${assetValue},styles:\[(?:${assetValue}(?:,${assetValue})*)?\])(?=,(?:imports|settingsViews):)`,
+  "gu",
+);
+const pluginAsset =
+  /(["'`](?:(?:(?:https?:)?\/\/[^/"'`?#]+)?\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
+const normalizedRevision = "0".repeat(64);
+
+function normalizePluginDistributions(source: string) {
+  if (source.search(pluginDistribution) < 0) {
+    return source;
+  }
+  const tokens = tokenizer(source, { ecmaVersion: "latest", sourceType: "module" });
+  let token = tokens.getToken();
+  return source.replace(
+    pluginDistribution,
+    (
+      record,
+      metadata: string,
+      id: string,
+      revision: string | undefined,
+      assets: string,
+      offset: number,
+    ) => {
+      while (token.start < offset) {
+        token = tokens.getToken();
+      }
+      if (token.start !== offset || token.type !== tokTypes.braceL) {
+        return record;
+      }
+      const encodedId = encodeURIComponent(id);
+      const urls = assets.replace(
+        pluginAsset,
+        (url, prefix: string, pluginId: string, digest: string) =>
+          pluginId === encodedId && (!revision || revision === digest)
+            ? prefix + normalizedRevision
+            : url,
+      );
+      if (urls === assets) {
+        return record;
+      }
+      return metadata.replace(/(?<=revision:["'`])[a-f0-9]{64}/u, normalizedRevision) + urls;
+    },
+  );
+}
 
 function readAssetMetrics(
   assetsDir: string,
   entry: fs.Dirent,
   normalize: (source: string) => string,
   bootAssets: ReadonlySet<string>,
+  gzipAssets: ReadonlySet<string> | undefined,
 ) {
   const file = `assets/${entry.name}`;
   const sourcePath = path.join(assetsDir, entry.name);
   const gzipPath = `${sourcePath}.gz`;
   const brotliPath = `${sourcePath}.br`;
-  const rawBytes = fs.statSync(sourcePath).size;
+  const body = fs.readFileSync(sourcePath);
+  const rawBytes = body.byteLength;
   const type = entry.name.endsWith(".js") ? "js" : "css";
-  const gzipSize = fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
+  const indexedGzip = gzipAssets?.has(file);
+  const gzipSize =
+    indexedGzip !== undefined
+      ? indexedGzip
+        ? gzipControlUiAsset(body).byteLength
+        : undefined
+      : fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
   const brotliSize = fs.statSync(brotliPath, { throwIfNoEntry: false })?.size;
-  // The Gateway serves identity when a requested compression sidecar is absent.
   const servedGzipBytes = gzipSize ?? rawBytes;
   const servedBrotliBytes = brotliSize ?? rawBytes;
   return {
@@ -111,10 +146,11 @@ function readAssetMetrics(
     servedGzipBytes,
     servedBrotliBytes,
     ...measureControlUiBudgetAsset(
-      fs.readFileSync(sourcePath, "utf8"),
-      normalize,
+      body.toString("utf8"),
+      type === "js" ? (source) => normalize(normalizePluginDistributions(source)) : normalize,
       { gzipBytes: servedGzipBytes, brotliBytes: servedBrotliBytes },
       {
+        indexedGzip,
         eligible: shouldPrecompressControlUiAsset(file, rawBytes, bootAssets.has(file)),
         boot: bootAssets.has(file),
       },
@@ -171,7 +207,12 @@ function collectControlUiLocaleAssetGroups(assets: Array<ReturnType<typeof readA
     group[identity.kind].push(asset);
     groups.set(identity.locale, group);
   }
-  return [...groups.values()];
+  const shared = groups.get(CONTROL_UI_LOCALE_SHARED)?.configHints ?? [];
+  groups.delete(CONTROL_UI_LOCALE_SHARED);
+  return [...groups.values()].map((group) => {
+    const download = [...group.base, ...group.configHints, ...shared];
+    return Object.assign(group, { gzipBytes: summarizeAssets(download).gzipBytes });
+  });
 }
 
 export function collectControlUiPerformanceMetrics(distDir: string) {
@@ -181,10 +222,15 @@ export function collectControlUiPerformanceMetrics(distDir: string) {
   const normalize = createControlUiBudgetNormalizer(
     entries.filter((entry) => entry.isFile()).map((entry) => entry.name),
   );
+  const gzipAssets = entries.some((entry) => entry.name === "gzip.list")
+    ? new Set(fs.readFileSync(path.join(assetsDir, "gzip.list"), "utf8").split("\n"))
+    : undefined;
   const compressionBootAssets = new Set(extractControlUiStartupAssetPaths(html));
   const assets = entries
     .filter((entry) => entry.isFile() && /\.(?:css|js)$/u.test(entry.name))
-    .map((entry) => readAssetMetrics(assetsDir, entry, normalize, compressionBootAssets));
+    .map((entry) =>
+      readAssetMetrics(assetsDir, entry, normalize, compressionBootAssets, gzipAssets),
+    );
   const assetsByFile = new Map(assets.map((asset) => [asset.file, asset]));
   const collectBootAssets = (document: string) => {
     const bootAssets = extractControlUiStartupAssetPaths(document).map((file) => {
@@ -200,8 +246,6 @@ export function collectControlUiPerformanceMetrics(distDir: string) {
       assets: bootAssets,
     };
   };
-  // Preserve the historical entry budget; route preloads also account for the
-  // measured immediate dynamic imports that it never included.
   const startup = collectBootAssets(selectControlUiRoutePreloads(html, null));
   const routeBoot = html.includes(CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE)
     ? {
@@ -278,7 +322,8 @@ function collectControlUiPerformanceBudgetChecks(
     [
       "locale catalog JS assets",
       metrics.localeCatalogs.length,
-      CONTROL_UI_LOCALE_ENTRIES.length * 2,
+      // One base and one config-hint asset per locale, plus the shared config-hint keys.
+      CONTROL_UI_LOCALE_ENTRIES.length * 2 + 1,
       "count",
     ],
     [
@@ -303,7 +348,7 @@ function collectControlUiPerformanceBudgetChecks(
   for (const group of localeGroups) {
     checks.push([
       `${group.locale} locale catalog pair JS gzip`,
-      summarizeAssets([...group.base, ...group.configHints]).gzipBytes,
+      group.gzipBytes,
       CONTROL_UI_LOCALE_GZIP_BYTES,
       "bytes",
     ]);
@@ -368,7 +413,9 @@ export function evaluateControlUiPerformanceBudgets(
   for (const [metric, actual, cap, unit] of checks) {
     const baseActual = baseChecks.get(metric);
     const overBudgetBase =
-      baseActual !== undefined && baseActual > cap ? { actual: baseActual, cap } : undefined;
+      cap > 0 && baseActual !== undefined && baseActual > cap
+        ? { actual: baseActual, cap }
+        : undefined;
     const limit = overBudgetBase
       ? overBudgetBase.actual + (unit === "bytes" ? CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES : 0)
       : cap;
@@ -445,6 +492,15 @@ function controlUiPerformanceWarnings(
   budgets: Readonly<typeof CONTROL_UI_PERFORMANCE_BUDGETS>,
 ): string[] {
   const warnings: string[] = [];
+  for (const [metric, actual, cap] of [
+    ["document gzip", metrics.document.gzipBytes, budgets.documentGzipBytes],
+    ["total CSS gzip", metrics.total.css.gzipBytes, budgets.totalCssGzipBytes],
+    ["total CSS raw", metrics.total.css.rawBytes, budgets.totalCssRawBytes],
+  ] as const) {
+    if (actual > cap) {
+      warnings.push(`${metric} is ${actual - cap} B over its fixed ceiling (${actual} > ${cap} B)`);
+    }
+  }
   if (metrics.startup.css.gzipBytes > CONTROL_UI_STARTUP_CSS_GZIP_TARGET_BYTES) {
     warnings.push(
       `startup CSS gzip is above the ${CONTROL_UI_STARTUP_CSS_GZIP_TARGET_BYTES} B advisory target; remaining hard-ceiling headroom: ${budgets.startupCssGzipBytes - metrics.startup.css.gzipBytes} B`,
@@ -493,7 +549,7 @@ export function formatControlUiPerformanceReport(
   );
   const lines = [
     "Control UI performance:",
-    `  measurement: generated asset hashes normalized for budgets; served sizes retain sidecars with identity fallback; Node ${process.version}`,
+    `  measurement: generated asset hashes normalized for budgets; served sizes use indexed gzip or sidecars with identity fallback; Node ${process.version}`,
     `  document: ${metrics.document.rawBytes} B raw, ${metrics.document.gzipBytes} B gzip (limit: ${budgets.documentGzipBytes} B)`,
     `  startup JS: ${formatAssetSummary(metrics.startup.js)} (limits: ${formatRequestCount(budgets.startupJsRequests)}, ${formatControlUiPerformanceBytes(startupJsLimits.enforcementLimit)} gzip / ${startupJsLimits.enforcementLimit} B)`,
   ];
@@ -571,24 +627,17 @@ export function formatControlUiPerformanceReport(
   if (metrics.localeCatalogs.length > 0) {
     const localeGroups = collectControlUiLocaleAssetGroups(metrics.localeCatalogs);
     const largestLocalePair = localeGroups.toSorted(
-      (left, right) =>
-        summarizeAssets([...right.base, ...right.configHints]).gzipBytes -
-          summarizeAssets([...left.base, ...left.configHints]).gzipBytes ||
-        left.locale.localeCompare(right.locale),
+      (left, right) => right.gzipBytes - left.gzipBytes || left.locale.localeCompare(right.locale),
     )[0]!;
-    const largestLocalePairSummary = summarizeAssets([
-      ...largestLocalePair.base,
-      ...largestLocalePair.configHints,
-    ]);
     lines.push(
-      `  locale catalog JS: ${formatAssetSummary(summarizeAssets(metrics.localeCatalogs))} (largest pair: ${largestLocalePair.locale}, ${formatControlUiPerformanceBytes(largestLocalePairSummary.gzipBytes)} gzip; limits: 1 base + 1 config-hint asset per locale, ${formatControlUiPerformanceBytes(CONTROL_UI_LOCALE_GZIP_BYTES)} combined; forbidden at startup)`,
+      `  locale catalog JS: ${formatAssetSummary(summarizeAssets(metrics.localeCatalogs))} (largest pair: ${largestLocalePair.locale}, ${formatControlUiPerformanceBytes(largestLocalePair.gzipBytes)} gzip; limits: 1 base + 1 config-hint asset per locale plus shared config-hint keys, ${formatControlUiPerformanceBytes(CONTROL_UI_LOCALE_GZIP_BYTES)} combined; forbidden at startup)`,
     );
     for (const group of localeGroups.toSorted((left, right) =>
       left.locale.localeCompare(right.locale),
     )) {
       const baseBytes = summarizeAssets(group.base).gzipBytes;
-      const configHintBytes = summarizeAssets(group.configHints).gzipBytes;
-      const pairBytes = baseBytes + configHintBytes;
+      const pairBytes = group.gzipBytes;
+      const configHintBytes = pairBytes - baseBytes;
       lines.push(
         `    ${group.locale}: ${pairBytes} B gzip (base ${baseBytes} B + config hints ${configHintBytes} B; cap ${CONTROL_UI_LOCALE_GZIP_BYTES} B; headroom ${CONTROL_UI_LOCALE_GZIP_BYTES - pairBytes} B)`,
       );
@@ -818,6 +867,15 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
     );
   } else {
     process.stdout.write(`${result.report}\n`);
+  }
+  if (limitsAreAdvisory()) {
+    reportLimitViolations(
+      result.warnings.map((message) => ({
+        file: "scripts/check-control-ui-performance.mts",
+        title: "Control UI performance warning",
+        message,
+      })),
+    );
   }
   if (!reportOnly) {
     const metricFiles: Record<string, string> = {

@@ -35,6 +35,7 @@ import {
   resolveSshRuntimePaths,
   sshSandboxBackendManager,
 } from "./ssh-backend.js";
+import { assertSandboxStateOwnerPathCurrent } from "./state-owner-path.js";
 
 export type {
   CreateSandboxBackendParams,
@@ -63,8 +64,6 @@ type SandboxBackendRegistrationEntry = {
   registration: RegisteredSandboxBackend;
 };
 
-// Only explicit overrides need a process-wide stack. Built-in defaults stay
-// module-local so repeated imports neither retain old graphs nor replace overrides.
 function getSandboxBackendFactories(): Map<SandboxBackendId, SandboxBackendRegistrationEntry[]> {
   return resolveGlobalMap(SANDBOX_BACKEND_FACTORIES_STATE_KEY);
 }
@@ -77,7 +76,6 @@ function normalizeSandboxBackendId(id: string): SandboxBackendId {
   return normalized;
 }
 
-/** Register or replace a sandbox backend and return a restore callback. */
 export function registerSandboxBackend(
   id: string,
   registration: SandboxBackendRegistration,
@@ -126,7 +124,6 @@ export function getSandboxBackendManager(id: string): SandboxBackendManager | nu
   return resolveSandboxBackendRegistration(id)?.manager ?? null;
 }
 
-/** Include legacy rows in the lifecycle selected by the currently registered backend. */
 export function usesSandboxRuntimeReservations(id: string): boolean {
   return resolveSandboxBackendRegistration(id)?.reserveRuntimeId !== undefined;
 }
@@ -135,7 +132,6 @@ export function getSandboxBackendWorkdirResolver(id: string): SandboxBackendWork
   return resolveSandboxBackendRegistration(id)?.resolveWorkdir ?? null;
 }
 
-/** Read static backend capabilities without provisioning a sandbox runtime. */
 export function getSandboxBackendCapabilities(
   id: string,
 ): RegisteredSandboxBackend["capabilities"] | undefined {
@@ -155,7 +151,6 @@ export function requireSandboxBackendFactory(id: string): SandboxBackendFactory 
   );
 }
 
-/** Create and publish a backend, reserving provider IDs only for opted-in factories. */
 export async function createSandboxBackend(
   params: CreateSandboxBackendParams,
   operatorAuthority?: AdmittedRunOperatorAuthority,
@@ -186,15 +181,32 @@ export async function createSandboxBackend(
     if (registeredRuntimeIds.length > 0) {
       preparedParams = { ...params, registeredRuntimeIds };
     }
-    // Discovery can outlive a plugin registration; dispatch only its current factory.
     factory = requireSandboxBackendFactory(params.cfg.backend);
   }
-  // Built-in containers publish their complete allocation under the lifecycle lock.
   if (factory === createDockerSandboxBackend) {
-    return await createDockerSandboxBackend(preparedParams, operatorAuthority, githubIdentity);
+    return await createDockerSandboxBackend(
+      preparedParams,
+      operatorAuthority,
+      githubIdentity,
+      guard,
+    );
   }
   if (factory === createPodmanSandboxBackend) {
-    return await createPodmanSandboxBackend(preparedParams, operatorAuthority, githubIdentity);
+    return await createPodmanSandboxBackend(
+      preparedParams,
+      operatorAuthority,
+      githubIdentity,
+      guard,
+    );
+  }
+  let assertRuntimeCurrent = params.assertRuntimeCurrent;
+  if (guard?.stateOwnerPath && factory !== createSshSandboxBackend) {
+    const stateOwnerPath = guard.stateOwnerPath;
+    assertRuntimeCurrent = () => {
+      assertSandboxStateOwnerPathCurrent(stateOwnerPath);
+      params.assertRuntimeCurrent?.();
+    };
+    preparedParams = { ...preparedParams, assertRuntimeCurrent };
   }
   const reserveRuntimeId = resolveSandboxBackendRegistration(params.cfg.backend)?.reserveRuntimeId;
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.factory");
@@ -209,16 +221,20 @@ export async function createSandboxBackend(
     configLabelKind: backend.configLabelKind ?? "Image",
   });
   if (!reserveRuntimeId) {
-    const backend = await factory(preparedParams);
+    assertRuntimeCurrent?.();
+    const backend =
+      factory === createSshSandboxBackend
+        ? await createSshSandboxBackend(preparedParams, guard)
+        : await factory(preparedParams);
     phases.mark("attempt.setup.sandbox.backend.registry_publish");
     await updateRegistry(toEntry(backend), {
       ...guard,
-      beforeLegacyApply: params.assertRuntimeCurrent,
+      beforeLegacyApply: assertRuntimeCurrent,
     });
     return backend;
   }
   for (let attempt = 0; ; attempt++) {
-    params.assertRuntimeCurrent?.();
+    assertRuntimeCurrent?.();
     phases.mark("attempt.setup.sandbox.backend.reservation");
     const reservation = await reserveSandboxRegistryEntry(
       {
@@ -230,14 +246,14 @@ export async function createSandboxBackend(
         image: params.cfg.docker.image,
         workspaceDir: params.workspaceDir,
       },
-      { ...guard, beforeLegacyApply: params.assertRuntimeCurrent },
+      { ...guard, beforeLegacyApply: assertRuntimeCurrent },
     );
     try {
       phases.mark("attempt.setup.sandbox.backend.registry_lock_wait");
       return await withSandboxRegistryEntryLock(reservation, async () => {
         phases.mark("attempt.setup.sandbox.backend.factory");
         const assertCurrent = () => {
-          params.assertRuntimeCurrent?.();
+          assertRuntimeCurrent?.();
           assertSandboxRegistryEntryCurrent(reservation);
         };
         try {
@@ -257,7 +273,7 @@ export async function createSandboxBackend(
           await completeSandboxRegistryReservation(
             { ...reservation, ...toEntry(backend), createdAtMs: reservation.createdAtMs },
             false,
-            { ...guard, beforeLegacyApply: params.assertRuntimeCurrent },
+            { ...guard, beforeLegacyApply: assertRuntimeCurrent },
           );
           return backend;
         } catch (error) {
@@ -268,7 +284,7 @@ export async function createSandboxBackend(
             phases.mark("attempt.setup.sandbox.backend.reservation_retire");
             await completeSandboxRegistryReservation(reservation, true, {
               ...guard,
-              beforeLegacyApply: params.assertRuntimeCurrent,
+              beforeLegacyApply: assertRuntimeCurrent,
             });
           }
           throw error;

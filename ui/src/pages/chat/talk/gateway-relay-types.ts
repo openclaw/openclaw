@@ -12,4 +12,5 @@ export type DelayedToolResult = {
   callId: string;
   result: unknown;
   timer?: number;
+  playbackBoundary?: number;
 };

@@ -14,7 +14,10 @@ import {
   listDirectoryTreeStrict,
   listDirectoryTreeStrictSync,
 } from "../../../src/infra/directory-walk.js";
-import { controlUiCodeSplitting } from "../../config/control-ui-chunking.ts";
+import {
+  controlUiBootManifestKey,
+  controlUiCodeSplitting,
+} from "../../config/control-ui-chunking.ts";
 import { controlUiPluginDistributionsPlugin } from "../../config/control-ui-plugin-distributions.ts";
 import controlUiViteConfig from "../../vite.config.ts";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
@@ -140,6 +143,35 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+it("keeps inline recovery executable and its DOM intact after document compaction", async () => {
+  const source = `<style>/* fallback */ h1 { color: rgb(255, 0, 0); }</style>
+    <h1>Still loading</h1><button>Retry</button>
+    <p><span>Keep</span>
+      <span>spacing</span></p><pre>  code\n  next</pre><textarea>  draft\n  next</textarea>
+    <script data-cfasync="false">/* recovery */
+      document.querySelector("button").addEventListener("click", function () {
+        document.querySelector("h1").textContent = "Retrying";
+      });
+    </script>
+    <script nomodule>window.unsupported = function () { return "Update your browser"; };</script>`;
+  await writeRoot("index.html", source + '<script type="module" src="./main.js"></script>');
+  const { html: compact } = await buildOutput(createConfig());
+  const dom = new JSDOM(compact, { runScripts: "dangerously" });
+  const { document } = dom.window;
+  expect(document.querySelector("h1")?.outerHTML).toBe("<h1>Still loading</h1>");
+  expect(dom.window.getComputedStyle(document.querySelector("h1")!).color).toBe("rgb(255, 0, 0)");
+  document.querySelector("button")!.click();
+  expect(document.querySelector("h1")?.textContent).toBe("Retrying");
+  expect(document.querySelector("script[nomodule]")?.textContent).not.toMatch(
+    /[=]>|\b(?:let|const)\b/u,
+  );
+  expect(compact).not.toContain("/* recovery */");
+  expect(document.querySelector("p")?.textContent).toBe("Keep spacing");
+  expect(document.querySelector("pre")?.textContent).toBe("  code\n  next");
+  expect(document.querySelector("textarea")?.value).toBe("  draft\n  next");
+  dom.window.close();
+});
+
 it("omits already imported JavaScript from lazy preload tables, retaining lazy JS and CSS", async () => {
   const config = createConfig();
   await writeFiles({
@@ -225,6 +257,100 @@ it("fetches deep composer code with the root import without evaluating or route-
   expect(html).not.toContain(frameChunk.fileName);
 });
 
+it("groups catalog cards without eagerly loading the skill reader or Markdown", async () => {
+  const config = createConfig();
+  const discovery = uiPath("pages/skills/discovery-view.tsx");
+  const reader = uiPath("pages/skills/clawhub-skill-page.tsx");
+  const grid = uiPath("pages/plugins/catalog-grid.tsx");
+  const card = uiPath("pages/plugins/plugin-card.tsx");
+  const skeleton = uiPath("pages/plugins/catalog-skeleton.tsx");
+  const truncation = uiPath("components/solid/middle-truncated.tsx");
+  const controls = uiPath("components/solid/catalog-discovery.tsx");
+  const settings = uiPath("components/solid/settings-ui.tsx");
+  const workshop = uiPath("pages/skill-workshop/start-page.tsx");
+  const markdown = uiPath("../node_modules/markdown-it/dist/markdown-it.mjs");
+  addModules(
+    config,
+    new Map([
+      [
+        discovery,
+        `import { grid } from ${JSON.stringify(grid)}; import { card } from ${JSON.stringify(card)}; import { skeleton } from ${JSON.stringify(skeleton)}; import { controls } from ${JSON.stringify(controls)}; import { truncation } from ${JSON.stringify(truncation)}; export const render = () => grid + card + skeleton + controls + truncation; export const read = () => import(${JSON.stringify(reader)});`,
+      ],
+      [grid, "export const grid = 'catalog grid';"],
+      [card, "export const card = 'catalog card';"],
+      [skeleton, "export const skeleton = 'catalog skeleton';"],
+      [truncation, "export const truncation = 'middle truncation';"],
+      [controls, "export const controls = 'discovery controls';"],
+      [settings, "export const settings = 'settings controls';"],
+      [
+        workshop,
+        `import { controls } from ${JSON.stringify(controls)}; import { settings } from ${JSON.stringify(settings)}; export const render = () => controls + settings;`,
+      ],
+      [
+        reader,
+        `import { card } from ${JSON.stringify(card)}; import { markdown } from ${JSON.stringify(markdown)}; export const read = () => card + markdown;`,
+      ],
+      [markdown, "export const markdown = 'reader Markdown';"],
+    ]),
+  );
+  await writeRoot(
+    "main.js",
+    `globalThis.open = () => import(${JSON.stringify(discovery)}); globalThis.workshop = () => import(${JSON.stringify(workshop)});`,
+  );
+  setOutput(config, { codeSplitting: controlUiCodeSplitting });
+  const { output } = await buildOutput(config);
+  const chunks = output.filter((chunk) => chunk.type === "chunk");
+  const chunkFor = (id: string) => {
+    const chunk = chunks.find((candidate) => id in candidate.modules);
+    assert.ok(chunk, `Missing emitted module: ${id}`);
+    return chunk;
+  };
+  const reachable = (fileName: string) => {
+    const visited = new Set<string>();
+    const pending = [fileName];
+    while (pending.length > 0) {
+      const next = pending.pop()!;
+      if (visited.has(next)) {
+        continue;
+      }
+      visited.add(next);
+      const chunk = chunks.find((candidate) => candidate.fileName === next);
+      assert.ok(chunk, `Missing emitted chunk: ${next}`);
+      pending.push(...chunk.imports);
+    }
+    return visited;
+  };
+  const catalogChunk = chunkFor(grid);
+  expect(catalogChunk.fileName).toContain("plugin-catalog-runtime");
+  for (const id of [card, skeleton, truncation]) {
+    expect(chunkFor(id)).toBe(catalogChunk);
+  }
+  const settingsChunk = chunkFor(settings);
+  expect(settingsChunk.fileName).toContain("settings-controls-runtime");
+  expect(chunkFor(controls)).toBe(settingsChunk);
+  const workshopImports = reachable(chunkFor(workshop).fileName);
+  expect(workshopImports.has(settingsChunk.fileName)).toBe(true);
+  for (const chunk of [catalogChunk, chunkFor(reader), chunkFor(markdown)]) {
+    expect(workshopImports.has(chunk.fileName)).toBe(false);
+  }
+  const discoveryChunk = chunkFor(discovery);
+  const readerChunk = chunkFor(reader);
+  expect(discoveryChunk.dynamicImports).toContain(readerChunk.fileName);
+  const discoveryImports = reachable(discoveryChunk.fileName);
+  const readerImports = reachable(readerChunk.fileName);
+  expect(discoveryImports.has(catalogChunk.fileName)).toBe(true);
+  for (const chunk of [readerChunk, chunkFor(markdown)]) {
+    expect(discoveryImports.has(chunk.fileName)).toBe(false);
+    expect(readerImports.has(chunk.fileName)).toBe(true);
+  }
+  const entry = chunks.find((chunk) => chunk.isEntry);
+  assert.ok(entry);
+  const startup = reachable(entry.fileName);
+  for (const chunk of [catalogChunk, readerChunk, chunkFor(markdown)]) {
+    expect(startup.has(chunk.fileName)).toBe(false);
+  }
+});
+
 it("fetches a locale's co-registered error catalogs in one lazy request", async () => {
   const config = createConfig();
   const prefix = "\0virtual:openclaw-control-ui-locale-namespace/";
@@ -262,47 +388,15 @@ it("fetches a locale's co-registered error catalogs in one lazy request", async 
   expect(html).not.toContain(errorsChunk.fileName);
 });
 
-it("preloads only the selected locale's late Chat catalogs before body parsing", async () => {
+it("preloads only the selected locale's Chat catalogs after the entry graph is admitted", async () => {
   const config = createConfig();
-  const namespaces = [
-    "runtimeErrors",
-    "filePreview",
-    "mcpApp",
-    "worktrees",
-    "newSession",
-    "sessionsView",
-    "mcpServers",
-    "mcpPage",
-    "profilePage",
-    "connection",
-    "attention",
-    "chat",
-  ];
-  const filename = (locale: string, namespace: string) =>
-    namespace === "runtimeErrors"
-      ? `locale-errors-${locale}`
-      : `locale-namespace-${locale}-${namespace}`;
-  await writeRoot("lazy-catalog.js", "export const createCatalog = (value) => value;");
-  for (const locale of ["de", "ar"]) {
-    for (const namespace of namespaces) {
-      await writeRoot(
-        `${filename(locale, namespace)}.js`,
-        `export default "${locale}/${namespace}";`,
-      );
-    }
-    await writeRoot(
-      `${locale}.js`,
-      `import { createCatalog } from "./lazy-catalog.js";
-export default createCatalog({${namespaces.map((namespace) => `${namespace}: () => import("./${filename(locale, namespace)}.js")`).join(",")}});`,
-    );
-  }
   await writeRoot(
     "main.js",
-    'globalThis.locales = [() => import("./de.js"), () => import("./ar.js")];',
+    `globalThis.locales = [${["de", "ar"].map((locale) => `() => import(${JSON.stringify(fileURLToPath(new URL(`../i18n/locales/${locale}.ts`, import.meta.url)))})`).join(",")}];`,
   );
   await writeRoot(
     "index.html",
-    `<html><head><script>globalThis.beforeBody = { body: document.body, hints: [...document.querySelectorAll('link[rel="modulepreload"]')].map(link => link.getAttribute("href")) };</script></head><body><script type="module" src="./main.js"></script></body></html>`,
+    `<html><head><script>globalThis.beforeBody = { body: document.body, hints: [...document.querySelectorAll('link[rel="modulepreload"]')].map(link => link.getAttribute("href")) };document.addEventListener("readystatechange",()=>{globalThis.afterParse = { state: document.readyState, hints: [...document.querySelectorAll('link[rel="modulepreload"]')].map(link => link.getAttribute("href")) };},{once:true});</script></head><body><script type="module" src="./main.js"></script></body></html>`,
   );
   const { html, output } = await buildOutput(config);
   const emitted = new Set(output.map((asset) => asset.fileName));
@@ -331,8 +425,14 @@ export default createCatalog({${namespaces.map((namespace) => `${namespace}: () 
     try {
       const beforeBody = Reflect.get(page.window, "beforeBody");
       expect(beforeBody.body).toBeNull();
-      const hints = beforeBody.hints.filter((href: string) => !href.includes("/index-"));
-      expect(hints).toHaveLength(expected ? 14 : 0);
+      expect(beforeBody.hints.filter((href: string) => !href.includes("/index-"))).toEqual([]);
+      await new Promise<void>((resolve) => {
+        page.window.document.addEventListener("DOMContentLoaded", () => resolve(), { once: true });
+      });
+      const afterParse = Reflect.get(page.window, "afterParse");
+      expect(afterParse.state).toBe("interactive");
+      const hints = afterParse.hints.filter((href: string) => href.startsWith(`${base}/assets/`));
+      expect(hints).toHaveLength(expected ? 15 : 0);
       for (const href of hints) {
         expect(href.startsWith(`${base}/assets/`)).toBe(true);
         const file = href.slice(base.length + 1);
@@ -341,6 +441,7 @@ export default createCatalog({${namespaces.map((namespace) => `${namespace}: () 
           file.startsWith(`assets/${expected}-`) ||
             file.startsWith(`assets/locale-namespace-${expected}-`) ||
             file.startsWith(`assets/locale-errors-${expected}-`) ||
+            file.startsWith("assets/locale-keys-chat-") ||
             file.startsWith("assets/lazy-catalog-"),
         ).toBe(true);
       }
@@ -372,6 +473,7 @@ it("keeps page styles separate from measured JavaScript boot groups", async () =
     "main.js",
     'import "./initial.css"; globalThis.loadFirst = () => import("fixture:first"); globalThis.loadSecond = () => import("fixture:second"); globalThis.loadLazy = () => import("fixture:lazy");',
   );
+  await writeRoot("index.html", '<head></head><script type="module" src="./main.js"></script>');
   addModules(config, modules, {
     "fixture:first": first,
     "fixture:second": second,
@@ -403,11 +505,61 @@ it("keeps page styles separate from measured JavaScript boot groups", async () =
   expect(html).toContain(initial.name);
   expect(html).toMatch(/<link[^>]*rel="preload"[^>]*as="style"[^>]*>/u);
   expect(html).toMatch(/<link[^>]*id="openclaw-boot-styles"[^>]*media="print"[^>]*>/u);
-  expect(html).not.toContain(firstStyle.name);
-  expect(html).not.toContain(secondStyle.name);
+  const page = new JSDOM(html);
+  for (const style of [firstStyle, secondStyle]) {
+    expect(page.window.document.querySelector(`link[href$="${style.name}"]`)).toBeNull();
+  }
   const scripts = (await readAssets(names, ".js")).map(({ source }) => source).join("\n");
-  expect(scripts).toContain(firstStyle.name);
-  expect(scripts).toContain(secondStyle.name);
+  const importMap: { imports: Record<string, string> } = JSON.parse(
+    page.window.document.querySelector('script[type="importmap"]')!.textContent!,
+  );
+  page.window.close();
+  for (const style of [firstStyle, secondStyle]) {
+    const reference = Object.entries(importMap.imports).find(
+      ([, target]) => target === `./assets/${style.name}`,
+    )?.[0];
+    expect(scripts).toContain(reference ? path.posix.basename(reference) : style.name);
+  }
+});
+
+it("loads transcript rendering together without pulling in live chat events", async () => {
+  const thread = uiPath("pages/chat/components/chat-thread-view.tsx");
+  const markdown = uiPath("components/markdown.ts");
+  const streaming = uiPath("components/markdown-live.ts");
+  const events = uiPath("pages/chat/chat-live-events.runtime.ts");
+  const config = createConfig();
+  await writeRoot(
+    "main.js",
+    'globalThis.read = () => import("fixture:thread"); globalThis.listen = () => import("fixture:events");',
+  );
+  addModules(
+    config,
+    new Map([
+      [
+        thread,
+        'import { render } from "../../../components/markdown.ts"; export const read = () => render("history");',
+      ],
+      [markdown, "export const render = (text) => text.trim();"],
+      [
+        streaming,
+        'import { render } from "./markdown.ts"; export const stream = (text) => render(text) + "…";',
+      ],
+      [
+        events,
+        'import { stream } from "../../components/markdown-live.ts"; export const listen = () => stream("live");',
+      ],
+    ]),
+    { "fixture:thread": thread, "fixture:events": events },
+  );
+  const { output } = await buildOutput(config);
+  const chunkFor = (id: string) => {
+    const chunk = output.find((item) => item.type === "chunk" && Object.hasOwn(item.modules, id));
+    assert.ok(chunk?.type === "chunk", `Expected a chunk for ${id}`);
+    return chunk.fileName;
+  };
+  expect(chunkFor(streaming)).not.toBe(chunkFor(events));
+  expect(chunkFor(markdown)).toBe(chunkFor(thread));
+  expect(chunkFor(streaming)).toBe(chunkFor(thread));
 });
 
 it("compresses small route boot modules while leaving deferred modules lazy", async () => {
@@ -444,16 +596,21 @@ it("compresses small route boot modules while leaving deferred modules lazy", as
   await missingOutput(`${lazy.fileName}.br`);
 });
 
-it.each(["login", "attachment"] as const)(
+it.each(["login", "saved transcript", "draft", "attachment"] as const)(
   "prepares %s assets offline without preloading the wrong modules",
   async (kind) => {
     const attachment = kind === "attachment";
     const entry = uiPath(
-      attachment ? "components/app-sidebar.tsx" : "components/login-gate-solid.tsx",
+      {
+        attachment: "components/app-sidebar.tsx",
+        login: "components/login-gate-solid.tsx",
+        draft: "lib/chat/composer-draft-store.runtime.ts",
+        "saved transcript": "lib/protocol-validators.generated/history-state.js",
+      }[kind],
     );
     const dependency = attachment
       ? path.join(root, "resize.js")
-      : uiPath("components/login-offline-fixture.ts");
+      : uiPath("components/offline-fixture.ts");
     const modules = new Map<string, string>();
     if (attachment) {
       await fs.writeFile(dependency, 'self.onmessage = () => self.postMessage("resized");');
@@ -581,7 +738,6 @@ it("reports completed compression work before build completion at a bounded cade
       ).size,
       sidecars: emitted.filter((name) => /\.(br|gz)$/u.test(name)).length,
     });
-    // The logger observes real disk writes while build() is still finalizing.
     expect(fsSync.existsSync(path.join(outDir, "sw.js"))).toBe(false);
   });
   config.plugins = [
@@ -618,7 +774,6 @@ it("reports completed compression work before build completion at a bounded cade
   for (let index = 1; index < activity.length - 1; index++) {
     const elapsed = activity[index]!.elapsed - activity[index - 1]!.elapsed;
     expect(elapsed).toBeGreaterThanOrEqual(10_000);
-    // One completed asset can cross the reporting interval by one sidecar write.
     expect(elapsed).toBeLessThanOrEqual(12_500);
   }
   expect(activity[0]?.message).toMatch(/starting/u);
@@ -686,7 +841,8 @@ it.each([
   }
   const cacheId = /data-openclaw-control-ui-build-id="([^"]+)"/u.exec(html)?.[1];
   expect(cacheId?.startsWith(`${buildInfo.buildId}-`)).toBe(true);
-  expect(cacheId?.slice(buildInfo.buildId.length + 1)).toMatch(/^[a-f0-9]{64}$/u);
+  const publicAssetVersion = cacheId?.slice(buildInfo.buildId.length + 1);
+  expect(publicAssetVersion).toMatch(/^[a-f0-9]{64}$/u);
   const fonts = await fs.readdir(path.join(outDir, "fonts"));
   for (const fontCss of fonts.filter((name) => name.endsWith(".css"))) {
     const source = await fs.readFile(path.join(outDir, "fonts", fontCss), "utf8");
@@ -695,9 +851,9 @@ it.each([
     for (const [, reference] of references) {
       const fontUrl = new URL(
         reference!,
-        `https://control.example/ui/fonts/${fontCss}?v=${cacheId}`,
+        `https://control.example/ui/fonts/${fontCss}?v=${publicAssetVersion}`,
       );
-      expect(fontUrl.searchParams.get("v")).toBe(cacheId);
+      expect(fontUrl.searchParams.get("v")).toBe(publicAssetVersion);
       expect(fontUrl.pathname).toMatch(/^\/ui\/fonts\/[^/]+\.woff2$/u);
       await expect(
         fs.stat(path.join(outDir, fontUrl.pathname.slice("/ui/".length))),
@@ -710,7 +866,7 @@ it.each([
   expect(webManifest.start_url).toBe("./");
   for (const icon of webManifest.icons) {
     const iconUrl = new URL(icon.src, "https://control.example/ui/manifest.webmanifest");
-    expect(iconUrl.searchParams.get("v")).toBe(cacheId);
+    expect(iconUrl.searchParams.get("v")).toBe(publicAssetVersion);
     await expect(
       fs.stat(path.join(outDir, iconUrl.pathname.slice("/ui/".length))),
     ).resolves.toBeDefined();
@@ -758,4 +914,56 @@ it("does not count an asset or report completion when its second sidecar write f
   expect(startedAssets).toBeLessThanOrEqual(4);
   expect(emitted.filter((name) => name.endsWith(".gz"))).toHaveLength(0);
   await missingOutput("sw.js");
+});
+
+it("consolidates shared boot without pulling in the chat route or optional panels", () => {
+  const sharedGroup = controlUiCodeSplitting.groups.find(
+    (group) => group.name === "control-ui-boot-shared",
+  );
+  expect(sharedGroup).toMatchObject({ includeDependenciesRecursively: true });
+  const bootGroup = sharedGroup as {
+    test: (id: string) => boolean;
+  };
+  const repoRoot = new URL("../../..", import.meta.url).pathname.replace(/\/$/, "");
+  expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar.tsx`)).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.ts`)).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(false);
+  expect(
+    bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-narration-subscriptions.ts`),
+  ).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-session-narration.ts`)).toBe(
+    false,
+  );
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/model-provider-auth-label.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-page.tsx`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/cron/cron-page.tsx`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/plugins/plugins-page.tsx`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-view.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/styles/chat.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/components/assistant-panel-content-solid.tsx`)).toBe(
+    false,
+  );
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-state.ts`)).toBe(true);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-content.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-frame.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-loading.ts`)).toBe(false);
+  expect(bootGroup.test(`${repoRoot}/node_modules/ghostty-web/dist/index.js`)).toBe(false);
+});
+
+it("derives stable manifest keys across pnpm layouts and platforms", () => {
+  expect(
+    controlUiBootManifestKey(
+      "/repo/node_modules/.pnpm/nanoid@5.0.0/node_modules/nanoid/index.browser.js",
+    ),
+  ).toBe("node_modules/nanoid/index.browser.js");
+  expect(
+    controlUiBootManifestKey(
+      "/repo/node_modules/@example/control/node_modules/nanoid/index.browser.js",
+    ),
+  ).toBe("node_modules/nanoid/index.browser.js");
+  expect(controlUiBootManifestKey("/repo/ui/src/main.ts?html-proxy&index=0.js")).not.toContain("?");
+  expect(controlUiBootManifestKey(String.raw`C:\repo\node_modules\nanoid\index.browser.js`)).toBe(
+    "node_modules/nanoid/index.browser.js",
+  );
 });

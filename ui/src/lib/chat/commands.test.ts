@@ -45,8 +45,11 @@ describe("findInlineSlashCompletion", () => {
   it.each([
     ["/thi", undefined, { query: "thi", start: 0, end: 4, inline: false }],
     ["Please use /wea", undefined, { query: "wea", start: 11, end: 15, inline: true }],
-    ["Use /weather tomorrow", 8, { query: "wea", start: 4, end: 12, inline: true }],
-    ["/thinking please", 4, { query: "thi", start: 0, end: 9, inline: true }],
+    ["Use /status tomorrow", 8, { query: "sta", start: 4, end: 11, inline: true }],
+    ["/thinking please", 4, { query: "thi", start: 0, end: 9, inline: false }],
+    [" /thinking please", 5, { query: "thi", start: 1, end: 10, inline: false }],
+    ["/thiApply the prompt", 4, { query: "thi", start: 0, end: 4, inline: false }],
+    ["Use /weaX tomorrow", 8, { query: "wea", start: 4, end: 8, inline: true }],
     [
       "Please use /weather:",
       undefined,
@@ -159,7 +162,7 @@ describe("parseSlashCommand", () => {
         textAliases: ["/inspect-session", "/inspect_session"],
         source: "native",
       }),
-      remoteCommand("dreaming"),
+      remoteCommand("maintenance"),
       remoteCommand("draft", {
         source: "skill",
         skillModelVisible: true,
@@ -170,7 +173,7 @@ describe("parseSlashCommand", () => {
       aliases: ["inspect_session"],
       executeLocal: false,
     });
-    expectParsedSlash("/dreaming", { name: "dreaming", executeLocal: false }, "");
+    expectParsedSlash("/maintenance", { name: "maintenance", executeLocal: false }, "");
     expectParsedSlash("/inspect_session", { name: "inspect-session" }, "");
     expect(getSkillCommandCompletions("dra").map((command) => command.name)).toEqual(["draft"]);
   });
@@ -187,6 +190,7 @@ describe("parseSlashCommand", () => {
     const expected = [{ name: "release_notes", skillDisplayName: "Mu\u0308nchen Notes" }];
     expect(getSkillCommandCompletions("M\u00dcNCHEN")).toMatchObject(expected);
     expect(getSkillCommandCompletions("release_n")).toMatchObject(expected);
+    expect(getSlashCommandCompletions("M\u00dcNCHEN")).toMatchObject(expected);
   });
 
   it.each([false, undefined])(

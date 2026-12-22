@@ -116,6 +116,6 @@ it.each([
   );
   expect(respond).toHaveBeenCalledWith(false, undefined, {
     code: "UNAVAILABLE",
-    message: "Error: browser request timed out",
+    message: "browser request timed out",
   });
 });

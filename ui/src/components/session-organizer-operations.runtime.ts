@@ -4,10 +4,14 @@ import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
-import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
+import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
+import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import {
   formatPreservedWorktreeConfirmation,
   formatPreservedWorktreesNotice,
@@ -24,7 +28,7 @@ import { showInputDialog } from "./input-dialog.tsx";
 import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
-} from "./session-automation-confirm.ts";
+} from "./session-automation-confirm.tsx";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -45,8 +49,6 @@ registerSessionOrganizationEnglish();
 registerNewSessionSetupEnglish();
 
 export type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
-// The organizer loads this module as a single namespace, so the catalog
-// operations stay reachable under their original names after the split.
 export {
   deleteSessionGroup,
   renameSessionGroup,
@@ -58,18 +60,13 @@ export { patchSession } from "./session-organizer-patch.runtime.ts";
 
 export { setSessionInvolvement } from "./session-organizer-batch-mutations.ts";
 export {
+  archiveSessionGroupWithUndo,
   archiveSessionWithUndo,
   confirmRunningSessionsArchive,
   promoteSession,
   snoozeSessionWithUndo,
 } from "./session-organizer-archive.runtime.ts";
 
-/**
- * Session deletes are the repeatable, per-row destructive action here, so they
- * carry an opt-out. Stopping a cloud worker and removing a preserved worktree
- * deliberately get none: the first is a rare shared-resource action and the
- * second destroys the only copy of uncommitted work.
- */
 function sessionDeleteSkipPreference(
   scope: SidebarSessionMutationScope,
 ): ConfirmDialogSkipPreference {
@@ -77,15 +74,11 @@ function sessionDeleteSkipPreference(
     skipped: loadSettings().sessionDeleteConfirm === false,
     remember: () => {
       patchSettings({ sessionDeleteConfirm: false });
-      // A mounted Settings -> Appearance rereads settings only on this
-      // notification; without it its toggle keeps showing the stale value
-      // while deletes already skip the prompt.
       scope.context.theme.refresh();
     },
   };
 }
 
-// Delete always confirms; bound automations add an unskippable pause warning.
 function confirmSessionDelete(
   sessions: readonly SessionActionRow[],
   options: { title: string; message: string; skipPreference?: ConfirmDialogSkipPreference },
@@ -110,7 +103,6 @@ function confirmSessionDelete(
   );
 }
 
-/** One confirm and one preserved-worktrees alert for the whole selection. */
 export async function deleteSessionsBatch(
   deps: SessionOrganizerDependencies,
   rows: readonly SidebarRecentSession[],
@@ -123,16 +115,11 @@ export async function deleteSessionsBatch(
     rows,
     {
       title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
-      message: t("sessionsView.deleteSessionsConfirm"),
+      message: sessionDeleteConfirmationMessage(rows),
       skipPreference: sessionDeleteSkipPreference(scope),
     },
     scope,
   );
-  // A reconnect or a replaced sessions capability can land while the modal is
-  // open, so the captured scope is revalidated before any delete leaves here.
-  // Checked ahead of `confirmed`: a retired scope aborts the dialog to `false`
-  // too, so without this order the operator's lost intent would look like an
-  // ordinary cancel instead of the reconnect that actually dropped it.
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
@@ -198,11 +185,6 @@ export async function deleteSessionsBatch(
   }
 }
 
-/**
- * Reading a parent also acknowledges the hidden runs folded into its unread state.
- * These reads are implicit, so they stay conditional: a manual unread marker on a
- * run, including one set after this snapshot, survives at the Gateway.
- */
 async function acknowledgeUnreadHiddenRuns(
   deps: SessionActionHost,
   rows: readonly SidebarRecentSession[],
@@ -224,14 +206,10 @@ async function acknowledgeUnreadHiddenRuns(
   });
 }
 
-// A child may temporarily render as a root while its parent is archived.
-// Pinnability retains the durable lineage; hidden workers are never promoted.
-function needsGroupPromotion(session: SessionActionRow): boolean {
-  return (
-    !isSubagentSessionKey(session.key) &&
-    !session.sidebarRoot &&
-    (session.isChild === true || session.pinnable === false)
-  );
+function groupAssignment(session: SessionActionRow, category: string | null) {
+  return canPromoteSidebarSession(session)
+    ? { category, sidebarRoot: true as const, ...expectedSessionPlacement(session) }
+    : { category };
 }
 
 async function moveSessionRowsToCategory(
@@ -241,11 +219,10 @@ async function moveSessionRowsToCategory(
   scope: SidebarSessionMutationScope,
 ): Promise<SessionActionRow[] | null> {
   const successful: SessionActionRow[] = [];
-  // Keep caller order and batch together only rows needing the same placement.
   for (let start = 0; start < rows.length;) {
-    const promote = needsGroupPromotion(rows[start]!);
+    const promote = canPromoteSidebarSession(rows[start]!);
     let end = start + 1;
-    while (end < rows.length && needsGroupPromotion(rows[end]!) === promote) {
+    while (end < rows.length && canPromoteSidebarSession(rows[end]!) === promote) {
       end += 1;
     }
     const result = await patchSessionRows(
@@ -256,6 +233,11 @@ async function moveSessionRowsToCategory(
     );
     if (!result) {
       return null;
+    }
+    if (category !== null) {
+      for (const row of result) {
+        deps.pruneSidebarSessionEntry(row.key);
+      }
     }
     successful.push(...result);
     start = end;
@@ -277,16 +259,21 @@ export async function runBatchSessionAction(
         await acknowledgeUnreadHiddenRuns(deps, rows, scope);
       }
       break;
-    case "move-to-group":
-      await moveSessionRowsToCategory(
-        deps,
-        rows.filter(
-          (row) => (row.category ?? null) !== action.category || needsGroupPromotion(row),
-        ),
-        action.category,
-        scope,
-      );
+    case "move-to-group": {
+      if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+        return;
+      }
+      const toMove: SidebarRecentSession[] = [];
+      for (const row of rows) {
+        if ((row.category ?? null) !== action.category || canPromoteSidebarSession(row)) {
+          toMove.push(row);
+        } else if (action.category !== null) {
+          deps.pruneSidebarSessionEntry(row.key);
+        }
+      }
+      await moveSessionRowsToCategory(deps, toMove, action.category, scope);
       break;
+    }
     case "toggle-archived":
       if (rows.every((row) => row.archived === true)) {
         await patchSessionRows(deps, rows, { archived: false }, scope, { sessionScope: true });
@@ -322,17 +309,21 @@ export async function renameSession(
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
   }
+  const canSubmit = () =>
+    readSessionMethodAccess(scope.gateway.snapshot, {
+      method: "sessions.patch",
+      params: { key: session.key, label: null },
+      sessionScope: true,
+      session,
+      allowDeferred: true,
+    }).allowed;
+  if (!canSubmit()) {
+    return;
+  }
   await showInputDialog({
     signal: deps.sessionData.sessionDraftSignal,
     gateway: scope.gateway,
-    canSubmit: () =>
-      readSessionMethodAccess(scope.gateway.snapshot, {
-        method: "sessions.patch",
-        params: { key: session.key, label: null },
-        sessionScope: true,
-        session,
-        allowDeferred: true,
-      }).allowed,
+    canSubmit,
     title: t("sessionsView.renameSessionPrompt"),
     defaultValue: session.renameValue,
     submit: async (value) => {
@@ -351,7 +342,7 @@ export async function renameSession(
           const message = formatUiError(error);
           const duplicateName = /^label already in use:/iu.test(message);
           failure = duplicateName ? t("sessionsView.sessionNameInUse") : message;
-          return duplicateName;
+          return duplicateName || isArchivedSessionLabelInUseError(error);
         },
       });
       return result === "completed"
@@ -407,16 +398,12 @@ export async function createSessionGroup(
   if (remembered !== "completed") {
     return remembered;
   }
-  // The Gateway checks the identities captured with the action. A bounded
-  // roster can page them out or replace a key, so it cannot authorize the move.
   if (sessions.length > 0) {
     if (sessions.length === 1) {
-      return patchSession(
-        deps,
-        sessions[0]!,
-        { category: name, ...(needsGroupPromotion(sessions[0]!) ? { sidebarRoot: true } : {}) },
-        scope,
-      );
+      const session = sessions[0]!;
+      return patchSession(deps, session, groupAssignment(session, name), scope, {
+        onConfirmed: () => deps.pruneSidebarSessionEntry(session.key),
+      });
     }
     const successful = await moveSessionRowsToCategory(deps, sessions, name, scope);
     if (!successful) {
@@ -435,7 +422,7 @@ export async function assignSessionCategory(
   session: SessionActionRow,
   category: string | null,
   scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null } = {},
+  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -448,22 +435,27 @@ export async function assignSessionCategory(
     }
   }
   const currentSession = options.resolveSession ? options.resolveSession() : session;
-  if (!currentSession) {
+  if (
+    !currentSession ||
+    currentSession.sidebarParentKey !== session.sidebarParentKey ||
+    canPromoteSidebarSession(currentSession) !== canPromoteSidebarSession(session)
+  ) {
     showToast({
       severity: catalogChanged ? "error" : undefined,
       message: t(catalogChanged ? "sessionsView.newGroupMoveSkipped" : "common.refresh"),
     });
     return "failed";
   }
-  if ((currentSession.category ?? null) === category && !needsGroupPromotion(currentSession)) {
+  const unpin = options.unpinOnMove
+    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
+    : undefined;
+  if ((currentSession.category ?? null) === category && !canPromoteSidebarSession(currentSession)) {
+    unpin?.();
     return "completed";
   }
-  return patchSession(
-    deps,
-    currentSession,
-    { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
-    scope,
-  );
+  return patchSession(deps, currentSession, groupAssignment(session, category), scope, {
+    onConfirmed: unpin,
+  });
 }
 
 export async function createChildSession(
@@ -524,7 +516,6 @@ export async function stopCloudWorker(
   scope: SidebarSessionMutationScope,
 ) {
   const stopAction = session.cloudWorkerStopAction;
-  // The Gateway revalidates placement and run state after confirmation.
   if (!stopAction || (stopAction.blocksActiveRun && session.hasActiveRun)) {
     return;
   }
@@ -536,9 +527,6 @@ export async function stopCloudWorker(
     danger: true,
     signal: scope.signal,
   });
-  // Checked ahead of `confirmed`: a retired scope aborts the dialog to `false`
-  // too, so without this order the operator's lost intent would look like an
-  // ordinary cancel instead of the reconnect that actually dropped it.
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
@@ -578,22 +566,17 @@ export async function deleteSession(
   deps: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
-  // The chat header shares this operation, so the opt-out is opt-in per caller:
-  // only the sidebar the setting names may offer it, and the default keeps asking.
   options: { offerSkip?: boolean } = {},
 ) {
   const confirmed = await confirmSessionDelete(
     [session],
     {
       title: t("sessionsView.deleteSessionTitle", { session: session.label }),
-      message: t("sessionsView.deleteSessionConfirm"),
+      message: sessionDeleteConfirmationMessage([session]),
       ...(options.offerSkip ? { skipPreference: sessionDeleteSkipPreference(scope) } : {}),
     },
     scope,
   );
-  // Checked ahead of `confirmed`: a retired scope aborts the dialog to `false`
-  // too, so without this order the operator's lost intent would look like an
-  // ordinary cancel instead of the reconnect that actually dropped it.
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     showToast({
       severity: "error",
@@ -662,8 +645,6 @@ export async function deleteSession(
           danger: true,
           signal: scope.signal,
         });
-        // Reconnect cancels the worktree prompt, not the confirmed deletion.
-        // Report the preserved worktree without using the retired client.
         if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
           showToast({ severity: undefined, message: formatPreservedWorktreesNotice([preserved]) });
           return;
@@ -672,9 +653,11 @@ export async function deleteSession(
           const result = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {
             id: preserved.id,
             force: true,
+            retryPreserved: true,
           });
-          if (result.snapshotError) {
-            deps.sessionData.publishSessionMutationError(scope, result.snapshotError);
+          const error = result.preserved?.reason ?? result.snapshotError;
+          if (error) {
+            deps.sessionData.publishSessionMutationError(scope, error);
           }
         }
       }

@@ -10,7 +10,6 @@ import {
   Loading,
   onSettled,
 } from "solid-js";
-import { pathForPluginSettings } from "../../app-route-paths.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import {
   LearnMoreLink,
@@ -22,21 +21,21 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerLabsEnglish } from "../../i18n/locales/en-labs.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
-import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
-import { pluginDetailLocation } from "../plugins/detail-tabs.ts";
 import { resolveLabFeatureState, type LabFeature } from "./labs-feature-state.ts";
 import { labFeatureMergePatch, labFeatureResetPatch, LAB_FEATURES } from "./labs-registry.ts";
 
 registerEnglishCatalog(registerLabsEnglish);
+registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 export function LabsPage() {
   const context = useApplication();
@@ -65,7 +64,6 @@ export function LabsPage() {
   const currentPending = () => presentation().expected();
   const savingFeatureId = () => {
     const expected = currentPending();
-    // The receipt publishes synchronous admission before the optimistic action starts.
     receipt();
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
@@ -92,7 +90,7 @@ export function LabsPage() {
     return (
       state.connected &&
       !state.configLoading &&
-      !state.lastError &&
+      (!state.lastError || state.configAutoSaveStatus === "rejected") &&
       state.configSnapshot?.valid !== false &&
       currentConfigObject(state) !== null &&
       editableConfig() !== null
@@ -116,7 +114,6 @@ export function LabsPage() {
       view.setExpected(expected);
       view.setSaving(true);
     }
-    // The configuration owner finishes admitted writes even after this page retires.
     yield Promise.race([work, retired]);
   });
   function updateSetting(featureId: string, value: boolean | string, raw: Record<string, unknown>) {
@@ -149,7 +146,6 @@ export function LabsPage() {
         }
       }
     })();
-    // Publish the owner's synchronous changes before entering its presentation action.
     const completion = Promise.resolve().then(() =>
       presentSave(
         view,
@@ -164,7 +160,6 @@ export function LabsPage() {
       ),
     );
     setReceipt({ completion });
-    // SaveOutcome consumes this failure through the inline error boundary.
     void completion.catch(() => {});
   }
   function setFeatureEnabled(feature: LabFeature, enabled: boolean) {
@@ -173,39 +168,6 @@ export function LabsPage() {
     const resetPatch =
       enabled === featureState.defaultEnabled ? labFeatureResetPatch(value, feature) : null;
     updateSetting(feature.id, enabled, resetPatch ?? labFeatureMergePatch(feature, enabled));
-  }
-  function codeModeConfig(): unknown {
-    const tools = editableConfig()?.tools;
-    return isRecord(tools) ? tools.codeMode : undefined;
-  }
-  function setCodeModeExecutor(executor: string) {
-    if (executor !== "node" && executor !== "quickjs") {
-      return;
-    }
-    const value = codeModeConfig();
-    updateSetting("codeModeExecutor", executor, {
-      tools: {
-        codeMode: {
-          ...(value === undefined
-            ? { enabled: "auto" }
-            : typeof value === "boolean" || value === "auto"
-              ? { enabled: value }
-              : {}),
-          executor: executor === "node" ? null : executor,
-        },
-      },
-    });
-  }
-  function executorValue() {
-    const value = codeModeConfig();
-    const current = currentPending();
-    const executor =
-      current?.featureId === "codeModeExecutor"
-        ? current.value
-        : isRecord(value)
-          ? value.executor
-          : null;
-    return executor === "quickjs" ? "quickjs" : "node";
   }
   function predictionModel() {
     const gateway = editableConfig()?.gateway;
@@ -229,25 +191,6 @@ export function LabsPage() {
       gateway: { controlUi: { experimental: { composerPredictions: { model } } } },
     });
   }
-  function PluginSettingsLink(props: { pluginId: string; featureTitle: string }) {
-    const location = () =>
-      pluginDetailLocation(
-        { pathname: pathForPluginSettings(props.pluginId, context.basePath), search: "" },
-        true,
-      );
-    return (
-      <a
-        class="btn btn--sm oc-action oc-action-ghost"
-        href={`${location().pathname}${location().search}`}
-        aria-label={t("labsPage.configureFeature", { name: props.featureTitle })}
-        onClick={(event: MouseEvent) =>
-          handleNavigationClick(event, () => context.navigate("plugin-settings", location()))
-        }
-      >
-        {t("labsPage.configure")}
-      </a>
-    );
-  }
   function FeatureRow(props: { feature: LabFeature }) {
     const featureState = () => resolveLabFeatureState(editableConfig(), props.feature);
     const checked = () => {
@@ -260,6 +203,7 @@ export function LabsPage() {
       <>
         {props.feature.id === "decisionAssistance" && !decisionPreferenceKnown() ? (
           <SettingsRow
+            info
             title={props.feature.title()}
             description={
               <>
@@ -285,6 +229,23 @@ export function LabsPage() {
           />
         ) : (
           <SettingsToggleRow
+            setting={
+              props.feature.id === "decisionAssistance"
+                ? "agents.defaults.experimental.decisionAssistance"
+                : props.feature.id === "usageRankedToolIndex"
+                  ? "agents.defaults.experimental.usageRankedToolIndex"
+                  : props.feature.id === "composerPredictions"
+                    ? "gateway.controlUi.experimental.composerPredictions.enabled"
+                    : props.feature.id === "chatBubbles"
+                      ? "gateway.controlUi.experimental.chatBubbles"
+                      : props.feature.id === "audioRecordings"
+                        ? "gateway.controlUi.experimental.audioRecordings"
+                        : props.feature.id === "hostDesktop"
+                          ? "desktop.host.enabled"
+                          : props.feature.id === "openclawId"
+                            ? "gateway.openclawId.enabled"
+                            : "cloudWorkers.desktop"
+            }
             title={props.feature.title()}
             checked={checked()}
             disabled={
@@ -293,14 +254,6 @@ export function LabsPage() {
             }
             saving={savingFeatureId() === props.feature.id}
             onChange={(enabled) => setFeatureEnabled(props.feature, enabled)}
-            actions={
-              props.feature.settingsPluginId ? (
-                <PluginSettingsLink
-                  pluginId={props.feature.settingsPluginId}
-                  featureTitle={props.feature.title()}
-                />
-              ) : undefined
-            }
             description={
               <>
                 {props.feature.description()}
@@ -316,6 +269,7 @@ export function LabsPage() {
         )}
         {props.feature.id === "composerPredictions" ? (
           <SettingsSelectRow
+            setting="gateway.controlUi.experimental.composerPredictions.model"
             nested
             title={t("labsPage.composerPredictions.model")}
             description={t("labsPage.composerPredictions.modelDescription")}
@@ -326,20 +280,6 @@ export function LabsPage() {
               { value: "utility", label: t("labsPage.composerPredictions.utility") },
               { value: "conversation", label: t("labsPage.composerPredictions.conversation") },
               { value: "default", label: t("labsPage.composerPredictions.default") },
-            ]}
-          />
-        ) : null}
-        {props.feature.id === "codeMode" ? (
-          <SettingsSelectRow
-            nested
-            title={t("labsPage.codeMode.executor")}
-            description={t("labsPage.codeMode.executorDescription")}
-            value={executorValue()}
-            disabled={presentation().saving() || !canToggle()}
-            onChange={setCodeModeExecutor}
-            options={[
-              { value: "node", label: t("labsPage.codeMode.executorNode") },
-              { value: "quickjs", label: t("labsPage.codeMode.executorQuickjs") },
             ]}
           />
         ) : null}
@@ -363,12 +303,13 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
+          <SettingsSection>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
             <Loading on={receipt()}>
               <Errored
                 fallback={(error) => (
                   <SettingsRow
+                    info
                     role="alert"
                     title={t("labsPage.saveErrorTitle")}
                     description={<ErrorDetails error={error()} />}

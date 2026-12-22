@@ -1,4 +1,3 @@
-// Raster image adapter tests cover image operation integration with RasterMill.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createTinyJpegBuffer } from "../../test/helpers/image-fixtures.js";
@@ -101,8 +100,6 @@ describe("image ops Rastermill adapter", () => {
         })),
       }));
 
-      // This adapter fixture observes native fallback construction. A separate real-worker
-      // regression verifies that operation-specific limits also reach worker execution.
       vi.doMock("../infra/worker-task-pool.js", () => ({
         WorkerTaskPool: class {
           async run() {
@@ -142,10 +139,11 @@ describe("image ops Rastermill adapter", () => {
         modelPolicy: { maxSidePx: 1 },
       });
 
+      const { MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS } = await import("./image-processor-config.js");
       expect(createRastermill).toHaveBeenLastCalledWith(
         expect.objectContaining({
           limits: {
-            inputPixels: 40_000_000,
+            inputPixels: MAX_IMAGE_DOWNSCALE_SOURCE_PIXELS,
             outputPixels: MAX_IMAGE_INPUT_PIXELS,
           },
         }),

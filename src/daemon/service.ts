@@ -1,8 +1,14 @@
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
-import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
-import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
 import {
+  assertGatewayServiceMutationAllowed,
+  type SystemdUserUnitIdentity,
+} from "../infra/gateway-supervision.js";
+import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
+import { prepareAppLauncherRepair, stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
+import {
+  hasInstalledLaunchAgentDefinition,
   installLaunchAgent,
   isLaunchAgentEnabled,
   isLaunchAgentLoaded,
@@ -14,6 +20,7 @@ import {
   stopLaunchAgent,
   uninstallLaunchAgent,
 } from "./launchd.js";
+import { resolveGatewayStateDir } from "./paths.js";
 import {
   assertDaemonRuntimePinCurrent,
   assertDaemonRuntimePinDefinition,
@@ -21,6 +28,7 @@ import {
   commitDaemonRuntimePin,
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
+  readDaemonRuntimePinForUninstall,
 } from "./runtime-pin-state.js";
 import { restartScheduledTask, startScheduledTask, stopScheduledTask } from "./schtasks-control.js";
 import {
@@ -205,7 +213,6 @@ function describeUnsupportedGatewayService(kind: ServiceKind): string {
 
 function createUnsupportedGatewayService(kind: ServiceKind): GatewayService {
   const unsupportedReason = describeUnsupportedGatewayService(kind);
-  // Node hosts share this adapter, but their recovery must never control the Gateway.
   const rejectUnsupportedGatewayService = async (): Promise<never> => {
     throw new Error(unsupportedReason);
   };
@@ -239,6 +246,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartLaunchAgent,
     isLoaded: isLaunchAgentLoaded,
     isEnabled: isLaunchAgentEnabled,
+    hasInstalledDefinition: hasInstalledLaunchAgentDefinition,
     readCommand: readLaunchAgentProgramArguments,
     readRuntime: readLaunchAgentRuntime,
   },
@@ -288,6 +296,7 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
     restart: restartScheduledTask,
     isLoaded: isScheduledTaskInstalled,
     isEnabled: isScheduledTaskEnabled,
+    hasInstalledDefinition: (args) => isScheduledTaskInstalled({ ...args, requireEffective: true }),
     readCommand: readScheduledTaskCommand,
     readRuntime: readScheduledTaskRuntime,
   },
@@ -296,8 +305,10 @@ const GATEWAY_SERVICE_REGISTRY: Record<SupportedGatewayServicePlatform, GatewayS
 function guardGatewayServiceMutation<
   TArgs extends {
     env?: GatewayServiceEnv;
+    definitionTransaction?: GatewayServiceInstallArgs["definitionTransaction"];
+    updateUserUnit?: SystemdUserUnitIdentity;
     assertCurrent?: () => void;
-    beforeMutation?: () => Promise<void>;
+    beforeMutation?: () => void | Promise<void>;
   },
   TResult,
 >(
@@ -309,11 +320,11 @@ function guardGatewayServiceMutation<
   readRuntimePinRevision?: (env: GatewayServiceEnv) => string,
 ): (args: TArgs) => Promise<TResult> {
   return async (args) => {
-    // Node services share native custody and config guards, not Gateway installation identity.
     if (kind === "gateway") {
-      assertGatewayServiceMutationAllowed(action, process.env);
+      const unit = args.definitionTransaction?.systemdUserUnit ?? args.updateUserUnit;
+      assertGatewayServiceMutationAllowed(action, process.env, undefined, unit);
       if (args.env && args.env !== process.env) {
-        assertGatewayServiceMutationAllowed(action, args.env);
+        assertGatewayServiceMutationAllowed(action, args.env, undefined, unit);
       }
     }
     const assertCaller = args.assertCurrent;
@@ -329,7 +340,11 @@ function guardGatewayServiceMutation<
           assertCurrent();
           const result = readCommand
             ? await captureGatewayServiceRebind(
-                () => readCommand(args.env ?? process.env, { requireEffective: true }),
+                () =>
+                  readCommand(args.env ?? process.env, {
+                    requireEffective: true,
+                    ...(readCommand === readScheduledTaskCommand ? { requireLoaded: true } : {}),
+                  }),
                 assertCurrent,
                 (preserveAutoStart) =>
                   mutate({
@@ -355,6 +370,36 @@ function guardGatewayServiceMutation<
   };
 }
 
+export async function restoreAppGatewayLauncher(
+  env: GatewayServiceEnv,
+  options?: { serviceRuntime?: string; stdout?: GatewayServiceInstallArgs["stdout"] },
+): Promise<boolean> {
+  const repair =
+    process.platform === "darwin" && (await prepareAppLauncherRepair(env, options?.serviceRuntime));
+  if (!repair) {
+    return false;
+  }
+  await guardGatewayServiceMutation("gateway", "restore the Gateway launcher", true, () =>
+    repair(options?.stdout),
+  )({ env });
+  return true;
+}
+
+export function stageGatewayBunLaunchAgent(args: Parameters<typeof stageLaunchAgentBunRuntime>[0]) {
+  const { env, runtimePath } = args;
+  if (runtimePath === path.join(resolveGatewayStateDir(env), "runtime", "service", "bun")) {
+    return restoreAppGatewayLauncher(env, { serviceRuntime: runtimePath });
+  }
+  return stageBunLaunchAgent(args);
+}
+
+const stageBunLaunchAgent = guardGatewayServiceMutation(
+  "gateway",
+  "refresh the Gateway runtime",
+  true,
+  stageLaunchAgentBunRuntime,
+);
+
 function withGatewayServiceMutationGuards(
   service: GatewayService,
   kind: ServiceKind,
@@ -373,7 +418,6 @@ function withGatewayServiceMutationGuards(
         const update = args.runtimePinUpdate ?? {
           expected: readDaemonRuntimePinForInstall(scope, null, true),
         };
-        // Pin-unaware callers cannot decide whether existing intent should survive a rewrite.
         if (!args.runtimePinUpdate && update.expected.stored) {
           throw new Error(
             "This service has explicit runtime intent. Reinstall with --runtime-path to preserve the pin or --runtime to choose a new runtime before rewriting it.",
@@ -430,13 +474,16 @@ function withGatewayServiceMutationGuards(
     uninstall: guardGatewayServiceMutation(
       kind,
       `uninstall the ${kind} service`,
-      true,
+      false,
       async (args: GatewayServiceManageArgs & { assertCurrent?: () => void }) => {
         const scope = { kind, env: { ...args.env } };
-        const expected = readDaemonRuntimePinForInstall(scope, null, true);
-        await service.uninstall(args);
-        if (!expected.stored) {
-          return;
+        const expected = await readDaemonRuntimePinForUninstall(scope);
+        const result =
+          process.platform === "darwin"
+            ? await uninstallLaunchAgent(args, kind)
+            : await service.uninstall(args);
+        if (!expected?.stored) {
+          return result;
         }
         const command = await service.readCommand(args.env);
         args.assertCurrent?.();
@@ -444,9 +491,10 @@ function withGatewayServiceMutationGuards(
           throw new Error("Service definition remains after uninstall; runtime pin retained.");
         }
         commitDaemonRuntimePin(scope, { expected }, null);
+        return result;
       },
     ),
-    start: guardGatewayServiceMutation(kind, `start the ${kind} service`, true, service.start),
+    start: guardGatewayServiceMutation(kind, `start the ${kind} service`, false, service.start),
     stop: guardGatewayServiceMutation(kind, `stop the ${kind} service`, false, async (args) => {
       const stalled = kind === "gateway" ? await captureStalledGatewayStartup(args.env) : undefined;
       await service.stop(args);
@@ -457,7 +505,7 @@ function withGatewayServiceMutationGuards(
     restart: guardGatewayServiceMutation(
       kind,
       `restart the ${kind} service`,
-      true,
+      false,
       async (args) => {
         if (kind === "gateway" && args.preserveDefinition) {
           await recoverForegroundGatewayForService(service, args);

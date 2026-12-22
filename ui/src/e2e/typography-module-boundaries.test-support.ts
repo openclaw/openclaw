@@ -18,7 +18,7 @@ export function defineTypographyModuleBoundaryTests(
     it.each(["MacIntel", "Linux x86_64"])(
       "keeps shortcut letters aligned on the system UI stack on %s",
       async (platform) => {
-        const { page } = await openThemedChat("phosphor", "dark");
+        const { page, gateway } = await openThemedChat("phosphor", "dark");
         await page.addInitScript((value) => {
           Object.defineProperty(navigator, "platform", { get: () => value });
         }, platform);
@@ -97,7 +97,6 @@ export function defineTypographyModuleBoundaryTests(
               const style = getComputedStyle(letter);
               context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
               const ink = context.measureText(letter.textContent ?? "");
-              // A zero-height inline box exposes the text baseline without replacing the glyph.
               const baseline = document.createElement("span");
               baseline.style.cssText = "display:inline-block;width:0;height:0";
               letter.append(baseline);
@@ -114,7 +113,6 @@ export function defineTypographyModuleBoundaryTests(
             }),
           ),
         );
-        // Font hinting rounds cap ink to device pixels; do not center the whole line box instead.
         expect(shortcuts.map(({ text, font }) => ({ text, font }))).toEqual(
           labels.map((text) => ({ text, font: expect.stringMatching(/^system-ui,/u) })),
         );
@@ -128,11 +126,17 @@ export function defineTypographyModuleBoundaryTests(
         }
 
         await page.keyboard.press(`${applePlatform ? "Meta" : "Control"}+Shift+S`);
-        await page.locator('[data-panel-slot="companion"]:not([hidden])').waitFor();
+        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+          fork: true,
+          surface: "side-chat",
+        });
+        await expect
+          .poll(() => page.getByRole("textbox", { name: "Chat composer", exact: true }).count())
+          .toBe(2);
 
         const genericFonts = await page.evaluate(() => {
           const fixture = document.createElement("div");
-          fixture.innerHTML = `<span class="chat-controls__model-option-action"><kbd class="shortcut-kbd">C</kbd></span>
+          fixture.innerHTML = `<kbd class="shortcut-kbd">C</kbd>
           <span class="session-menu__shortcut">C</span>`;
           document.body.append(fixture);
           const fonts = Array.from(

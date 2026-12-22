@@ -25,13 +25,12 @@ export async function resolveGatewayExecApprovalDrift(params: {
       return current.message;
     }
   }
-  if (params.cwdSnapshot && !revalidateApprovedCwdSnapshot(params.cwdSnapshot)) {
+  if (params.cwdSnapshot && !(await revalidateApprovedCwdSnapshot(params.cwdSnapshot))) {
     return APPROVAL_CWD_DRIFT_DENIED_MESSAGE;
   }
   return undefined;
 }
 
-/** Rechecks a gateway approval binding at the caller's final spawn boundary. */
 export async function revalidateGatewayExecApprovalBinding(params: {
   binding?: SystemRunMutableFileBinding;
   cwdSnapshot?: ApprovedCwdSnapshot;

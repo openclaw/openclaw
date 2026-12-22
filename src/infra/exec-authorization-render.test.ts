@@ -76,8 +76,6 @@ describe("exec authorization renderer", () => {
       ["safeBuiltins"],
       "shell expansion in enforced arguments",
     ],
-    // A prompt-only eval plan lets the renderer inspect $$; ordinary commands are
-    // already rejected as dynamic arguments by the planner. No allowlist grant is supplied.
     [
       String.raw`eval git status $$'a\'?v`,
       "enforced",
@@ -139,6 +137,17 @@ describe("exec authorization renderer", () => {
       render("sh -c 'head -n 5'", "safeBins", ["safeBins"], makePathEnv(dir)),
     ).resolves.toEqual({ ok: false, reason: "shell quoting required in wrapper payload" });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "renders a safe bin linked to a multi-call binary under its link name",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      fs.symlinkSync(makeExecutable(dir, "busybox"), path.join(dir, "tr"));
+      await expect(
+        render("tr sh -c 'id' | tr a b", "safeBins", ["safeBins", "safeBins"], makePathEnv(dir)),
+      ).resolves.toEqual({ ok: true, command: `${dir}/tr sh -c 'id' | ${dir}/tr a b` });
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("reviewed shell dispatch renderer", () => {

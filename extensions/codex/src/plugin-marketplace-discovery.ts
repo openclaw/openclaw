@@ -1,9 +1,8 @@
-/** Read-only discovery of Codex-owned local, curated, and remote plugin marketplaces. */
 import { asOptionalRecord as readRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { CODEX_PLUGIN_MARKETPLACE_NAME_PATTERN } from "./app-server/config-contracts.shared.js";
 import type { v2 } from "./app-server/protocol.js";
 
-// Codex permits dots between plugin-name segments, but not in marketplace names.
 const PLUGIN_NAME_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const MAX_PLUGIN_METADATA_LENGTH = 160;
 const SUPPLEMENTAL_MARKETPLACE_KINDS = [
@@ -13,7 +12,6 @@ const SUPPLEMENTAL_MARKETPLACE_KINDS = [
   "vertical",
 ] as const;
 
-/** Safe, bounded marketplace record returned to operator and model discovery surfaces. */
 export type CodexAvailablePlugin = {
   id: string;
   pluginName: string;
@@ -57,7 +55,6 @@ export function filterCodexMarketplacePlugins(
   );
 }
 
-/** Validates the same identifier segments required by Codex's stable PluginId parser. */
 export function parseCodexPluginMarketplaceId(
   value: string,
 ): { pluginName: string; marketplaceName: string } | undefined {
@@ -73,7 +70,6 @@ export function parseCodexPluginMarketplaceId(
     : undefined;
 }
 
-/** Lists local/global first and separately requests workspace, shared, and personal catalogs. */
 export async function discoverCodexMarketplacePlugins(params: {
   request: CodexPluginMarketplaceListRequest;
   workspaceDir: string;
@@ -225,9 +221,11 @@ function boundedCatalogText(value: unknown): string {
   if (typeof value !== "string") {
     return "";
   }
-  return value
-    .replace(/\p{Cc}/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, MAX_PLUGIN_METADATA_LENGTH);
+  return truncateUtf16Safe(
+    value
+      .replace(/\p{Cc}/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+    MAX_PLUGIN_METADATA_LENGTH,
+  );
 }

@@ -2,9 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import * as writerQueue from "../shared/store-writer-queue.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint, createEnteredGate } from "./entered-gate.test-support.js";
 import * as workspaceBootstrap from "./workspace-bootstrap-publish.js";
 import { holdWorkspacePreparationSnapshot } from "./workspace-preparation-queue.test-support.js";
+import { runWorkspacePreparation } from "./workspace-preparation.js";
+import * as workspaceGuard from "./workspace-state-guard.js";
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import {
   readWorkspaceStateSnapshot,
@@ -36,6 +40,80 @@ export function registerWorkspacePreparationTests({
   expectPathMissing: (filePath: string) => Promise<void>;
 }) {
   describe("workspace preparation ownership", () => {
+    it.for(["same-path", "alias", "failed-discovery"] as const)(
+      "preserves invocation order through held discovery: %s",
+      async (kind, { signal }) => {
+        const { state, tempDir } = getFixture();
+        const alias = state.path("discovery-alias");
+        const independent = state.path("independent-discovery");
+        await fs.symlink(tempDir, alias, process.platform === "win32" ? "junction" : "dir");
+        await fs.mkdir(independent);
+        const followerDir = kind === "alias" ? alias : tempDir;
+        const facts = new Map(
+          await Promise.all(
+            [tempDir, alias, independent].map(
+              async (dir) =>
+                [dir, await workspaceGuard.captureWorkspaceFilesystemEvidence(dir)] as const,
+            ),
+          ),
+        );
+        const discoveryGate = createEnteredGate();
+        const workGate = createEnteredGate();
+        const failure = new Error("Discovery failed");
+        let firstCapture = true;
+        using _ = vi
+          .spyOn(workspaceGuard, "captureWorkspaceFilesystemEvidence")
+          .mockImplementation(async (dir) => {
+            if (firstCapture) {
+              firstCapture = false;
+              await discoveryGate.hold();
+              if (kind === "failed-discovery") {
+                throw failure;
+              }
+            }
+            return facts.get(dir)!;
+          });
+        const order: string[] = [];
+        const first = runWorkspacePreparation(tempDir, async () => {
+          await workGate.hold();
+          order.push("first");
+        });
+        void first.catch(() => {});
+        let follower: Promise<void> | undefined;
+        try {
+          await withinTest(discoveryGate.entered, signal);
+          follower = runWorkspacePreparation(followerDir, async () => {
+            order.push("follower");
+          });
+          await Promise.resolve();
+          discoveryGate.release();
+          if (kind === "failed-discovery") {
+            await expect(first).rejects.toBe(failure);
+          } else {
+            await withinTest(workGate.entered, signal);
+          }
+          await withinTest(
+            runWorkspacePreparation(independent, async () => {
+              order.push("independent");
+            }),
+            signal,
+          );
+          workGate.release();
+          if (kind !== "failed-discovery") {
+            await withinTest(first, signal);
+          }
+          await withinTest(follower, signal);
+          expect(order.filter((entry) => entry !== "independent")).toEqual(
+            kind === "failed-discovery" ? ["follower"] : ["first", "follower"],
+          );
+        } finally {
+          discoveryGate.release();
+          workGate.release();
+          await Promise.allSettled([first, follower]);
+        }
+      },
+    );
+
     it("does not mistake the shipped template for user content after other workspace files disappear", async () => {
       const { tempDir } = getFixture();
       const historicalAgents = await fs.readFile(
@@ -238,9 +316,20 @@ export function registerWorkspacePreparationTests({
         await using held = holdSnapshot([dir, followerDir]);
         const first = held.run(() => ensureAgentWorkspace({ dir }));
         await held.ready(first, signal);
+        const enqueued = createTestCheckpoint();
+        const enqueue = writerQueue.runQueuedStoreWrite;
+        using _ = vi.spyOn(writerQueue, "runQueuedStoreWrite").mockImplementation((input) => {
+          const pending = enqueue(input);
+          if (input.label === "Workspace preparation" && input.storePath === dir) {
+            expect(input.queues.get(dir)?.pending).toHaveLength(1);
+            enqueued.resolve();
+          }
+          return pending;
+        });
         const follower = held.run(() =>
           ensureAgentWorkspace({ dir: followerDir, purpose: "Forbidden replacement write" }),
         );
+        await enqueued.waitBefore(follower, "Workspace follower was not queued", signal);
         held.expectQueued();
         if (replacement === "alias") {
           await fs.unlink(alias);

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -546,7 +546,6 @@ describe("sandbox browser lifecycle", () => {
         req.resume();
         res.on("close", () => responseClosed.resolve());
         requestReceived.resolve();
-        // Accept the actual CDP request but never send response headers.
       },
       async (baseUrl) => {
         const cdpPort = Number(new URL(baseUrl).port);
@@ -566,9 +565,6 @@ describe("sandbox browser lifecycle", () => {
         const errors: unknown[] = [];
         let startupResult: Promise<unknown> | undefined;
         try {
-          // Keep the production deadline clock still while native HTTP establishes
-          // the fixture's stalled request. Advance that same 250ms deadline only
-          // after real request admission; never replace fetch or its abort signal.
           vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
           startupResult = ensureTestSandboxBrowser({ cfg })
             .then(
@@ -665,6 +661,27 @@ describe("sandbox browser lifecycle", () => {
     expect(BROWSER_BRIDGES.get("session:test")).toBe(bridge);
   });
 
+  it("restarts a stopped browser only while its bind sources pass the creation check", async () => {
+    const outside = tempDirs.make("openclaw-browser-outside-");
+    const source = path.join(testWorkspaceDir, "cache");
+    mkdirSync(source);
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    cfg.docker.binds = [`${source}:/cache:rw`];
+    await ensureTestSandboxBrowser({ cfg });
+    reuseCreatedBrowser();
+    dockerContainerState.mockResolvedValue({ exists: true, running: false });
+    await ensureTestSandboxBrowser({ cfg });
+    expect(dockerCalls("start")).toHaveLength(2);
+
+    renameSync(source, `${source}.orig`);
+    symlinkSync(outside, source);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
+      `Sandbox container "${browserName}" was not restarted.`,
+    );
+    expect(dockerCalls("start")).toHaveLength(2);
+  });
+
   it("skips browser user binds that conflict with protected skill overlay container paths", async () => {
     const workspaceDir = tempDirs.make("openclaw-browser-mounts-");
     const customRoot = tempDirs.make("openclaw-browser-mounts-");
@@ -710,7 +727,7 @@ describe("sandbox browser lifecycle", () => {
         }
       };
       const server = createServer();
-      const assertCurrent = await captureSandboxStateOwner();
+      const { assertCurrent } = await captureSandboxStateOwner();
       const retry = vi.fn();
       const quotaRecovery = phase.startsWith("quota");
       let preparation: Promise<unknown> | undefined;
@@ -722,7 +739,6 @@ describe("sandbox browser lifecycle", () => {
           const original = execDocker.getMockImplementation()!;
           execDocker.mockImplementation(async (args, opts) => {
             if (args[0] === (phase === "quota create" ? "create" : "start")) {
-              // The engine awaits idle-container reclamation after its EDQUOT result.
               await waitForRelease();
               opts?.assertCurrent?.();
               retry();

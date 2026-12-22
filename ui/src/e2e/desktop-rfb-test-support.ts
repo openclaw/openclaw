@@ -1,33 +1,35 @@
-import { deflateSync } from "node:zlib";
 import type { Locator, Page } from "playwright";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.ts";
 import type { DesktopClient } from "../components/desktop/desktop-client.ts";
-
-export function createRfbClipboardProvide(format: 1 | 2): number[] {
-  const text = Buffer.from("Clipboard continuity: Café Ω\0");
-  const payload = Buffer.alloc(4 + text.length);
-  payload.writeUInt32BE(text.length);
-  text.copy(payload, 4);
-  const compressed = deflateSync(payload);
-  const message = Buffer.alloc(12 + compressed.length);
-  message[0] = 3; // ServerCutText, extended Provide with a zlib-compressed format payload.
-  message.writeInt32BE(-(4 + compressed.length), 4);
-  message.writeUInt32BE(0x10000000 | format, 8);
-  compressed.copy(message, 12);
-  return [...message];
-}
 
 export function createRfbRawFrame(): number[] {
   const width = 96;
   const height = 64;
   const message = Buffer.alloc(16 + width * height * 4);
-  message.writeUInt16BE(1, 2); // FramebufferUpdate with one Raw rectangle at (0, 0).
+  message.writeUInt16BE(1, 2);
   message.writeUInt16BE(width, 8);
   message.writeUInt16BE(height, 10);
   for (let offset = 16; offset < message.length; offset += 4) {
-    // noVNC requests little-endian RGBX32, independent of ServerInit's pixel format.
     message.set([24, 180, 160, 0], offset);
   }
   return [...message];
+}
+
+export function createRfbPngFrame(): number[] {
+  const png = createSolidPngBuffer(96, 64, { r: 24, g: 180, b: 160 });
+  const header = Buffer.alloc(16);
+  header.writeUInt16BE(1, 2);
+  header.writeUInt16BE(96, 8);
+  header.writeUInt16BE(64, 10);
+  header.writeInt32BE(-260, 12); // TightPNG, decoded through noVNC's asynchronous render queue.
+  const length: number[] = [];
+  let remaining = png.length;
+  do {
+    const byte = remaining & 127;
+    remaining >>>= 7;
+    length.push(byte | (remaining ? 128 : 0));
+  } while (remaining);
+  return [...header, 0xa0, ...length, ...png];
 }
 
 /** Count Desktop transport lifecycle calls without opening a real RFB socket. */
@@ -61,12 +63,15 @@ export async function installDesktopClientFake(panel: Locator): Promise<void> {
   });
 }
 
-/** Install the scripted RFB 3.8 endpoint used by Desktop's canonical noVNC E2E. */
 export async function installScriptedRfbServer(
   page: Page,
-  options: { disconnectAfterLastPeer?: boolean } = {},
+  options: {
+    disconnectAfterLastPeer?: boolean;
+    stallFirstHandshake?: boolean;
+    autoFirstImage?: boolean;
+  } = {},
 ) {
-  await page.evaluate(({ disconnectAfterLastPeer }) => {
+  await page.evaluate(({ disconnectAfterLastPeer, stallFirstHandshake, autoFirstImage = true }) => {
     const GatewaySocket = window.WebSocket;
     const sockets = new Set<FakeRfbSocket>();
     const events: string[] = [];
@@ -87,7 +92,6 @@ export async function installScriptedRfbServer(
         return this.closeHandler;
       }
       set onclose(handler: ((event: CloseEvent) => void) | null) {
-        // Native event-handler properties occupy their original registration position.
         if (!this.closeHandler && handler) {
           this.addEventListener("close", this.dispatchClose);
         } else if (this.closeHandler && !handler) {
@@ -122,7 +126,6 @@ export async function installScriptedRfbServer(
       send(data: Uint8Array): void {
         if (this.authenticated) {
           if (data[0] === 4) {
-            // noVNC flushes each KeyEvent and reuses its send buffer immediately.
             const bytes = data.slice();
             if (
               bytes.length !== 8 ||
@@ -142,14 +145,16 @@ export async function installScriptedRfbServer(
           }
           return;
         }
-        // Handshake replies are fixed-size, so respond by stage instead of
-        // parsing: version -> security types, choice -> ok, init -> ServerInit.
         this.handshake += 1;
         if (this.handshake === 1) {
           this.deliver(new Uint8Array([1, 1]));
         } else if (this.handshake === 2) {
           this.deliver(new Uint8Array([0, 0, 0, 0]));
         } else if (this.handshake === 3) {
+          if (stallFirstHandshake && this.id === 1) {
+            events.push(`handshake-stalled:${this.id}`);
+            return;
+          }
           if (desktopTeardown) {
             this.close(1000, "desktop stream closed");
             return;
@@ -169,6 +174,13 @@ export async function installScriptedRfbServer(
           view.setUint32(20, name.length);
           init.set(name, 24);
           this.deliver(init);
+          if (autoFirstImage) {
+            // A real peer supplies image data after ServerInit. Keep its marker
+            // distinct from explicit test frames so it cannot satisfy their pixel waits.
+            this.deliver(
+              new Uint8Array([0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 3, 5, 7, 0]),
+            );
+          }
         }
       }
       close(code = 1000, reason = ""): void {
@@ -176,7 +188,6 @@ export async function installScriptedRfbServer(
           return;
         }
         this.readyState = 2;
-        // close() starts a handshake; native sockets deliver its event in a later task.
         setTimeout(() => {
           this.readyState = 3;
           sockets.delete(this);
@@ -186,7 +197,6 @@ export async function installScriptedRfbServer(
             this.authenticated &&
             ![...sockets].some((socket) => socket.authenticated)
           ) {
-            // Model an old native desktop teardown crossing the replacement handshake.
             desktopTeardown = true;
           }
           this.dispatchEvent(new CloseEvent("close", { code, reason }));

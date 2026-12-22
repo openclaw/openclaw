@@ -1,5 +1,3 @@
-// Fake tunnel child for supervisor tests. FAKE_TUNNEL_MODE selects its behavior;
-// FAKE_TUNNEL_MARKER (a directory) records one file per start so tests can count restarts.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -11,9 +9,14 @@ process.on("disconnect", () => process.exit(0));
 if (mode === "unavailable") {
   process.exit(78);
 }
-// The binding "appears" once the test creates FAKE_TUNNEL_AVAILABLE.
 if (mode === "unavailable-until" && !fs.existsSync(process.env.FAKE_TUNNEL_AVAILABLE ?? "")) {
   process.exit(78);
+}
+if (mode === "key-missing") {
+  process.exit(76);
+}
+if (mode === "key-mismatch") {
+  process.exit(75);
 }
 if (mode === "crash") {
   process.exit(1);
@@ -31,9 +34,21 @@ process.on("message", (message) => {
       keyCreated: true,
     });
     process.send(
-      mode === "denied"
-        ? { type: "state", relayOnline: false, connections: 0, relayDenied: "not authorized" }
-        : { type: "state", relayOnline: true, connections: 2 },
+      mode === "relay-error"
+        ? {
+            type: "state",
+            relayOnline: false,
+            connections: 0,
+            relayError: "The relay connection failed. Check its public relay_urls.",
+          }
+        : mode === "denied"
+          ? { type: "state", relayOnline: false, connections: 0, relayDenied: "not authorized" }
+          : {
+              type: "state",
+              relayOnline: true,
+              connections: 2,
+              ...(mode === "home-change" ? { relayUrl: "https://relay2.example.test/" } : {}),
+            },
     );
     return;
   }

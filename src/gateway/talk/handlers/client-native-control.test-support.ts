@@ -6,6 +6,7 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createMockIncomingRequest } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { clearPromptCacheObservations } from "../../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { createAttemptNestedToolActivityState } from "../../../agents/embedded-agent-runner/run/attempt-nested-tool-activity.js";
 import type { RunEmbeddedAgentParams } from "../../../agents/embedded-agent-runner/run/params.js";
 import * as embeddedRuns from "../../../agents/embedded-agent-runner/runs.js";
@@ -27,10 +28,13 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../../plugins/runtime.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { projectToolGrant } from "../../../shared/tool-grant.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
+import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createChatRunState } from "../../server-chat-state.js";
@@ -38,6 +42,7 @@ import { createResponse } from "../../server-http.test-harness.js";
 import { handleGatewayRequest } from "../../server-methods.js";
 import type {
   GatewayClient,
+  GatewayContextResolver,
   GatewayRequestContext,
   RespondFn,
 } from "../../server-methods/types.js";
@@ -119,7 +124,6 @@ export async function settleNativeBackend(release: () => void) {
       .filter((result) => result.type === "return")
       .map((result) => result.value),
   );
-  // Join the consult owner's continuations before another delegation can supersede its signal.
   await nextEventLoopTurn();
 }
 
@@ -132,7 +136,6 @@ export function requireString(record: Record<string, unknown>, key: string): str
 }
 
 function requireSuccessfulReply([ok, payload, error]: Parameters<RespondFn>) {
-  // Report the public rejection, never the credential-bearing session payload.
   expect({ ok, error }).toEqual({ ok: true, error: undefined });
   if (!isRecord(payload)) {
     throw new Error("Expected a Talk result object");
@@ -161,17 +164,20 @@ type NativePluginFixture = {
   rpcSourceTesting: typeof rpcSourceTesting;
 };
 
-export async function withNativePlugin(
+let activeNativeFixture: Promise<void> | undefined;
+
+export function withNativePlugin(
   run: (fixture: NativePluginFixture) => Promise<void>,
   options: {
     model?: string;
     nativeEffects?: boolean;
     operatorScopes?: string[];
-    onConsult?: () => void;
+    onConsult?: (completion: Promise<unknown>) => void;
+    consultScope?: GatewayContextResolver;
     configure?: (config: OpenClawConfig) => void;
   } = {},
 ): Promise<void> {
-  await withOpenClawTestState(
+  activeNativeFixture = withOpenClawTestState(
     { layout: "state-only", prefix: "talk-native-control-", env: { OPENAI_API_KEY: undefined } },
     async (state) => {
       const realtimeConfig: TalkRealtimeConfig = {
@@ -182,6 +188,7 @@ export async function withNativePlugin(
       const config: OpenClawConfig = {
         agents: {
           ownership: "explicit",
+          defaults: { model: "anthropic/claude-opus-4-6" },
           entries: {
             voice: { agentDir: state.agentDir(AGENT_ID), workspace: state.workspaceDir },
             other: {},
@@ -194,7 +201,6 @@ export async function withNativePlugin(
       options.configure?.(config);
       setRuntimeConfigSnapshot(config);
       const registry = createEmptyPluginRegistry();
-      // Native factory binding must retain the fixture's synthetic auth, not resolve operator credentials.
       const capabilityCatalogContext = {
         ...resolvePluginCapabilityCatalogContext(),
         isProviderAuthProfileConfigured: nativeUpstream.authConfigured,
@@ -247,14 +253,19 @@ export async function withNativePlugin(
                 () => capabilityCatalogContext,
               );
               const createBrowserSession = provider.createBrowserSession;
-              if (createBrowserSession && options.onConsult) {
+              if (createBrowserSession && (options.onConsult || options.consultScope)) {
                 provider.createBrowserSession = (request) => {
                   const original = request.runAgentConsult;
                   if (original) {
                     request.runAgentConsult = Object.assign(
                       (...args: Parameters<typeof original>) => {
-                        options.onConsult?.();
-                        return original(...args);
+                        const completion = options.consultScope
+                          ? withPluginRuntimeGatewayContextResolver(options.consultScope, () =>
+                              original(...args),
+                            )
+                          : original(...args);
+                        options.onConsult?.(completion);
+                        return completion;
                       },
                       original,
                     );
@@ -338,21 +349,29 @@ export async function withNativePlugin(
           rpcSourceTesting,
         });
       } finally {
-        for (const voiceSessionId of voiceSessionIds) {
-          await closeTalkClientGatewayControlSession({
-            voiceSessionId,
-            sessionKey: SESSION_KEY,
-            connId: CONNECTION_ID,
-          });
+        try {
+          for (const voiceSessionId of voiceSessionIds) {
+            await closeTalkClientGatewayControlSession({
+              voiceSessionId,
+              sessionKey: SESSION_KEY,
+              connId: CONNECTION_ID,
+            });
+          }
+          cleanupTalkConnection(CONNECTION_ID, context.logGateway);
+          for (const lifecycle of lifecycles) {
+            await lifecycle.cleanup?.({ reason: "disable" });
+          }
+        } finally {
+          clientVoiceSessionTesting.reset();
+          restoreActivePluginRegistrySnapshot(previousRegistry);
         }
-        cleanupTalkConnection(CONNECTION_ID, context.logGateway);
-        for (const lifecycle of lifecycles) {
-          await lifecycle.cleanup?.({ reason: "disable" });
-        }
-        restoreActivePluginRegistrySnapshot(previousRegistry);
       }
     },
-  );
+  ).finally(() => {
+    activeNativeFixture = undefined;
+    clearPromptCacheObservations(SESSION_ID);
+  });
+  return activeNativeFixture;
 }
 
 export async function connectNativeSession(
@@ -432,6 +451,7 @@ export async function withParkedNativeTask(
   const runAbortController = new AbortController();
   let activeRun: RunEmbeddedAgentParams | undefined;
   let phase = "waiting for delegation";
+  let startReadinessDeadline: (() => void) | undefined;
   let backendAborted = false;
   const abortOwned = vi.fn(() => {
     backendAborted = true;
@@ -445,6 +465,7 @@ export async function withParkedNativeTask(
   upstream.runEmbeddedAgent
     .mockImplementationOnce(async (params) => {
       try {
+        startReadinessDeadline?.();
         phase = "admitting backend";
         if (!params.preparedRunAdmission) {
           throw new Error("Expected real Talk admission");
@@ -478,6 +499,7 @@ export async function withParkedNativeTask(
               stream = prepareEmbeddedAttemptStream({
                 attempt: {
                   ...prepared,
+                  ...projectToolGrant(prepared.toolsAllow),
                   admittedRunContext,
                   model,
                   modelRegistry: embeddedSession.modelRegistry,
@@ -577,21 +599,27 @@ export async function withParkedNativeTask(
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let stopObservingCompletion: (() => void) | undefined;
     const timeoutMs = 1000;
+    let registrationObserved = false;
+    startReadinessDeadline = () => {
+      if (deadline !== undefined) {
+        return;
+      }
+      deadline = setTimeout(() => {
+        failed.reject(
+          new Error(
+            `registration readiness not observed within ${timeoutMs} ms; last phase: ${phase}`,
+          ),
+        );
+      }, timeoutMs);
+    };
     const prepare = embeddedRuns.prepareEmbeddedAgentRunCompletionClaim;
     const observeRegistration = vi
       .spyOn(embeddedRuns, "prepareEmbeddedAgentRunCompletionClaim")
       .mockImplementation((sessionId, runId, target) => {
         const claim = prepare(sessionId, runId, target);
-        if (sessionId === SESSION_ID && deadline === undefined) {
-          // Workspace and session preparation precede the registration owner's lifetime.
+        if (sessionId === SESSION_ID && !registrationObserved) {
+          registrationObserved = true;
           phase = "waiting for embedded registration";
-          deadline = setTimeout(() => {
-            failed.reject(
-              new Error(
-                `registration readiness not observed within ${timeoutMs} ms; last phase: ${phase}`,
-              ),
-            );
-          }, timeoutMs);
           registered.resolve(claim.registered);
         }
         return claim;
@@ -623,8 +651,6 @@ export async function withParkedNativeTask(
       if (!activeRun?.abortSignal) {
         throw new Error("Native delegation did not admit a cancellable model run");
       }
-      // Prove the parked backend's real control owner is ready before testing event order.
-      // This read-only RPC also keeps cold runtime loading out of negative action assertions.
       expect(
         await fixture.invoke("talk.client.steer", { text: "Status?", mode: "status" }),
       ).toMatchObject({ active: true, sessionId: activeRun.sessionId });
@@ -639,7 +665,6 @@ export async function withParkedNativeTask(
     } finally {
       stopObservingCompletion?.();
       clearTimeout(deadline);
-      // Setup can fail before the callback that would otherwise release this stream.
       try {
         finishEmbeddedSession?.();
       } finally {
@@ -677,8 +702,12 @@ export function installNativePluginTestHooks() {
       .mockRejectedValue(new Error("Unexpected model invocation"));
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
+  afterEach(async () => {
+    try {
+      await activeNativeFixture;
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
   });
 }

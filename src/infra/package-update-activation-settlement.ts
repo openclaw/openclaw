@@ -10,6 +10,7 @@ import {
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
 } from "../../scripts/lib/package-dist-inventory-contract.mts";
+import { hasErrnoCode } from "./errno.js";
 import { readRootJsonObjectSync } from "./json-files.js";
 import { packageActivationIdentityOrAbsent as entryIdentity } from "./package-update-activation-custody.js";
 import {
@@ -26,19 +27,58 @@ import {
   privatePackageActivationIdentity,
   resolvePackageActivationHelper,
 } from "./package-update-activation-paths.js";
+import { packageStatUnchanged } from "./package-update-integrity-drift.js";
 import {
   assertPackageIntegritySettlementUnchanged,
   createPackageIntegrityReader,
   packageIntegrityMatches,
-  packageStatUnchanged,
 } from "./package-update-integrity.js";
+import { captureManagedUpdateLeaseDatabaseIdentity } from "./update-managed-service-handoff-database.js";
 
-// Published npm openclaw@2026.9.9 uses the same digest encoding as 2026.9.8.
-// This pin selects encoding only, not the older previous-tree recovery allowances.
 const PACKAGE_RECOVERY_2026_9_9_HELPER =
   "6ae5112de5a98832da6c8151c65a9cc1e42c59f210284e539e45cf4f280a427f";
 
-/** Qualify untouched preparation or a lost publish acknowledgement, never arbitrary stale custody. */
+export function isForeignLeaseDirectory(databasePath: string): boolean {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    return false;
+  }
+  const directory = fs.lstatSync(path.dirname(databasePath), { throwIfNoEntry: false });
+  return directory?.isDirectory() === true && directory.uid !== uid;
+}
+
+export function inspectPackageActivationLease({
+  databasePath,
+  databaseIdentity,
+  parentIdentity,
+}: PackageActivationRecord["descriptor"]["authority"]) {
+  let current: ReturnType<typeof captureManagedUpdateLeaseDatabaseIdentity> | undefined;
+  if (isForeignLeaseDirectory(databasePath)) {
+    return { current, changed: true, foreignDirectory: true };
+  }
+  try {
+    current = captureManagedUpdateLeaseDatabaseIdentity(databasePath);
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT") || fs.lstatSync(databasePath, { throwIfNoEntry: false })) {
+      throw error;
+    }
+  }
+  return {
+    current,
+    changed: !isDeepStrictEqual(current, { databasePath, databaseIdentity, parentIdentity }),
+    foreignDirectory: false,
+  };
+}
+
+export function isUnpublishedPreparation(record: PackageActivationRecord, installed: string) {
+  return (
+    record.phase === "prepared" &&
+    record.intent === null &&
+    record.publications.length === 0 &&
+    installed === record.descriptor.previous.identity
+  );
+}
+
 export function inspectRemountedPackagePublication(
   anchor: string,
   record: PackageActivationRecord,
@@ -57,13 +97,14 @@ export function inspectRemountedPackagePublication(
   bind(d.previous.identity, () =>
     packageActivationIdentity(selected === "previous" ? live : path.join(anchor, "previous"), true),
   );
-  bind(d.launcherRootIdentity, () =>
-    packageActivationIdentity(path.join(anchor, "launchers"), true),
-  );
-  if (d.previousLauncherRootIdentity) {
-    bind(d.previousLauncherRootIdentity, () =>
-      packageActivationIdentity(path.join(anchor, "previous-launchers"), true),
-    );
+  for (const [identity, name] of [
+    [d.launcherRootIdentity, "launchers"],
+    [d.previousLauncherRootIdentity, "previous-launchers"],
+  ] as const) {
+    const launcherRoot = path.join(anchor, name);
+    if (identity && entryIdentity(launcherRoot, true) !== null) {
+      bind(identity, () => packageActivationIdentity(launcherRoot, true));
+    }
   }
   if (selected === "candidate") {
     bind(d.candidate.identity, () => packageActivationIdentity(live, true));
@@ -75,8 +116,6 @@ export function inspectRemountedPackagePublication(
     if (selected === "previous" && entry.previousIdentity === null && current === null) {
       continue;
     }
-    // The original link may already name the candidate; equality of link contents
-    // does not authorize accepting a replacement inode.
     const previous = entry.previousIdentity;
     const historical =
       (selected === "candidate"
@@ -117,7 +156,6 @@ export function inspectRemountedPackagePublication(
   return { ...remount, binIdentity, assertUnchanged, selected };
 }
 
-/** Verify the installed generation without republishing it; remounts also prove the sealed tree. */
 export async function verifyPackagePublicationSettlement(
   record: PackageActivationRecord,
   assertCurrent: () => void,
@@ -329,7 +367,6 @@ export async function verifyPackagePublicationSettlement(
     }
   }
   assertUnchanged();
-  // Only dist scopes affect inventoried modules; dependency manifests are expected.
   const extraInspection = await walkDirectory(path.join(live, "dist"), {
     symlinks: "include",
     descend: (entry) => {

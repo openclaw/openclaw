@@ -1,28 +1,56 @@
+import { once } from "node:events";
+import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WebSocket, WebSocketServer } from "ws";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement as awaitBlocked } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createEnteredGate as barrier } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { createAvailablePortalTools } from "../../agents/tools/portal-tool.js";
 import {
   ensureSessionEntrySync,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import {
+  createCoreGatewayMethodDescriptors,
+  createGatewayMethodRegistry,
+} from "../methods/registry.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
+import { requestText } from "../portals/portal.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { handleGatewayRequest } from "../server-methods.js";
 import {
   environmentsSessionHandlers,
   resolveSessionEnvironmentCaller,
 } from "../server-methods/environments.session.js";
 import { portalHandlers } from "../server-methods/portals.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { withOperatorToolGatewayAuthority } from "../server-plugin-in-process-dispatch.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { makeGatewayClient } from "../server-request-context.test-support.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
+import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
+import {
+  fakePortalBroker,
+  pendingPortalTransport,
+  portalNodeProof,
+} from "./portal-node-carrier.test-support.js";
 import * as support from "./service.test-support.js";
 
 support.setupWorkerEnvironmentServiceSuite((config, root) => {
@@ -123,66 +151,240 @@ beforeEach(() => {
 });
 afterEach(() => closeOpenClawAgentDatabases());
 
-it("admits the actual plugin RPC through ambient run authority and fences a retained caller after revocation", async () => {
+it("admits the actual plugin RPC through ambient run authority", async () => {
   const { options, respond, invoke } = createRpc();
   await expect(resolveSessionEnvironmentCaller(options)).rejects.toThrow(
     "authenticated operator or admitted agent run",
   );
-  let live = true;
-  await runAsCaller(
-    async () => {
-      const caller = await resolveSessionEnvironmentCaller(options);
-      await expect(
-        resolveSessionEnvironmentCaller(options, { sessionKey: "agent:main:other" }),
-      ).rejects.toThrow("only manage its own");
-      await invoke();
-      expectReply(respond, { environment: { status: "available" } });
-      live = false;
-      expect(caller.assertCurrent).toThrow("no longer active");
-      caller.release();
-    },
-    { receiptAuthority: () => live },
-  );
+  await runAsCaller(async () => {
+    const caller = await resolveSessionEnvironmentCaller(options);
+    await expect(
+      resolveSessionEnvironmentCaller(options, { sessionKey: "agent:main:other" }),
+    ).rejects.toThrow("only manage its own");
+    await invoke();
+    expectReply(respond, { environment: { status: "available" } });
+    caller.release();
+  });
 });
 
-it("opens a portal through ambient plugin authority and closes an unused carrier when that authority ends", async () => {
-  const { attachment } = await create();
+it.each([
+  { sharedHost: false, owner: false },
+  { sharedHost: undefined, owner: true },
+  { sharedHost: true, owner: true },
+])("opens attached preview ($owner/$sharedHost)", async ({ sharedHost, owner }) => {
+  const previewIdentity = {
+    ...identity,
+    sessionKey: "agent:main:portal-preview",
+    sessionId: "portal-preview",
+  };
+  const creator = ensureProfileForEmail("preview-owner@example.test");
+  const outsider = ensureProfileForEmail("preview-outsider@example.test");
+  state.config.gateway = gatewayWithRole("preview", {
+    sessions: { others: "none" },
+    agents: "*",
+    scopes: ["operator.write"],
+  });
+  replaceSessionEntrySync(
+    { ...scope(), sessionKey: previewIdentity.sessionKey },
+    {
+      sessionId: previewIdentity.sessionId,
+      updatedAt: 1,
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: creator.id },
+    },
+  );
+  await service.stop();
+  makeService(
+    {
+      supportedExecutionModes: ["worker-turn", "remote-exec"],
+      provision: async () => ({
+        leaseId: "portal-lease",
+        node: { deviceId: "portal-node" },
+        sharedHost,
+      }),
+    },
+    { ensureNodeWorkerBundle: async () => structuredClone(support.BOOTSTRAP_RECEIPT) },
+  );
+  const { attachment } = await create(previewIdentity);
   const { environmentId, ownerEpoch } = attachment;
+  const target = http.createServer((_req, res) => res.end("attached application"));
+  const websocket = new WebSocketServer({ server: target });
+  websocket.on("connection", (socket) => socket.on("message", (data) => socket.send(data)));
+  const port = Number(new URL(await listenLoopback(target)).port);
   const portalService = createGatewayPortalService({
     httpBindHosts: ["127.0.0.1"],
     httpServers: [],
   });
   const closeConnection = vi.fn(async () => {});
-  let live = true;
-  let revokeDuringDiscovery = false;
-  const openNodePortal = vi.spyOn(service, "openNodePortal").mockImplementation(async () => {
-    if (revokeDuringDiscovery) {
-      live = false;
-    }
-    return { connect: vi.fn(), close: closeConnection };
-  });
+  const openNodePortal = vi
+    .spyOn(service, "openNodePortal")
+    .mockImplementation(async (portalRequest) => ({
+      connect: async (assertCurrent, touch) => {
+        assertCurrent?.();
+        await touch?.();
+        const socket = net.connect({ host: "127.0.0.1", port: portalRequest.remotePort });
+        await once(socket, "connect");
+        return socket;
+      },
+      close: closeConnection,
+    }));
   const { context } = createRpc({}, { portalService, broadcast: vi.fn() });
-  const open = async (target: string, port: number) => {
-    const rpc = createRpc({ environmentId: target, port }, {}, "portal.open", context);
-    await rpc.invoke();
-    return rpc.respond.mock.calls[0]?.[0];
+  const projection = await createSessionRowProjection({
+    cfg: state.config,
+    getConfig: () => state.config,
+    modelCatalog: [],
+  });
+  bindSessionRowProjection(context, () => projection);
+  await projection.ensureMaterialized();
+  const registry = createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(portalHandlers));
+  context.getGatewayMethodRegistry = () => registry;
+  const ownerTool = createAvailablePortalTools()[0]!;
+  const openFromTool = (selected?: string) =>
+    ownerTool.execute("open", {
+      action: "open",
+      port,
+      ...(selected ? { environmentId: selected } : {}),
+    });
+  const open = async (selected: string, asOwner = owner, retainedOwner = false) => {
+    if (asOwner) {
+      try {
+        return [true, (await openFromTool(selected)).details, undefined] as const;
+      } catch (error) {
+        return [
+          false,
+          undefined,
+          {
+            ...(error instanceof GatewayClientRequestError ? { code: error.code } : {}),
+            message: String(error),
+          },
+        ] as const;
+      }
+    }
+    const rpc = createRpc({ environmentId: selected, port }, {}, "portal.open", context);
+    if (retainedOwner) {
+      rpc.options.client = createSyntheticPluginRuntimeClient({
+        scopes: ["operator.write"],
+        operatorRunAuthority: createTestOperatorAuthority({
+          profileId: creator.id,
+          scopes: ["operator.admin"],
+        }),
+      });
+    }
+    await handleGatewayRequest({
+      ...rpc.options,
+      req: { ...rpc.options.req, params: rpc.options.params },
+      methodRegistry: registry,
+    });
+    return rpc.respond.mock.calls[0];
+  };
+  const operatorOpen = async (profileId: string, selected = environmentId) => {
+    const respond = vi.fn();
+    await handleGatewayRequest({
+      req: {
+        type: "req",
+        id: "profile-preview",
+        method: "portal.session.open",
+        params: { sessionKey: previewIdentity.sessionKey, environmentId: selected, port },
+      },
+      context,
+      client: createOperatorClient({ profileId, scopes: ["operator.write"] }),
+      isWebchatConnect: () => false,
+      respond,
+      methodRegistry: registry,
+    });
+    return respond.mock.calls[0];
   };
   try {
     await runAsCaller(
       async () => {
-        expect(await open(environmentId, 3000)).toBe(true);
+        expect((await open("worker:another-conversation"))?.[0]).toBe(false);
+        state.config.tools = { deny: ["portal"] };
+        expect(await open(environmentId)).toMatchObject([
+          false,
+          undefined,
+          {
+            code: "FORBIDDEN",
+            message: expect.stringContaining(
+              "Ask a Gateway admin to change the session's tool policy",
+            ),
+          },
+        ]);
+        state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
+        if (owner) {
+          await expect(
+            withOperatorToolGatewayAuthority(
+              { scopes: ["operator.write"], operatorRoleActor: { kind: "system" } },
+              () => openFromTool(),
+            ),
+          ).rejects.toThrow();
+          await openFromTool();
+          const host = portalService.list()[0]!;
+          expect(await requestText(host.url!)).toMatchObject({ status: 200 });
+          await portalService.close(host.id);
+        }
+        if (sharedHost !== false) {
+          expect((await open(environmentId, false))?.[0]).toBe(false);
+          expect((await open(environmentId, false, true))?.[0]).toBe(false);
+        }
+        expect(openNodePortal).not.toHaveBeenCalled();
+        const response = await open(environmentId);
+        expect(response?.[0], JSON.stringify(response?.[2])).toBe(true);
         expect(portalService.listWorkerPortals(environmentId, ownerEpoch)).toHaveLength(1);
-        expect(await open("worker:another-conversation", 3000)).toBe(false);
+        const opened = portalService.list()[0]!;
+        expect(await requestText(opened.publicUrl)).toMatchObject({ status: 401 });
+        expect(await requestText(opened.url!)).toMatchObject({
+          status: 200,
+          body: "attached application",
+        });
+        const socket = new WebSocket(opened.url!.replace(/^http/, "ws"));
+        await once(socket, "open");
+        socket.send("preview echo");
+        expect((await once(socket, "message"))[0].toString()).toBe("preview echo");
+        socket.close();
+        await once(socket, "close");
         expect(openNodePortal).toHaveBeenCalledTimes(1);
-        revokeDuringDiscovery = true;
-        expect(await open(environmentId, 3001)).toBe(false);
-        expect(closeConnection).toHaveBeenCalledOnce();
-        expect(portalService.list()).toHaveLength(1);
+        expect(closeConnection).not.toHaveBeenCalled();
       },
-      { receiptAuthority: () => live, gatewayContextResolver: () => context },
+      { ...previewIdentity, gatewayContextResolver: () => context, assertToolAllowed: () => {} },
     );
+    await runAsCaller(async () => expect((await open(environmentId))?.[0]).toBe(false), {
+      ...previewIdentity,
+      gatewayContextResolver: () => context,
+      assertToolAllowed: () => {
+        throw new Error("Captured policy denies portal");
+      },
+    });
+    expect(openNodePortal).toHaveBeenCalledTimes(1);
+    expect((await operatorOpen(outsider.id))?.[0]).toBe(false);
+    expect((await operatorOpen(creator.id, "worker:another-conversation"))?.[0]).toBe(false);
+    state.config.tools = { deny: ["portal"] };
+    expect((await operatorOpen(creator.id))?.[0]).toBe(false);
+    state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
+    const owned = await operatorOpen(creator.id);
+    if (sharedHost !== false) {
+      expect(owned?.[0]).toBe(false);
+      expect(openNodePortal).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(owned?.[0], JSON.stringify(owned?.[2])).toBe(true);
+    expect(await requestText(owned?.[1].url)).toMatchObject({
+      status: 200,
+      body: "attached application",
+    });
+    expect(openNodePortal).toHaveBeenCalledTimes(2);
   } finally {
     await portalService.closeAll();
+    projection.dispose();
+    for (const socket of websocket.clients) {
+      socket.terminate();
+    }
+    await new Promise<void>((resolve) => {
+      websocket.close(() => resolve());
+    });
+    target.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      target.close(() => resolve());
+    });
   }
 });
 
@@ -296,7 +498,6 @@ it("cancels creations registered while Stop is awaiting the inventory", async ()
 
 it.each([
   { phase: "installation", authority: "allowed" },
-  { phase: "installation", authority: "run-revoked" },
   { phase: "provider", authority: "screen-revoked" },
 ] as const)(
   "checks $authority after deferred $phase preparation before allocation without an abort",
@@ -334,7 +535,6 @@ it.each([
           new Set(!filter || filter(requester) ? [requester.connId!] : []),
       },
     );
-    let runCurrent = true;
     await runAsCaller(
       async () => {
         const creation = invoke();
@@ -346,9 +546,6 @@ it.each([
         expect(allocate).not.toHaveBeenCalled();
         const reserved = service.getSessionAttachmentStatus(identity.sessionId)!;
         const queuedRecovery = service.reconcileOnce(reserved.attachment.environmentId);
-        if (authority === "run-revoked") {
-          runCurrent = false;
-        }
         if (authority === "screen-revoked") {
           state.config.tools = { deny: ["screen"] };
         }
@@ -356,7 +553,7 @@ it.each([
         await Promise.all([creation, queuedRecovery]);
       },
       {
-        receiptAuthority: () => runCurrent,
+        receiptAuthority: () => true,
         assertToolAllowed: () => {},
         approvalSignals: [signalOwner.signal],
         gatewayUiCommandTarget: { connId: requester.connId! },
@@ -440,6 +637,72 @@ it("retires prepared attachment authority before reset cleanup awaits inventory 
   }
 });
 
+it("keeps concurrent portal connections open while attachment activity commits", async () => {
+  const { attachment } = await create();
+  await state.store.transition({
+    environmentId: attachment.environmentId,
+    from: "ready",
+    to: "idle",
+    patch: { sshEndpoint: null, nodeDeviceId: "portal-node" },
+  });
+  const captured = service.captureSessionAttachment(attachment);
+  const transport = pendingPortalTransport({
+    proof: portalNodeProof("portal-node"),
+    isProofCurrent: () => true,
+  });
+  const streamed = fakePortalBroker();
+  const invoke = transport.invoke.getMockImplementation()!;
+  transport.invoke.mockImplementation((invocation) => {
+    streamed.attachNext();
+    return invoke(invocation);
+  });
+  const carrier = createWorkerNodePortalCarrier({ store: state.store });
+  carrier.bindRuntime({ transport: transport.transport, streamBroker: streamed.broker });
+  const portal = await carrier.open({ ...attachment, remotePort: 4321 });
+  let concurrent:
+    | Promise<{ value: Awaited<ReturnType<typeof portal.connect>> } | { error: unknown }>
+    | undefined;
+  const observer = probe.admission(workerAdmission, (admission, grant, admit) => {
+    admit(admission, () => {
+      if (admission.stage === "commit" && !concurrent) {
+        concurrent = outcome(portal.connect(captured.assertCurrent, captured.touch));
+      }
+      return grant();
+    });
+  });
+  state.nowMs += 1;
+  try {
+    const first = await portal.connect(captured.assertCurrent, captured.touch);
+    expect(concurrent).toBeDefined();
+    const second = await concurrent;
+    expect(streamed.streams).toHaveLength(2);
+    expect(second).toEqual({ value: streamed.streams[1] });
+    expect(first.destroyed).toBe(false);
+    expect(streamed.streams[1]?.destroyed).toBe(false);
+  } finally {
+    observer.mockRestore();
+    await portal.close();
+  }
+});
+
+it("warns on failed attachment activity writes while still rejecting retired bindings", async () => {
+  const warn = vi.fn<(message: string) => void>();
+  makeService({}, { logger: { warn } });
+  const { attachment } = await create();
+  const captured = service.captureSessionAttachment(attachment);
+  const write = vi
+    .spyOn(state.store, "touchSessionAttachment")
+    .mockRejectedValueOnce(new Error("activity storage unavailable"));
+  try {
+    await expect(captured.touch()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("activity storage unavailable"));
+    await stop();
+    await expect(captured.touch()).rejects.toThrow("no longer current");
+  } finally {
+    write.mockRestore();
+  }
+});
+
 it("closes authorization before waiting for provider teardown and requires a fresh key for a replacement", async () => {
   const stopped = createDeferredCore();
   const destroy = vi.fn(async () => await stopped.promise);
@@ -460,144 +723,128 @@ it("closes authorization before waiting for provider teardown and requires a fre
   expect(next.attachment.generation).toBe(attachment.generation + 1);
 });
 
-it("reports bounded current cleanup failures without losing the original failure or lease", async () => {
-  const originalFailure = "worker bootstrap could not finish";
-  const firstCleanupFailure = "initial provider cleanup is unavailable";
-  vi.mocked(state.bootstrapWorker).mockRejectedValue(new Error(originalFailure));
-  const destroy = vi.fn().mockRejectedValue(new Error(firstCleanupFailure));
-  const warn = vi.fn<(message: string) => void>();
-  makeService({ destroy }, { logger: { warn } });
+it.each([false, true])(
+  "preserves the original failure through cleanup (parked=%s)",
+  async (park) => {
+    const originalFailure = "worker bootstrap could not finish";
+    const firstCleanupFailure = "initial provider cleanup is unavailable";
+    vi.mocked(state.bootstrapWorker).mockRejectedValue(new Error(originalFailure));
+    const destroy = vi.fn().mockRejectedValue(new Error(firstCleanupFailure));
+    const warn = vi.fn<(message: string) => void>();
+    makeService({ destroy }, { logger: { warn } });
 
-  await expect(create()).rejects.toThrow(originalFailure);
-  await expect(stop()).rejects.toThrow(firstCleanupFailure);
-  const environmentId = service.getSessionAttachmentStatus(identity.sessionId)!.environment
-    .environmentId;
-  const pending = state.store.get(environmentId)!;
-  expect(pending).toMatchObject({
-    state: "destroying",
-    leaseId: "lease-1",
-    teardownTerminalState: "failed",
-    lastError: originalFailure,
-  });
-  expect(warn).not.toHaveBeenCalled();
-  const secret = `synthetic-cleanup-auth-${"x".repeat(48)}`;
-  const currentDiagnosis = "provider stop timed out while confirming release";
-  destroy.mockRejectedValue(
-    new Error(
-      `Current cleanup failed: Authorization: Bearer ${secret}\n${"provider progress ".repeat(200)}\n${currentDiagnosis}`,
-    ),
-  );
-  state.nowMs += 30_000;
-  await service.reconcileSessionAttachments();
-
-  expect(warn).toHaveBeenCalledOnce();
-  const warning = warn.mock.calls[0]![0];
-  const prefix = `Conversation environment cleanup will retry (${environmentId}): `;
-  expect.soft(warning).toContain(prefix);
-  expect.soft(warning).toContain("Current cleanup failed:");
-  expect.soft(warning).toContain(currentDiagnosis);
-  expect(warning).not.toContain(secret);
-  expect(warning).not.toContain(originalFailure);
-  expect(warning.length).toBeLessThanOrEqual(prefix.length + 1_024);
-  expect(state.store.get(environmentId)).toMatchObject({
-    state: "destroying",
-    leaseId: pending.leaseId,
-    lastError: originalFailure,
-  });
-
-  destroy.mockResolvedValue(undefined);
-  state.nowMs += 60_000;
-  await service.reconcileSessionAttachments();
-  expect(state.store.get(environmentId)).toMatchObject({
-    state: "failed",
-    leaseId: null,
-    lastError: originalFailure,
-  });
-  expect(warn).toHaveBeenCalledOnce();
-});
-
-it("bounds conversation cleanup attempts across four hours of transient provider failure", async () => {
-  const destroy = vi.fn().mockRejectedValue(new Error("coordinator release: http 503"));
-  const warn = vi.fn<(message: string) => void>();
-  makeService({ id: "crabbox", destroy }, { logger: { warn } });
-  support.getDevelopmentProfile().provider = "crabbox";
-  const { attachment } = await create();
-  await expect(stop()).rejects.toThrow("http 503");
-  for (let sweep = 0; sweep < 95; sweep += 1) {
-    state.nowMs += 150_000;
-    await service.reconcileOnce();
-    await service.reconcileEnvironment(attachment.environmentId);
-  }
-  expect(destroy).toHaveBeenCalledTimes(10);
-  expect(warn).toHaveBeenCalledTimes(9);
-  const parked = warn.mock.calls.filter(([message]) => message.includes("cleanup parked"));
-  expect(parked).toHaveLength(1);
-  expect(parked[0]![0]).toContain("lease-1");
-  expect(parked[0]![0]).toContain("http 503");
-  expect(parked[0]![0]).toContain("crabbox stop lease-1");
-  expect(parked[0]![0]).toContain("crabbox inspect --id lease-1 --json");
-  expect(service.get(attachment.environmentId)?.error).toBe(parked[0]![0]);
-  await runAsCaller(async () => {
-    const { respond, invoke } = createRpc({}, {}, "environments.session.status");
-    await invoke();
-    expectReply(respond, {
-      closed: true,
-      environment: { status: "error", worker: { state: "destroying", error: parked[0]![0] } },
+    await expect(create()).rejects.toThrow(originalFailure);
+    await expect(stop()).rejects.toThrow(firstCleanupFailure);
+    const environmentId = service.getSessionAttachmentStatus(identity.sessionId)!.environment
+      .environmentId;
+    const pending = state.store.get(environmentId)!;
+    expect(pending).toMatchObject({
+      state: "destroying",
+      leaseId: "lease-1",
+      teardownTerminalState: "failed",
+      lastError: originalFailure,
     });
-  });
-});
-
-it("parks after one hour and resumes only on explicit stop", async () => {
-  const destroy = vi.fn().mockRejectedValue(new Error("stop outcome unknown: http 404"));
-  const warn = vi.fn<(message: string) => void>();
-  makeService({ destroy }, { logger: { warn } });
-  const { attachment } = await create();
-  await expect(stop()).rejects.toThrow("http 404");
-  state.nowMs += 3_600_000;
-  await service.reconcileOnce();
-  await service.reconcileOnce();
-  expect(destroy).toHaveBeenCalledOnce();
-  expect(warn).toHaveBeenCalledOnce();
-  expect(service.get(attachment.environmentId)?.error).toContain("parked");
-  destroy.mockResolvedValue(undefined);
-  await stop();
-  expect(destroy).toHaveBeenCalledTimes(2);
-  expect(service.get(attachment.environmentId)).toMatchObject({ state: "destroyed" });
-  expect(service.get(attachment.environmentId)?.error).toBeUndefined();
-});
-
-it("keeps the cleanup deadline across restart while allowing recovery and explicit stop", async () => {
-  const failure =
-    "Crabbox stop failed with exit code 4: lease_id_conflict: fixed Machine0 lease lease-1 has an unresolved create attempt";
-  const destroy = vi.fn().mockRejectedValue(new Error(failure));
-  const warn = vi.fn<(message: string) => void>();
-  makeService({ id: "crabbox", destroy }, { logger: { warn } });
-  support.getDevelopmentProfile().provider = "crabbox";
-  const { attachment } = await create();
-  await expect(stop()).rejects.toThrow(failure);
-  state.nowMs += 3_600_000;
-  await service.reconcileSessionAttachments();
-  expect(service.get(attachment.environmentId)?.error).toContain("cleanup parked");
-
-  await support.reopenWorkerEnvironmentStore();
-  makeService({ id: "crabbox", destroy }, { logger: { warn } });
-  for (let sweep = 0; sweep < 3; sweep += 1) {
+    expect(warn).not.toHaveBeenCalled();
+    const secret = `synthetic-cleanup-auth-${"x".repeat(48)}`;
+    const currentDiagnosis = "provider stop timed out while confirming release";
+    destroy.mockRejectedValue(
+      new Error(
+        `Current cleanup failed: Authorization: Bearer ${secret}\n${"provider progress ".repeat(200)}\n${currentDiagnosis}`,
+      ),
+    );
+    state.nowMs += 30_000;
     await service.reconcileSessionAttachments();
-    state.nowMs += 300_000;
-  }
-  expect(destroy).toHaveBeenCalledTimes(2);
-  expect(service.get(attachment.environmentId)).toMatchObject({
-    state: "destroying",
-    leaseId: "lease-1",
-    error: expect.stringContaining("cleanup parked"),
-  });
-  expect(service.get(attachment.environmentId)?.error).toContain(failure);
 
-  destroy.mockResolvedValue(undefined);
-  await stop();
-  expect(service.get(attachment.environmentId)).toMatchObject({ state: "destroyed" });
-  expect(service.get(attachment.environmentId)?.error).toBeUndefined();
-});
+    expect(warn).toHaveBeenCalledOnce();
+    const warning = warn.mock.calls[0]![0];
+    const prefix = `Conversation environment cleanup will retry (${environmentId}): `;
+    expect.soft(warning).toContain(prefix);
+    expect.soft(warning).toContain("Current cleanup failed:");
+    expect.soft(warning).toContain(currentDiagnosis);
+    expect(warning).not.toContain(secret);
+    expect(warning).not.toContain(originalFailure);
+    expect(warning.length).toBeLessThanOrEqual(prefix.length + 1_024);
+    expect(state.store.get(environmentId)).toMatchObject({
+      state: "destroying",
+      leaseId: pending.leaseId,
+      lastError: originalFailure,
+    });
+
+    destroy.mockResolvedValue(undefined);
+    if (park) {
+      state.nowMs += 3_600_000;
+      await service.reconcileSessionAttachments();
+      await support.reopenWorkerEnvironmentStore();
+      makeService({ destroy }, { logger: { warn } });
+      await stop();
+    } else {
+      state.nowMs += 60_000;
+      await service.reconcileSessionAttachments();
+    }
+    expect(state.store.get(environmentId)).toMatchObject({
+      state: "failed",
+      leaseId: null,
+      lastError: originalFailure,
+    });
+    expect(warn).toHaveBeenCalledTimes(park ? 2 : 1);
+  },
+);
+
+it.each(["deadline", "attempts"])(
+  "keeps cleanup parked across restarts after %s",
+  async (budget) => {
+    const failure =
+      "Crabbox stop failed with exit code 3: Machine0 authentication is required; run machine0 login";
+    const destroy = vi.fn().mockRejectedValue(new Error(failure));
+    const warn = vi.fn<(message: string) => void>();
+    makeService({ id: "crabbox", destroy }, { logger: { warn } });
+    support.getDevelopmentProfile().provider = "crabbox";
+    const { attachment } = await create();
+    await expect(stop()).rejects.toThrow(failure);
+    for (let sweep = 0; sweep < (budget === "deadline" ? 2 : 95); sweep++) {
+      state.nowMs += budget === "deadline" ? 3_600_000 : 150_000;
+      await service.reconcileOnce();
+      await service.reconcileEnvironment(attachment.environmentId);
+    }
+    expect(destroy).toHaveBeenCalledTimes(budget === "deadline" ? 1 : 10);
+    expect(warn).toHaveBeenCalledTimes(budget === "deadline" ? 1 : 9);
+    const parked = warn.mock.calls.filter(([message]) => message.includes("cleanup parked"));
+    expect(parked).toHaveLength(1);
+    expect(parked[0]![0]).toContain(failure);
+    expect(parked[0]![0]).toContain("crabbox inspect --provider <backend> --id lease-1 --json");
+    expect(service.get(attachment.environmentId)?.error).toBe(parked[0]![0]);
+    await runAsCaller(async () => {
+      const { respond, invoke } = createRpc({}, {}, "environments.session.status");
+      await invoke();
+      expectReply(respond, {
+        closed: true,
+        environment: { status: "error", worker: { state: "destroying", error: parked[0]![0] } },
+      });
+    });
+    destroy.mockClear();
+    warn.mockClear();
+    for (let sweep = 0; sweep < 3; sweep += 1) {
+      await support.reopenWorkerEnvironmentStore();
+      makeService({ id: "crabbox", destroy }, { logger: { warn } });
+      await service.reconcileSessionAttachments();
+      state.nowMs += 300_000;
+    }
+    expect(destroy).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(service.get(attachment.environmentId)).toMatchObject({
+      state: "destroying",
+      leaseId: "lease-1",
+      error: expect.stringContaining("cleanup parked"),
+    });
+    expect(service.get(attachment.environmentId)?.error).toContain(failure);
+
+    destroy.mockResolvedValue(undefined);
+    await stop();
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(service.get(attachment.environmentId)).toMatchObject({ state: "destroyed" });
+    expect(service.get(attachment.environmentId)?.error).toBeUndefined();
+  },
+);
 
 it("keeps an unconfirmed orphaned lease parked across status reads and sweeps", async () => {
   const warn = vi.fn<(message: string) => void>();

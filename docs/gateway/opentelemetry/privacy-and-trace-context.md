@@ -23,89 +23,47 @@ each request frame:
 }
 ```
 
-The Gateway creates a child request context that preserves the upstream trace
-ID and sampling flags. Agent, harness, model-call, provider, tool-execution, and
-exec spans created inside the request remain on that trace, including spans
-recorded after their parent run has already finished. This allows a local
-experiment runner to create one Langfuse/OpenTelemetry trace per dataset item and
-correlate the corresponding OpenClaw execution.
+Agent, model-call, provider, tool and exec spans for that request join your trace. An evaluation runner can use this to keep one trace per dataset item.
 
-Trace context is request-scoped, not connection-scoped. On a long-lived
-WebSocket, generate or inject the appropriate `traceparent` independently for
-every RPC. Concurrent requests remain isolated even when their work
-interleaves.
+Send a `traceparent` with every request; it does not carry over to the next one. The Gateway ignores it on the initial `connect` frame. A malformed value starts a fresh trace, and a value over 128 characters makes the frame invalid. `tracestate` and `baggage` are not accepted.
 
-The field is accepted only after the existing Gateway authentication handshake
-and does not affect authentication or method authorization. A `traceparent` on
-the initial `connect` frame is ignored. Missing or syntactically malformed
-values within the 128-character field limit silently fall back to a fresh
-request trace; longer values make the request frame invalid. `tracestate` and
-`baggage` are not accepted by the Gateway WebSocket protocol.
+`traceparent` does not affect authentication or permissions.
+
+With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
+
+## Control UI browser telemetry
+
+With [`diagnostics.otel.controlUi`](/gateway/opentelemetry/configuration#trace-the-control-ui) on, the browser sends spans, JS errors, web vitals and session events. It never sends console output, input values, message or tool content, or element text.
+
+Before export, the Gateway removes URL query strings and fragments, replaces session names, keys and IDs in URL paths with `:id`, and drops session-key attributes.
+
+JS error messages can quote user input. They are exported only with `captureContent`. Secrets are then redacted, but other text is not.
 
 ## Privacy and content capture
 
-Raw model/tool content is **not** exported by default. Spans carry bounded
-identifiers (channel, provider, model, error category, hash-only request ids,
-tool source, tool owner, skill name/source) and never include prompt text,
-response text, tool inputs, tool outputs, skill file paths, or session keys.
-Values that look like scoped agent session keys (for example starting with
-`agent:`) are replaced with `unknown` on low-cardinality attributes. OTLP log
-records keep severity, logger, available code locations, trusted trace context, and
-sanitized attributes by default; the raw log message body is exported only
-when `diagnostics.otel.captureContent` is `true`. Subsystem `info` records omit code
-locations to avoid capturing a stack for each routine message. Talk metrics export only
-bounded event metadata (mode, transport, provider, event type) - no
-transcripts, audio payloads, session ids, turn ids, call ids, room ids, or
-handoff tokens.
+By default, spans, metrics and logs contain **no** prompt text, replies, tool inputs or outputs, log bodies, sender IDs, session IDs or session keys. They contain names, sizes, timings, error categories and hashed request IDs. Talk metrics never contain transcripts, audio or call IDs.
 
-Skill-use spans can include a SHA-256 fingerprint of the instructions actually
-delivered while tracing is active, even with content capture disabled. This
-allows correlation of identical instruction bodies and comparison with known
-content; it is not anonymization. OpenClaw does not hash unread support files or
-the discovered skill catalog for this attribute, and does not export the body
-or file path. Metrics-only exporters do not request this hashing.
+Set `diagnostics.otel.captureContent: true` only when your collector and its retention policy are approved for prompts, replies and tool data. It then exports:
 
-When `diagnostics-otel` tracing is active, outbound model requests may include
-a W3C `traceparent` header from the actual exporter-owned model-call span.
-Diagnostic trace IDs and span IDs only correlate events to that span; they are
-not used as outbound OTel identities. If the exporter cannot resolve a real
-span context, OpenClaw omits the header instead of naming an unexported parent.
-Existing caller-supplied `traceparent` headers are removed or replaced, so
-plugins or custom provider options cannot spoof cross-service trace ancestry.
+| Content                                                                      | Where                                                                         |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Model input and output messages, tool definitions                            | Model-call spans                                                              |
+| Tool inputs: `openclaw.content.tool_input`, `gen_ai.tool.call.arguments`     | Tool spans, built-in runtime only                                             |
+| Tool outputs: `openclaw.content.tool_output`, `gen_ai.tool.call.result`      | Completed tool spans, built-in runtime only                                   |
+| Turn prompt and final answer: `input.value`, `output.value`                  | `openclaw.message.processed`, `openclaw.harness.run` and `openclaw.run` spans |
+| Assistant commentary between tool calls, up to 16,384 characters             | `openclaw.agent.commentary` events                                            |
+| Log bodies and attributes, which can include sender IDs and raw session keys | Log records                                                                   |
+| Session ID                                                                   | See [Session identity](#session-identity)                                     |
 
-Set `diagnostics.otel.captureContent` to `true` only when your collector and
-retention policy are approved for prompt, response, tool, and tool-definition
-text. This enables bounded, redacted input messages, output messages, tool
-inputs, tool outputs, tool definitions, and OTLP log bodies. System prompts
-remain excluded. Provider-internal `thinking` and `redacted_thinking` payloads
-are also excluded: compatibility attributes retain only a redacted structural
-marker, while GenAI message attributes omit those parts. Inline image data
-longer than 128 KiB, which no attribute could carry whole, is dropped from
-model input and output messages; the image part and its MIME type remain.
-Serialized JSON over 512 KiB goes directly through bounded truncation rather
-than attempting to fit the whole value after redaction. Every retained string
-is still redacted before truncation.
+Exported text is redacted for secrets and has size limits. System prompts, model thinking, and inline images over 128 KiB are never exported. Tool calls from external harnesses such as Codex and Claude CLI export no content.
 
-The same setting also exports the bounded, redacted turn prompt and the model's
-final answer as `input.value` and `output.value` on `openclaw.message.processed`,
-`openclaw.harness.run`, and `openclaw.run` spans. Operators who already enable
-`captureContent` receive these attributes after upgrading; see the
-[upgrade note](/gateway/opentelemetry/spans-and-events).
+Skill spans can include a SHA-256 fingerprint of the skill instructions, even with content capture off. Anyone with the same skill text can recognize it.
 
-Completed assistant commentary uses the same setting. With content capture
-off, commentary events contain timing, sequence, harness, and text-length
-metadata only. With it on, each event can include up to 16,384 characters of
-visible commentary through the existing redacted output-message attributes.
-Commentary text never enters ordinary diagnostic logs or public diagnostic
-events.
+## Session identity
 
-`toolInputs`/`toolOutputs` content is captured for the built-in agent
-runtime's tool executions (`openclaw.content.tool_input` and
-`gen_ai.tool.call.arguments` on completed/error spans;
-`openclaw.content.tool_output` and `gen_ai.tool.call.result` on completed
-spans). The `openclaw.content.*` names remain the stable OpenClaw attribute
-names; the `gen_ai.tool.call.*` copies mirror them for semconv-native viewers.
-External harness tool calls (Codex, Claude CLI) emit
-`tool.execution.*` spans without content payloads. Captured content travels on a
-trusted, listener-only channel and is never placed on the public diagnostic event
-bus.
+With `captureContent: true`, run, message, model, harness, tool and skill spans also carry the session ID:
+
+- `gen_ai.conversation.id`, which Langfuse, LangWatch, Phoenix and others use to group a conversation
+- `openclaw.session.id`, the same value
+
+The session ID stays the same after `/new`, so those turns stay in one conversation. It is not the session key, and metrics never carry it.

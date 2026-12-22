@@ -4,8 +4,8 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { agentListHandlers } from "./agents-list.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
-import { agentsHandlers } from "./agents.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 const roster = vi.hoisted(() => ({
@@ -14,7 +14,7 @@ const roster = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Roster enrichment reads workspaces and model state; authorization remains real.
-vi.mock("../session-utils.js", () => ({
+vi.mock("../session-utils-store.js", () => ({
   listAgentsForGateway: async (cfg: OpenClawConfig) => ({
     ...roster,
     agents: roster.agents.map((agent) => {
@@ -32,7 +32,7 @@ function roleConfig(agents: GatewayOperatorRoleDefinition["agents"]): OpenClawCo
   };
   return {
     agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-    gateway: { roles: { definitions: { reader } } },
+    gateway: { roles: { default: "reader", definitions: { reader } } },
   };
 }
 
@@ -52,12 +52,12 @@ function readerClient(system = false): GatewayClient {
 async function listAgents(
   cfg: () => OpenClawConfig,
   expected: string[],
-  client = readerClient(),
+  client: GatewayClient,
   catalog: GatewayRequestContext["readPreparedGatewayModelCatalog"] = async () => ({ entries: [] }),
   batchCatalog?: GatewayRequestContext["readPreparedGatewayModelCatalogBatch"],
 ) {
   const respond = await callAgentHandler(
-    expectDefined(agentsHandlers["agents.list"], "agents.list handler"),
+    expectDefined(agentListHandlers["agents.list"], "agents.list handler"),
     "agents.list",
     {},
     {
@@ -125,7 +125,7 @@ test.each([
   const client = readerClient();
   client.connect.scopes = ["operator.read", scope];
   const respond = await callAgentHandler(
-    expectDefined(agentsHandlers["agents.list"], "agents.list handler"),
+    expectDefined(agentListHandlers["agents.list"], "agents.list handler"),
     "agents.list",
     {},
     { client, context: { getRuntimeConfig: () => cfg } as GatewayRequestContext },

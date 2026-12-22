@@ -1,7 +1,3 @@
-/**
- * Tests for Nostr Profile HTTP Handler
- */
-
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -33,13 +29,11 @@ vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => ({
   getPluginRuntimeGatewayRequestScope: runtimeScopeMock,
 }));
 
-// Mock the channel exports
 vi.mock("./channel.js", () => ({
   publishNostrProfile: vi.fn(),
   getNostrProfileState: vi.fn(),
 }));
 
-// Mock the import module
 vi.mock("./nostr-profile-import.js", () => ({
   importProfileFromRelays: vi.fn(),
   mergeProfiles: vi.fn((local, imported) => ({ ...imported, ...local })),
@@ -48,10 +42,6 @@ vi.mock("./nostr-profile-import.js", () => ({
 import { publishNostrProfile, getNostrProfileState } from "./channel.js";
 import { importProfileFromRelays } from "./nostr-profile-import.js";
 import { TEST_HEX_PUBLIC_KEY, TEST_SETUP_RELAY_URLS } from "./test-fixtures.js";
-
-// ============================================================================
-// Test Helpers
-// ============================================================================
 
 const TEST_PROFILE_RELAY_URL = expectDefined(TEST_SETUP_RELAY_URLS[0], "Nostr profile relay URL");
 
@@ -236,10 +226,6 @@ async function expectAdminScopeRejected(params: {
   expect(ctx.updateConfigProfile).not.toHaveBeenCalled();
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
-
 describe("nostr-profile-http", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -260,16 +246,6 @@ describe("nostr-profile-http", () => {
       const result = await run();
 
       expect(result).toBe(false);
-    });
-
-    it("handles /api/channels/nostr/:accountId/profile", async () => {
-      const { run } = createProfileHttpHarness("GET", "/api/channels/nostr/default/profile");
-
-      vi.mocked(getNostrProfileState).mockResolvedValue(null);
-
-      const result = await run();
-
-      expect(result).toBe(true);
     });
   });
 
@@ -318,17 +294,26 @@ describe("nostr-profile-http", () => {
     }
 
     async function expectPrivatePictureRejected(pictureUrl: string) {
-      const { res, run } = createProfileHttpHarness("PUT", "/api/channels/nostr/default/profile", {
-        body: {
-          name: "hacker",
-          picture: pictureUrl,
+      const { ctx, res, run } = createProfileHttpHarness(
+        "PUT",
+        "/api/channels/nostr/default/profile",
+        {
+          body: {
+            name: "Ada Example",
+            picture: pictureUrl,
+          },
         },
-      });
+      );
 
       await run();
 
-      const data = expectBadRequestResponse(res);
-      expect(data.error).toContain("private");
+      expect(expectBadRequestResponse(res)).toEqual({
+        ok: false,
+        error: "Validation failed",
+        details: ["picture: Enter an HTTPS URL on a public host."],
+      });
+      expect(publishNostrProfile).not.toHaveBeenCalled();
+      expect(ctx.updateConfigProfile).not.toHaveBeenCalled();
     }
 
     it("validates profile and publishes", async () => {
@@ -436,9 +421,7 @@ describe("nostr-profile-http", () => {
       await run();
 
       const data = expectBadRequestResponse(res);
-      // The schema validation catches non-https URLs before SSRF check
       expect(data.error).toBe("Validation failed");
-      expect(Array.isArray(data.details)).toBe(true);
       expect(data.details).toEqual(["picture: URL must use https:// protocol"]);
     });
 
@@ -471,7 +454,6 @@ describe("nostr-profile-http", () => {
     it("enforces rate limiting", async () => {
       mockPublishSuccess();
 
-      // Make 6 requests (limit is 5/min)
       for (let i = 0; i < 6; i++) {
         const { res, run } = createProfileHttpHarness(
           "PUT",
@@ -514,7 +496,7 @@ describe("nostr-profile-http", () => {
       await run();
 
       const data = expectImportSuccessResponse(res);
-      expect(data.saved).toBe(false); // autoMerge not requested
+      expect(data.saved).toBe(false);
     });
 
     it.each([

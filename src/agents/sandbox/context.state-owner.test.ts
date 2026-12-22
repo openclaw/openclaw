@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { registerSandboxBackend } from "./backend.js";
 import * as custody from "./context-custody.test-support.js";
 
@@ -58,7 +60,7 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
-it("checks physical custody once per runtime assertion and refuses a successor owner", async () => {
+it("uses worker-observed custody without lock polling and refuses a successor owner", async () => {
   const root = roots.make("sandbox-owner-assertion-");
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     const owner = custody.acquireOwner(root);
@@ -87,8 +89,7 @@ it("checks physical custody once per runtime assertion and refuses a successor o
       const realpath = vi.spyOn(fs.realpathSync, "native");
       try {
         assertCurrent!();
-        // fs-safe brackets one physical custody verification with two leaf observations.
-        expect(stat.mock.calls.filter(([pathname]) => pathname === owner.path)).toHaveLength(2);
+        expect(stat.mock.calls.filter(([pathname]) => pathname === owner.path)).toHaveLength(0);
         expect(
           realpath.mock.calls.filter(
             ([pathname]) => pathname === path.join(root, "state", "openclaw.sqlite"),
@@ -98,7 +99,9 @@ it("checks physical custody once per runtime assertion and refuses a successor o
         stat.mockRestore();
         realpath.mockRestore();
       }
+      const captured = captureGatewayStateOwner(path.join(root, "state", "openclaw.sqlite"))!;
       fs.unlinkSync(owner.path);
+      await expect(captured.prepareAccess()).rejects.toThrow();
       expect(assertCurrent).toThrow();
       owner.release();
       successor = custody.acquireOwner(root);
@@ -116,7 +119,7 @@ it("rejects released hosted custody before ordinary sandbox backend provisioning
   const root = roots.make("sandbox-owner-lifetime-");
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     const owner = custody.acquireOwner(root);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const resume = createDeferred();
     registry.readRegisteredSandboxRuntimeIds.mockImplementationOnce(async () => {
       entered.resolve();
@@ -139,11 +142,7 @@ it("rejects released hosted custody before ordinary sandbox backend provisioning
     const sessionKey = "agent:main:subagent:owner-lifetime";
     const preparation = custody.prepareContext(config, sessionKey, path.join(root, "workspace"));
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        preparation,
-        "Preparation skipped registry lookup",
-      );
+      await entered.waitBefore(preparation, "Preparation skipped registry lookup");
       owner.release();
       resume.resolve();
       const result = await preparation.catch((error: unknown) => error);

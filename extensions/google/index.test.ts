@@ -53,8 +53,8 @@ describe("google provider plugin hooks", () => {
         modelId: "gemini-3.1-pro-preview",
       } as never),
     ).toEqual({
+      preserveSignedThinkingBeforeCompaction: true,
       sanitizeMode: "full",
-      appendOnlyRuntimeContext: false,
       sanitizeToolCallIds: true,
       toolCallIdMode: "strict",
       sanitizeThoughtSignatures: {
@@ -143,7 +143,6 @@ describe("google provider plugin hooks", () => {
 
   it("resolves Google Vertex ADC auth evidence to the config marker", () => {
     const lifetime = createFixtureLifetime();
-    // Join the whole body before removing ADC inputs, including after a test timeout.
     onTestFinished(() => lifetime.cleanup());
     return lifetime.run(async () => {
       const tempDir = lifetime.createTempDir("openclaw-google-vertex-config-key-");
@@ -188,7 +187,6 @@ describe("google provider plugin hooks", () => {
 
   it("prefers relocated Google Cloud SDK ADC over the home fallback", () => {
     const lifetime = createFixtureLifetime();
-    // Join the whole body before removing ADC inputs, including after a test timeout.
     onTestFinished(() => lifetime.cleanup());
     return lifetime.run(async () => {
       const tempDir = lifetime.createTempDir("openclaw-google-vertex-cloud-sdk-");
@@ -353,7 +351,7 @@ describe("google provider plugin hooks", () => {
     ).toEqual(expect.any(Function));
   });
 
-  it("advertises adaptive thinking for Gemini dynamic thinking", async () => {
+  it("advertises adaptive thinking only for Gemini 2.5 dynamic thinking models", async () => {
     const { providers } = await registerGoogleProviders();
     const provider = requireRegisteredProvider(providers, "google");
     if (!provider.resolveThinkingProfile) {
@@ -365,12 +363,23 @@ describe("google provider plugin hooks", () => {
       provider: "google",
       modelId: "gemini-3.1-pro-preview",
     } as never);
+    const gemini4Profile = resolveThinkingProfile({
+      provider: "google",
+      modelId: "gemini-4-carbon",
+    } as never);
+    const gemma4Profile = resolveThinkingProfile({
+      provider: "google",
+      modelId: "gemma-4-26b-a4b-it",
+      reasoning: true,
+    } as never);
     const gemini25Profile = resolveThinkingProfile({
       provider: "google",
       modelId: "gemini-2.5-flash",
     } as never);
 
-    expect(gemini3Profile?.levels).toEqual(levels(["off", "low", "adaptive", "high"]));
+    expect(gemini3Profile?.levels).toEqual(levels(["off", "low", "medium", "high"]));
+    expect(gemini4Profile?.levels).toEqual(levels(["off", "minimal", "low", "medium", "high"]));
+    expect(gemma4Profile?.levels).toEqual(levels(["off", "minimal", "low", "medium", "high"]));
     expect(gemini25Profile?.levels).toEqual(
       levels(["off", "minimal", "low", "medium", "adaptive", "high"]),
     );

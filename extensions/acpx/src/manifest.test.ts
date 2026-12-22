@@ -1,4 +1,3 @@
-// ACPX tests cover manifest plugin behavior.
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -34,7 +33,7 @@ describe("acpx package manifest", () => {
     expect(packageJson.dependencies?.acpx).not.toBe("");
     expect(packageJson.dependencies?.["@agentclientprotocol/codex-acp"]).toBe("2.3.0");
     expect(packageJson.dependencies?.["@zed-industries/codex-acp"]).toBeUndefined();
-    expect(packageJson.dependencies?.["@agentclientprotocol/claude-agent-acp"]).toBe("0.99.0");
+    expect(packageJson.dependencies?.["@agentclientprotocol/claude-agent-acp"]).toBe("0.99.1");
     expect(packageJson.devDependencies?.["@agentclientprotocol/claude-agent-acp"]).toBeUndefined();
   });
 

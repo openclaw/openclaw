@@ -1,12 +1,10 @@
 import { assert, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -17,13 +15,28 @@ import {
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
+import { ChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { deriveGatewaySessionLifecycleProjectionPatch } from "../../gateway/session-lifecycle-projection.js";
+import { reports, seed, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
+import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { trackSteeredRecording } from "../../sessions/reply-operation-steered-input.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../sessions/user-turn-transcript.test-support.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
@@ -36,10 +49,14 @@ import {
   type EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
+import { createTurn } from "./followup-delivery.test-helpers.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
+import { createMockReplyOperation } from "./test-helpers.js";
 
 const { state, runTurn, runRawTurn, terminalEvents } = await setupExecutionSuite();
 
@@ -68,6 +85,39 @@ async function finalPayload(params: Parameters<typeof runTurn>[0] = {}) {
   assert(result.kind === "final");
   return result.payload;
 }
+
+it.each([
+  { reason: "billing", message: "Insufficient credits", visible: /billing|credit|balance/i },
+  { reason: "auth", message: "Invalid API key", visible: /sign in/i },
+  {
+    reason: "context_overflow",
+    message: "Context window exceeded",
+    visible: /more information than the model can accept at once/i,
+  },
+] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
+  const { replyOperation } = createMockReplyOperation();
+  state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+    markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+    throw new FailoverError(failure.message, { reason: failure.reason });
+  });
+  const followupRun = createFollowupRun({
+    inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    terminalReplyExpectation: "optional",
+    suppressNextUserMessagePersistence: true,
+  });
+  const execution = await runRawTurn(
+    createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+  );
+  assert(execution.outcome.kind === "rejected");
+  const decision = await resolveFollowupDeliveryDecision({
+    turn: createTurn({ runId: execution.runId, queued: followupRun, operation: replyOperation }),
+    execution,
+  });
+  expect(decision).toMatchObject({
+    kind: "deliver",
+    payloads: [{ text: expect.stringMatching(failure.visible), isError: true }],
+  });
+});
 
 it.each([
   { message: MISSING_REPLY_NOTICE_TEXT, expected: MISSING_REPLY_NOTICE_TEXT },
@@ -103,6 +153,112 @@ it.each([
   },
 );
 
+it("records a started harness failure's own explanation in chat history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const notice = "Fixture ACP could not complete this turn because permission was not granted.";
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: {
+        payloads: [
+          {
+            text: `${notice} Note: some tool actions may have already been executed.`,
+            isError: true,
+          },
+        ],
+        meta: { error: { kind: "incomplete_turn", message: "internal harness detail", notice } },
+      },
+      provider: "acp-fixture",
+      model: "fixture-model",
+      attempts: [],
+    });
+    const result = await runRawTurn({
+      ...createRunAgentTurnParams(createFollowupRun(target)),
+      sessionKey: target.sessionKey,
+    });
+    const [terminal] = terminalEvents(result.runId);
+    assert(terminal);
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: { runId: result.runId, summary: notice },
+    });
+  });
+});
+
+it("records a revoked queued request for the owner without channel delivery", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const secret = "synthetic-revoked-request-secret";
+    const notice =
+      "OpenClaw did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.";
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new ChannelRunAuthorizationError(
+        new Error("private policy detail", { cause: new Error(secret) }),
+      ),
+    );
+    const deliver = vi.fn(async () => {});
+    const deliverPrepared = vi.fn(async () => {});
+    const dispatcher = createReplyDispatcher({ deliver, deliverPrepared });
+    const result = await runRawTurn({
+      sessionKey: target.sessionKey,
+      followupRun: createFollowupRun(target),
+      sessionCtx: { Provider: "discord", ChatType: "channel", MessageSid: "queued-request" },
+      opts: {
+        onBlockReply: async (payload) => {
+          dispatcher.sendBlockReply(payload);
+        },
+        onPreparedBlockReply: async (plan) => {
+          dispatcher.sendPreparedReply("block", plan);
+        },
+        onToolResult: async (payload) => {
+          dispatcher.sendToolResult(payload);
+        },
+      },
+    });
+    assert(result.outcome.kind === "rejected");
+    const terminals = terminalEvents(result.runId);
+    expect(terminals).toHaveLength(1);
+    const terminal = { ...terminals[0]!, ts: 2_000 };
+    expect(terminal.data).toMatchObject({ phase: "error", errorNotice: notice });
+    dispatcher.sendFinalReply(result.outcome.payload);
+    await dispatcher.waitForIdle();
+
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: terminal });
+    expect(await reports()).toHaveLength(1);
+    await persistGatewaySessionLifecycleEvent({ ...target, event: terminal });
+    expect(await reports()).toEqual([
+      expect.objectContaining({
+        customType: "run-failed-before-reply",
+        display: true,
+        content: notice,
+        details: expect.objectContaining({ runId: result.runId }),
+      }),
+    ]);
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "revoked channel refusal" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: { runId: result.runId, summary: notice },
+    });
+    expect(terminal.data.errorNotice).not.toContain(secret);
+    expect(JSON.stringify(history)).not.toContain(secret);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deliverPrepared).not.toHaveBeenCalled();
+  });
+});
+
 it("preserves disabled retry exhaustion through returned provider payloads", async () => {
   const rawError = "429 rate limit exceeded. Please try again in 221ms.";
   const payloads = buildPayloads({
@@ -134,7 +290,9 @@ it("preserves disabled retry exhaustion through returned provider payloads", asy
   const text = JSON.stringify(result);
   expect(text).toContain("recovery is disabled");
   assert(result.kind === "success");
-  expect(result.runResult.payloads?.[0]?.text).not.toContain("221ms");
+  expect(result.runResult.payloads?.[0]?.text).toMatch(
+    /\n\nError details: rate limit exceeded\. Please try again in 221ms\.$/u,
+  );
 });
 
 it("preserves retry exhaustion through external thrown failures", async () => {
@@ -154,29 +312,34 @@ it("preserves retry exhaustion through external thrown failures", async () => {
   expect(payload.text).toContain("9 automatic retries");
 });
 
-it("surfaces billing guidance for mixed-cause fallback exhaustion", async () => {
-  state.runWithModelFallbackMock.mockRejectedValueOnce(
-    createTestFallbackSummaryError({
-      message:
-        "All models failed (2): anthropic/claude: 429 (rate_limit) | openai/gpt-5.4: 402 (billing)",
-      attempts: [
-        { provider: "anthropic", model: "claude", error: "429", reason: "rate_limit" },
-        { provider: "openai", model: "gpt-5.4", error: "402", reason: "billing" },
-      ],
-      soonestCooldownExpiry: Date.now() + 60_000,
-    }),
-  );
+it.each([
+  ["rate limit then billing", "rate_limit", "billing", undefined],
+  ["billing then listed-model rejection", "billing", "format", MODEL_CHAT_REJECTED_CODE],
+] as const)(
+  "surfaces billing guidance for mixed-cause fallback exhaustion: %s",
+  async (_label, firstReason, lastReason, code) => {
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError(`All models failed (2): first (${firstReason}) | last (${lastReason})`, {
+        reason: lastReason,
+        code,
+        attempts: [
+          { provider: "anthropic", model: "claude", error: "first failure", reason: firstReason },
+          { provider: "openai", model: "gpt-5.4", error: "last failure", reason: lastReason, code },
+        ],
+        soonestCooldownExpiry: Date.now() + 60_000,
+      }),
+    );
 
-  const payload = await finalPayload(createRunAgentTurnParams(createFollowupRun()));
+    const payload = await finalPayload(createRunAgentTurnParams(createFollowupRun()));
 
-  expect(payload.text).toBe(formatBillingErrorMessage());
-  expect(payload.text).not.toContain("All models failed");
-  expect(payload.text).not.toContain("402 (billing)");
-  expect(payload.text).not.toContain("Rate-limited");
-});
+    expect(payload.text).toBe(formatBillingErrorMessage());
+    expect(payload.text).not.toContain("All models failed");
+    expect(payload.text).not.toContain("last failure");
+    expect(payload.text).not.toContain("Rate-limited");
+  },
+);
 
 it("keeps the provider reset hint when the chain summary exceeds the length guard", async () => {
-  // Ordinary provider text must survive the length guard that rejects raw HTML/JSON.
   const hint = "You've hit your session limit \u00b7 resets 6:20pm (Europe/London)";
   const message =
     `All models failed (3): anthropic/claude-opus-5: ${hint} (unknown) | ` +
@@ -242,7 +405,6 @@ it("quietly cancels when restart admission refuses an active turn", async () => 
       provider: "openai",
       model: "fixture",
     });
-    // The admission fence closes before the shutdown owner aborts the turn.
     markGatewayRestartDraining();
     throw new GatewayDrainingError();
   });
@@ -285,7 +447,6 @@ it.each([
   const continueStalledTurn = vi.fn(() => continuing);
   const runState: ReplyOperationRunState = {
     continueStalledTurn,
-    // The queued continuation retains the original invocation's options.
     ...(!continuing
       ? { replyCompletion: { expectation: "required" as const, outcome: "pending" as const } }
       : {}),
@@ -378,10 +539,70 @@ it.each([
   },
 );
 
+it.each([
+  { reason: "user", steered: false, confirmed: false },
+  { reason: "user", steered: false, confirmed: true },
+  { reason: "user", steered: true, confirmed: false },
+  { reason: "user", steered: true, confirmed: true },
+  { reason: "restart", steered: false, confirmed: false },
+  { reason: "restart", steered: true, confirmed: false },
+  { reason: "restart", steered: false, confirmed: true },
+])(
+  "settles a stopped recording without losing the clip ($reason, steered: $steered, confirmed: $confirmed)",
+  async ({ reason, steered, confirmed }) => {
+    await withOpenClawTestState({ label: "recording-stop" }, async ({ workspaceDir }) => {
+      const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
+      const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+      const recorder = createUserTurnTranscriptRecorder({
+        target: transcript,
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          idempotencyKey: "recording:stop",
+          __openclaw: { media, chatSendRuntime: { recordingRevision: "selected" } },
+        },
+      });
+      await recorder.persistApproved();
+      const replyOperation = runningOperation("main", transcript.sessionId);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+        if (steered) {
+          trackSteeredRecording(replyOperation, recorder);
+        }
+        if (confirmed) {
+          recorder.markSentToProvider?.();
+        }
+        if (reason === "restart") {
+          replyOperation.abortForRestart();
+        } else {
+          replyOperation.abortByUser();
+        }
+        return { payloads: [], meta: { aborted: true } };
+      });
+      try {
+        const { outcome } = await runRawTurn({
+          replyOperation,
+          opts: steered ? {} : { userTurnTranscriptRecorder: recorder },
+        });
+        expect(outcome).toMatchObject({ kind: "aborted", reason });
+        expect(replyOperation.result).toEqual({
+          kind: "aborted",
+          code: reason === "restart" ? "aborted_for_restart" : "aborted_by_user",
+        });
+        const messages = await readTranscriptMessages(transcript);
+        expect(messages).toMatchObject([{ role: "user", __openclaw: { media } }]);
+        expect(messages[0]?.excludeFromContext).toBe(confirmed ? undefined : true);
+      } finally {
+        replyOperation.complete();
+      }
+    });
+  },
+);
+
 it.for([false, true])(
   "preserves the prior terminal row when cancellation precedes execution (started=%s)",
   async (started, { signal }) => {
-    const reachedBoundary = createDeferred();
+    const reachedBoundary = createTestCheckpoint();
     const release = createDeferred();
     const upstreamAbort = new AbortController();
     const replyOperation = createReplyOperation({
@@ -406,15 +627,12 @@ it.for([false, true])(
     });
     const pending = runRawTurn({ replyOperation, opts: { abortSignal: upstreamAbort.signal } });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reachedBoundary.promise,
-          pending,
-          "Candidate never reached cancellation boundary",
-        ),
+      await reachedBoundary.waitBefore(
+        pending,
+        "Candidate never reached cancellation boundary",
         signal,
       );
-      upstreamAbort.abort(createAgentRunDirectAbortError());
+      upstreamAbort.abort(createAgentRunDirectAbortError("rpc"));
       release.resolve();
       const result = await pending;
       expect(result.outcome).toMatchObject({ kind: "aborted", reason: "user" });
@@ -492,7 +710,7 @@ it("warns that interrupted CLI background work may have completed", () => {
 
   expect(payload?.text).toContain("Some work may have completed");
   expect(payload?.text).toContain("Check its results before trying again");
-  expect(payload?.text).toContain("task time limit in the Control UI settings");
+  expect(payload?.text).toContain("task time limit in the OpenClaw app settings");
 });
 
 it("surfaces Codex app-server bridge failures instead of generic copy", async () => {
@@ -507,18 +725,28 @@ it("surfaces Codex app-server bridge failures instead of generic copy", async ()
   expect(payload.text).toContain("hasn't confirmed whether the task finished");
 });
 
-it("forwards sanitized generic errors on external chat channels when verbose is on", async () => {
-  state.runEmbeddedAgentMock.mockRejectedValueOnce(
-    new Error("INVALID_ARGUMENT: some other failure"),
-  );
+it.each(["off", "on", "full", "control-ui"] as const)(
+  "keeps unclassified failure detail separate and verbose-gated (%s)",
+  async (surface) => {
+    const controlUi = surface === "control-ui";
+    state.isInternalMessageChannelMock.mockReturnValue(controlUi);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new Error("INVALID_ARGUMENT: synthetic model failure\n  with more detail"),
+    );
 
-  const payload = await finalPayload({
-    ...createRunAgentTurnParams(createFollowupRun()),
-    opts: {},
-    resolvedVerboseLevel: "on",
-  });
+    const channel = controlUi ? "webchat" : "matrix";
+    const payload = await finalPayload({
+      sessionCtx: { Provider: channel, Surface: channel, ChatType: "direct", MessageSid: "msg" },
+      resolvedVerboseLevel: controlUi ? "full" : surface,
+    });
 
-  expect(payload.text).toBe(
-    "⚠️ Agent failed before reply: INVALID_ARGUMENT: some other failure. Please try again, or use /new to start a fresh session.",
-  );
-});
+    expect(payload.isError).toBe(true);
+    expect(payload.text).toBe(
+      controlUi
+        ? "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal."
+        : surface === "off"
+          ? GENERIC_RUN_FAILURE_TEXT
+          : "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.\n\nError details: INVALID_ARGUMENT: synthetic model failure with more detail",
+    );
+  },
+);

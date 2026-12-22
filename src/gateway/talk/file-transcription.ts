@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
+import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import type { RealtimeTranscriptionSessionCallbacks } from "../../realtime-transcription/provider-types.js";
 import { resolveTalkSessionAgentId } from "../../talk/agent-target.js";
 import { mulawToPcmInto } from "../../talk/audio-codec.js";
@@ -14,11 +16,11 @@ export type TalkFileTranscriptionConfig = {
   workspaceDir: string;
   maxBytes: number;
   ready: boolean;
+  providerRegistry: Map<string, MediaUnderstandingProvider>;
   provider?: string;
   providers: Array<{ id: string; models: string[]; configured: boolean }>;
 };
 
-/** Explicit file models use the same selection and input budget as uploaded voice notes. */
 export async function resolveTalkFileTranscriptionConfig(
   cfg: OpenClawConfig,
   agentId?: string,
@@ -26,14 +28,26 @@ export async function resolveTalkFileTranscriptionConfig(
   if (!cfg.tools?.media?.models?.length || cfg.tools.media.audio?.enabled === false) {
     return undefined;
   }
-  const [
-    { buildMediaUnderstandingRegistry, normalizeMediaProviderId },
-    { resolveModelEntries, resolveMaxBytes },
-  ] = await Promise.all([
-    import("../../media-understanding/provider-registry.js"),
-    import("../../media-understanding/resolve.js"),
-  ]);
-  const registry = buildMediaUnderstandingRegistry(undefined, cfg);
+  const [{ resolvePluginCapabilityProvider }, { resolveModelEntries, resolveMaxBytes }] =
+    await Promise.all([
+      import("../../plugins/capability-provider-runtime.js"),
+      import("../../media-understanding/resolve.js"),
+    ]);
+  const registry = new Map<string, MediaUnderstandingProvider>();
+  for (const providerId of new Set(
+    cfg.tools.media.models.flatMap(({ provider }) =>
+      provider ? [normalizeMediaProviderId(provider)] : [],
+    ),
+  )) {
+    const provider = resolvePluginCapabilityProvider({
+      key: "mediaUnderstandingProviders",
+      providerId,
+      cfg,
+    });
+    if (provider) {
+      registry.set(normalizeMediaProviderId(provider.id), provider);
+    }
+  }
   const entries = resolveModelEntries({
     cfg,
     capability: "audio",
@@ -49,7 +63,7 @@ export async function resolveTalkFileTranscriptionConfig(
     agentDir: resolveAgentDir(cfg, resolvedAgentId),
     workspaceDir: resolveAgentWorkspaceDir(cfg, resolvedAgentId),
   };
-  const { isAudioModelEntryAvailable } =
+  const { isMediaModelEntryAvailable } =
     await import("../../media-understanding/provider-execution.js");
   const providers = new Map<string, { models: string[]; configured: boolean }>();
   const providerId = (id: string) => registry.get(normalizeMediaProviderId(id))?.id ?? id;
@@ -61,7 +75,8 @@ export async function resolveTalkFileTranscriptionConfig(
       maxBytes,
       resolveMaxBytes({ cfg, capability: "audio", config: cfg.tools.media.audio, entry }),
     );
-    const configured = await isAudioModelEntryAvailable({
+    const configured = await isMediaModelEntryAvailable({
+      capability: "audio",
       cfg,
       ...scope,
       entry,
@@ -88,6 +103,7 @@ export async function resolveTalkFileTranscriptionConfig(
     ...scope,
     maxBytes,
     ready,
+    providerRegistry: registry,
     provider: selectedProvider,
     providers: Array.from(providers, ([id, state]) => ({ id, ...state })),
   };
@@ -112,7 +128,6 @@ function encodeWav(audio: Buffer): Buffer {
   return wav;
 }
 
-/** Adapts the browser's existing audio frames to the file-transcription owner. */
 export function createTalkFileTranscriptionSession(
   config: TalkFileTranscriptionConfig,
   callbacks: RealtimeTranscriptionSessionCallbacks,
@@ -142,7 +157,6 @@ export function createTalkFileTranscriptionSession(
       if (cancellation.signal.aborted || bytes === 0) {
         return;
       }
-      // Snapshot borrowed frames before yielding; decode after directory setup to preserve I/O overlap.
       const audio = Buffer.concat(chunks, bytes);
       chunks.length = 0;
       bytes = 0;
@@ -166,7 +180,7 @@ export function createTalkFileTranscriptionSession(
             filePath,
             mime: "audio/wav",
           },
-          { signal: cancellation.signal, assertCurrent },
+          { signal: cancellation.signal, assertCurrent, providerRegistry: config.providerRegistry },
         );
         if (!cancellation.signal.aborted) {
           assertCurrent();

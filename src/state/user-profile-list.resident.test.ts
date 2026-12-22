@@ -153,6 +153,50 @@ describe("resident profile display and reference catalog", () => {
     expect(queries).not.toHaveBeenCalled();
   });
 
+  it("presents opaque proxy subjects without changing their authentication bindings", async () => {
+    const options = fixture();
+    const subject =
+      "https://identity.example.test/realms/team#00000000-0000-4000-8000-000000000003";
+    const profile = ensureProfileForEmail(subject, options);
+    expect(profile.displayName).toBeNull();
+    expect(
+      openOpenClawStateDatabase(options)
+        .db.prepare("SELECT display_name FROM user_profiles WHERE id = ?")
+        .get(profile.id),
+    ).toEqual({ display_name: null });
+    setDisplayName(profile.id, subject, options);
+    const catalog = await prepareCatalog(options);
+    const bindings = options.bindings(profile.id);
+    expect(catalog.readCurrentAuthority(profile.id, true)?.listItem).toMatchObject({
+      displayName: null,
+      emails: [],
+    });
+    expect(options.display(profile.id).displayName).toBe(`Person ${profile.id.slice(0, 8)}`);
+    expect(options.access(profile.id).readCurrentFacts().emails).toEqual([subject]);
+    expect(ensureProfileForEmail(subject, options).id).toBe(profile.id);
+    expect(options.bindings(profile.id)).toEqual(bindings);
+
+    expect(setDisplayName(profile.id, "Test Person", options)).toMatchObject({
+      displayName: "Test Person",
+      emails: [],
+    });
+    expect(setAvatar(profile.id, new Uint8Array([1, 2, 3]), "image/png", options)).toMatchObject({
+      ok: true,
+      value: { displayName: "Test Person", emails: [] },
+    });
+    expect(options.access(profile.id).readCurrentFacts().emails).toEqual([subject]);
+    expect(options.bindings(profile.id)).toEqual(bindings);
+
+    linkEmail("person@example.test", profile.id, options);
+    expect(catalog.readCurrentAuthority(profile.id, true)?.listItem).toMatchObject({
+      displayName: "Test Person",
+      emails: ["person@example.test"],
+    });
+    expect(options.access(profile.id).readCurrentFacts().emails).toEqual(
+      [subject, "person@example.test"].toSorted(),
+    );
+  });
+
   it("does not join hydration from before a committed profile change", async () => {
     const options = fixture();
     const profile = ensureProfileForEmail("changing@example.test", options);
@@ -294,7 +338,7 @@ describe("resident profile display and reference catalog", () => {
       const profile = {
         profileId: first.id,
         emails: [email, "retained@example.test"].toSorted(),
-        ...(producer === "github" ? { githubAccountIds: [40] } : {}),
+        ...(producer === "github" ? { githubAccountIds: [40], hasOtherIdentity: true } : {}),
         assignedRole: null,
         githubLogin: producer === "github" ? "first-account" : null,
       };
@@ -348,6 +392,7 @@ describe("resident profile display and reference catalog", () => {
       const after = spyOnQueries(options);
       expect(prepared.readCurrentFacts().profile).toEqual({
         ...profile,
+        ...(producer === "delete" ? { hasOtherIdentity: true } : {}),
         emails: (producer === "github"
           ? ["retained@example.test"]
           : [email, "retained@example.test"]
@@ -618,7 +663,6 @@ describe("resident profile display and reference catalog", () => {
     expect(fs.existsSync(other.path)).toBe(false);
     catalog.release();
     closeOpenClawStateDatabaseByPath(options.path);
-    // Fixture-only external change while closed; no external-process polling contract.
     openOpenClawStateDatabase(options)
       .db.prepare("DELETE FROM user_profiles WHERE id = ?")
       .run(source.id);

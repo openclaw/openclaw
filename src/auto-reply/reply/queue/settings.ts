@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeChatType } from "../../../channels/chat-type.js";
 import { normalizePersistedQueueMode } from "./normalize.js";
 import { DEFAULT_QUEUE_CAP, DEFAULT_QUEUE_DEBOUNCE_MS, DEFAULT_QUEUE_DROP } from "./state.js";
 import type { QueueSettings, ResolveQueueSettingsParams } from "./types.js";
@@ -16,7 +17,9 @@ export function resolveQueueSettingsCore(params: ResolveQueueSettingsParams): Qu
     normalizePersistedQueueMode(params.sessionEntry?.queueMode) ??
     providerModeRaw ??
     queueCfg?.mode ??
-    "steer";
+    (channelKey === "slack" && normalizeChatType(params.chatType) === "direct"
+      ? "followup"
+      : "steer");
   const debounceRaw =
     params.inlineOptions?.debounceMs ??
     params.sessionEntry?.queueDebounceMs ??

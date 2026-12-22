@@ -65,7 +65,7 @@ function writeArchiveFixture(fileName: string, contents: Buffer) {
   const stateDir = makeTempDir();
   const archivePath = path.join(stateDir, fileName);
   fs.writeFileSync(archivePath, contents);
-  return { stateDir, archivePath, hooksDir: path.join(stateDir, "hooks") };
+  return { archivePath, hooksDir: path.join(stateDir, "hooks") };
 }
 
 function expectFailure(result: Awaited<ReturnType<InstallHooksFromPath>>, snippet: string) {
@@ -206,6 +206,17 @@ it.each(
     expect(fs.readFileSync(previousMarker, "utf8")).toBe("previous payload");
   }
   expect(fs.existsSync(path.join(hookDir, "handler.ts"))).toBe(true);
+});
+
+it("keeps a hook pack archive stored inside the pack it updates", async () => {
+  const { pkgDir, hooksDir } = makePackage();
+  const targetDir = path.join(hooksDir, "canonical-hooks");
+  fs.mkdirSync(targetDir, { recursive: true });
+  const archivePath = await packToArchive({ pkgDir, outDir: targetDir, outName: "hooks.tgz" });
+
+  const result = await installHooksFromPath({ path: archivePath, hooksDir, mode: "update" });
+  expectFailure(result, `source ${archivePath} is inside the install directory`);
+  expect(fs.existsSync(archivePath)).toBe(true);
 });
 
 describe("installHooksFromPath", () => {

@@ -5,6 +5,7 @@ import type {
   ImagesDescriptionInput,
   ImagesDescriptionResult,
   MediaUnderstandingCapability,
+  MediaUnderstandingProviderMetadata,
   StructuredExtractionInput,
   StructuredExtractionResult,
   VideoDescriptionResult,
@@ -37,6 +38,7 @@ export type ImageDescriptionRequest = ImagesDescriptionInput &
   Omit<ImagesDescriptionRequest, "images">;
 
 export type ImagesDescriptionRequest = {
+  requestEndpoint?: { baseUrl: string; headers?: Record<string, string> };
   images: ImagesDescriptionInput[];
   model: string;
   provider: string;
@@ -50,7 +52,6 @@ export type ImagesDescriptionRequest = {
   agentId?: string;
   agentDir: string;
   workspaceDir?: string;
-  /** Agent-owned runtime handle carried opaquely through media provider requests. */
   preparedModelRuntime?: Readonly<{
     agentDir: string;
     workspaceDir?: string;
@@ -64,7 +65,6 @@ export type StructuredExtractionRequest = Omit<
   ImagesDescriptionRequest,
   "images" | "prompt" | "maxTokens" | "agentId" | "workspaceDir" | "preparedModelRuntime"
 > & {
-  /** Image-first extraction input; callers must include at least one image. */
   input: StructuredExtractionInput[];
   instructions: string;
   schemaName?: string;
@@ -72,24 +72,12 @@ export type StructuredExtractionRequest = Omit<
   jsonMode?: boolean;
 };
 
-type MediaUnderstandingDocumentModelDefaults = {
-  textExtraction?: string;
-  image?: string | false;
-};
-
 export type MediaUnderstandingProviderAuthContext = ProviderResolveSyntheticAuthContext;
 
-export type MediaUnderstandingProvider = {
+export type MediaUnderstandingProvider = MediaUnderstandingProviderMetadata & {
   id: string;
-  capabilities?: MediaUnderstandingCapability[];
-  /** Add image capability from this request's configured model inputs, not registration config. */
   inheritConfiguredImageCapability?: boolean;
-  /** Narrow capability-less shared entries; undefined preserves all effective capabilities. */
   sharedEntryCapabilities?: MediaUnderstandingCapability[];
-  defaultModels?: Partial<Record<MediaUnderstandingCapability, string>>;
-  autoPriority?: Partial<Record<MediaUnderstandingCapability, number>>;
-  nativeDocumentInputs?: Array<"pdf">;
-  documentModels?: Partial<Record<"pdf", MediaUnderstandingDocumentModelDefaults>>;
   resolveAuth?: (
     ctx: MediaUnderstandingProviderAuthContext,
   ) => MediaUnderstandingProviderAuthResult | null | undefined;
@@ -98,10 +86,7 @@ export type MediaUnderstandingProvider = {
     ctx: MediaUnderstandingProviderAuthContext,
   ) => MediaUnderstandingProviderSyntheticAuthResult | null | undefined;
   transcribeAudio?: (req: AudioTranscriptionRequest) => Promise<AudioTranscriptionResult>;
-  /** Checks provider-owned credentials and transport settings without uploading audio. */
   isAudioConfigured?: (context: AudioTranscriptionConfigContext) => boolean | Promise<boolean>;
-  /** Called after file loading. Result.error is only a rejection before audio upload;
-   * upload/HTTP failures must throw and stop automatic provider selection. */
   transcribeAudioWithContext?: (
     req: AudioTranscriptionContext,
   ) => Promise<Result<AudioTranscriptionResult, unknown>>;

@@ -1,16 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
+import JSON5 from "json5";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveUserPath } from "../../infra/home-dir.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./fs-paths.js";
 import { createRemoteShellSandboxFsBridge } from "./remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-helpers.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import {
   ensureReadOnlyWorkspaceSkillMountSources,
   resolveWorkspaceMounts,
   resolveSandboxMountSelection,
-  type ReadOnlyWorkspaceSkillMount,
 } from "./workspace-mounts.js";
 
 function mountParams(workspaceDir: string) {
@@ -99,14 +104,58 @@ async function expectWriteRejected(
 }
 
 describe("resolveWorkspaceMounts", () => {
+  it("mounts only private case output from the business-agent deployment profile", () => {
+    const example = JSON5.parse<OpenClawConfig>(
+      fs.readFileSync(
+        new URL("../../../examples/business-agent/openclaw.json5", import.meta.url),
+        "utf8",
+      ),
+    );
+    const cfg = resolveSandboxConfigForAgent(example, "cases");
+    const instructions = resolveUserPath(example.agents!.entries!.cases!.workspace!);
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg,
+      rawSessionKey: "agent:cases:case-123",
+      agentId: "cases",
+      workspaceDir: instructions,
+    });
+    const plan = resolveSandboxMountSelection({
+      ...layout,
+      workspaceAccess: cfg.workspaceAccess,
+      workdir: cfg.docker.workdir,
+      binds: cfg.docker.binds,
+    });
+    const outputRoot = resolveUserPath("~/business-agent/case-output");
+    expect(path.dirname(layout.workspaceDir)).toBe(outputRoot);
+    expect(plan.mounts.filter((mount) => !mount.readOnly)).toEqual([
+      {
+        hostPath: layout.workspaceDir,
+        containerPath: "/workspace",
+        source: "workspace",
+        readOnly: false,
+      },
+    ]);
+    for (const mount of plan.mounts) {
+      expect(
+        mount.hostPath === layout.workspaceDir ||
+          mount.hostPath.startsWith(layout.workspaceDir + path.sep),
+      ).toBe(true);
+    }
+    expect(instructions).toBe(resolveUserPath("~/business-agent/instructions"));
+  });
+
   it("reports only new protected sources while preserving their contents", async () => {
     const workspaceDir = makeTempWorkspace();
-    const params = mountParams(workspaceDir);
-    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toBe(true);
+    const params = { ...mountParams(workspaceDir), workspaceAccess: "none" as const };
+    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([
+      path.join(workspaceDir, "skills"),
+      path.join(workspaceDir, ".agents", "skills"),
+      path.join(workspaceDir, ".agents"),
+    ]);
     const mounts = resolveSandboxMountSelection(params).readOnlyWorkspaceSkillMounts;
     expect(mounts.map((mount) => mount.containerPath)).toContain("/workspace/skills");
     fs.writeFileSync(path.join(workspaceDir, "skills", "notes.md"), "saved skill content");
-    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toBe(false);
+    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([]);
     expect(fs.readFileSync(path.join(workspaceDir, "skills", "notes.md"), "utf8")).toBe(
       "saved skill content",
     );
@@ -235,7 +284,6 @@ describe.runIf(process.platform !== "win32")("remote skill mount enforcement", (
   });
 });
 
-// Canonical path checks execute the real GNU readlink/stat scripts.
 describe.runIf(process.platform === "linux")("remote skill canonical paths", () => {
   it("allows writes under absent skill roots", async () => {
     const { bridge, remoteRoot } = remoteBridge(makeTempWorkspace());

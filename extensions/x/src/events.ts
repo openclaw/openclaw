@@ -2,6 +2,7 @@ import { nextTick } from "node:process";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  X_ACTIVITY_POST_EVENT_TYPES,
   XApiError,
   parseXPostEnvelope,
   type XApiClient,
@@ -16,6 +17,7 @@ export type XEventStatus = {
   eventMode?: "stream" | "poll";
   streamConnected?: boolean;
   streamBackoffMs?: number;
+  terminalDisconnect?: true;
   lastEventAt?: number;
   cursor?: string;
   message?: string;
@@ -35,8 +37,22 @@ type XReceiveOptions = {
   onPost: (envelope: XPostEnvelope) => Promise<void>;
   onStatus?: (status: XEventStatus) => void;
   onWarning?: (message: string) => void;
+  onStreamTiming?: (step: string, elapsedMs: number) => void;
   signal: AbortSignal;
 };
+
+async function timeStreamStep<T>(
+  options: XReceiveOptions,
+  step: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const started = performance.now();
+  try {
+    return await operation();
+  } finally {
+    options.onStreamTiming?.(step, performance.now() - started);
+  }
+}
 
 function laterId(a: string | undefined, b: string): string {
   return !a || BigInt(b) > BigInt(a) ? b : a;
@@ -75,8 +91,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
         error.status === 400 &&
         !retriedContinuation
       ) {
-        // X documents expiring pagination tokens without a distinct expiry error.
-        // Restart a rejected continuation once; other failures retain its checkpoint.
         await options.setCursor({ sinceId });
         backfill = undefined;
         paginationToken = undefined;
@@ -118,7 +132,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
   }
   if (pageError) {
     if (paginationToken) {
-      // Advance the page checkpoint only after every returned mention is durable.
       await options.setCursor({
         sinceId,
         backfill: { sinceId, paginationToken, newestId },
@@ -127,7 +140,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
     throw pageError;
   }
   if (backfill || newestId !== sinceId) {
-    // Commit the high-water mark and remove its completed continuation together.
     await options.setCursor({ sinceId: newestId });
     if (newestId) {
       options.onStatus?.({ cursor: newestId });
@@ -137,7 +149,6 @@ async function pollXMentions(options: XReceiveOptions): Promise<void> {
 
 export async function waitForXBudgetReset(until: number, signal: AbortSignal): Promise<void> {
   while (Date.now() < until) {
-    // A billing-cycle pause can exceed the maximum delay accepted by setTimeout.
     await sleepWithAbort(until - Date.now(), signal);
   }
   signal.throwIfAborted();
@@ -145,14 +156,14 @@ export async function waitForXBudgetReset(until: number, signal: AbortSignal): P
 
 function eventEnvelope(value: unknown): XPostEnvelope | undefined {
   const event = asRecord(asRecord(value).data);
-  if (event.event_type !== "post.mention.create") {
+  if (!X_ACTIVITY_POST_EVENT_TYPES.some((type) => type === event.event_type)) {
     return undefined;
   }
   return parseXPostEnvelope({ post: event.payload, users: asRecord(event.includes).users });
 }
 
 async function receiveStream(
-  options: XReceiveOptions & { onBudgetPause: (until: number) => void },
+  options: XReceiveOptions & { onBudgetPause: (until: number) => void; onConnected: () => void },
   backfillMs: number,
 ): Promise<void> {
   const controller = new AbortController();
@@ -170,8 +181,6 @@ async function receiveStream(
   let wakeConsumer: (() => void) | undefined;
   let wakeCapacity: (() => void) | undefined;
   let chargesSettled = Promise.resolve();
-  // Pause the reader once a slow onPost retains this many batches or this much
-  // event text. The pending-line guard below does not cover batches already queued.
   const queuedBatchLimit = 32;
   const queuedCharLimit = 1_048_576;
   let queuedChars = 0;
@@ -208,22 +217,30 @@ async function receiveStream(
   const unsubscribe = options.api.spend.subscribe(() => {
     void checkBudget().catch((error: unknown) => controller.abort(error));
   });
-  const armIdleTimer = () => {
+  const disarmIdleTimer = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(
-      () => controller.abort(new Error("X activity stream idle timeout")),
-      25_000,
-    );
+    idleTimer = undefined;
+  };
+  const armIdleTimer = () => {
+    disarmIdleTimer();
+    const timer = setTimeout(() => {
+      setImmediate(() => {
+        if (idleTimer === timer) {
+          controller.abort(new Error("X activity stream idle timeout"));
+        }
+      });
+    }, 25_000);
+    idleTimer = timer;
   };
   const receiveBatches = async (source: ReadableStreamDefaultReader<Uint8Array>) => {
     const decoder = new TextDecoder();
+    const started = performance.now();
+    let firstByte = true;
     let pending = "";
     try {
       for (;;) {
         options.signal.throwIfAborted();
         if (!drainRequested && !controller.signal.aborted && backlogFull()) {
-          // Stay paused until the consumer drains below the bound, or drain/abort.
-          // The idle timer stays disarmed: this wait is local backpressure, not a dead stream.
           await new Promise<void>((resolve) => {
             const finish = () => {
               options.signal.removeEventListener("abort", finish);
@@ -261,12 +278,10 @@ async function receiveStream(
             });
           } finally {
             wakeReader = undefined;
-            clearTimeout(idleTimer);
+            disarmIdleTimer();
           }
         }
         if (drainRequested && !ready) {
-          // Let queued promise jobs in SDK body wrappers expose buffered bytes,
-          // without waiting for another network event or discarding their queues.
           await new Promise<void>((resolve) => {
             nextTick(resolve);
           });
@@ -282,6 +297,10 @@ async function receiveStream(
             return;
           }
           throw new Error("X activity stream disconnected");
+        }
+        if (firstByte && result.value.byteLength) {
+          firstByte = false;
+          options.onStreamTiming?.("first-byte", performance.now() - started);
         }
         pending += decoder.decode(result.value, { stream: true });
         if (pending.length > 1_048_576) {
@@ -300,7 +319,6 @@ async function receiveStream(
           try {
             events.push(JSON.parse(line));
           } catch {
-            // Malformed lines join unrecognized envelopes in the diagnostic streak.
             events.push(undefined);
           }
         }
@@ -310,7 +328,6 @@ async function receiveStream(
         const cost = events.reduce<number>((total, event) => total + xActivityCost(event), 0);
         const charged = cost ? options.api.spend.charge(cost) : Promise.resolve();
         if (cost) {
-          // The spend owner serializes charges; its latest receipt joins every earlier charge.
           chargesSettled = charged.catch(fail);
         }
         queuedChars += chars;
@@ -324,16 +341,18 @@ async function receiveStream(
     } finally {
       receiveDone = true;
       wakeConsumer?.();
-      clearTimeout(idleTimer);
+      disarmIdleTimer();
     }
   };
   try {
-    await checkBudget();
+    await timeStreamStep(options, "budget-check", checkBudget);
     if (budgetPaused) {
       return;
     }
     armIdleTimer();
-    const response = await options.api.openActivityStream(signal);
+    const response = await timeStreamStep(options, "response-headers", () =>
+      options.api.openActivityStream(signal),
+    );
     if (!response.body) {
       throw new Error("X activity stream has no response body");
     }
@@ -342,14 +361,14 @@ async function receiveStream(
     if (signal.aborted) {
       cancelOnAbort();
     }
-    clearTimeout(idleTimer);
+    disarmIdleTimer();
+    options.onConnected();
     options.onStatus?.({
       eventMode: "stream",
       streamConnected: true,
       streamBackoffMs: 0,
       message: "activity stream connected",
     });
-    // Receipt and charging keep running while backfill or recipient checks await.
     receiver = receiveBatches(reader);
     let recipientChecksDeferred = false;
     try {
@@ -372,7 +391,6 @@ async function receiveStream(
           return;
         }
         try {
-          // Closing the stream stops scheduling, but an already-paid poll must settle.
           await pollXMentions(options);
         } catch (error) {
           options.signal.throwIfAborted();
@@ -415,7 +433,10 @@ async function receiveStream(
         if (!envelope) {
           const event = asRecord(value);
           const type = asRecord(event.data).event_type;
-          if (typeof type === "string" && type !== "post.mention.create") {
+          if (
+            typeof type === "string" &&
+            !X_ACTIVITY_POST_EVENT_TYPES.some((eventType) => eventType === type)
+          ) {
             continue;
           }
           if (++unparsed === 3) {
@@ -461,7 +482,6 @@ async function receiveStream(
           continue;
         }
         await options.onPost(addressed);
-        // Only a completed mentions poll can advance past gaps in stream delivery.
         options.onStatus?.({ lastEventAt: Date.now() });
       }
     }
@@ -471,7 +491,7 @@ async function receiveStream(
   } finally {
     closed = true;
     unsubscribe();
-    clearTimeout(idleTimer);
+    disarmIdleTimer();
     controller.abort();
     await backfill;
     signal.removeEventListener("abort", cancelOnAbort);
@@ -525,7 +545,10 @@ export async function runXEvents(
     }
     while (!options.signal.aborted) {
       if (stream && Date.now() >= streamPausedUntil) {
-        streamPausedUntil = (await options.api.spend.streamResumeAt()) ?? 0;
+        streamPausedUntil =
+          (await timeStreamStep(options, "budget-preflight", () =>
+            options.api.spend.streamResumeAt(),
+          )) ?? 0;
       }
       if (!stream || Date.now() < streamPausedUntil) {
         options.onStatus?.({
@@ -541,6 +564,13 @@ export async function runXEvents(
           await pollXMentions(options);
         } catch (error) {
           options.signal.throwIfAborted();
+          if (error instanceof XApiError && (error.status === 401 || error.status === 403)) {
+            options.onStatus?.({
+              terminalDisconnect: true,
+              message: "mentions polling authentication failed; check X credentials",
+            });
+            throw error;
+          }
           if (error instanceof XBudgetExceededError) {
             options.onStatus?.({ message: error.message, spend: await options.api.spend.status() });
             await waitForXBudgetReset(error.exhaustedUntil, options.signal);
@@ -559,7 +589,13 @@ export async function runXEvents(
       }
       try {
         await receiveStream(
-          { ...options, onBudgetPause: pauseStream },
+          {
+            ...options,
+            onBudgetPause: pauseStream,
+            onConnected: () => {
+              backoffMs = 1_000;
+            },
+          },
           Math.max(60, (options.pollSeconds ?? 60) * 4) * 1000,
         );
       } catch (error) {
@@ -573,7 +609,7 @@ export async function runXEvents(
           streamBackoffMs: backoffMs,
           message: "activity stream reconnect backoff",
         });
-        await sleepWithAbort(backoffMs, options.signal);
+        await timeStreamStep(options, "backoff", () => sleepWithAbort(backoffMs, options.signal));
         backoffMs = Math.min(backoffMs * 2, 60_000);
       }
     }

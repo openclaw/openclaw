@@ -1,12 +1,13 @@
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { readInstalledSkill } from "../../agents/installed-skill-catalog.js";
+import { prepareInstalledSkillCatalog } from "../../agents/installed-skill-runtime.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -19,6 +20,7 @@ import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import type { WorkspaceSkillSourceRequest } from "../loading/workspace-skill-sources.types.js";
+import { syncWorkspaceSkills } from "../loading/workspace-skill-sync.runtime.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import { completePassiveScan } from "./discovery.test-support.js";
 import * as remoteRefresh from "./refresh-remote.js";
@@ -68,20 +70,30 @@ const descriptions = async (input = request(), watch = true) =>
   );
 const write = (description: string, dir = workspace, relative = "skills/guide") =>
   writeSkill({ dir: path.join(dir, relative), name: path.basename(relative), description });
-async function waitForLiveWatch(directory: string, workspaceDir = workspace) {
-  const version = getSkillsResourceVersion(workspaceDir);
-  const marker = path.join(directory, ".watch-ready");
-  // Native registration can miss startup writes. Establish the live stream before
-  // the single edit under test; missed events are covered by safety reconciliation.
-  const pulse = setInterval(() => writeFileSync(marker, "ready"), 100);
-  try {
-    await expect
-      .poll(() => getSkillsResourceVersion(workspaceDir), { timeout: 10_000 })
-      .toBeGreaterThan(version);
-  } finally {
-    clearInterval(pulse);
-    await fs.rm(marker, { force: true });
-  }
+const workspaceWatchRoot = (dir: string) =>
+  process.platform === "win32" ? dir : path.join(dir, "skills");
+function observeWatchAdmission(...directories: string[]) {
+  const pending = new Set(directories);
+  const admitted = Promise.withResolvers<void>();
+  const open = directoryWatch.watchDirectory;
+  const watch = vi
+    .spyOn(directoryWatch, "watchDirectory")
+    .mockImplementation((dir, listener, recursive) =>
+      open(
+        dir,
+        (event, filename) => {
+          listener(event, filename);
+          if (event === "change" && filename === undefined) {
+            pending.delete(dir);
+            if (pending.size === 0) {
+              admitted.resolve();
+            }
+          }
+        },
+        recursive,
+      ),
+    );
+  return { watch, ready: admitted.promise };
 }
 function trackSettlement(promise: Promise<unknown>) {
   const settled = vi.fn();
@@ -137,7 +149,6 @@ it("serves published skills while discovery is scanning another workspace", asyn
   const other = temporary.make("skills-pending-discovery-");
   await write("New workspace", other);
   const blocked = pauseAfter(() => Promise.resolve());
-  // The wrapper below forwards the original receiver with apply.
   // oxlint-disable-next-line typescript/unbound-method
   const run = WorkerTaskPool.prototype.run;
   vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async function (
@@ -166,7 +177,10 @@ it("serves published skills while discovery is scanning another workspace", asyn
 });
 
 it("does no discovery work during five unchanged minutes", async () => {
+  const admission = observeWatchAdmission();
   await descriptions();
+  await admission.ready;
+  await completePassiveScan(50);
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);
@@ -180,10 +194,11 @@ it("discovers external edits without waiting for a periodic scan and shares one 
   const other = temporary.make("skills-discovery-other-");
   await write("Original");
   await write("Other original", other);
+  const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), workspaceWatchRoot(other));
   expect(await descriptions()).toEqual(["Original"]);
   expect(await descriptions(request(other))).toEqual(["Other original"]);
-  await waitForLiveWatch(path.join(workspace, "skills"));
-  await waitForLiveWatch(path.join(other, "skills"), other);
+  await withinTest(ready, AbortSignal.timeout(10_000));
+  await refreshSkillsDiscovery();
   expect(discoveryPools()).toEqual([expect.objectContaining({ workerCount: 1 })]);
   await write("First");
   await write("Final");
@@ -196,6 +211,7 @@ it("retires idle discovery workers while retaining the catalog and explicit refr
   signal,
 }) => {
   vi.useRealTimers();
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const created = vi.spyOn(workerCpu, "createCpuTrackedWorker");
   const entry = String(resolveRuntimeProcessEntrypointUrl("skillsDiscovery"));
   const observedWorkers = () =>
@@ -215,6 +231,7 @@ it("retires idle discovery workers while retaining the catalog and explicit refr
       throw new Error("Expected the real discovery worker");
     }
     const exited = once(worker, "exit", { signal: AbortSignal.timeout(5_000) });
+    clock.mockReturnValue(1_000);
     channel("openclaw.memory.critical").publish(undefined);
     await expect(
       withinTest(exited, signal),
@@ -245,8 +262,10 @@ it("observes edits inside an admitted external symlink target", async () => {
   await fs.symlink(target, path.join(workspace, "skills", "guide"), "junction");
   const input = request();
   input.sourcePlan.allowSymlinkTargets = [external];
+  const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), await fs.realpath(target));
   expect(await descriptions(input)).toEqual(["Original target"]);
-  await waitForLiveWatch(target);
+  await withinTest(ready, AbortSignal.timeout(10_000));
+  await refreshSkillsDiscovery();
   await writeSkill({ dir: target, name: "guide", description: "Edited target" });
   await expect.poll(() => descriptions(input), { timeout: 10_000 }).toEqual(["Edited target"]);
 });
@@ -281,6 +300,8 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", temporary.make("skills-batch-bundled-"));
   const config = agentConfig({ main: { workspace }, second: { workspace: other } });
   await Promise.all([write("Original"), write("Other", other)]);
+  // oxlint-disable-next-line typescript/unbound-method
+  const original = WorkerTaskPool.prototype.run;
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   const instructions = async (workspaceDir: string, agentId: string) => {
     const prepared = await plannedSource(workspaceDir, { config, agentId });
@@ -290,9 +311,19 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   for (const description of ["Original", "Edited"]) {
     await write(description);
     tasks.mockClear();
-    await refreshSkillsDiscovery({ config, reason: "config-change" });
-    expect(tasks).toHaveBeenCalledTimes(1);
-    expect(await instructions(workspace, "main")).toBe(description);
+    const scanning = createDeferred();
+    tasks.mockImplementationOnce(function (
+      this: WorkerTaskPool<unknown, unknown>,
+      ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    ) {
+      scanning.resolve();
+      return original.apply(this, args);
+    });
+    const refresh = refreshSkillsDiscovery({ config, reason: "config-change" });
+    await scanning.promise;
+    const first = instructions(workspace, "main");
+    await refresh;
+    expect(await first).toBe(description);
     expect(await instructions(other, "second")).toBe("Other");
     expect(tasks).toHaveBeenCalledTimes(1);
   }
@@ -373,7 +404,6 @@ it("keeps watching disabled after config refresh supersedes a skill status read"
     run.mockRestore();
     return this.run(...args);
   });
-  // skills.status first ensures discovery, then reads status using its captured config.
   const read = ensureSkillsWatcher({ workspaceDir: workspace, config, agentId: "main" }).then(() =>
     prepareWorkspaceSkillStatus(workspace, { config, agentId: "main" }),
   );
@@ -418,7 +448,6 @@ it("still fails a read whose registration a shutdown retired mid-scan", async ()
   const read = descriptions();
   await scanning.promise;
   const closed = closeSkillsWatchers();
-  // A shutdown retires the worker, so the resumed scan fails instead of republishing.
   const outcome = expect(read).rejects.toThrow("worker task pool closed");
   release.resolve();
   await outcome;
@@ -478,19 +507,46 @@ it("keeps watch=false passive state fixed while explicit refresh remains immedia
   expect(await descriptions(request(), false)).toEqual(["Explicit only"]);
 });
 
+it("refreshes companion authority after byte-identical skill directory replacement", async () => {
+  const directory = path.join(workspace, "skills", "guide");
+  await write("Unchanged instructions");
+  await fs.writeFile(path.join(directory, "reference.md"), "Original companion");
+  const { ready } = observeWatchAdmission();
+  const original = await prepareLocalSkillSources(request());
+  await ready;
+  await completePassiveScan(50);
+  const project = (sources: typeof original) =>
+    projectSkillSnapshot({ workspaceDir: workspace, eligible: sources.entries });
+  const bind = (snapshot: Awaited<ReturnType<typeof project>>) =>
+    prepareInstalledSkillCatalog({ snapshot, workspaceDir: workspace });
+  const snapshot = await project(original);
+  const catalog = bind(snapshot);
+  const version = getSkillsSnapshotVersion(workspace);
+  await fs.rename(directory, path.join(temporary.make("retired-skill-"), "guide"));
+  await write("Unchanged instructions");
+  await fs.writeFile(path.join(directory, "reference.md"), "Replacement companion");
+  await expect(readInstalledSkill(catalog, "guide", undefined, "reference.md")).rejects.toThrow();
+  await completePassiveScan();
+  expect(getSkillsSnapshotVersion(workspace)).toBeGreaterThan(version);
+  const refreshed = await project(await prepareLocalSkillSources(request()));
+  expect(refreshed.prompt).toBe(snapshot.prompt);
+  await expect(
+    readInstalledSkill(bind(refreshed), "guide", undefined, "reference.md"),
+  ).resolves.toMatchObject({ content: "Replacement companion" });
+});
+
 it("rediscovers replaced workspaces and roots that disappear and return", async () => {
   await write("Original");
   expect(await descriptions(request(), false)).toEqual(["Original"]);
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-  const watch = vi.spyOn(directoryWatch, "watchDirectory");
-  // Register the Windows observation on an already prepared source, so this
-  // exercises its handle boundary without changing worker launch semantics.
+  const { watch, ready } = observeWatchAdmission();
   Object.defineProperty(process, "platform", { ...platform, value: "win32" });
   try {
     expect(await descriptions()).toEqual(["Original"]);
   } finally {
     Object.defineProperty(process, "platform", platform);
   }
+  await ready;
   expect(watch).toHaveBeenCalledOnce();
   expect(watch.mock.calls[0]![0]).toBe(workspace);
   await fs.rename(workspace, path.join(temporary.make("skills-retired-"), "workspace"));
@@ -515,19 +571,23 @@ it.each([false, true])(
     input.sourcePlan.roots = [{ dir: skills, source: "openclaw-workspace", tier: "workspace" }];
     expect(await descriptions(input, false)).toEqual(missing ? [] : ["Personal"]);
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    const watch = vi.spyOn(directoryWatch, "watchDirectory");
+    const { watch, ready } = observeWatchAdmission();
     Object.defineProperty(process, "platform", { ...platform, value: "win32" });
     try {
       await descriptions(input);
-      const opened = watch.mock.calls.filter(
-        (_, index) => watch.mock.results[index]?.type === "return",
+      await ready;
+      expect(watch.mock.calls.map(([directory, , recursive]) => [directory, recursive])).toEqual(
+        missing
+          ? [
+              [skills, true],
+              [path.dirname(skills), false],
+              [home, false],
+            ]
+          : [[skills, true]],
       );
-      expect(opened.map(([directory, , recursive]) => [directory, recursive])).toEqual([
-        [missing ? home : skills, !missing],
-      ]);
       if (missing) {
         await write("Created later", home, ".agents/skills/guide");
-        opened[0]![1]("rename", ".agents");
+        watch.mock.calls.at(-1)![1]("rename", ".agents");
         await completePassiveScan();
         expect(await descriptions(input)).toEqual(["Created later"]);
         expect(watch.mock.calls.at(-1)?.[0]).toBe(skills);
@@ -550,6 +610,47 @@ it("refreshes supporting resources without publishing an unchanged catalog", asy
   expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resources);
 });
 
+it("keeps the resource revision when an equivalent registration follows a watched edit", async () => {
+  await write("Original");
+  expect(await descriptions()).toEqual(["Original"]);
+  await write("Edited");
+  await completePassiveScan();
+  expect(await descriptions()).toEqual(["Edited"]);
+  const revision = getSkillsResourceVersion(workspace);
+  const executionWorkspaceDir = temporary.make("empty-execution-");
+  await descriptions({ ...request(), executionWorkspaceDir });
+  expect(getSkillsResourceVersion(workspace)).toBe(revision);
+});
+
+it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {
+  const target = temporary.make("skills-sandbox-");
+  const skill = path.join(workspace, "skills", "guide");
+  const synced = path.join(target, "skills", "guide");
+  await write("Guide");
+  await fs.writeFile(path.join(skill, "helper.txt"), "before");
+  vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
+  const sync = () =>
+    syncWorkspaceSkills({
+      sourceWorkspaceDir: workspace,
+      targetWorkspaceDir: target,
+      config: { plugins: { enabled: false } },
+      bundledSkillsDir: path.join(workspace, ".bundled"),
+      managedSkillsDir: path.join(workspace, ".managed"),
+    });
+  await sync();
+  const marker = path.join(synced, "marker.txt");
+  await fs.writeFile(marker, "kept");
+
+  await completePassiveScan();
+  await sync();
+  expect(await fs.readFile(marker, "utf8")).toBe("kept");
+
+  await fs.writeFile(path.join(skill, "helper.txt"), "after!");
+  await completePassiveScan();
+  await sync();
+  expect(await fs.readFile(path.join(synced, "helper.txt"), "utf8")).toBe("after!");
+});
+
 it("invalidates an evicted workspace before accepting its next snapshot", async () => {
   await write("Original");
   const input = request();
@@ -570,8 +671,11 @@ it("invalidates an evicted workspace before accepting its next snapshot", async 
   expect(await descriptions(input)).toEqual(["Changed while evicted"]);
 });
 
-it("discovers new agent-plugin children during the passive worker pass", async () => {
-  const pluginRoot = path.join(workspace, "plugin");
+it("discovers new agent-plugin children before the safety rescan", async () => {
+  const watches = vi
+    .spyOn(directoryWatch, "watchDirectory")
+    .mockReturnValue({ close() {}, on() {} });
+  const pluginRoot = temporary.make("external-agent-plugin-");
   const skillRoot = path.join(pluginRoot, "skills");
   await write("First", skillRoot, "first");
   const input = request();
@@ -600,6 +704,12 @@ it("discovers new agent-plugin children during the passive worker pass", async (
   expect(await names()).toContain("first");
   expect(await names()).not.toContain("second");
   await write("Second", skillRoot, "second");
-  await completePassiveScan();
+  const child = path.join(skillRoot, "second");
+  for (const [dir, notify, recursive] of watches.mock.calls) {
+    if (dir === skillRoot || (recursive && child.startsWith(dir + path.sep))) {
+      notify("rename", path.relative(dir, child));
+    }
+  }
+  await completePassiveScan(50);
   expect(await names()).toContain("second");
 });

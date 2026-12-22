@@ -1,11 +1,12 @@
 import { isClawId } from "../keys.js";
-// Browser-D mailbox relay wire contract; the caller signs these exact paths and body bytes.
 import type { SignedStatement } from "../statements/types.js";
 
-/** Operations the local owner browser may relay; paths never come from the caller. */
 export type DeviceMailOperation = "bind" | "receive" | "send" | "ack";
 
-/** Exact bytes and credentials supplied by the browser, never retained by the Gateway. */
+export const DEVICE_MAIL_WAIT_SECONDS = 20;
+export const DEVICE_MAIL_RELAY_TIMEOUT_MS = DEVICE_MAIL_WAIT_SECONDS * 1000 + 15_000;
+export const DEVICE_MAIL_REQUEST_TIMEOUT_MS = DEVICE_MAIL_RELAY_TIMEOUT_MS + 10_000;
+
 export type DeviceMailRequest = {
   operation: DeviceMailOperation;
   body: string;
@@ -15,7 +16,6 @@ export type DeviceMailRequest = {
   certificate: SignedStatement<"OwnerDeviceCert">;
 };
 
-/** Resolves the one permitted path/method for this claw and a canonical cursor. */
 export function deviceMailRoute(operation: DeviceMailOperation, clawId: string, after: string) {
   if (!isClawId(clawId)) {
     throw new Error("invalid claw id");
@@ -28,7 +28,10 @@ export function deviceMailRoute(operation: DeviceMailOperation, clawId: string, 
     case "bind":
       return { method: "POST", path: "/v1/devices" };
     case "receive":
-      return { method: "GET", path: `${mail}/device?after=${after}&wait=20` };
+      return {
+        method: "GET",
+        path: `${mail}/device?after=${after}&wait=${DEVICE_MAIL_WAIT_SECONDS}`,
+      };
     case "send":
       return { method: "POST", path: mail };
     case "ack":

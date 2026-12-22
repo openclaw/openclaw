@@ -13,6 +13,7 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class Connection {
   /** Remote endpoint id (lowercase hex), authenticated by the TLS handshake. */
   remoteId(): string
+  tlsExporterBinding(): Buffer
   /** Opens a bidirectional stream. */
   openBi(): Promise<{ send: SendStream, recv: RecvStream }>
   /** Accepts the next peer-opened bidirectional stream; rejects once the connection is closed. */
@@ -89,21 +90,22 @@ export declare class SendStream {
   reset(code: number): Promise<void>
 }
 
-/** Binds an endpoint with the Minimal preset (no pkarr, no n0 DNS, no n0 relays) and our relay only. */
 export declare function bind(opts: BindOptions): Promise<Endpoint>
 
 /** Options for `bind`. */
 export interface BindOptions {
   /** 32 secret key bytes. */
   secretKey: Uint8Array
-  /** The only relay in the relay map; omitted means relays disabled. */
   relayUrl?: string
+  relayUrls?: Array<string>
   /** ALPNs this endpoint accepts (needed only to accept connections). */
   alpns?: Array<Uint8Array>
   /** Local UDP socket address (`host:port`); default is iroh's default. */
   bindAddr?: string
   /** When false, no IP transports are bound: relay-only (like the browser). Default true. */
   ipTransports?: boolean
+  /** QUIC connection keep-alive interval in milliseconds (nonzero). */
+  keepAliveMs?: number
 }
 
 /** How a connection ended, as returned by `Connection.closed()`. */
@@ -132,6 +134,7 @@ export interface HomeRelayStatus {
   connected: boolean
   /** Most recent connection error, for display only. */
   lastError?: string
+  protocolIncompatible: boolean
   /**
    * Set when the relay refused this endpoint's admission; retrying will not help
    * until the relay's access policy changes.

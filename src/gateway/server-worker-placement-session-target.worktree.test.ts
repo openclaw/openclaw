@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { insertRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import {
@@ -59,7 +59,7 @@ function targetFixture(sessionKey: string) {
           ...identity,
           storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
         },
-        { sessionId: identity.sessionId, updatedAt: 1, ...entry },
+        { sessionId: identity.sessionId, updatedAt: Date.now(), ...entry },
       ),
     select: (runtime: WorkerPlacementSessionRuntime) =>
       resolveWorkerPlacementSessionTarget({
@@ -234,30 +234,28 @@ test("prepares concurrent empty workspaces while another session registers its c
     const second = targetFixture("agent:main:second-empty");
     const firstWorktree = await createWorktree("first-empty", first.identity.sessionKey);
     await first.write({ worktree: worktreeEntry(firstWorktree) });
-    const read = createDeferred();
-    const release = createDeferred();
+    const readGate = createEnteredGate();
     const pending = first.select(
       sessionRuntime(async (...args) => {
         const worktree = await managedWorktrees.findLiveByOwner(...args);
-        read.resolve();
-        await release.promise;
+        await readGate.hold();
         return worktree;
       }),
     );
     void pending.catch(() => {});
     try {
-      await awaitGateBeforeSettlement(read.promise, pending, "Workspace read never started");
+      await readGate.waitForEntry(pending, "Workspace read never started");
       const secondWorktree = await createWorktree("second-empty", second.identity.sessionKey);
       await second.write({ worktree: worktreeEntry(secondWorktree) });
       using secondTarget = await second.select(sessionRuntime());
-      release.resolve();
+      readGate.release();
       using firstTarget = await pending;
       expect(firstTarget.workspace).toEqual({ kind: "local", path: firstWorktree.path });
       expect(secondTarget.workspace).toEqual({ kind: "local", path: secondWorktree.path });
       expect(() => firstTarget.assertCurrent()).not.toThrow();
       expect(() => secondTarget.assertCurrent()).not.toThrow();
     } finally {
-      release.resolve();
+      readGate.release();
       (await pending.catch(() => undefined))?.[Symbol.dispose]();
     }
   }));

@@ -34,7 +34,7 @@ const properties: Record<string, { type: string; data: string | number | boolean
   NRestarts: { type: "u", data: 2 },
   MainPID: { type: "u", data: 412 },
   ExecMainStatus: { type: "i", data: 0 },
-  ExecMainCode: { type: "i", data: 1 },
+  ExecMainCode: { type: "i", data: 0 },
   KillMode: { type: "s", data: "control-group" },
   TasksCurrent: { type: "t", data: 8 },
   MemoryCurrent: { type: "t", data: 2048 },
@@ -70,7 +70,6 @@ function mockCollected(
       return reply("o", unitPath);
     }
     if (args.includes("GetProcesses")) {
-      // GetProcesses belongs to Service, not Unit (systemd src/core/dbus.c).
       return options.missing && !args.includes("org.freedesktop.systemd1.Service")
         ? failure("Unknown method GetProcesses")
         : reply("a(sus)", options.processes ?? []);
@@ -115,7 +114,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   try {
-    // Inspection must neither activate a bus service nor mutate a unit.
     for (const query of [
       ...busctl.mock.calls.map(([, args]) => args),
       ...systemBusctl.mock.calls.map(([args]) => args),
@@ -177,6 +175,23 @@ it.each([
     }
   },
 );
+
+it("reports no last exit while the systemctl-shown main process runs", async () => {
+  allowsSystemctlShow = true;
+  systemctl.mockResolvedValue(
+    success(
+      `Id=${unitName}\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=42\nExecMainStatus=0\nExecMainCode=0`,
+    ),
+  );
+  expect(
+    await readSystemdServiceRuntime(env, { commandInspection: { kind: "present" } }),
+  ).toMatchObject({
+    status: "running",
+    pid: 42,
+    lastExitStatus: undefined,
+    lastExitReason: undefined,
+  });
+});
 
 it.each([0, 2001])("authenticates system manager UID %s", async (uid) => {
   systemBusctl.mockImplementation(async (args) =>
@@ -307,8 +322,6 @@ it.each(["revoked-before", "revoked-load", "revoked-read", "claim-revoked", "slo
     const inspection = {
       managerUid: 2001,
       assertCurrent() {
-        // Installed artifact-preserving snapshots take about 100ms; native
-        // queries take a few ms. Exact claims authorize loading, not reads.
         now += mode === "slow-claim" ? 1600 : 100;
         live();
         if (claimChanged) {
@@ -382,8 +395,8 @@ it.each([
         pid: 412,
         state: "active",
         subState: "running",
-        lastExitStatus: 0,
-        lastExitReason: "exited",
+        lastExitStatus: undefined,
+        lastExitReason: undefined,
         systemd: {
           unit: unitName,
           managerUid: 2001,

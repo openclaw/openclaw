@@ -3,9 +3,10 @@ import path from "node:path";
 import { constants, zstdCompressSync } from "node:zlib";
 import * as fileReads from "@openclaw/fs-safe/advanced";
 import { afterEach, expect, test, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { realisticTranscriptText } from "../../test/helpers/session-archive.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { ArchivedTranscriptReader } from "./session-transcript-archive-reader.js";
@@ -215,7 +216,7 @@ test("rejects an oversized source line before decoding while retaining ordinary 
   const reader = new ArchivedTranscriptReader({ sessionId: "test", exactArchivePath: file });
   const parse = vi.spyOn(recordParser, "parseTranscriptRecord");
   const reads = vi.spyOn(fileReads, "readFileWindowFully");
-  const oversized = "Transcript source message exceeds the 8388608-byte page limit";
+  const oversized = "Chat history message exceeds the 8388608-byte page limit";
   await expect(sourcePage(reader)).rejects.toThrow(oversized);
   expect(parse).not.toHaveBeenCalled();
   expect(
@@ -237,27 +238,25 @@ test("rejects an oversized source line before decoding while retaining ordinary 
 test("source preparation does not wait for an ordinary archive index scan", async ({ signal }) => {
   const file = await fixture(message("first", "prompt"));
   const reader = new ArchivedTranscriptReader({ sessionId: "test", exactArchivePath: file });
-  const started = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const actual = fileReads.readFileWindowFully;
   vi.spyOn(fileReads, "readFileWindowFully").mockImplementationOnce(async (...args) => {
-    started.resolve();
-    await release.promise;
+    await gate.hold();
     return actual(...args);
   });
   const ordinary = reader.readById("first");
   try {
-    await withinTest(started.promise, signal);
+    await withinTest(gate.entered, signal);
     const pending = await withinTest(sourcePage(reader), signal);
     expect(pending).toMatchObject({ messages: [], nextCursor: { kind: "archive", position: 0 } });
-    release.resolve();
+    gate.release();
     await expect(ordinary).resolves.toMatchObject({ found: true, message: { content: "prompt" } });
     await expect(sourcePage(reader, pending.nextCursor)).resolves.toMatchObject({
       messages: [{ content: "prompt" }],
       nextCursor: undefined,
     });
   } finally {
-    release.resolve();
+    gate.release();
     await ordinary;
   }
 });

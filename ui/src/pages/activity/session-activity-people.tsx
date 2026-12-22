@@ -12,8 +12,7 @@ import {
   type PresenceViewer,
 } from "../../lib/presence-users.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
-import { createMediaQuery } from "../../lib/reactive/platform.ts";
-import { ACTIVITY_PHONE_QUERY, type SessionActivityFilters } from "./session-activity.ts";
+import type { SessionActivityFilters } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 
@@ -22,13 +21,12 @@ type ActivityPerson = PresenceViewer & {
 };
 
 type PeopleView = {
-  filters: SessionActivityFilters;
-  onFiltersChange: (filters: SessionActivityFilters) => void;
+  filters: Pick<SessionActivityFilters, "personId">;
   presentationRevision?: number;
   result?: Pick<SessionsListResult, "peopleIncomplete">;
 };
 
-export function isUnresolvedPerson(person: PresenceViewer): boolean {
+export function isUnresolvedPerson(person: Pick<PresenceViewer, "id" | "name">): boolean {
   return !presenceUserLabel(person).isSharedOwner && !person.name?.trim();
 }
 
@@ -38,7 +36,6 @@ function compactPersonLabel(person: PresenceViewer): string {
     : presenceViewerLabel(person);
 }
 
-/** Someone with no name or picture: a raw id's first character would say nothing. */
 export function UnknownPersonAvatar() {
   return (
     <span
@@ -107,7 +104,7 @@ function PersonRow(props: {
       />
       <span class="activity-feed__people-copy">
         <span class="activity-feed__people-name">
-          {props.person ? compactPersonLabel(props.person) : t("activityFeed.everyone")}
+          {props.person ? compactPersonLabel(props.person) : t("activityFeed.allSessions")}
         </span>
       </span>
       <span class="activity-feed__people-count">{props.count ?? props.person?.count}</span>
@@ -117,19 +114,16 @@ function PersonRow(props: {
 
 export function PeopleControl(props: {
   view: PeopleView;
+  onPersonChange: (personId: string | null) => void;
   people: readonly ActivityPerson[];
-  selectedPerson: PresenceViewer | null;
-  totalSessions: number;
+  totalSessions: number | undefined;
 }) {
   let anchor!: HTMLButtonElement;
   let popover: PopoverHandle | undefined;
-  const phone = createMediaQuery(ACTIVITY_PHONE_QUERY);
   const selectPerson = (personId: string | null) => {
     popover?.overlay.request(false, "return");
-    props.view.onFiltersChange({ ...props.view.filters, personId });
+    props.onPersonChange(personId);
   };
-  const visible = () => props.people.slice(0, 3);
-  const overflow = () => props.people.length - visible().length;
   const resolved = createMemo(() => props.people.filter((person) => !isUnresolvedPerson(person)));
   const unresolved = createMemo(() => props.people.filter(isUnresolvedPerson));
   return (
@@ -140,62 +134,16 @@ export function PeopleControl(props: {
         }}
         id="activity-feed-people-trigger"
         type="button"
-        class={[
-          "btn btn--sm activity-feed__people-trigger",
-          { active: phone() && Boolean(props.selectedPerson) },
-        ]}
+        class="activity-feed__select activity-feed__people-trigger"
         aria-label={t("activityFeed.peopleButtonLabel")}
         aria-haspopup="dialog"
         aria-controls="activity-feed-people-popover"
         aria-expanded="false"
         onClick={() => popover?.overlay.request(!popover.overlay.open)}
       >
-        {phone() ? (
-          <Icon name="users" />
-        ) : props.selectedPerson ? (
-          <>
-            <PersonAvatar
-              person={props.selectedPerson}
-              presentationRevision={props.view.presentationRevision}
-            />
-            <span class="activity-feed__selected-person">
-              {compactPersonLabel(props.selectedPerson)}
-            </span>
-          </>
-        ) : (
-          <span class="activity-feed__facepile" aria-hidden="true">
-            <For
-              each={visible()}
-              keyed={(person) => person.id}
-              fallback={
-                <span class="viewer-avatar viewer-avatar--overflow activity-feed__unknown-avatar">
-                  <Icon name="users" />
-                </span>
-              }
-            >
-              {(person) => (
-                <PersonAvatar
-                  person={person()}
-                  presentationRevision={props.view.presentationRevision}
-                />
-              )}
-            </For>
-            {overflow() > 0 ? (
-              <span class="viewer-avatar viewer-avatar--overflow">+{overflow()}</span>
-            ) : undefined}
-          </span>
-        )}
+        {t("activityFeed.allSessions")}
+        <Icon name="chevronDown" />
       </button>
-      {props.selectedPerson && !phone() ? (
-        <button
-          type="button"
-          class="btn btn--sm activity-feed__people-clear"
-          aria-label={t("activityFeed.clearPersonFilter")}
-          onClick={() => props.view.onFiltersChange({ ...props.view.filters, personId: null })}
-        >
-          <Icon name="x" />
-        </button>
-      ) : undefined}
       <Popover
         id="activity-feed-people-popover"
         ref={(handle) => {

@@ -4,9 +4,15 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { startMcpHttpFixture } from "../../agents/agent-bundle-mcp-lifecycle.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createMcpClientElicitationHandler } from "../../agents/mcp-client-elicitation.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import {
   NODE_MCP_ELICITATION_CAPABILITY,
   NODE_MCP_TOOLS_CALL_COMMAND,
@@ -18,16 +24,10 @@ import { startNodeHostMcpManager } from "../../node-host/mcp.js";
 import { createNodeWorkerMcpTurn } from "../../node-host/node-worker-mcp.js";
 import { createWorkerLocalMcpClient } from "../../worker/worker-local-mcp.js";
 import { createWorkerLaunchDescriptorForTest } from "../../worker/worker-process.test-support.js";
-import {
-  createSessionEventSubscriberRegistry,
-  createSessionMessageSubscriberRegistry,
-} from "../server-chat-state.js";
-import { createGatewayNodeSessionRuntime } from "../server-node-session-runtime.js";
-import type { GatewayWsClient } from "../server/ws-types.js";
 import { nodeEventHandlers } from "./nodes.event.js";
+import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { handleNodeInvokeResult } from "./nodes.handlers.invoke-result.js";
 import { expectNodeReply, invokeNodeRequest } from "./nodes.invoke.test-support.js";
-import { createWorkerSupervisorNodeClient } from "./nodes.runner-inventory.test-support.js";
 import {
   adminRequestClient,
   callQuestionRpc,
@@ -35,13 +35,56 @@ import {
   manager as questions,
   requestParams,
 } from "./question.test-support.js";
-import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const { recordHostStatsMock } = vi.hoisted(() => ({ recordHostStatsMock: vi.fn() }));
 vi.mock("../../infra/device-pairing-node.js", () => ({
   recordPairedNodeHostStats: recordHostStatsMock,
 }));
 afterEach(() => vi.restoreAllMocks());
+
+it("retries a failed chat pairing check without reporting missing reader access", async () => {
+  const previousConfig = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({});
+  onTestFinished(() => {
+    if (previousConfig) {
+      setRuntimeConfigSnapshot(previousConfig);
+    } else {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+  const h = new NodeEventHarness();
+  const client = h.register("chat-reader");
+  h.resolvePairing
+    .mockResolvedValueOnce(h.binding)
+    .mockRejectedValueOnce(new Error("pairing store unavailable"));
+
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    true,
+    { ok: true, event: "chat.subscribe", handled: true, reason: "subscribed" },
+    undefined,
+  );
+  expect(h.resolvePairing).toHaveBeenCalledTimes(1);
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { code: "PAIRING_CHANGED" },
+    }),
+  );
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    true,
+    { ok: true, event: "chat.subscribe", handled: true, reason: "subscribed" },
+    undefined,
+  );
+});
 
 it("keeps the accepted event result independent of persistence", async () => {
   const stats = { cpuCount: 2, memoryTotalBytes: 4096, memoryFreeBytes: 1024 };
@@ -55,7 +98,6 @@ it("keeps the accepted event result independent of persistence", async () => {
   const respond = await h.send(client, stats, "node.host.stats");
 
   const result = { ok: true, event: "node.host.stats", handled: true, reason: "updated" };
-  // The RPC has already completed while its store write is still pending.
   expect(respond).toHaveBeenCalledExactlyOnceWith(true, result, undefined);
   expect(recordHostStatsMock).toHaveBeenCalledExactlyOnceWith({
     nodeId: "node-1",
@@ -71,60 +113,6 @@ it("keeps the accepted event result independent of persistence", async () => {
   await persistence.promise.catch(() => undefined);
   expect(respond).toHaveBeenCalledExactlyOnceWith(true, result, undefined);
 });
-class NodeEventHarness {
-  binding = { identity: "identity-1", generation: "generation-1" };
-  resolvePairing = vi.fn(async () => this.binding);
-  broadcast = vi.fn();
-  warn = vi.fn();
-  runtime = createGatewayNodeSessionRuntime({
-    broadcast: this.broadcast,
-    resolveCurrentPairingState: this.resolvePairing,
-    isPairingStateCurrent: () => true,
-    sessionEventSubscribers: createSessionEventSubscriberRegistry(),
-    sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
-  });
-  context = {
-    ...this.runtime,
-    broadcast: this.broadcast,
-    logGateway: { warn: this.warn },
-  } as unknown as GatewayRequestHandlerOptions["context"];
-  nodeRegistry = this.runtime.nodeRegistry;
-  register(connId: string, nodeId = "node-1", clientId = "openclaw-macos", platform = "darwin") {
-    const client = createWorkerSupervisorNodeClient(connId);
-    Object.assign(client.connect, {
-      role: "node",
-      scopes: [],
-      commands: [],
-      device: { id: nodeId },
-    });
-    Object.assign(client.connect.client, { id: clientId, platform });
-    this.nodeRegistry.register(client, {
-      pairingIdentity: this.binding.identity,
-      pairingGeneration: this.binding.generation,
-    });
-    onTestFinished(() => {
-      this.nodeRegistry.unregister(connId);
-    });
-    return client;
-  }
-  send(client: GatewayWsClient, payload: unknown, event = "node.desktop.availability") {
-    return invokeNodeRequest(
-      nodeEventHandlers["node.event"]!,
-      this.context,
-      client,
-      "node.event",
-      { event, payload },
-      "desktop-state",
-    );
-  }
-  changes = () =>
-    this.broadcast.mock.calls
-      .filter(([event]) => event === "node.runnerInventory.changed")
-      .map(([, payload]) => payload);
-  node = () => this.nodeRegistry.get("node-1");
-  active = () => this.nodeRegistry.getActiveNode();
-}
-
 const mcpQuestionCases = [
   ["Gateway", "granted"],
   ["Gateway", "grant retired"],
@@ -149,10 +137,10 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
     recipient.commands.push(NODE_MCP_TOOLS_CALL_COMMAND);
     const questionsEnabled = scenario !== "legacy Gateway" && scenario !== "execution only";
     h.context.getRuntimeConfig = () => ({ mcp: { apps: { enabled: questionsEnabled } } });
-    const registered = createDeferred();
+    const registered = createTestCheckpoint();
     const grant = new AbortController();
     const id = randomUUID();
-    const answerReady = createDeferred<unknown>();
+    const answerReady = createTestCheckpoint<unknown>();
     const deliverAnswer = createDeferred();
     const handleQuestion = createMcpClientElicitationHandler({
       sessionKey: requestParams.sessionKey,
@@ -185,7 +173,6 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
           handle: async (request) => {
             const answer = await handleQuestion(request);
             answerReady.resolve(answer);
-            // Exercise retirement after the user answers, while the node still awaits delivery.
             await deliverAnswer.promise;
             return answer;
           },
@@ -261,7 +248,6 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
     });
     async function callTool() {
       if (route === "worker") {
-        // The Gateway may retire the turn before the worker receives its cancellation.
         const workerLifetime = new AbortController();
         onTestFinished(() => workerLifetime.abort());
         const descriptor = createWorkerLaunchDescriptorForTest({
@@ -297,7 +283,7 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
         });
         return worker.call(id, {}, workerLifetime.signal);
       }
-      const dispatched = createDeferred<string>();
+      const dispatched = createTestCheckpoint<string>();
       vi.spyOn(node.socket, "send").mockImplementation((frame) =>
         dispatched.resolve(frame.toString()),
       );
@@ -313,11 +299,7 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
         sessionKey: requestParams.sessionKey,
       });
       const frame = JSON.parse(
-        await awaitGateBeforeSettlement(
-          dispatched.promise,
-          reply,
-          "Gateway never dispatched the MCP tool",
-        ),
+        await dispatched.waitBefore(reply, "Gateway never dispatched the MCP tool"),
       );
       expect(frame.event).toBe("node.invoke.request");
       await handleInvoke(
@@ -355,7 +337,7 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
       expect(questions.list()).toHaveLength(0);
       return;
     }
-    await awaitGateBeforeSettlement(registered.promise, result, "No question reached the Gateway");
+    await registered.waitBefore(result, "No question reached the Gateway");
     const question = expectDefined(questions.list()[0], "missing Gateway question");
     expect(question.sessionKey).toBe(requestParams.sessionKey);
     const field = expectDefined(question.questions[0], "missing workspace field");
@@ -369,9 +351,9 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
     );
     expect(answered).toBe(true);
     const accepted = { action: "accept", content: { workspace: "engineering" } };
-    await expect(
-      awaitGateBeforeSettlement(answerReady.promise, result, "The user did not answer"),
-    ).resolves.toEqual(accepted);
+    await expect(answerReady.waitBefore(result, "The user did not answer")).resolves.toEqual(
+      accepted,
+    );
     if (scenario === "grant retired") {
       expectDefined(retire, "missing active question grant")();
     } else if (scenario === "turn ended") {
@@ -390,7 +372,9 @@ describe.each(mcpQuestionCases)("%s MCP questions (%s)", (route, scenario) => {
       });
     } else {
       const reason =
-        scenario === "pairing replaced" ? "MCP elicitation authority changed" : "AbortError";
+        scenario === "pairing replaced"
+          ? "MCP elicitation connection or request changed"
+          : "AbortError";
       await expect(receivedByServer.promise).resolves.toMatchObject({
         message: expect.stringContaining(reason),
       });

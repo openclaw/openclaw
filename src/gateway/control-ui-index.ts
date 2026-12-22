@@ -12,6 +12,7 @@ import {
   CONTROL_UI_ENVIRONMENT_ATTRIBUTE,
   CONTROL_UI_ROOT_PUBLIC_ASSETS,
   CONTROL_UI_TERMINAL_ENABLED_ATTRIBUTE,
+  controlUiPublicAssetVersion,
   isControlUiVersionedPublicAsset,
   type ControlUiBootstrapConfig,
 } from "./control-ui-contract.js";
@@ -27,7 +28,6 @@ import {
   assertRemoteControlUiIngressCurrent,
 } from "./ingress-attribution.js";
 
-/** Anchors bundled assets before deep-linked documents begin preloading. */
 function rewriteControlUiIndexHtmlAssetHrefs(
   html: string,
   basePath: string,
@@ -40,17 +40,26 @@ function rewriteControlUiIndexHtmlAssetHrefs(
   ]);
   for (const asset of CONTROL_UI_ROOT_PUBLIC_ASSETS) {
     const version =
-      buildId && isControlUiVersionedPublicAsset(asset) ? `?v=${encodeURIComponent(buildId)}` : "";
+      buildId && isControlUiVersionedPublicAsset(asset)
+        ? `?v=${encodeURIComponent(controlUiPublicAssetVersion(buildId))}`
+        : "";
     const assetHref = `href="${buildControlUiRootAssetPath(normalized, asset)}${version}"`;
-    // Vite's portable ./ base emits relative hrefs, which the browser starts
-    // resolving against a nested route before the UI can correct them.
     replacements.set(`href="./${asset}"`, assetHref);
     replacements.set(`href="/${asset}"`, assetHref);
     replacements.set(`href="${buildControlUiRootAssetPath(normalized, asset)}"`, assetHref);
   }
-  // Copy the document once instead of once per matching asset.
-  const pattern = new RegExp(Array.from(replacements.keys(), escapeRegExp).join("|"), "g");
-  return html.replace(pattern, (match) => replacements.get(match) ?? match);
+  const pattern = new RegExp(
+    [
+      '<script\\b[^>]*\\btype="importmap"[^>]*>[\\s\\S]*?</script>',
+      ...Array.from(replacements.keys(), escapeRegExp),
+    ].join("|"),
+    "g",
+  );
+  return html.replace(pattern, (match) =>
+    match.startsWith("<script")
+      ? match.replaceAll('"./assets/', JSON.stringify(`${normalized}/assets/`).slice(0, -1))
+      : (replacements.get(match) ?? match),
+  );
 }
 
 export async function serveControlUiIndexHtml(
@@ -81,23 +90,16 @@ export async function serveControlUiIndexHtml(
     normalizedBasePath,
     buildId,
   );
-  // An empty base path is authoritative for Gateway resources even when the
-  // router infers a namespace. Always emit it so resources stay root-mounted.
   const basePathAttribute = ` ${CONTROL_UI_BASE_PATH_ATTRIBUTE}="${escapeHtml(normalizedBasePath)}"`;
   const bootstrapAttribute = bootstrapConfig
     ? ` ${CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE}="${escapeHtml(JSON.stringify(bootstrapConfig))}"`
     : "";
-  // Popup navigations are anonymous even when their opener authenticated with a token.
   const idAttribute = isOpenClawIdEnabled(config?.gateway?.openclawId)
     ? ` ${CONTROL_UI_ID_LABS_ATTRIBUTE}="true"`
     : "";
   const environmentAttributes = environment
     ? ` ${CONTROL_UI_ENVIRONMENT_ATTRIBUTE}="${escapeHtml(JSON.stringify(environment))}"`
     : "";
-  // Let the app initialize fail-closed without guessing whether this document
-  // was served with the terminal's WASM CSP allowance.
-  // The lifecycle owns bundled identity. Strip the build stamp for custom roots,
-  // whose files may change independently and must keep revalidating.
   const buildAttribute = buildId
     ? ` ${CONTROL_UI_BUILD_ID_ATTRIBUTE}="${escapeHtml(buildId)}"`
     : "";
@@ -121,8 +123,6 @@ export async function serveControlUiIndexHtml(
   if (ingress) {
     assertRemoteControlUiIngressCurrent(ingress);
   }
-  // Always set the document CSP here (the index carries inline scripts) so the
-  // terminal's WASM relaxation is applied to the page that loads ghostty-web.
   res.setHeader(
     "Content-Security-Policy",
     buildControlUiCspHeader({
@@ -139,8 +139,6 @@ export async function serveControlUiIndexHtml(
   );
   const links = controlUiPreloadLinks(withBasePath);
   if (links.length && (!isSessionEntryCurrent || isSessionEntryCurrent())) {
-    // Final-response preloads avoid the duplicate fetches observed with 103.
-    // The document still rechecks authority after asynchronous compression.
     res.setHeader("Link", links);
   }
   await sendControlUiHtmlBody(req, res, document, isSessionEntryCurrent);

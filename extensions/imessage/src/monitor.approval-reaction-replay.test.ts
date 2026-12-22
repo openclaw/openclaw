@@ -33,7 +33,6 @@ it("replays approvals durably", { timeout: 30_000 }, async () => {
     accountId: "default",
     stateDir: tempDirs.make("openclaw-imessage-ingress-replay-"),
   });
-  // Hold redelivery open: released-pending has no stable backoff window.
   const { promise: secondAttemptGate, resolve: openSecondAttempt } = Promise.withResolvers<void>();
   resolveApproval
     .mockReset()
@@ -58,7 +57,6 @@ it("replays approvals durably", { timeout: 30_000 }, async () => {
   const monitor = createIMessageDurableIngress({
     accountId: "default",
     queue,
-    // Match production: handled approvals complete; resolver errors reach the drain.
     dispatchPriority: async (message) => {
       const { handled } = await handleIMessageApprovalReaction({
         cfg: { channels: { imessage: { allowFrom: ["+15551230000"] } } },
@@ -100,7 +98,6 @@ it("replays approvals durably", { timeout: 30_000 }, async () => {
     expect(await queue.listPending({ limit: "all" })).toHaveLength(0);
     expect(await queue.listClaims()).toHaveLength(0);
 
-    // The durable completion tombstone prevents a third dispatch.
     await monitor.receive(reactionRow);
     await monitor.waitForIdle();
     expect(resolveApproval).toHaveBeenCalledTimes(2);

@@ -1,4 +1,3 @@
-// Authenticated same-origin proxy for Gateway-owned Control UI icons.
 import { closeSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
@@ -16,11 +15,8 @@ import { LruCache } from "../infra/lru-cache.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { isBlockedHostnameOrIp } from "../infra/net/ssrf.js";
 import { readRemoteMediaBuffer } from "../media/fetch.js";
-import {
-  createImageProcessor,
-  MAX_IMAGE_INPUT_PIXELS,
-  readImageMetadataFromHeader,
-} from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import { createImageProcessor, MAX_IMAGE_INPUT_PIXELS } from "../media/image-ops.js";
 import { resolveClawHubCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
 import {
   resolveManagedPluginIconSources,
@@ -159,6 +155,7 @@ async function normalizeIconPayload(params: {
 async function loadPackageIcon(params: {
   iconPath: string;
   rootPath: string;
+  rejectHardlinks: boolean;
   activity?: boolean;
 }): Promise<HttpImageRepresentation | null> {
   const maxBytes = params.activity ? PLUGIN_ACTIVITY_ICON_MAX_BYTES : PLUGIN_ICON_MAX_BYTES;
@@ -167,14 +164,12 @@ async function loadPackageIcon(params: {
     rootPath: params.rootPath,
     boundaryLabel: "plugin package directory",
     maxBytes,
-    rejectHardlinks: true,
+    rejectHardlinks: params.rejectHardlinks,
   });
   if (!opened.ok) {
     return null;
   }
   try {
-    // The root-scoped open pins the validated descriptor and uses nonblocking
-    // flags, so post-discovery path swaps cannot escape or stall this read.
     const body = await readFileDescriptorBounded(opened.fd, maxBytes);
     if (body.byteLength < 1) {
       return null;
@@ -211,8 +206,6 @@ async function loadCatalogIcon(params: {
   }
 
   try {
-    // readRemoteMediaBuffer uses fetchWithSsrFGuard; every redirect is
-    // re-resolved and revalidated before its response body is accepted.
     const loaded = await readRemoteMediaBuffer({
       url: parsed.href,
       maxBytes: params.maxBytes ?? PLUGIN_ICON_MAX_BYTES,
@@ -239,15 +232,9 @@ async function loadCatalogIcon(params: {
   }
 }
 
-async function loadLinkFavicon(
-  hostname: string,
-  assertCurrent: () => void,
-): Promise<HttpImageRepresentation | null> {
+async function loadLinkFavicon(hostname: string): Promise<HttpImageRepresentation | null> {
   const signal = AbortSignal.timeout(PLUGIN_ICON_REQUEST_TIMEOUT_MS);
-  const beforeRequest = () => {
-    signal.throwIfAborted();
-    assertCurrent();
-  };
+  const beforeRequest = () => signal.throwIfAborted();
   const loadIcon = (iconUrl: string) =>
     loadCatalogIcon({
       iconUrl,
@@ -262,7 +249,6 @@ async function loadLinkFavicon(
   if (conventional) {
     return conventional;
   }
-  // Reuse the preview metadata reader, not the full image/preview pipeline.
   const page = await loadControlUiLinkMetadata(
     origin,
     () => {
@@ -296,13 +282,13 @@ async function loadPluginIcon(
       const icon = await loadPackageIcon({
         iconPath: source.path,
         rootPath: source.rootPath,
+        rejectHardlinks: source.rejectHardlinks,
       });
       if (icon) {
         return icon;
       }
     } else {
       try {
-        // Branding needs one package read, not versions, README or security enrichment.
         const value = await fetchClawHubJson<unknown>({
           ...source,
           skipAuth: true,
@@ -331,9 +317,7 @@ async function loadPluginIcon(
             return icon;
           }
         }
-      } catch {
-        // Optional remote branding must not prevent the caller's initials fallback.
-      }
+      } catch {}
     }
   }
   return null;
@@ -388,7 +372,6 @@ export async function handlePluginIconHttpRequest(
   if (!requestAuth) {
     return true;
   }
-  requestAuth.assertCurrent();
 
   if (
     activityRequest.matched &&
@@ -414,15 +397,13 @@ export async function handlePluginIconHttpRequest(
           pluginId,
         })
     : undefined;
-  requestAuth.assertCurrent();
   const remoteIconUrl = catalogIconUrl
     ? (resolveManagedSetupCatalogIconUrl({
         config: opts.config,
         iconUrl: catalogIconUrl,
       }) ?? resolveClawHubCatalogIconUrl(catalogIconUrl))
     : faviconHostname
-      ? // Keep one cache identity for both conventional and page-declared icons.
-        `https://${faviconHostname}/favicon.ico`
+      ? `https://${faviconHostname}/favicon.ico`
       : undefined;
   if (!pluginIcon && !remoteIconUrl) {
     sendNotFound(res);
@@ -433,7 +414,6 @@ export async function handlePluginIconHttpRequest(
     : faviconHostname
       ? "favicon"
       : "catalog";
-  // Cache the selected representation, not each source attempted during fallback.
   const cacheKey = `${cacheScope}\0${
     Array.isArray(pluginIcon)
       ? `sources:${JSON.stringify(pluginIcon)}`
@@ -449,10 +429,11 @@ export async function handlePluginIconHttpRequest(
         ? loadPackageIcon({
             iconPath: pluginIcon.path,
             rootPath: pluginIcon.rootPath,
+            rejectHardlinks: pluginIcon.rejectHardlinks,
             activity: activityRequest.matched,
           })
         : faviconHostname
-          ? loadLinkFavicon(faviconHostname, () => requestAuth.assertCurrent())
+          ? loadLinkFavicon(faviconHostname)
           : loadCatalogIcon({ iconUrl: remoteIconUrl! });
   const icon = cached
     ? await cached.promise
@@ -466,7 +447,6 @@ export async function handlePluginIconHttpRequest(
           Date.now() + PLUGIN_ICON_CACHE_TTL_MS,
           faviconHostname ? LINK_FAVICON_NEGATIVE_CACHE_TTL_MS : undefined,
         );
-  requestAuth.assertCurrent();
   if (!icon) {
     sendNotFound(res);
     return true;

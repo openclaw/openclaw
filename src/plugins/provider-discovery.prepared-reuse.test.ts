@@ -1,7 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { expect, it, vi } from "vitest";
 import * as catalogContext from "../agents/models-config.providers.catalog-context.js";
 import * as discoveryAuth from "../agents/models-config.providers.discovery-auth.runtime.js";
@@ -13,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as modelCatalog from "../model-catalog/index.js";
 import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { getPluginMetadataSnapshotCache, retirePluginCache } from "./plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import * as providerCatalog from "./provider-catalog.js";
@@ -160,8 +159,6 @@ async function fixture(runtimeAuth = true, authOnly?: "collision" | "sibling") {
         ...params,
         agentDir: state.agentDir(),
         authStore: { version: 1, profiles: {} },
-        // Only the catalog-specific config enables synthetic auth, so this observes
-        // the composed descriptor callback instead of the general entry-auth lookup.
         explicitProviders: { [liveId]: { ...providerConfig, models: [] } },
         preparedStaticProviderCatalog,
         ...changes,
@@ -237,7 +234,6 @@ it.each(["registry", "config", "env", "mixed", "startup"] as const)(
           : { env: { ...f.env, DESCRIPTOR_TEST_REVISION: "next" } };
       f.bind(registry, inputs);
     } else if (change === "mixed") {
-      // Derived unions cannot claim that every handle came from this runtime.
       prepared = { entries: prepared.entries, providers: prepared.providers };
     }
     using plans = vi.spyOn(modelCatalog, "planEffectiveModelCatalogRows");
@@ -294,12 +290,7 @@ it("does not retain a registry or its old load context through prepared provenan
     return { prepared, registry: new WeakRef(registry), context: new WeakRef(context) };
   };
   const retained = await prepare();
-  const control = new WeakRef({});
-  for (let pass = 0; pass < 3; pass++) {
-    await nextTurn();
-    queryObjects(WeakRef);
-  }
-  expect(control.deref()).toBeUndefined();
+  await collectForRetentionCheck("prepared-provenance", 3);
   expect(retained.registry.deref()).toBeUndefined();
   expect(retained.context.deref()).toBeUndefined();
   using plans = vi.spyOn(modelCatalog, "planEffectiveModelCatalogRows");

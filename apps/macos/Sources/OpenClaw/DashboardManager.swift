@@ -47,6 +47,8 @@ final class DashboardManager {
     @ObservationIgnored private let endpointStateProvider: @Sendable () async -> GatewayEndpointState
     @ObservationIgnored let mainWindowAutosaveName: String
     @ObservationIgnored private let websiteDataStore: WKWebsiteDataStore
+    /// In-memory store for the OpenClaw ID operator dashboard, separate from every other page.
+    @ObservationIgnored private(set) lazy var operatorDashboardStore = WKWebsiteDataStore.nonPersistent()
     @ObservationIgnored private var profileBrowserStores: [String: DashboardBrowserSessionStore] = [:]
     @ObservationIgnored private(set) var profileCredentialRevisions: [String: UInt64] = [:]
     @ObservationIgnored private(set) var unavailableProfileIDs: Set<String> = []
@@ -196,6 +198,9 @@ final class DashboardManager {
                     }
                 }
             }
+        }
+        // Window focus is local UI state, independent of automatic profile and Keychain access.
+        if observeGatewayChanges {
             self.gatewayRefreshObservers += [
                 NSWindow.didBecomeKeyNotification,
                 NSWindow.willCloseNotification,
@@ -269,7 +274,7 @@ final class DashboardManager {
 
     /// The remote SSH tunnel can be recreated on a new ephemeral local port while
     /// the dashboard stays open; without following endpoint changes the WebView
-    /// keeps reconnecting to the dead old port forever (#100476).
+    /// keeps reconnecting to the dead old port forever.
     private func observeEndpointChanges() {
         guard self.observesGatewayChanges, self.endpointTask == nil else { return }
         self.endpointTask = Task { [weak self] in
@@ -329,12 +334,18 @@ final class DashboardManager {
                 endpoint: endpoint, mode: mode, target: .primary, token: authToken).configuration
         } catch {
             guard self.endpointGeneration == generation else { return }
+            let issue = MacOpenClawIDConnectionIssue.current(error)
             for controller in currentControllers() {
-                controller.showFailure(
-                    title: "Dashboard unavailable",
-                    message: error.localizedDescription,
-                    detail: "Reconnect to the Gateway to verify its dashboard sign-in address.",
-                    present: false)
+                if let issue {
+                    controller.showFailure(
+                        title: issue.title, message: issue.message, present: false, offersSignIn: issue.offersSignIn)
+                } else {
+                    controller.showFailure(
+                        title: "OpenClaw unavailable",
+                        message: error.localizedDescription,
+                        detail: "Reconnect to the Gateway to verify its sign-in address.",
+                        present: false)
+                }
             }
             return
         }
@@ -377,6 +388,7 @@ final class DashboardManager {
     }
 
     private func replaceWithRouteFailure(_ current: DashboardWindowController) {
+        if self.showRemovalIfNeeded(in: current, present: false) { return }
         guard current.currentURL != Self.failureURL || current.auth.hasCredential else { return }
         let replacement = self.replaceWindowController(
             current,
@@ -389,7 +401,7 @@ final class DashboardManager {
             target: .primary,
             present: false)
         replacement?.showFailure(
-            title: "Dashboard reconnecting",
+            title: "Reconnecting",
             message: "The selected Gateway changed.",
             detail: "Waiting for a fresh authenticated connection.",
             present: false,
@@ -625,7 +637,7 @@ final class DashboardManager {
             return .success(())
         } catch {
             if reportErrors, isCurrent(), !(error is CancellationError) {
-                self.presentGatewayError(error, title: "Could Not Open Dashboard", over: currentSource()?.window)
+                self.presentGatewayError(error, title: "Could Not Open OpenClaw", over: currentSource()?.window)
             }
             return .failure(error)
         }
@@ -634,6 +646,7 @@ final class DashboardManager {
     func showFailure(_ error: Error) {
         let message = (error as NSError).localizedDescription
         dashboardManagerLogger.error("dashboard setup failed error=\(message, privacy: .public)")
+        let copy = self.failureCopy(for: error)
         let controller = self.controller ?? makeController(
             configuration: WindowConfiguration(
                 url: Self.failureURL,
@@ -649,10 +662,9 @@ final class DashboardManager {
         // Keep observing while the failure page is up so a recovered tunnel
         // swaps the window back to the live dashboard.
         self.observeEndpointChanges()
+        if self.showRemovalIfNeeded(in: controller, present: true) { return }
         controller.showFailure(
-            title: "Dashboard unavailable",
-            message: message,
-            detail: "Open Connection or use Debug → Reset Remote Tunnel, then try again.")
+            title: copy.title, message: copy.message, detail: copy.detail, offersSignIn: copy.offersSignIn)
     }
 
     private func retireWindowPresentation() {
@@ -886,6 +898,9 @@ extension DashboardManager {
         }
         let retiringNavigationIntent = self.navigationIntents[target]?.id
         return Task { @MainActor in
+            if target == .primary, forceReload, source.isShowingFailurePage {
+                await GatewayEndpointStore.shared.retryRemoteSignIn()
+            }
             guard self.controller(in: window, for: currentTarget)?.pendingGatewaySwitch === intent else { return }
             do {
                 let (configuration, endpoint) = try await self.windowConfiguration(
@@ -912,7 +927,15 @@ extension DashboardManager {
                 current.pendingGatewaySwitch = nil
                 _ = current.takePendingNativeActions()
                 guard !(error is CancellationError) else { return }
-                self.presentGatewayError(error, title: String(localized: "Could Not Switch Gateway"), over: window)
+                self.presentGatewayError(
+                    error,
+                    title: String(localized: "Could Not Switch Gateway"),
+                    over: window,
+                    retry: { [weak self, weak window] in
+                        guard let self, let window, let source = self.controller(in: window, for: currentTarget)
+                        else { return }
+                        self.switchTarget(target, in: source, forceReload: forceReload, present: present)
+                    })
             }
         }
     }
@@ -982,7 +1005,10 @@ extension DashboardManager {
                     } catch {
                         guard !Task.isCancelled, !(error is CancellationError), self.windowLifetime == lifetime,
                               intent.currentController(for: target, in: self) != nil else { return }
-                        self.presentGatewayError(error, title: "Could Not Open Gateway Window")
+                        self.presentGatewayError(
+                            error,
+                            title: "Could Not Open Gateway Window",
+                            retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                         return
                     }
                 } else if target == .primary || target == .local ||
@@ -1022,7 +1048,10 @@ extension DashboardManager {
                 if opensMain {
                     self.showFailure(error)
                 } else {
-                    self.presentGatewayError(error, title: String(localized: "Could Not Open Gateway Window"))
+                    self.presentGatewayError(
+                        error,
+                        title: String(localized: "Could Not Open Gateway Window"),
+                        retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                 }
             }
         }
@@ -1182,12 +1211,13 @@ extension DashboardManager {
         return ControlUIDocumentHost(
             url: configuration.url,
             auth: configuration.auth,
-            websiteDataStore: store?.dataStore ?? self.websiteDataStore,
+            websiteDataStore: configuration.operatorDataStore ?? store?.dataStore ?? self.websiteDataStore,
             tlsParams: configuration.tlsParams,
             browserSessionLease: store?.lease(for: configuration.browserSession),
             nativeAuthProvider: configuration.nativeAuthProvider,
             legacyNativeCredentials: configuration.legacyNativeCredentials)
         {
+            if let rule = configuration.operatorCookieRule { $0.add(rule) }
             installCapabilities($0, configuration.url)
         }
     }
@@ -1204,7 +1234,11 @@ extension DashboardManager {
         let controller = DashboardWindowController(
             url: configuration.url,
             auth: configuration.auth,
-            websiteDataStore: browserStore?.dataStore ?? self.websiteDataStore,
+            websiteDataStore: configuration.operatorDataStore ?? browserStore?.dataStore ?? self.websiteDataStore,
+            isolatesReadingTabs: configuration.operatorDataStore != nil,
+            cookieRule: configuration.operatorCookieRule,
+            membershipSigner: configuration.operatorCookieRule == nil ? nil :
+                MacOpenClawIDOperatorRoute.shared.membershipSigner(for: configuration.url),
             updater: self.updater,
             updateBridgeEnabled: primaryLocal && Self.updateBridgeEnabled(mode: configuration.mode),
             tlsParams: configuration.tlsParams,

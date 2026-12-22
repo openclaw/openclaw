@@ -31,28 +31,15 @@ import { openSqliteWorkerStore, type SqliteWorkerStore } from "./sqlite-worker-s
 import * as temporaryArtifacts from "./temp-artifact-cleanup.js";
 import { runUpdateStateInspectionWorker } from "./update-candidate-state.inspection.js";
 import type { ResolvedGlobalInstallTarget } from "./update-global.js";
-import {
-  expectRetainedNativeGate,
-  stageLiveNativeGate,
-} from "./update-retained-native-gate.test-support.js";
 import { type RetainUpdateRuntime, withRetainedUpdateRuntime } from "./update-retained-runtime.js";
 
-const inspectionFixture = vi.hoisted(() => ({ moduleUrl: "", nativeGateModuleUrl: "" }));
+const inspectionFixture = vi.hoisted(() => ({ moduleUrl: "" }));
 vi.mock("./runtime-process-entrypoints.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./runtime-process-entrypoints.js")>();
   return {
     ...actual,
     runtimeProcessEntrypoints: {
       ...actual.runtimeProcessEntrypoints,
-      updateNativeGate: {
-        ...actual.runtimeProcessEntrypoints.updateNativeGate,
-        get currentModuleUrl() {
-          return (
-            inspectionFixture.nativeGateModuleUrl ||
-            actual.runtimeProcessEntrypoints.updateNativeGate.currentModuleUrl
-          );
-        },
-      },
       updateCandidateState: {
         ...actual.runtimeProcessEntrypoints.updateCandidateState,
         get currentModuleUrl() {
@@ -68,11 +55,9 @@ vi.mock("./runtime-process-entrypoints.js", async (importOriginal) => {
 
 afterEach(() => {
   inspectionFixture.moduleUrl = "";
-  inspectionFixture.nativeGateModuleUrl = "";
   vi.restoreAllMocks();
 });
 
-/** Retention falls back with a warning; return what the updater logged. */
 async function retentionWarnings(base: string, run: () => Promise<void>) {
   const log = path.join(base, "retention-warnings.log");
   const previous = loggingState.overrideSettings;
@@ -86,13 +71,13 @@ async function retentionWarnings(base: string, run: () => Promise<void>) {
   }
 }
 
-/** A skipped retention leaves the running generation on its original sources. */
-async function expectRetentionSkipped(
+async function expectRetentionRefused(
   moduleUrl: string,
   options: Parameters<RetainUpdateRuntime>[0],
+  reason: string,
 ) {
   await withRetainedUpdateRuntime(moduleUrl, async (retain) => {
-    expect(await retain(options)).toBeUndefined();
+    await expect(retain(options)).rejects.toThrow(reason);
     expect(captureRuntimeWorkerSource(new URL(moduleUrl)).runtimeGeneration).toBeUndefined();
   });
 }
@@ -186,7 +171,7 @@ it.for([false, true])(
       await expectBlocked(nativeEntered.promise, "native retirement");
       expect(reportRetained).not.toHaveBeenCalledWith(
         directory,
-        expect.stringContaining("worker generation settled; cleanup deferred"),
+        expect.stringContaining("worker generation settled; the next eligible openclaw update"),
       );
     } finally {
       release.resolve();
@@ -201,10 +186,10 @@ it.for([false, true])(
     expect(await unrelated.execute({ type: "append", input: "still open" })).toEqual([
       "retained:still open",
     ]);
-    expect((await stat(directory)).isDirectory()).toBe(true);
+    expect(await contents(directory, "owner.json")).toContain(`"pid":${process.pid},`);
     expect(reportRetained).toHaveBeenCalledWith(
       directory,
-      expect.stringContaining("worker generation settled; cleanup deferred"),
+      expect.stringContaining("worker generation settled; the next eligible openclaw update"),
     );
     expect(await maintain()).toContain(`Removed abandoned updater runtime: ${directory}`);
     expect(assertResourcesSettled).toHaveBeenCalledOnce();
@@ -347,7 +332,6 @@ async function fixture(
     await symlink(dependency, path.join(root, "node_modules/fixture"), linkType);
   }
   if (layout === "git" || layout === "git-modules") {
-    // Pulling a workspace retirement can leave ignored modules and a pnpm hoist link.
     const retired = path.join(root, "extensions/retired");
     const hoisted = path.join(root, "node_modules/.pnpm/node_modules");
     await mkdir(path.join(retired, "node_modules"), { recursive: true });
@@ -372,7 +356,6 @@ it.each([
   async (kind, explicitLink) => {
     const root = await fixture(tempDirs.make("retained-recovery-boundary-"), "npm");
     const anchor = resolvePackageActivationAnchor(path.join(root, "node_modules/openclaw"));
-    // The owner classifies recovery names by prefix, not by their suffix.
     const recoveryRoot =
       kind === "file" ? `${anchor}.sqlite` : resolvePackageActivationControl(anchor);
     const recoveryFile =
@@ -395,12 +378,11 @@ it.each([
     }
     const moduleUrl = moduleUrlFor(root);
     if (explicitLink) {
-      // Retention refuses to depend on recovery state; the update continues without it.
-      const warnings = await retentionWarnings(path.dirname(root), () =>
-        expectRetentionSkipped(moduleUrl.href, retainOptions(root)),
+      await expectRetentionRefused(
+        moduleUrl.href,
+        retainOptions(root),
+        "Package recovery state cannot be a runtime dependency",
       );
-      expect(warnings).toContain("Package recovery state cannot be a runtime dependency");
-      expect(warnings).toContain("continuing update without a verified retained rollback runtime");
     } else {
       await withRetainedUpdateRuntime(moduleUrl.href, async (retain) => {
         await retain(retainOptions(root));
@@ -416,8 +398,6 @@ it.each([
       });
     }
     expect(await readFile(recoveryFile, "utf8")).toBe("preserved recovery evidence");
-    // Old sealed helpers hash these fields: hard-linking identical bytes still
-    // invalidates their recovery fingerprint, even after the link is removed.
     expect(await fs.lstat(recoveryFile, { bigint: true })).toMatchObject({
       dev: before.dev,
       ino: before.ino,
@@ -465,11 +445,9 @@ process.stdout.write(JSON.stringify({ generation, mode: JSON.parse(input).mode }
   });
 });
 
-it("warns and continues the update without binding a replaced retained runtime", async () => {
+it("stops the update instead of binding a replaced retained runtime", async () => {
   const { base, root, moduleUrl } = await runtimeFixture("retained-integrity-");
   const replaced = path.join(root, "dist/shared-old-hash.mjs");
-  const { liveEntry: nativeGate, entrypointsUrl } = await stageLiveNativeGate(root);
-  inspectionFixture.nativeGateModuleUrl = entrypointsUrl;
   const wrapper = path.join(base, "replace-before-link.mjs");
   await writeFile(
     wrapper,
@@ -487,53 +465,37 @@ it("warns and continues the update without binding a replaced retained runtime",
      await import(pathToFileURL(process.argv.at(-1)).href);`,
   );
   const run = commands.runUtf8CommandWithTimeout;
-  const sabotagedRetention = vi
-    .spyOn(commands, "runUtf8CommandWithTimeout")
-    .mockImplementation((argv, options) => run([argv[0]!, wrapper, ...argv.slice(1)], options));
-  const warnings = await retentionWarnings(base, () =>
-    withRetainedUpdateRuntime(moduleUrl, async (retain) => {
-      const options = {
-        ...retainOptions(root),
-        env: { ...process.env, HOME: base, OPENCLAW_STATE_DIR: path.join(base, "state") },
-      };
-      expect(await retain(options)).toBeUndefined();
-      expect(await retain(options)).toBeUndefined();
-      expect(captureRuntimeWorkerSource(moduleUrlFor(root)).runtimeGeneration).toBeUndefined();
-      sabotagedRetention.mockRestore();
-      await expectRetainedNativeGate(nativeGate);
-      await writeFile(path.join(root, "dist/updater.mjs"), "export const updated = true;\n");
-      expect(await import(moduleUrlFor(root).href)).toMatchObject({ updated: true });
-    }),
+  vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) =>
+    run([argv[0]!, wrapper, ...argv.slice(1)], options),
   );
-  expect(warnings).toContain(`Retained runtime verification failed (sha256): ${replaced}`);
-  expect(warnings).toContain("continuing update without a verified retained rollback runtime");
+  await expectRetentionRefused(
+    moduleUrl,
+    {
+      ...retainOptions(root),
+      env: { ...process.env, HOME: base, OPENCLAW_STATE_DIR: path.join(base, "state") },
+    },
+    `Retained runtime verification failed (sha256): ${replaced}`,
+  );
   expect(
     (await fs.readdir(base)).filter((name) => name.startsWith("openclaw-update-runtime-")),
   ).toEqual([]);
 });
 
-it("continues without retention when its worker fails, keeping the native recovery helper", async () => {
+it("stops the update when the retention worker fails", async () => {
   const { base, root, moduleUrl } = await runtimeFixture("retained-worker-failure-");
   const worker = path.join(root, "dist/infra/update-candidate-state.worker.js");
   await mkdir(path.dirname(worker));
-  // Odin's workers died on an output cap and on a source that grew during the copy.
   await writeFile(
     worker,
     `process.stderr.write("fixture retention worker crashed\\n");\nprocess.exit(3);\n`,
   );
   inspectionFixture.moduleUrl = moduleUrlFor(root).href;
-  const { liveEntry: nativeGate, entrypointsUrl } = await stageLiveNativeGate(root);
-  inspectionFixture.nativeGateModuleUrl = entrypointsUrl;
-  const warnings = await retentionWarnings(base, () =>
-    withRetainedUpdateRuntime(moduleUrl, async (retain) => {
-      const env = { ...process.env, HOME: base, OPENCLAW_STATE_DIR: path.join(base, "state") };
-      expect(await retain({ ...retainOptions(root), env })).toBeUndefined();
-      expect(captureRuntimeWorkerSource(new URL(moduleUrl)).runtimeGeneration).toBeUndefined();
-      // Replacement removes the installed helper; native recovery still runs the retained copy.
-      await expectRetainedNativeGate(nativeGate);
-    }),
+  const env = { ...process.env, HOME: base, OPENCLAW_STATE_DIR: path.join(base, "state") };
+  await expectRetentionRefused(
+    moduleUrl,
+    { ...retainOptions(root), env },
+    "fixture retention worker crashed",
   );
-  expect(warnings).toContain("continuing update without a verified retained rollback runtime");
   expect(
     (await fs.readdir(base)).filter((name) => name.startsWith("openclaw-update-runtime-")),
   ).toEqual([]);
@@ -547,7 +509,6 @@ it("stops the update when the retention worker's process cleanup is uncertain", 
     new CommandProcessCleanupError(),
   );
   const env = { ...process.env, HOME: base, OPENCLAW_STATE_DIR: path.join(base, "state") };
-  // A fallback would resolve undefined; unsettled subprocess custody must reach the caller.
   await expect(
     withRetainedUpdateRuntime(moduleUrl, (retain) => retain({ ...retainOptions(root), env })),
   ).rejects.toSatisfy(hasCommandProcessCleanupError);
@@ -652,7 +613,7 @@ it.for(["inventory", "materialization"])(
 );
 
 it.each([".git", "extensions/retired", "extensions/linked-residue"])(
-  "skips retention instead of copying host files reached through a hoist link to %s",
+  "stops the update instead of copying host files reached through a hoist link to %s",
   async (directory) => {
     const root = await fixture(tempDirs.make("openclaw-retained-host-link-"), "git");
     const target = path.join(root, directory);
@@ -673,16 +634,16 @@ it.each([".git", "extensions/retired", "extensions/linked-residue"])(
     if (directory !== "extensions/retired") {
       await symlink(target, link, linkType);
     }
-    const warnings = await retentionWarnings(path.dirname(root), () =>
-      expectRetentionSkipped(moduleUrlFor(root).href, retainOptions(root)),
+    await expectRetentionRefused(
+      moduleUrlFor(root).href,
+      retainOptions(root),
+      `${link} -> ${target}`,
     );
-    expect(warnings).toContain(`${link} -> ${target}`);
-    expect(warnings).toContain("continuing update without a verified retained rollback runtime");
     expect(await readFile(marker, "utf8")).toBe("unrelated checkout data");
   },
 );
 
-it("skips retention when files appear between residue selection and inventory", async () => {
+it("stops the update when files appear between residue selection and inventory", async () => {
   const { base, root, moduleUrl } = await runtimeFixture(
     "openclaw-retained-residue-inventory-",
     "git",
@@ -716,11 +677,11 @@ it("skips retention when files appear between residue selection and inventory", 
       options,
     ),
   );
-  const warnings = await retentionWarnings(base, () =>
-    expectRetentionSkipped(moduleUrl, retainOptions(root)),
+  await expectRetentionRefused(
+    moduleUrl,
+    retainOptions(root),
+    "Retired workspace changed during runtime retention",
   );
-  expect(warnings).toContain("Retired workspace changed during runtime retention");
-  expect(warnings).toContain("continuing update without a verified retained rollback runtime");
   expect(fsSync.existsSync(marker)).toBe(true);
   expect(await readFile(marker, "utf8")).toBe("late unrelated host data");
 });
@@ -785,13 +746,11 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
     const root = npm
       ? path.join(globalRoot, "openclaw")
       : path.join(globalRoot, ".pnpm/openclaw@1/node_modules/openclaw");
-    // `npm link` leaves only a global link to a package checkout elsewhere.
     const dependency =
       layout === "npm-linked"
         ? path.join(base, "linked/fixture")
         : path.join(globalRoot, npm ? "fixture" : ".pnpm/node_modules/fixture");
     const ambientModules = path.join(base, "node_modules");
-    // Another globally installed tool shares the install's module directory.
     const globalSibling = path.join(globalRoot, "unrelated-global");
     await mkdir(globalRoot, { recursive: true });
     await writeFiles(root, {
@@ -820,8 +779,6 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
     await withRetainedUpdateRuntime(moduleUrl.href, async (retain) => {
       await retain({
         ...retainOptions(globalRoot),
-        // Without an install target the enclosing module directory is the only
-        // known owner of hoisted dependencies.
         ...(layout === "npm-unresolved"
           ? {}
           : {
@@ -848,7 +805,6 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
       await rm(path.join(base, "linked"), { recursive: true, force: true });
       expect((await import(retainedUrl.href)).value).toBe("hoisted survived");
       if (layout === "npm-linked" || layout === "npm-unresolved") {
-        // These owners resolve their peers from their own locations, as Node does.
         return;
       }
       await expectMissing(stat(path.join(retainedAmbient, "ambient-peer")));
@@ -857,7 +813,6 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
   },
 );
 
-// Native recovery has no retained helper without private storage, so the update stops before activation.
 it("refuses unsafe fallback storage without changing the installed runtime", async () => {
   const base = tempDirs.make("retained-owner-refusal-");
   const owner = path.join(base, "manager-project");
@@ -969,8 +924,6 @@ it.each(["alias", "ancestor", "npm", "pnpm10", "pnpm11", "bun", "bun-no-env", "t
 it("retains and reclaims the runtime when the install is spelled unlike its native realpath", async ({
   skip,
 }) => {
-  // Windows 8.3 names (C:\Users\RUNNER~1) and case-insensitive volumes give one
-  // directory several spellings; native realpath returns only the on-disk one.
   const base = await fs.realpath(tempDirs.make("openclaw-retained-spelling-"));
   const root = await fixture(path.join(base, "Profile"), "npm");
   const aliasRoot = path.join(base, "profile", path.relative(path.join(base, "Profile"), root));

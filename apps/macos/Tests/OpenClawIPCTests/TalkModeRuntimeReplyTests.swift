@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import OpenClaw
 @testable import OpenClawKit
@@ -13,8 +14,70 @@ enum TalkCustodyCase: Equatable, Sendable {
     case malformedProbe, unavailableProbe, cancelledUnknownReceipt
 }
 
+private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
+    static let requests = OSAllocatedUnfairLock(initialState: [URL]())
+    static let endpoint = OSAllocatedUnfairLock<URL?>(initialState: nil)
+    private let loadTask = OSAllocatedUnfairLock<URLSessionDataTask?>(initialState: nil)
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: "xi-api-key") == "talk-endpoint-fixture" &&
+            request.url?.host != "127.0.0.1"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = self.request.url,
+              let endpoint = Self.endpoint.withLock({ $0 }),
+              var local = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.requests.withLock { $0.append(url) }
+        print("TALK_ENDPOINT_REQUEST \(url.absoluteString)")
+        local.scheme = endpoint.scheme
+        local.host = endpoint.host
+        local.port = endpoint.port
+        guard let localURL = local.url else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        var request = self.request
+        request.url = localURL
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                self.client?.urlProtocol(self, didFailWithError: error)
+                return
+            }
+            guard let response else {
+                self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if let data { self.client?.urlProtocol(self, didLoad: data) }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        self.loadTask.withLock { $0 = task }
+        task.resume()
+    }
+
+    override func stopLoading() {
+        let task = self.loadTask.withLock { value in
+            let task = value
+            value = nil
+            return task
+        }
+        task?.cancel()
+    }
+}
+
 private actor TalkReplyWire {
     enum Scenario: Equatable, Sendable {
+        case elevenLabs(baseURL: String, configuredVoice: Bool)
+        case gatewayPCM(truncated: Bool)
+        case voiceOverrides
         case terminalAck
         case terminalSendFailure
         case startupRefusals
@@ -37,7 +100,7 @@ private actor TalkReplyWire {
 
     static let runID = "synthetic-talk-run"
     static let sessionKey = "synthetic-talk-session"
-    let scenario: Scenario
+    private(set) var scenario: Scenario
     private var methods: [String] = []
     private var waitRunIDs: [String] = []
     private var sendKeys: [String] = []
@@ -46,6 +109,10 @@ private actor TalkReplyWire {
     private var historyCount = 0
     private var historyInputRunIDs: [[String]?] = []
     private var completed = false
+    private var replyContent = #"[{"type":"text","text":"Matching reply"}]"#
+    private var speechVoices: [String?] = []
+    private var speechModels: [String?] = []
+    private var rejectConfig = false
     private var custodyRunIDs: [[String]] = []
     private nonisolated let changed = AsyncTestSignal()
     private nonisolated let heldWaitEntered = AsyncTestGate()
@@ -54,6 +121,10 @@ private actor TalkReplyWire {
 
     init(_ scenario: Scenario) {
         self.scenario = scenario
+    }
+
+    func setElevenLabsEndpoint(_ baseURL: String) {
+        self.scenario = .elevenLabs(baseURL: baseURL, configuredVoice: false)
     }
 
     func waitFor(_ method: String, count: Int = 1) async throws {
@@ -76,6 +147,24 @@ private actor TalkReplyWire {
 
     func snapshot() -> (methods: [String], waitRunIDs: [String], sendKeys: [String], sendMessages: [String]) {
         (self.methods, self.waitRunIDs, self.sendKeys, self.sendMessages)
+    }
+
+    func setConfigUnavailable(_ unavailable: Bool) {
+        self.rejectConfig = unavailable
+    }
+
+    func configUnavailable() -> Bool {
+        self.rejectConfig
+    }
+
+    func setReplyText(_ text: String) throws {
+        self.replyContent = String(
+            decoding: try JSONEncoder().encode([["type": "text", "text": text]]),
+            as: UTF8.self)
+    }
+
+    func speechOverrides() -> (voices: [String?], models: [String?]) {
+        (self.speechVoices, self.speechModels)
     }
 
     func rejectStartupSend() -> Bool {
@@ -109,8 +198,18 @@ private actor TalkReplyWire {
         self.changed.notify()
         switch method {
         case "talk.config":
+            if case let .elevenLabs(baseURL, configuredVoice) = self.scenario {
+                let voice = configuredVoice ? #","voiceId":"EXAVITQu4vr4xnSDxMaL""# : ""
+                return #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{"apiKey":"talk-endpoint-fixture","baseUrl":"\#(baseURL)","outputFormat":"pcm_24000"\#(voice)}},"interruptOnSpeech":false}}}"#
+            }
             return #"{"config":{"talk":{"resolved":{"provider":"fixture","config":{}},"interruptOnSpeech":false}}}"#
         case "talk.speak":
+            self.speechVoices.append(params["voiceId"] as? String)
+            self.speechModels.append(params["modelId"] as? String)
+            if case let .gatewayPCM(truncated) = self.scenario {
+                let silence = Data(repeating: 0, count: truncated ? 1 : 4800).base64EncodedString()
+                return #"{"provider":"elevenlabs","audioBase64":"\#(silence)","outputFormat":"pcm_24000"}"#
+            }
             // Capture the real TTS wire request without starting desktop audio.
             return #"{"provider":"fixture","audiobase64":""}"#
         case "chat.send":
@@ -206,6 +305,12 @@ private actor TalkReplyWire {
             """#
         }
         let messages: String = switch self.scenario {
+        case .voiceOverrides:
+            Self.message(
+                id: "matching",
+                runID: Self.runID,
+                text: "",
+                content: self.replyContent)
         case .truncatedHistory:
             Self.message(id: "msg-1", runID: Self.runID, text: "cut", truncated: true)
         case .unsupportedHistory(truncated: true):
@@ -309,6 +414,11 @@ private actor TalkReplyWire {
 
 private actor TalkReplySink {
     private var requestedTexts: [String] = []
+    private(set) var usedSystemVoice = false
+
+    func recordSystemVoice() {
+        self.usedSystemVoice = true
+    }
 
     func recordRequest(_ text: String) {
         self.requestedTexts.append(text)
@@ -320,7 +430,9 @@ private actor TalkReplySink {
 }
 
 private func makeTalkReplyFixture(
-    _ scenario: TalkReplyWire.Scenario) async -> (TalkModeRuntime, GatewayConnection, TalkReplyWire, TalkReplySink)
+    _ scenario: TalkReplyWire.Scenario,
+    controller: @escaping AppVoiceRuntime.Controller = { nil }) async
+    -> (TalkModeRuntime, GatewayConnection, TalkReplyWire, TalkReplySink)
 {
     let wire = TalkReplyWire(scenario)
     let sink = TalkReplySink()
@@ -339,6 +451,11 @@ private func makeTalkReplyFixture(
             let params = frame["params"] as? [String: Any] ?? [:]
             if method == "talk.speak", let text = params["text"] as? String {
                 await sink.recordRequest(text)
+            }
+            if method == "talk.config", await wire.configUnavailable() {
+                try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                    id: id, code: "UNAVAILABLE", message: "synthetic config outage", details: [:])))
+                return
             }
             let isCustodyProbe = method == "chat.history" && params["inputRunIds"] != nil
             let payload = try await wire.payload(method: method, params: params)
@@ -377,18 +494,27 @@ private func makeTalkReplyFixture(
         stopPCM: { nil },
         stopMP3: { nil },
         stopBuffered: { nil },
-        stopSystem: {},
+        stopSystem: { await sink.recordSystemVoice() },
         stopMLX: {})
-    let runtime = TalkModeRuntime(state: { nil }, controller: { nil }, dependencies: dependencies, gateway: gateway)
+    let preview: AppState? = switch scenario {
+    case .gatewayPCM, .elevenLabs: await AppState(preview: true)
+    default: nil
+    }
+    let runtime = TalkModeRuntime(
+        state: { nil },
+        controller: { controller() ?? preview?.voiceRuntime.talkController },
+        dependencies: dependencies,
+        gateway: gateway)
     await runtime._test_enableForReply()
     return (runtime, gateway, wire, sink)
 }
 
 private func withTalkReplyFixture(
     _ scenario: TalkReplyWire.Scenario,
+    controller: @escaping AppVoiceRuntime.Controller = { nil },
     _ body: (TalkModeRuntime, TalkReplyWire, TalkReplySink) async throws -> Void) async throws
 {
-    let (runtime, gateway, wire, sink) = await makeTalkReplyFixture(scenario)
+    let (runtime, gateway, wire, sink) = await makeTalkReplyFixture(scenario, controller: controller)
     do {
         try await body(runtime, wire, sink)
         await gateway.shutdown()
@@ -402,12 +528,105 @@ private func withTalkReplyFixture(
 extension TalkModeRuntime {
     fileprivate func _test_enableForReply() async {
         self.isEnabled = true
-        await self.commitTalkConfig(self.fetchTalkConfig(), locale: "en-US")
+        await self.commitTalkConfig(self.fetchTalkConfig())
+    }
+
+    fileprivate func _test_setSpeechConfig(provider: String, voice: String?, model: String?) {
+        let snapshot = TalkConfigSnapshot(
+            ["resolved": AnyCodable([
+                "provider": provider,
+                "config": ["voiceAliases": ["preferred": "nova", "single": "echo"]],
+            ])],
+            defaultProvider: "elevenlabs",
+            defaultSilenceTimeoutMs: 1500)
+        self.commitTalkConfig(TalkModeGatewayConfigState(
+            snapshot: snapshot, voiceId: voice, modelId: model, outputFormat: nil, apiKey: nil,
+            referenceAudioPath: nil, referenceText: nil))
+    }
+
+    fileprivate func _test_setPhase(_ phase: TalkModePhase) {
+        self.phase = phase
+    }
+}
+
+private func expectSendFailure(on controller: TalkModeController) async throws {
+    try await withTalkReplyFixture(.terminalSendFailure, controller: { controller }) { runtime, _, _ in
+        await runtime.sendAndSpeak("synthetic")
+        let failure = await controller.failureMessage
+        let expected = String(
+            localized: "Talk could not send your message — check the Gateway connection and try again")
+        #expect(failure == expected)
     }
 }
 
 @Suite(.testWaitLimit)
 struct TalkModeRuntimeReplyTests {
+    @Suite(.serialized)
+    struct NativeAudio {
+        @Test(arguments: [false, true])
+        func elevenLabsRequestsUseConfiguredEndpoint(configuredVoice: Bool) async throws {
+            TalkEndpointURLProtocol.requests.withLock { $0.removeAll() }
+            try #require(URLProtocol.registerClass(TalkEndpointURLProtocol.self))
+            defer { URLProtocol.unregisterClass(TalkEndpointURLProtocol.self) }
+            let received = OSAllocatedUnfairLock(initialState: [String]())
+            let fixture = try await DashboardHTTPFixture.start(transportResponseHandler: { request in
+                let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+                received.withLock { $0.append(target) }
+                let voices = target.hasSuffix("/voices")
+                let body = voices
+                    ? Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8)
+                    : Data(repeating: 0, count: 4800)
+                let type = voices ? "application/json" : "application/octet-stream"
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\n" +
+                    "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                return .init(data: Data(header.utf8) + body)
+            })
+            TalkEndpointURLProtocol.endpoint.withLock { $0 = fixture.url() }
+            let baseURL = "https://api.eu.residency.elevenlabs.io/proxy"
+            let scenario = TalkReplyWire.Scenario.elevenLabs(baseURL: baseURL, configuredVoice: configuredVoice)
+            do {
+                try await withTalkReplyFixture(scenario) { runtime, wire, _ in
+                    await runtime.sendAndSpeak("synthetic")
+                    if !configuredVoice {
+                        await wire.setElevenLabsEndpoint("https://api.eu.residency.elevenlabs.io/changed")
+                        await runtime._test_enableForReply()
+                        await runtime.sendAndSpeak("synthetic")
+                    }
+                }
+            } catch {
+                await fixture.stop()
+                throw error
+            }
+            await fixture.stop()
+            let targets = received.withLock { $0 }
+            for target in targets { print("TALK_ENDPOINT_HIT \(fixture.url(target).absoluteString)") }
+            let requests = TalkEndpointURLProtocol.requests.withLock { $0 }
+            #expect(!requests.isEmpty)
+            #expect(requests.allSatisfy { $0.host == "api.eu.residency.elevenlabs.io" })
+            #expect(targets.contains("/proxy/v1/voices") == !configuredVoice)
+            #expect(targets.contains { $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
+            if !configuredVoice {
+                #expect(targets.contains("/changed/v1/voices"))
+                #expect(targets.contains { $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?") })
+            }
+        }
+
+        @Test(arguments: [false, true])
+        func `Gateway PCM falls back to system speech only when no sample is complete`(truncated: Bool) async throws {
+            try await withTalkReplyFixture(.gatewayPCM(truncated: truncated)) { runtime, _, sink in
+                await runtime.sendAndSpeak("synthetic")
+                #expect(await sink.snapshot() == ["Matching reply"])
+                #expect(await sink.usedSystemVoice == truncated)
+            }
+        }
+    }
+
+    @Test @MainActor func `rejected chat send is reported to the controller`() async throws {
+        try await withVoiceOwnerFixture(activate: false) { _, state, _ in
+            try await expectSendFailure(on: state.voiceRuntime.talkController)
+        }
+    }
+
     @Test func `startup refusal keeps the spoken turn until admitted once`() async throws {
         try await withTalkReplyFixture(.startupRefusals) { runtime, wire, sink in
             await runtime.sendAndSpeak("synthetic")
@@ -482,6 +701,7 @@ struct TalkModeRuntimeReplyTests {
         }
     }
 
+
     @Test func `terminal send ack never speaks the newer foreign reply`() async throws {
         try await withTalkReplyFixture(.terminalAck) { runtime, wire, sink in
             await runtime.sendAndSpeak("synthetic")
@@ -529,6 +749,29 @@ struct TalkModeRuntimeReplyTests {
             let delivery = await sink.snapshot()
             #expect(delivery.isEmpty)
             #expect(await runtime.recognitionGeneration == 1)
+        }
+    }
+
+    @Test func `unpause after a reply finished while paused resumes listening`() async throws {
+        try await withTalkReplyFixture(.stopWhileWaiting) { runtime, wire, sink in
+            await runtime._test_setPhase(.thinking)
+            let sending = Task { await runtime.sendAndSpeak("synthetic") }
+            do {
+                try await wire.waitUntilHeld()
+                await runtime.setPaused(true)
+                await wire.releaseHeldWait()
+                try await TestWait.value(of: sending, "reply finished while paused")
+            } catch {
+                sending.cancel()
+                await wire.releaseHeldWait()
+                _ = await sending.value
+                throw error
+            }
+            #expect(await sink.snapshot().isEmpty)
+            #expect(await runtime.phase == .idle)
+            let pausedRecognition = await runtime.recognitionGeneration
+            await runtime.setPaused(false)
+            #expect(await runtime.recognitionGeneration == pausedRecognition + 1)
         }
     }
 
@@ -643,6 +886,48 @@ struct TalkModeRuntimeReplyTests {
             #expect(requests.waitRunIDs == [TalkReplyWire.runID, TalkReplyWire.runID])
             #expect(requests.sendKeys.count == 1)
             #expect(await sink.snapshot() == ["Matching reply"])
+        }
+    }
+
+    @Test func `persistent speech overrides stay within their provider`() async throws {
+        try await withTalkReplyFixture(.voiceOverrides) { runtime, wire, _ in
+            await runtime._test_setSpeechConfig(provider: "elevenlabs", voice: "default-eleven-voice", model: "eleven_v3")
+            try await wire.setReplyText(
+                #"{"voice":"pMsXgVXv3BLzUgSXRplE","model":"eleven_v3"}"# + "\nFirst reply")
+            await runtime.sendAndSpeak("first")
+
+            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
+            try await wire.setReplyText("After switching providers")
+            await runtime.sendAndSpeak("switch")
+
+            try await wire.setReplyText(#"{"voice":"preferred","model":"tts-1"}"# + "\nSet persistent overrides")
+            await runtime.sendAndSpeak("override")
+            await runtime._test_setSpeechConfig(provider: " OpenAI ", voice: "shimmer", model: "tts-1-hd")
+            try await wire.setReplyText("Same provider, new defaults")
+            await runtime.sendAndSpeak("reload")
+            await wire.setConfigUnavailable(true)
+            let unavailableConfig = await runtime.fetchTalkConfig()
+            await runtime.commitTalkConfig(unavailableConfig)
+            await wire.setConfigUnavailable(false)
+            try await wire.setReplyText("Refresh failure keeps the last provider")
+            await runtime.sendAndSpeak("recovered config")
+
+            try await wire.setReplyText(
+                #"{"voice":"single","model":"tts-1-hd","once":true}"# + "\nOne reply only")
+            await runtime.sendAndSpeak("once")
+            try await wire.setReplyText("Persistent overrides resume")
+            await runtime.sendAndSpeak("resume")
+
+            await runtime._test_setSpeechConfig(provider: "fixture", voice: nil, model: nil)
+            await runtime.sendAndSpeak("another provider")
+            await runtime._test_setSpeechConfig(provider: "openai", voice: "alloy", model: "gpt-4o-mini-tts")
+            await runtime.sendAndSpeak("switch back")
+
+            let requests = await wire.speechOverrides()
+            #expect(requests.voices == ["alloy", "nova", "nova", "nova", "echo", "nova", nil, "alloy"])
+            #expect(requests.models == [
+                "gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1", "tts-1-hd", "tts-1", nil, "gpt-4o-mini-tts",
+            ])
         }
     }
 

@@ -7,7 +7,6 @@ import {
 
 type Invocation = Record<string, unknown>;
 
-/** Preserve the admitted record regardless of installed renderers. The browser owns availability. */
 export function projectPluginInlineView(
   details: unknown,
   invocation: Invocation,

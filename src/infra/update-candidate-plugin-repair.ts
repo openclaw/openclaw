@@ -15,6 +15,7 @@ import {
   resolveUpdateCandidatePluginPath,
   resolveUpdateCandidatePluginSourcePath,
 } from "./update-candidate-paths.js";
+import { selectUpdateCandidatePluginFileAssets } from "./update-candidate-plugin-file-assets.js";
 import {
   inspectUpdateCandidatePluginSourceAsync,
   resolveUpdateCandidatePluginSourceEntries,
@@ -26,7 +27,6 @@ import {
 import { resolveUpdateRehearsalRoot } from "./update-rehearsal-paths.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 
-/** Complete a published driver's private snapshot before candidate Doctor loads plugins. */
 export async function completeUpdateCandidatePluginRehearsal(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -40,11 +40,11 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
   }
   const privateRoot = await fs.realpath(rehearsalRoot);
   const signal = getAsyncWorkSignal();
-  const assertPrivate = (file: string) => {
+  const assertContained = (file: string, roots = [privateRoot]) => {
     signal?.throwIfAborted();
+    const resolved = resolvePathViaExistingAncestorSync(file);
     if (
-      !isPathInside(privateRoot, path.resolve(file)) ||
-      !isPathInside(privateRoot, resolvePathViaExistingAncestorSync(file))
+      !roots.some((root) => isPathInside(root, path.resolve(file)) && isPathInside(root, resolved))
     ) {
       throw new Error(`Plugin dependency is outside the temporary update copy: ${file}`);
     }
@@ -77,6 +77,7 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
   if (!candidateRoot) {
     throw new Error("Cannot locate the staged OpenClaw installation for plugin setup");
   }
+  const dependencyRoots = [privateRoot, await fs.realpath(candidateRoot)];
   const discovery = discoverConfiguredPluginLoadPaths({
     loadPaths: [...sources],
     deduplicate: true,
@@ -94,8 +95,8 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
   const project = (source: string) =>
     resolveUpdateCandidatePluginPath(privateRoot, privateRoot, source);
   for (const entry of entries) {
-    assertPrivate(entry.rootDir);
-    assertPrivate(entry.entryFile);
+    assertContained(entry.rootDir);
+    assertContained(entry.entryFile);
     const copiedGraph = await inspectUpdateCandidatePluginSourceAsync(entry, warnings, {
       root: privateRoot,
       onUnresolvable: (name, importer) => {
@@ -109,16 +110,14 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
         }
       },
     });
-    assertPrivate(entry.rootDir);
-    assertPrivate(entry.entryFile);
+    assertContained(entry.rootDir);
+    assertContained(entry.entryFile);
     if (!copiedGraph) {
       continue;
     }
     for (const reference of copiedGraph.references) {
-      // Explicit external imports retain their source semantics. Lookups naming
-      // private paths must not escape through a symlink, including absolute paths.
       if (isPathInside(privateRoot, reference.source) && isPrivateLookup(reference.specifier)) {
-        assertPrivate(reference.target);
+        assertContained(reference.target, dependencyRoots);
       }
     }
     const unresolvedPrivate = copiedGraph.unresolved.filter(
@@ -156,8 +155,6 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
       signal?.throwIfAborted();
     } catch (error) {
       signal?.throwIfAborted();
-      // Source edits cannot invalidate an already runnable copy. Without a
-      // supplied missing edge, candidate execution still owns optional imports.
       warnings.push(
         `Update checks could not inspect the original source for plugin ${entry.pluginId} (${entryFile}): ${String(error)}`,
       );
@@ -175,7 +172,6 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
   if (originals.length === 0) {
     return { copiedFiles: 0, warnings };
   }
-  // Fill missing private dependencies without comparing or overwriting existing bytes.
   const plan = await prepareUpdateCandidatePluginTrees({
     roots: new Map(
       originals
@@ -186,17 +182,20 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
     targetStateDir: privateRoot,
     candidateRoot,
   });
+  const normalizedAssets = selectUpdateCandidatePluginFileAssets(plan);
   const missing: typeof plan.entries = [];
   for (const entry of plan.entries) {
     const destination = project(entry.path);
-    assertPrivate(destination);
+    assertContained(destination);
     const existing = await fs.lstat(destination).catch(ignoreMissingUpdateCandidateFile);
     if (!existing) {
       missing.push(entry);
     } else if (
       (entry.kind === "directory" && !existing.isDirectory()) ||
       (entry.kind === "file" && !existing.isFile()) ||
-      (entry.kind === "symlink" && !existing.isSymbolicLink())
+      (entry.kind === "symlink" &&
+        !existing.isSymbolicLink() &&
+        !(normalizedAssets.has(entry.path) && existing.isFile()))
     ) {
       throw new Error(
         `Plugin dependency conflicts with the existing update snapshot: ${destination}`,
@@ -204,13 +203,16 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
     }
   }
   if (missing.length > 0) {
-    await copyUpdateCandidatePluginTrees(
-      { ...plan, entries: missing },
-      {
-        targetStateDir: privateRoot,
-        candidateRoot,
-      },
-    );
+    await copyUpdateCandidatePluginTrees(plan, {
+      targetStateDir: privateRoot,
+      candidateRoot,
+      onlyPaths: new Set(missing.map((entry) => entry.path)),
+    });
   }
-  return { copiedFiles: missing.filter((entry) => entry.kind === "file").length, warnings };
+  return {
+    copiedFiles: missing.filter(
+      (entry) => entry.kind === "file" || normalizedAssets.has(entry.path),
+    ).length,
+    warnings,
+  };
 }
