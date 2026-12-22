@@ -20,6 +20,7 @@ import type { ExecPolicyOverrides, ExecSessionDefaults } from "./exec-defaults.j
 import type { InstalledSkill } from "./installed-skill-catalog.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
+import type { SandboxContext } from "./sandbox/types.js";
 import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 import type { SpawnedToolContext } from "./spawned-context.js";
 import type { ToolFsPolicy } from "./tool-fs-policy.js";
@@ -96,7 +97,7 @@ export type OpenClawToolsOptions = {
   readDelegationConfig?: () => OpenClawConfig;
   githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;
-  sandbox?: import("./sandbox/types.js").SandboxContext | null;
+  sandbox?: SandboxContext | null;
   abortSignal?: AbortSignal;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
@@ -135,6 +136,7 @@ export type OpenClawToolsOptions = {
   mediaHostReadAllowed?: boolean;
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
+  sandboxWorkspace?: "session" | Pick<SandboxContext, "enabled" | "required" | "workspaceAccess">;
   cronSandboxContext?: CronToolOptions["sandboxContext"];
   pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];

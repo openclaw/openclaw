@@ -30,6 +30,7 @@ import {
 } from "../agents/local-model-lean.js";
 import { resolveCapturedOpenClawToolsFsPolicy } from "../agents/openclaw-tools.fs-policy.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
+import { sessionSandboxToolOptions } from "../agents/openclaw-tools.plugin-context.js";
 import {
   createSwarmCollectorWriteAuthority,
   resolveSwarmCollectorToolContext,
@@ -464,7 +465,10 @@ export async function resolveGatewayScopedTools(
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     progressCardVisibleInChat:
       surface === "loopback" ? params.progressCardVisibleInChat : undefined,
-    sandboxed,
+    ...sessionSandboxToolOptions(
+      sandboxRuntime,
+      params.preparedSandbox ?? (surface === "http" ? "session" : undefined),
+    ),
     pluginToolSandbox:
       params.memoryImportRead && sandbox
         ? { context: sandbox, pluginId: "knowledge", toolName: "knowledge_memory_import_progress" }
