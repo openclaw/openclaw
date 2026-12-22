@@ -51,7 +51,7 @@ export async function readPluginDependencyRoots(
         detail.detail.skills,
         signal,
         plan,
-        plan.root.installed ? plan.root.id : undefined,
+        plan.root.installed ? (plan.root.installedPluginId ?? plan.root.id) : undefined,
       )),
     );
     rows.push(pluginDependencyRow({ ...plan.root, name: detail.plugin.catalog.name }));

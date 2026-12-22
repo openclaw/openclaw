@@ -53,7 +53,7 @@ import {
   type PackageManifest,
 } from "./manifest.js";
 import {
-  preparePackEntryIds,
+  resolvePluginPackageEntryIds,
   resolvePackageRuntimeExtensions,
   resolvePackageSetupSource,
   type PackEntryIdHints,
@@ -73,7 +73,6 @@ import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import { groupPluginRecords } from "./record-groups.js";
 import { resolvePluginSourceRoots, type PluginSourceRoots } from "./roots.js";
 import { normalizePluginDependencySpecs } from "./status-dependencies-core.js";
 
@@ -398,31 +397,23 @@ export function resolvePluginPackageEntries(
     normalizeOptionalString(params.manifestId) ??
     derivePackagePluginIdHint(params.manifest?.name) ??
     path.basename(params.packageDir);
-  const entryIdSources = groupPluginRecords(
+  const resolved = resolvePluginPackageEntryIds(
+    packageId,
+    params.extensions,
     resolvePackageRuntimeExtensions(params),
-    ({ source }) =>
-      params.extensions.length > 1 ? packageId + "/" + path.parse(source).name : packageId,
   );
-  const entryIds = preparePackEntryIds(packageId, params.extensions, entryIdSources.keys());
-  const entries: ReturnType<typeof resolvePluginPackageEntries> = [];
-  for (const [idHint, sources] of entryIdSources) {
-    if (params.extensions.length > 1 && sources.length > 1) {
-      params.diagnostics.push({
-        level: "error",
-        pluginId: idHint,
-        source: params.sourceLabel,
-        message:
-          `plugin package entries collide on derived id "${idHint}" ` +
-          `(${sources.map((entry) => path.relative(params.packageDir, entry.source)).join(", ")}); ` +
-          "rename the entry files to unique basenames",
-      });
-      continue;
-    }
-    for (const entry of sources) {
-      entries.push({ ...entry, ...entryIds(entry.entryPath, idHint) });
-    }
+  for (const { id, sources } of resolved.collisions) {
+    params.diagnostics.push({
+      level: "error",
+      pluginId: id,
+      source: params.sourceLabel,
+      message:
+        `plugin package entries collide on derived id "${id}" ` +
+        `(${sources.map((source) => path.relative(params.packageDir, source)).join(", ")}); ` +
+        "rename the entry files to unique basenames",
+    });
   }
-  return entries;
+  return resolved.entries;
 }
 
 function isSourceCheckoutExtensionsDir(extensionsDir: string): boolean {

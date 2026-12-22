@@ -26,7 +26,7 @@ const packages = [
 ] as const;
 const catalogId = (ref: string) => "ch_" + Buffer.from(ref).toString("base64url");
 
-function setup(variant: "lazy" | "batch") {
+function setup(variant: "lazy" | "batch", planningError?: string) {
   const installed = new Set<string>();
   const writes: string[] = [];
   const plugin = (entry: (typeof packages)[number]) =>
@@ -46,6 +46,9 @@ function setup(variant: "lazy" | "batch") {
       throw new Error("Missing RPC params");
     }
     if (method === "plugins.catalog.get") {
+      if (planningError) {
+        throw new Error(planningError);
+      }
       const entry = packages.find((candidate) => catalogId(candidate.ref) === params.id);
       if (!entry) {
         throw new Error("Unknown package identity");
@@ -154,17 +157,18 @@ function setup(variant: "lazy" | "batch") {
           })),
         }),
   };
-  const view = mountSolid(
-    () => (
-      <ChatClawHubCard
-        recommendation={recommendation}
-        agentId="main"
-        sessionKey="agent:main:main"
-      />
-    ),
-    { wrapper: provider.wrapper },
-  );
-  return { view, writes };
+  const mount = () =>
+    mountSolid(
+      () => (
+        <ChatClawHubCard
+          recommendation={recommendation}
+          agentId="main"
+          sessionKey="agent:main:main"
+        />
+      ),
+      { wrapper: provider.wrapper },
+    );
+  return { view: mount(), writes, installed, mount };
 }
 
 it("shows newly discovered dependencies for consent instead of auto-installing from a lazy card", async () => {
@@ -198,4 +202,35 @@ it("renders one batch card and requests each selected package only once", async 
       true,
     ),
   );
+});
+
+it("rechecks completed requirements after a plugin is removed without reconnecting", async () => {
+  const { view, writes, installed, mount } = setup("batch");
+  await waitForSolid(() =>
+    expect(view.queryByRole("button", { name: "Install 3 items", exact: true })).not.toBeNull(),
+  );
+  view.getByRole("button", { name: "Install 3 items", exact: true }).click();
+  await waitForSolid(() =>
+    expect(view.queryByRole("button", { name: "Installed", exact: true })).not.toBeNull(),
+  );
+  view.unmount();
+  installed.delete(packages[1].ref);
+  const reopened = mount();
+  await waitForSolid(() =>
+    expect(reopened.queryByRole("button", { name: "Install 1 item", exact: true })).not.toBeNull(),
+  );
+  reopened.getByRole("button", { name: "Install 1 item", exact: true }).click();
+  await waitForSolid(() =>
+    expect(writes).toEqual([packages[1].ref, "gogcli", packages[0].ref, packages[1].ref]),
+  );
+});
+
+it("shows the actual planning error instead of an error accessor", async () => {
+  const { view, writes } = setup("batch", "Registry metadata is unavailable. Try again.");
+  await waitForSolid(() =>
+    expect(
+      view.queryByText("Registry metadata is unavailable. Try again.", { exact: true }),
+    ).not.toBeNull(),
+  );
+  expect(writes).toEqual([]);
 });

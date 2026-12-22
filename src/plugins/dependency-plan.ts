@@ -65,9 +65,19 @@ export async function buildPluginDependencyPlan(
       return manifest;
     },
   });
-  const installedRoot = local.plugins.find(
-    (plugin) => plugin.installed && (plugin.id === root.id || plugin.clawhubPackage === root.ref),
+  const runtimeIds = root.runtimeIds ?? [root.id];
+  const installedRoots = local.plugins.filter(
+    (plugin) =>
+      plugin.installed &&
+      (runtimeIds.includes(plugin.id) ||
+        plugin.id === root.id ||
+        plugin.clawhubPackage === root.ref),
   );
+  const matchesRoot = (plugin: (typeof installedRoots)[number]) =>
+    runtimeIds.includes(plugin.id) &&
+    plugin.version === root.version &&
+    plugin.clawhubPackage === root.ref;
+  const installedRoot = installedRoots.find(matchesRoot);
   const blockers = [...plan.blockers];
   for (const detail of details.values()) {
     const alreadyInstalled = local.plugins.some(
@@ -85,10 +95,8 @@ export async function buildPluginDependencyPlan(
     }
   }
   if (
-    installedRoot &&
-    (installedRoot.id !== root.id ||
-      installedRoot.version !== root.version ||
-      installedRoot.clawhubPackage !== root.ref)
+    installedRoots.some((plugin) => !matchesRoot(plugin)) ||
+    new Set(installedRoots.map((plugin) => plugin.id)).size !== installedRoots.length
   ) {
     blockers.push({
       path: [root.ref],
@@ -96,10 +104,21 @@ export async function buildPluginDependencyPlan(
         "An installed plugin has a conflicting package identity or version. Review it in Settings before installing dependencies.",
     });
   }
-  if (installedRoot && !installedRoot.enabled) {
+  if (installedRoots.some((plugin) => !plugin.enabled)) {
     blockers.push({
       path: [root.ref],
       message: "The required plugin is installed but disabled. Enable it explicitly in Settings.",
+    });
+  }
+  if (
+    installedRoot &&
+    runtimeIds.some(
+      (id) => !installedRoots.some((plugin) => plugin.id === id && matchesRoot(plugin)),
+    )
+  ) {
+    blockers.push({
+      path: [root.ref],
+      message: "The installed package is missing a required runtime entry. Review it in Settings.",
     });
   }
   return {
@@ -109,6 +128,10 @@ export async function buildPluginDependencyPlan(
       version: root.version,
       installed: Boolean(installedRoot),
       enabled: Boolean(installedRoot?.enabled),
+      ...(root.runtimeIds ? { runtimeIds: root.runtimeIds } : {}),
+      ...(installedRoot && installedRoot.id !== root.id
+        ? { installedPluginId: installedRoot.id }
+        : {}),
     },
     blockers,
     plugins: plan.plugins.map((plugin) => ({
@@ -117,6 +140,8 @@ export async function buildPluginDependencyPlan(
       version: plugin.version,
       installed: plugin.installed,
       enabled: plugin.enabled,
+      runtimeIds: plugin.runtimeIds,
+      installedPluginId: plugin.installedPluginId,
       path: plugin.path,
       name:
         (plugin.ref && details.get(plugin.ref)?.displayName) ||

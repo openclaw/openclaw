@@ -10,6 +10,8 @@ export const PluginDependencyPlanSchema = closedObject({
       version: NonEmptyString,
       installed: Type.Boolean(),
       enabled: Type.Boolean(),
+      runtimeIds: Type.Optional(Type.Array(NonEmptyString)),
+      installedPluginId: Type.Optional(NonEmptyString),
     }),
   ),
   plugins: Type.Array(
@@ -20,6 +22,8 @@ export const PluginDependencyPlanSchema = closedObject({
       installed: Type.Boolean(),
       enabled: Type.Boolean(),
       name: NonEmptyString,
+      runtimeIds: Type.Optional(Type.Array(NonEmptyString)),
+      installedPluginId: Type.Optional(NonEmptyString),
       skills: Type.Array(closedObject({ name: NonEmptyString }), { maxItems: 128 }),
       path: Type.Array(NonEmptyString, { maxItems: 32 }),
     }),

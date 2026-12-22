@@ -146,7 +146,7 @@ export function PluginDependencyGroup(props: {
             </div>
           }
         >
-          {formatUiError(error)}
+          {formatUiError(error())}
         </InlineAlert>
       )}
     >

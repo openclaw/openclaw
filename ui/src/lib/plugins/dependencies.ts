@@ -20,7 +20,12 @@ export type PluginDependency = {
   description?: string;
 } & (
   | { kind?: "cli"; source: PluginsSkillsReadParams; digest: string; installId?: string }
-  | { kind: "plugin"; catalogId?: string; request?: PluginInstallRequest }
+  | {
+      kind: "plugin";
+      catalogId?: string;
+      request?: PluginInstallRequest;
+      runtimeIds?: readonly string[];
+    }
   | { kind: "blocked" }
   | { kind: "skill-cli"; skillName: string; installId: string }
 );
@@ -82,27 +87,50 @@ export function cliDependencyRows(
 export function mergePluginDependencies(rows: readonly PluginDependency[]): PluginDependency[] {
   const merged = new Map<string, PluginDependency>();
   const packages = new Map<string, { version?: string; id?: string }>();
+  const identities = new Map<string, { packageName: string; version?: string }>();
   for (const row of rows) {
+    const previous = merged.get(row.id);
     if (row.kind === "plugin" && row.request?.source === "clawhub") {
       const request = row.request;
-      const previous = packages.get(request.packageName);
+      const previousPackage = packages.get(request.packageName);
+      const ownerConflict =
+        previous?.kind === "plugin" &&
+        previous.request?.source === "clawhub" &&
+        previous.request.packageName !== request.packageName;
+      const runtimeIds = row.runtimeIds ?? [request.expectedPluginId ?? row.id];
+      const runtimeConflict = runtimeIds.find((id) => {
+        const provider = identities.get(id.toLowerCase());
+        return (
+          provider &&
+          (provider.packageName !== request.packageName || provider.version !== request.version)
+        );
+      });
       if (
-        previous &&
-        (previous.version !== request.version || previous.id !== request.expectedPluginId)
+        ownerConflict ||
+        runtimeConflict ||
+        (previousPackage &&
+          (previousPackage.version !== request.version ||
+            previousPackage.id !== request.expectedPluginId))
       ) {
-        const id = "conflict:" + request.packageName;
+        const name = runtimeConflict ?? request.packageName;
+        const id = "conflict:" + name;
         merged.set(id, {
           kind: "blocked",
           id,
-          name: request.packageName,
+          name,
           bins: [],
           installed: false,
-          blocked: t("chat.clawhub.dependencyVersionConflict", { name: request.packageName }),
+          blocked: t("chat.clawhub.dependencyVersionConflict", { name }),
         });
       }
       packages.set(request.packageName, { version: request.version, id: request.expectedPluginId });
+      for (const id of runtimeIds) {
+        identities.set(id.toLowerCase(), {
+          packageName: request.packageName,
+          version: request.version,
+        });
+      }
     }
-    const previous = merged.get(row.id);
     if (!previous) {
       merged.set(row.id, row);
     } else if (
@@ -122,6 +150,7 @@ export function mergePluginDependencies(rows: readonly PluginDependency[]): Plug
 }
 
 export type DependencyInstallProgress = {
+  reviewedRows: readonly PluginDependency[];
   running: boolean;
   active?: string;
   completed: ReadonlySet<string>;
@@ -182,10 +211,12 @@ class PluginDependencyOperations {
       return Promise.resolve(false);
     }
     const previous = this.progress.get(key);
+    const retained = previous?.reviewedRows === rows ? previous.completed : undefined;
     const progress: DependencyInstallProgress = {
+      reviewedRows: rows,
       running: true,
       completed: new Set(
-        rows.filter((row) => row.installed || previous?.completed.has(row.id)).map((row) => row.id),
+        rows.filter((row) => row.installed || retained?.has(row.id)).map((row) => row.id),
       ),
       warnings: [],
     };
@@ -263,7 +294,7 @@ class PluginDependencyOperations {
 export function pluginDependencyRow(
   dependency: Pick<
     PluginDependencyPlan["plugins"][number],
-    "id" | "ref" | "version" | "name" | "installed"
+    "id" | "ref" | "version" | "name" | "installed" | "runtimeIds"
   >,
 ): Extract<PluginDependency, { kind: "plugin" }> {
   const catalogId = dependency.ref
@@ -276,6 +307,7 @@ export function pluginDependencyRow(
     bins: [],
     description: dependency.ref ? dependency.ref + "@" + dependency.version : dependency.id,
     installed: dependency.installed,
+    runtimeIds: dependency.runtimeIds,
     catalogId: catalogId ?? undefined,
     request:
       dependency.ref && dependency.version
@@ -311,7 +343,7 @@ export async function readPluginDependencies(
           dependency.skills,
           signal,
           undefined,
-          dependency.installed ? dependency.id : undefined,
+          dependency.installed ? (dependency.installedPluginId ?? dependency.id) : undefined,
         )),
       );
     }

@@ -10,6 +10,35 @@ vi.mock("./clawhub-client.js", () => ({
   withClawHubResponse: io.response,
 }));
 
+function registry(
+  content: string,
+  metadata: Record<string, unknown>,
+  sources: string[],
+  prefix = "",
+) {
+  const files = new Map([
+    [prefix + "openclaw.plugin.json", Buffer.from(content)],
+    [prefix + "package.json", Buffer.from(JSON.stringify(metadata))],
+    ...sources.map((source): [string, Buffer] => [prefix + source, Buffer.from("export {};")]),
+  ]);
+  io.json.mockResolvedValue({
+    package: { name: metadata.name },
+    version: {
+      version: metadata.version,
+      files: [...files].map(([path, bytes]) => ({
+        path,
+        size: bytes.length,
+        sha256: sha256Hex(bytes),
+      })),
+    },
+  });
+  io.response.mockImplementation(async (params, read) =>
+    read({ response: { ok: true, filePath: params.search.path } }),
+  );
+  io.bytes.mockImplementation(async ({ response }) => files.get(response.filePath));
+  return files;
+}
+
 it.each([
   JSON.stringify({
     id: "reporting",
@@ -20,16 +49,11 @@ it.each([
 ])(
   "reads dependency references only from the exact integrity-verified manifest %#",
   async (content) => {
-    const bytes = Buffer.from(content);
-    io.json.mockResolvedValue({
-      package: { name: "@example/reporting" },
-      version: {
-        version: "2.0.0",
-        files: [{ path: "openclaw.plugin.json", size: bytes.length, sha256: sha256Hex(bytes) }],
-      },
-    });
-    io.response.mockImplementation(async (_params, read) => read({ response: { ok: true } }));
-    io.bytes.mockResolvedValue(bytes);
+    registry(
+      content,
+      { name: "@example/reporting", version: "2.0.0", openclaw: { extensions: ["./index.js"] } },
+      ["index.js"],
+    );
     expect(
       await fetchClawHubPluginDependencies({ packageName: "@example/reporting", version: "2.0.0" }),
     ).toEqual({
@@ -52,3 +76,79 @@ it.each([
     ).rejects.toThrow("selected plugin version");
   },
 );
+
+it.each([
+  {
+    extensions: ["./storage.js", "./search.js"],
+    sources: ["storage.js", "search.js"],
+    runtimeExtensions: undefined,
+    prefix: "",
+  },
+  {
+    extensions: ["./src/storage.ts", "./src/search.ts"],
+    sources: ["dist/one.js", "dist/two.js"],
+    runtimeExtensions: ["./dist/one.js", "./dist/two.js"],
+    prefix: "",
+  },
+  {
+    extensions: ["./src/storage.ts", "./src/search.ts"],
+    sources: ["dist/storage.js", "dist/search.js"],
+    runtimeExtensions: undefined,
+    prefix: "",
+  },
+  {
+    extensions: ["./storage.js", "./search.js"],
+    sources: ["storage.js", "search.js"],
+    runtimeExtensions: undefined,
+    prefix: "package/",
+  },
+])(
+  "resolves native multi-entry identities from verified package metadata %#",
+  async ({ extensions, sources, runtimeExtensions, prefix }) => {
+    registry(
+      '{ id: "pack" }',
+      { name: "@example/pack", version: "1.0.0", openclaw: { extensions, runtimeExtensions } },
+      sources,
+      prefix,
+    );
+    expect(
+      await fetchClawHubPluginDependencies({ packageName: "@example/pack", version: "1.0.0" }),
+    ).toMatchObject({ id: "pack", runtimeIds: ["pack/storage", "pack/search"] });
+  },
+);
+
+it("verifies package.json integrity before using its runtime identities", async () => {
+  const files = registry(
+    '{ id: "pack" }',
+    {
+      name: "@example/pack",
+      version: "1.0.0",
+      openclaw: { extensions: ["./storage.js", "./search.js"] },
+    },
+    ["storage.js", "search.js"],
+  );
+  io.bytes.mockImplementation(async ({ response }) =>
+    response.filePath === "package.json" ? Buffer.from("changed") : files.get(response.filePath),
+  );
+  await expect(
+    fetchClawHubPluginDependencies({ packageName: "@example/pack", version: "1.0.0" }),
+  ).rejects.toThrow("integrity verification");
+});
+
+it("rejects native runtime basename collisions instead of claiming their entries", async () => {
+  registry(
+    '{ id: "pack" }',
+    {
+      name: "@example/pack",
+      version: "1.0.0",
+      openclaw: {
+        extensions: ["./src/storage.ts", "./src/search.ts"],
+        runtimeExtensions: ["./one/index.js", "./two/index.js"],
+      },
+    },
+    ["one/index.js", "two/index.js"],
+  );
+  await expect(
+    fetchClawHubPluginDependencies({ packageName: "@example/pack", version: "1.0.0" }),
+  ).rejects.toThrow("identities collide");
+});

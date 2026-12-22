@@ -10,6 +10,7 @@ export type PluginDependencyNode = {
   id: string;
   ref: string;
   version: string;
+  runtimeIds?: string[];
   requiresPlugins?: string[];
   pluginDependencies?: PluginDependencyReferences;
 };
@@ -23,6 +24,8 @@ type InstalledPluginDependency = {
 
 type ResolvedPluginDependency = InstalledPluginDependency & {
   installed: boolean;
+  installedPluginId?: string;
+  runtimeIds?: string[];
   path: string[];
 };
 
@@ -51,7 +54,19 @@ export async function resolvePluginDependencyGraph({
 }: ResolvePluginDependencyGraphOptions): Promise<PluginDependencyGraph> {
   const blockers: PluginDependencyBlocker[] = [];
   const states = new Map<string, DependencyState>();
-  const packages = new Map<string, { id: string; version?: string; path: string[] }>();
+  const packages = new Map<
+    string,
+    { id: string; version?: string; path: string[]; runtimeIds?: string[] }
+  >();
+  const metadata = new Map<string, PluginDependencyNode>([[root.ref, root]]);
+  const providers = new Map(
+    (root.runtimeIds ?? [root.id]).map((id) => [normalizePluginPolicyId(id), root.ref]),
+  );
+  const installOwners = new Map([[normalizePluginPolicyId(root.id), root.ref]]);
+  const rootKey =
+    root.runtimeIds && !root.runtimeIds.includes(root.id)
+      ? "\0root"
+      : normalizePluginPolicyId(root.id);
   const legacy: { id: string; path: string[] }[] = [];
   const installedById = new Map<string, InstalledPluginDependency[]>();
   const installedByRef = new Map<string, InstalledPluginDependency[]>();
@@ -75,7 +90,7 @@ export async function resolvePluginDependencyGraph({
       return undefined;
     }
     const owner = packages.get(ref);
-    if (owner && (owner.id !== id || owner.version !== version)) {
+    if (owner && (owner.version !== version || !(owner.runtimeIds ?? [owner.id]).includes(id))) {
       block(
         path,
         `Conflicting identity or version for package ${ref} (via ${owner.path.join(" -> ")})`,
@@ -104,17 +119,14 @@ export async function resolvePluginDependencyGraph({
     if (row && !row.enabled) {
       block(path, `Installed plugin ${id} is disabled; enable it explicitly`);
     }
-    for (const other of installedByRef.get(ref) ?? []) {
-      if (other.id !== id) {
-        block(path, `Installed package ${ref} has a different runtime identity: ${other.id}`);
-      }
-    }
     const state: DependencyState = {
       plugin: { id, ref, version, installed: Boolean(row), enabled: row?.enabled ?? false, path },
       edges: [],
     };
     states.set(key, state);
-    packages.set(ref, { id, version, path });
+    if (!owner) {
+      packages.set(ref, { id, version, path });
+    }
     return state;
   };
   const visit = async (node: PluginDependencyNode, state: DependencyState) => {
@@ -148,7 +160,6 @@ export async function resolvePluginDependencyGraph({
       return;
     }
     state.edges = ids;
-    const pending: { id: string; state: DependencyState; ref: string; version: string }[] = [];
     for (const id of ids) {
       const dependencyPath = [...path, id];
       const reference = Object.hasOwn(references, id) ? references[id] : undefined;
@@ -157,29 +168,72 @@ export async function resolvePluginDependencyGraph({
         continue;
       }
       const child = reserve(id, reference.ref, reference.version, dependencyPath);
-      if (child) {
-        pending.push({ id, state: child, ...reference });
+      if (!child) {
+        continue;
       }
-    }
-    for (const child of pending) {
       try {
-        const loaded = await load(child.ref, child.version);
+        const loaded =
+          metadata.get(reference.ref) ?? (await load(reference.ref, reference.version));
+        const runtimeIds = loaded.runtimeIds ?? [loaded.id];
         if (
-          loaded.id !== child.id ||
-          loaded.ref !== child.ref ||
-          loaded.version !== child.version
+          !runtimeIds.includes(id) ||
+          loaded.ref !== reference.ref ||
+          loaded.version !== reference.version
         ) {
           block(
-            child.state.plugin.path,
-            `Loaded plugin does not match declared identity ${child.id} (${child.ref}@${child.version})`,
+            child.plugin.path,
+            `Loaded plugin does not match declared identity ${id} (${reference.ref}@${reference.version})`,
           );
           continue;
         }
-        await visit(loaded, child.state);
+        metadata.set(reference.ref, loaded);
+        packages.get(reference.ref)!.runtimeIds = runtimeIds;
+        const installOwner = normalizePluginPolicyId(loaded.id);
+        const existingOwner = installOwners.get(installOwner);
+        if (existingOwner && existingOwner !== reference.ref) {
+          block(dependencyPath, `Conflicting package installation identity ${loaded.id}`);
+        } else {
+          installOwners.set(installOwner, reference.ref);
+        }
+        for (const runtimeId of runtimeIds) {
+          const key = normalizePluginPolicyId(runtimeId);
+          const provider = providers.get(key);
+          if (provider && provider !== reference.ref) {
+            block(dependencyPath, `Conflicting identity or version for plugin ${runtimeId}`);
+          } else {
+            providers.set(key, reference.ref);
+          }
+        }
+        const installedPackage = installedByRef.get(reference.ref) ?? [];
+        for (const other of installedPackage) {
+          if (!runtimeIds.includes(other.id)) {
+            block(
+              dependencyPath,
+              `Installed package ${reference.ref} has a different runtime identity: ${other.id}`,
+            );
+          } else if (other.id !== id && other.version !== reference.version) {
+            block(
+              dependencyPath,
+              `Installed plugin ${other.id} does not match ${reference.ref}@${reference.version}; automatic upgrades are not allowed`,
+            );
+          }
+        }
+        if (
+          !child.plugin.installed &&
+          installedPackage.some(
+            (other) => runtimeIds.includes(other.id) && other.version === reference.version,
+          )
+        ) {
+          block(
+            dependencyPath,
+            `Installed package ${reference.ref} is missing required runtime entry ${id}`,
+          );
+        }
+        await visit(loaded, child);
       } catch {
         block(
-          child.state.plugin.path,
-          `Unable to load dependency metadata for ${child.ref}@${child.version}`,
+          child.plugin.path,
+          `Unable to load dependency metadata for ${reference.ref}@${reference.version}`,
         );
       }
     }
@@ -210,8 +264,13 @@ export async function resolvePluginDependencyGraph({
     },
     edges: [],
   };
-  states.set(normalizePluginPolicyId(root.id), rootState);
-  packages.set(root.ref, { id: root.id, version: root.version, path: [root.id] });
+  states.set(rootKey, rootState);
+  packages.set(root.ref, {
+    id: root.id,
+    version: root.version,
+    path: [root.id],
+    runtimeIds: root.runtimeIds,
+  });
   await visit(root, rootState);
   for (const { id, path } of legacy) {
     const key = normalizePluginPolicyId(id);
@@ -236,18 +295,22 @@ export async function resolvePluginDependencyGraph({
     }
     if (row.ref) {
       const owner = packages.get(row.ref);
-      if (owner && (owner.id !== id || owner.version !== row.version)) {
+      if (
+        owner &&
+        (!(owner.runtimeIds ?? [owner.id]).includes(id) || owner.version !== row.version)
+      ) {
         block(
           path,
           `Conflicting identity or version for package ${row.ref} (via ${owner.path.join(" -> ")})`,
         );
-      } else {
+      } else if (!owner) {
         packages.set(row.ref, { id, version: row.version, path });
       }
     }
     states.set(key, { plugin: { ...row, id, installed: true, path }, edges: [] });
   }
   const plugins: ResolvedPluginDependency[] = [];
+  const emitted = new Set<string>([root.ref]);
   const active = new Set<string>();
   const completed = new Map<string, string[]>();
   const order = (id: string, path: string[]): string[] => {
@@ -265,7 +328,7 @@ export async function resolvePluginDependencyGraph({
       return [];
     }
     active.add(key);
-    let longest = [id];
+    let longest = [state.plugin.id];
     for (const edge of state.edges) {
       const childPath = order(edge, [...path, edge]);
       if (childPath.length + 1 > longest.length) {
@@ -274,12 +337,24 @@ export async function resolvePluginDependencyGraph({
     }
     active.delete(key);
     completed.set(key, longest);
-    if (key !== normalizePluginPolicyId(root.id)) {
-      plugins.push(state.plugin);
+    if (key !== rootKey && (!state.plugin.ref || !emitted.has(state.plugin.ref))) {
+      const node = state.plugin.ref ? metadata.get(state.plugin.ref) : undefined;
+      plugins.push({
+        ...state.plugin,
+        ...(node
+          ? { id: node.id, ...(node.runtimeIds ? { runtimeIds: node.runtimeIds } : {}) }
+          : {}),
+        ...(state.plugin.installed && node && node.id !== state.plugin.id
+          ? { installedPluginId: state.plugin.id }
+          : {}),
+      });
+      if (state.plugin.ref) {
+        emitted.add(state.plugin.ref);
+      }
     }
     return longest;
   };
-  const longest = order(root.id, [root.id]);
+  const longest = order(rootKey, [root.id]);
   if (longest.length > 17) {
     block(longest, "Plugin dependency graph exceeds the maximum depth of 16");
   }

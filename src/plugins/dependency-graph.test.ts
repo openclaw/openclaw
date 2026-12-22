@@ -52,6 +52,92 @@ function fixture(
 }
 
 describe("resolvePluginDependencyGraph", () => {
+  it("resolves verified sibling runtime entries with one package load and installation", async () => {
+    const leaf = node("leaf");
+    const pack = node("pack", [leaf], { runtimeIds: ["pack/storage", "pack/search"] });
+    const input = fixture([pack, leaf]);
+    const result = await resolvePluginDependencyGraph({
+      root: node("root", [], {
+        pluginDependencies: Object.fromEntries(
+          pack.runtimeIds!.map((id) => [id, { ref: pack.ref, version: pack.version }]),
+        ),
+      }),
+      ...input,
+    });
+    expect(result.blockers).toEqual([]);
+    expect(result.plugins.map(({ id }) => id)).toEqual(["leaf", "pack"]);
+    expect(input.load.mock.calls).toEqual([
+      [pack.ref, pack.version],
+      [leaf.ref, leaf.version],
+    ]);
+  });
+
+  it("reuses installed sibling entries without confusing their package owner", async () => {
+    const pack = node("pack", [], { runtimeIds: ["pack/storage", "pack/search"] });
+    const result = await resolvePluginDependencyGraph({
+      root: node("root", [], {
+        pluginDependencies: { "pack/storage": { ref: pack.ref, version: pack.version } },
+      }),
+      ...fixture(
+        [pack],
+        pack.runtimeIds!.map((id) => ({ id, ref: pack.ref, version: pack.version, enabled: true })),
+      ),
+    });
+    expect(result.blockers).toEqual([]);
+    expect(result.plugins).toMatchObject([
+      { id: "pack", installed: true, installedPluginId: "pack/storage" },
+    ]);
+  });
+  it("rejects an unprovided runtime before following its package dependencies", async () => {
+    const leaf = node("leaf");
+    const pack = node("pack", [leaf], { runtimeIds: ["pack/storage", "pack/search"] });
+    const input = fixture([pack, leaf]);
+    const result = await resolvePluginDependencyGraph({
+      root: node("root", [], {
+        pluginDependencies: { "pack/missing": { ref: pack.ref, version: pack.version } },
+      }),
+      ...input,
+    });
+    expect(result.blockers).toEqual([
+      {
+        path: ["root", "pack/missing"],
+        message: expect.stringContaining("does not match declared identity"),
+      },
+    ]);
+    expect(input.load.mock.calls).toEqual([[pack.ref, pack.version]]);
+  });
+
+  it.each(["missing", "disabled"] as const)(
+    "does not hide a %s required runtime behind its installed sibling",
+    async (problem) => {
+      const pack = node("pack", [], { runtimeIds: ["pack/storage", "pack/search"] });
+      const installed = pack.runtimeIds!.map((id) => ({
+        id,
+        ref: pack.ref,
+        version: pack.version,
+        enabled: true,
+      }));
+      if (problem === "missing") {
+        installed.pop();
+      } else {
+        installed[1]!.enabled = false;
+      }
+      const result = await resolvePluginDependencyGraph({
+        root: node("root", [], {
+          pluginDependencies: Object.fromEntries(
+            pack.runtimeIds!.map((id) => [id, { ref: pack.ref, version: pack.version }]),
+          ),
+        }),
+        ...fixture([pack], installed),
+      });
+      expect(
+        result.blockers.some((blocker) =>
+          blocker.message.includes(problem === "missing" ? "missing required runtime" : "disabled"),
+        ),
+      ).toBe(true);
+    },
+  );
+
   it("excludes a dependency-free root without loading it", async () => {
     const input = fixture([]);
     expect(await resolvePluginDependencyGraph({ root: node("root"), ...input })).toEqual({

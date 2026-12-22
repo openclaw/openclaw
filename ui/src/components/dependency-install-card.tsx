@@ -19,7 +19,7 @@ export type DependencyInstallRow = {
 
 export function presentPluginDependencies(
   dependencies: readonly PluginDependency[],
-  progress: Pick<DependencyInstallProgress, "active" | "completed"> | undefined,
+  progress: Pick<DependencyInstallProgress, "active" | "completed" | "reviewedRows"> | undefined,
   openDetails: (catalogId: string) => void,
 ): DependencyInstallRow[] {
   return dependencies.map((dependency): DependencyInstallRow => {
@@ -30,7 +30,8 @@ export function presentPluginDependencies(
       kind: dependency.kind === "plugin" ? "plugin" : "cli",
       description: dependency.blocked ?? dependency.description ?? dependency.bins.join(", "),
       status:
-        dependency.installed || progress?.completed.has(dependency.id)
+        dependency.installed ||
+        (progress?.reviewedRows === dependencies && progress.completed.has(dependency.id))
           ? "installed"
           : dependency.blocked
             ? "blocked"

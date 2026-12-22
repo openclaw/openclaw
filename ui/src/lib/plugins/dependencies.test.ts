@@ -6,6 +6,8 @@ import { registeredSkillDependencies } from "../skills/dependency-plan.ts";
 import {
   readPluginDependencies,
   pluginDependencyOperations,
+  mergePluginDependencies,
+  pluginDependencyRow,
   type PluginDependency,
 } from "./dependencies.ts";
 
@@ -25,6 +27,29 @@ const row: PluginDependency = {
   digest: "a".repeat(64),
   installId: "node",
 };
+
+it("blocks conflicting runtime identities across batch roots before any installation", async () => {
+  const rows = mergePluginDependencies(
+    ["@alpha/storage", "@beta/storage"].map((ref) =>
+      pluginDependencyRow({
+        id: "storage",
+        ref,
+        version: "1.0.0",
+        name: "Storage",
+        installed: false,
+      }),
+    ),
+  );
+  expect(rows.some((dependency) => dependency.kind === "blocked")).toBe(true);
+  const { client, request } = createClient(async () => ({ ok: true, message: "Installed" }));
+  const { gateway } = createGateway(client);
+  const install = vi.fn(async () => ({}));
+  expect(
+    await pluginDependencyOperations(gateway).run("conflicting-roots", rows, undefined, install),
+  ).toBe(false);
+  expect(install).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("shares CLI row selection while preserving native skill targets, bin order, and missing installers", () => {
   const skill = createSkill({
@@ -112,6 +137,11 @@ it("serializes dependency installation, shares repeated clicks, and retains comp
     completed: new Set(["cli"]),
   });
   expect(notify).toHaveBeenCalled();
+  expect(await owner.run("fixture", rows, "research")).toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls[2]?.[1]).toMatchObject({ installId: "second" });
+  expect(await owner.run("fixture", rows, "research")).toBe(true);
+  expect(request).toHaveBeenCalledTimes(3);
   stop();
 });
 
@@ -130,4 +160,67 @@ it("does not install present binaries or continue after the connection changes",
   expect(await pending).toBe(false);
   expect(request).toHaveBeenCalledTimes(1);
   expect(owner.progress.size).toBe(0);
+});
+
+it("compares verified runtime claims across different package-level rows", () => {
+  const rows = mergePluginDependencies([
+    pluginDependencyRow({
+      id: "pack",
+      ref: "@alpha/pack",
+      version: "1.0.0",
+      name: "Pack",
+      installed: false,
+      runtimeIds: ["pack/storage"],
+    }),
+    pluginDependencyRow({
+      id: "pack/storage",
+      ref: "@beta/storage",
+      version: "1.0.0",
+      name: "Storage",
+      installed: false,
+    }),
+  ]);
+  expect(rows.some((dependency) => dependency.kind === "blocked")).toBe(true);
+});
+
+it("reads installed skills by runtime entry but installs by package owner", async () => {
+  const { client, request } = createClient(async () => ({
+    name: "mail",
+    rootPath: "skills/mail",
+    entryPath: "SKILL.md",
+    inventoryComplete: true,
+    files: [],
+    directories: [],
+    dependencies: { digest: row.digest, binaries: [], installers: [] },
+  }));
+  const rows = await readPluginDependencies(
+    client,
+    source.catalogId,
+    source.version,
+    [],
+    new AbortController().signal,
+    {
+      blockers: [],
+      plugins: [
+        {
+          id: "pack",
+          ref: "@example/pack",
+          version: "1.0.0",
+          name: "Pack",
+          installed: true,
+          enabled: true,
+          installedPluginId: "pack/storage",
+          runtimeIds: ["pack/storage", "pack/search"],
+          skills: [{ name: "mail" }],
+          path: ["root", "pack/storage"],
+        },
+      ],
+    },
+  );
+  expect(request).toHaveBeenCalledWith(
+    "plugins.skills.read",
+    expect.objectContaining({ source: "installed", pluginId: "pack/storage" }),
+    expect.anything(),
+  );
+  expect(rows).toMatchObject([{ kind: "plugin", request: { expectedPluginId: "pack" } }]);
 });
