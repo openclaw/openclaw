@@ -1,4 +1,5 @@
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
@@ -40,6 +41,36 @@ function readProviderErrorField(
   return typeof value === "string" || (typeof value === "number" && Number.isFinite(value))
     ? normalizeStringifiedOptionalString(value)
     : undefined;
+}
+
+function isGenericTransportCode(code: string | undefined): boolean {
+  return (
+    !code ||
+    code === "401" ||
+    code === "403" ||
+    code === "ERR_BAD_REQUEST" ||
+    code === "ERR_BAD_RESPONSE"
+  );
+}
+
+function readMessageOnlyGatewayBody(message?: string) {
+  if (!message?.endsWith("}")) {
+    return undefined;
+  }
+  const start = message.indexOf("{");
+  if (start < 0) {
+    return undefined;
+  }
+  const prefix = message.slice(0, start).trim();
+  if (
+    prefix &&
+    !/^(?:(?:Google Interactions API error )?(?:HTTP )?(?:401|403)|(?:[a-z][\w-]* )?API error \((?:401|403)\)):?$/i.test(
+      prefix,
+    )
+  ) {
+    return undefined;
+  }
+  return safeParseJsonRecord(message.slice(start));
 }
 
 function readCauseCode(error: Record<string, unknown>): string | undefined {
@@ -108,16 +139,33 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   if (rawMetadata && !errorMessage.includes(rawMetadata)) {
     errorMessage += `\n${rawMetadata}`;
   }
-  // Gateways may use a top-level string error rather than a provider error object.
-  // Preserve only a machine label before the diagnostic body is clipped.
-  const bodyErrorLabel = readTransportDiagnosticLabel(asOptionalRecord(bodyValue)?.error);
-  const errorCode =
+  const explicitCode =
     readProviderErrorField(error, "errorCode") ??
     readProviderErrorField(error, "code") ??
     readProviderErrorField(nestedError, "code") ??
-    (error ? readCauseCode(error) : undefined) ??
-    (typeof bodyErrorLabel === "string" ? bodyErrorLabel : undefined) ??
-    (status === undefined ? undefined : String(status));
+    (error?.cause ? readCauseCode(error) : undefined);
+  let errorCode = explicitCode ?? (status === undefined ? undefined : String(status));
+  if (
+    (status === undefined || status === 401 || status === 403) &&
+    isGenericTransportCode(explicitCode)
+  ) {
+    const record =
+      bodyValue === undefined
+        ? readMessageOnlyGatewayBody(originalMessage)
+        : typeof bodyValue === "string" && body
+          ? safeParseJsonRecord(body)
+          : asOptionalRecord(bodyValue);
+    const label = record?.error;
+    if (
+      (label === "not_in_session" || label === "credential_not_found" || label === "no_service") &&
+      isGenericTransportCode(readProviderErrorField(record, "code"))
+    ) {
+      errorCode =
+        label === "not_in_session"
+          ? "gateway_provider_not_in_session"
+          : "gateway_credential_missing";
+    }
+  }
   const errorType =
     readProviderErrorField(error, "errorType") ??
     readProviderErrorField(error, "type") ??

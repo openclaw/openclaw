@@ -12,7 +12,8 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     "api_key_rejected",
     "api_key_expired",
     "free_tier_client_restricted",
-    "credential_not_found",
+    "gateway_credential_missing",
+    "gateway_provider_not_in_session",
   ]) {
     const cause = readRunFailureCause({ provider: "fixture", providerErrorCode: code });
     expect(cause).toEqual({ provider: "fixture", code });
@@ -227,7 +228,16 @@ describe("provider notice presentation", () => {
       },
     ],
     [
-      { code: "credential_not_found", failoverReason: "auth" },
+      { code: "gateway_provider_not_in_session", failoverReason: "auth" },
+      {
+        title: "Provider outside this session",
+        description:
+          "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+        recoveries: ["retry"],
+      },
+    ],
+    [
+      { code: "gateway_credential_missing", failoverReason: "auth" },
       {
         title: "Credentials not found",
         description:

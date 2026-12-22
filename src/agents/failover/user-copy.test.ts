@@ -28,7 +28,7 @@ describe("failover user copy", () => {
       "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
     expect(sanitizedCopy(raw, { errorContext: true })).toBe(expected);
     expect(resolveReplyFailoverFacts(new Error(raw), raw).providerRequestError).toEqual({
-      code: "credential_not_found",
+      code: "gateway_credential_missing",
       userMessage: expected,
     });
     expect(
@@ -38,6 +38,16 @@ describe("failover user copy", () => {
         status: 401,
       })?.userMessage,
     ).toBe(`⚠️ ${AUTH_INVALID_TOKEN_USER_TEXT}`);
+  });
+  it("does not suggest gateway recovery for a conflicting explicit status", () => {
+    expect(
+      resolveProviderRequestFailureCopy({
+        rawError: '{"error":"no_service"}',
+        status: 503,
+        classification: { kind: "reason", reason: "overloaded" },
+        facet: null,
+      })?.code,
+    ).not.toBe("gateway_credential_missing");
   });
   it("names the provider instead of showing its id", () => {
     const login = (provider: string) =>

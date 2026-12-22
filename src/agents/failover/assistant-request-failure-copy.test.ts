@@ -57,6 +57,88 @@ describe("renderAssistantRequestFailureCopy", () => {
     formatUserFacingAssistantErrorText(assistant),
     renderRecordedAssistantFailureCopy(assistant),
   ];
+  it.each(["no_service", "not_in_session", "credential_not_found"])(
+    "does not treat a provider SDK code as a credential gateway response: %s",
+    (code) => {
+      const projection = projectProviderError({
+        status: 401,
+        code,
+        error: { code, message: "Provider offline" },
+      });
+      expect(projection.errorCode).toBe(code);
+      for (const text of copies(makeAssistant(projection))) {
+        expect(text).not.toContain("credential gateway");
+      }
+    },
+  );
+  it.each([
+    [true, true],
+    [false, true],
+    [true, false],
+    [false, false],
+  ])(
+    "checks both diagnostics before gateway guidance (code in body: %s, with label: %s)",
+    (inBody, withLabel) => {
+      const summary = JSON.stringify({ error: "no_service" });
+      const detail = JSON.stringify({
+        ...(withLabel ? { error: "no_service" } : {}),
+        code: "invalid_api_key",
+      });
+      const assistant = makeAssistant({
+        stopReason: "error",
+        errorCode: "401",
+        errorMessage: "401 " + (inBody ? summary : detail),
+        errorBody: inBody ? detail : summary,
+      });
+      for (const copy of copies(assistant)) {
+        expect(copy).toBeTruthy();
+        expect(copy).not.toContain("credential gateway");
+      }
+    },
+  );
+  it.each(["invalid_api_key", "api_key_expired"])(
+    "preserves specific provider code %s over a gateway-like body and raw message",
+    (code) => {
+      const body = JSON.stringify({ error: "no_service", message: "Provider rejected the key" });
+      const projection = projectProviderError({
+        status: 401,
+        code,
+        message: `401 ${body}`,
+        errorBody: JSON.parse(body),
+      });
+      expect(projection.errorCode).toBe(code);
+      for (const text of copies(makeAssistant(projection))) {
+        expect(text).not.toContain("credential gateway");
+      }
+      const error = Object.assign(new Error(projection.errorMessage), { code });
+      expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.code).not.toBe(
+        "gateway_credential_missing",
+      );
+    },
+  );
+  it("keeps genuine gateway recovery after a verbose body is clipped despite a generic SDK code", () => {
+    const projection = projectProviderError({
+      status: 401,
+      code: "ERR_BAD_REQUEST",
+      errorBody: { error: "no_service", message: "private guidance ".repeat(400) },
+    });
+    for (const text of copies(makeAssistant(projection))) {
+      expect(text).toContain("credential gateway");
+    }
+  });
+  it("does not misdiagnose a 503 outage as a gateway credential failure", () => {
+    const projection = projectProviderError({
+      status: 503,
+      errorBody: { error: "no_service", message: "offline" },
+    });
+    for (const text of copies(makeAssistant(projection))) {
+      expect(text).not.toContain("credential gateway");
+    }
+    expect(
+      resolveReplyFailoverFacts(new Error(projection.errorMessage), projection.errorMessage)
+        .providerRequestError?.code,
+    ).not.toBe("gateway_credential_missing");
+  });
   it("preserves safe expired-key recovery in terminal output and history", () => {
     const raw = "401 PRIVATE_PROVIDER_DETAIL Authorization: Bearer synthetic-secret-canary";
     const expiredKeyCopy =

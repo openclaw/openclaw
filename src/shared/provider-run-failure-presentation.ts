@@ -5,15 +5,16 @@ import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
-  GATEWAY_CREDENTIAL_ERROR_TITLE,
-  GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import bundledProviderNames from "./provider-names.generated.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
+  GATEWAY_CREDENTIAL_COPY,
   GATEWAY_CREDENTIAL_ERROR_CODE,
+  GATEWAY_CREDENTIAL_ERROR_TITLE,
+  GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE,
   PROVIDER_MODELS_TITLES,
   readProviderModelsTitle,
   readStoredRequestFailureId,
@@ -211,9 +212,16 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   [GATEWAY_CREDENTIAL_ERROR_CODE]: {
     title: "Credentials not found",
-    description: `${GATEWAY_CREDENTIAL_ERROR_TITLE} ${GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE}`,
+    description: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
     legacyTitle: GATEWAY_CREDENTIAL_ERROR_TITLE,
     legacyDescription: GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE,
+    recoveries: ["retry"],
+  },
+  gateway_provider_not_in_session: {
+    title: "Provider outside this session",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyDescription: "",
     recoveries: ["retry"],
   },
   persistent_chain_lost: {

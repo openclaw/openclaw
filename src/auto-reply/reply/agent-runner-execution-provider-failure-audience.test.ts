@@ -280,16 +280,16 @@ describe("provider failures in configured shared rooms", () => {
         attempts: attempts.map((attempt) => Object.assign(attempt, { reason: "auth" as const })),
       });
     };
-    const cause = "⚠️ This assistant’s credential gateway has no credentials for the AI service.";
+    const cause = "⚠️ This assistant couldn’t sign in to the AI service.";
 
     it.each([
       ["member", member, cause],
       [
         "owner",
         owner,
-        `${cause} The Gateway owner can add or reconnect the provider in that gateway or its credential vault.`,
+        `${cause} The Gateway owner can add or reconnect the provider in the credential gateway or vault.`,
       ],
-    ] as const)("points a room %s at the vault, never at Models", async (_label, ctx, expected) => {
+    ] as const)("keeps room guidance scoped to the %s audience", async (_label, ctx, expected) => {
       expect((await replyTo(exhausted(), ctx)).text).toBe(expected);
       const { run, providerFailureAudience } = await admit(ctx);
       const outer = await handleReplyAgentRunError(exhausted(), {

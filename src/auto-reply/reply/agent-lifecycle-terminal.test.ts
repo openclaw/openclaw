@@ -150,7 +150,7 @@ describe("createAgentLifecycleTerminalBackstop", () => {
   });
 
   it.each(["credential_not_found", "no_service", "not_in_session"])(
-    "projects one public code for a credential gateway's %s",
+    "projects a public recovery code for a credential gateway's %s",
     (label) => {
       const terminal = createTerminal();
       terminal.emit(
@@ -166,7 +166,10 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       const { errorObservation } = emitted().data;
       expect(errorObservation).toMatchObject({
         failoverReason: "auth",
-        providerErrorCode: "credential_not_found",
+        providerErrorCode:
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing",
       });
       expect(JSON.stringify(errorObservation)).not.toContain("Private");
     },

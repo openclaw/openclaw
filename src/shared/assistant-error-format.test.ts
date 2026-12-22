@@ -30,7 +30,9 @@ it.each(["", "401 ", "HTTP 401: ", "Anthropic API error (401): "])(
         path: "/v1/messages",
       })}`;
       expect(formatError(raw)).toBe(
-        "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        error === "not_in_session"
+          ? "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again."
+          : "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
       );
     }
   },
@@ -40,8 +42,33 @@ it("does not infer gateway ownership from prose or a regular authentication erro
   expect(
     formatError(apiError({ type: "authentication_error", message: "Invalid API key" }, "401 ")),
   ).toBe("HTTP 401 authentication_error: Invalid API key");
+  expect(formatError('503 {"error":"no_service"}')).not.toContain("credential gateway");
   expect(formatError("credential_not_found")).toBe("credential_not_found");
   expect(formatError("no_service")).toBe("no_service");
+  expect(
+    formatError('401 {"error":{"code":"no_service","message":"Provider offline"}}'),
+  ).not.toContain("credential gateway");
+  expect(formatError('401 {"error":"no_service"}')).toContain("credential gateway");
+  expect(formatError('401 {"error":"no_service","code":"invalid_api_key"}')).not.toContain(
+    "credential gateway",
+  );
+  expect(formatError('401 {"error":"no_service"}', "invalid_api_key")).not.toContain(
+    "credential gateway",
+  );
+});
+
+it("keeps gateway labels, ordinary provider errors and conflicting diagnostics distinct", () => {
+  const encoded = '401 {"error":"no\\u005fservice"}';
+  expect(formatError(encoded)).toContain("credential gateway");
+  expect(formatError(encoded, "401", '{"code":"invalid_api_key"}')).not.toContain(
+    "credential gateway",
+  );
+  expect(formatError('401 {"error":"authentication_error","message":"Sign in"}')).toBe(
+    "HTTP 401 authentication_error: Sign in",
+  );
+  expect(
+    formatError('HTTP 503: {"error":"no_service"}', "gateway_credential_missing"),
+  ).not.toContain("credential gateway");
 });
 
 it("recognizes a canonical policy notice with the legacy tool-effects suffix", () => {

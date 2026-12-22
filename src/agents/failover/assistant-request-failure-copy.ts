@@ -125,8 +125,9 @@ export function renderSharedProviderFailureCopy(params: {
     | FailoverReason
     | "missing_auth"
     | "expired_key"
-    | "gateway_credential"
     | "login_refresh"
+    | "gateway_credential_missing"
+    | "gateway_provider_not_in_session"
     | undefined;
   owner: boolean;
   retryAt?: string;
@@ -144,6 +145,18 @@ export function renderSharedProviderFailureCopy(params: {
   let cause: string;
   let action: string | undefined;
   switch (reason) {
+    case "gateway_provider_not_in_session":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner
+        ? "The Gateway owner can add the existing provider to this credential gateway session."
+        : undefined;
+      break;
+    case "gateway_credential_missing":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner
+        ? "The Gateway owner can add or reconnect the provider in the credential gateway or vault."
+        : undefined;
+      break;
     case "missing_auth":
       cause = "This assistant can’t reply because its AI service connection isn’t set up.";
       action = owner ? models : undefined;
@@ -152,12 +165,6 @@ export function renderSharedProviderFailureCopy(params: {
       cause = "The key this assistant uses for the AI service has expired.";
       action = owner
         ? "The Gateway owner can replace the expired key for this connection."
-        : undefined;
-      break;
-    case "gateway_credential":
-      cause = "This assistant’s credential gateway has no credentials for the AI service.";
-      action = owner
-        ? "The Gateway owner can add or reconnect the provider in that gateway or its credential vault."
         : undefined;
       break;
     case "login_refresh":
@@ -628,12 +635,12 @@ export function renderRecordedAssistantFailureCopy(
     details: extractFailoverSignalDetails(message.errorBody),
   });
   const storageFailure = classifyGatewayStorageFailure(message);
-  const credentialCopy =
-    formatGatewayCredentialError(raw, code) ??
-    formatGatewayCredentialError(
-      typeof message.errorBody === "string" ? message.errorBody : undefined,
-      message.errorType,
-    );
+  const credentialCopy = formatGatewayCredentialError(
+    raw,
+    code,
+    status,
+    typeof message.errorBody === "string" ? message.errorBody : undefined,
+  );
   if (!storageFailure && credentialCopy) {
     return credentialCopy;
   }

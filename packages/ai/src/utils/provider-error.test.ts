@@ -13,18 +13,85 @@ describe("projectProviderError", () => {
     const projected = projectProviderError(
       Object.assign(new Error("401 status code (no body)"), { status: 401, errorBody }),
     );
-    expect(projected.errorCode).toBe("credential_not_found");
+    expect(projected.errorCode).toBe("gateway_credential_missing");
     expect(projected.errorBody).toContain("[truncated]");
     expect(projected.errorMessage).toContain("[truncated]");
   });
 
-  it("preserves the label whichever one the gateway uses", () => {
+  it("distinguishes a missing provider from a provider outside the session", () => {
     for (const error of ["no_service", "not_in_session"]) {
       expect(
         projectProviderError({ status: 401, errorBody: { error, request_command: "x request y" } })
           .errorCode,
-      ).toBe(error);
+      ).toBe(
+        error === "not_in_session"
+          ? "gateway_provider_not_in_session"
+          : "gateway_credential_missing",
+      );
     }
+  });
+
+  it.each(["ERR_BAD_REQUEST", "ERR_BAD_RESPONSE"])(
+    "keeps a gateway label over generic SDK code %s",
+    (code) => {
+      const errorBody = { error: "no_service", message: "verbose instructions ".repeat(300) };
+      const projected = projectProviderError({ status: 401, code, errorBody });
+      expect(projected.errorCode).toBe("gateway_credential_missing");
+      expect(projected.errorBody).toContain("[truncated]");
+    },
+  );
+  it.each([
+    [401, { error: "no_service" }, "gateway_credential_missing"],
+    [403, { error: "credential_not_found" }, "gateway_credential_missing"],
+    [401, { error: "no_service", code: "invalid_api_key" }, "401"],
+    [401, { error: { code: "no_service" } }, "401"],
+    [503, { error: "no_service" }, "503"],
+  ] as const)("classifies JSON response data for %i %j", (status, body, expected) => {
+    expect(
+      projectProviderError({ response: { status, data: JSON.stringify(body) } }).errorCode,
+    ).toBe(expected);
+  });
+
+  it("retains only a compatible gateway label in a message-only response before clipping", () => {
+    const body = { message: "setup instructions ".repeat(250), error: "credential_not_found" };
+    const json = JSON.stringify(body);
+    for (const prefix of ["", "401 ", "HTTP 403: ", "Anthropic API error (401): "]) {
+      const projected = projectProviderError(new Error(prefix + json));
+      expect(projected.errorMessage).toContain("[truncated]");
+      expect(projected.errorCode).toBe("gateway_credential_missing");
+    }
+    const message = "401 " + json;
+    for (const fields of [
+      { message: "unrelated prose " + json },
+      { message: "HTTP 503: " + json },
+      { message, status: 503 },
+      { message, code: "invalid_api_key" },
+      { message, errorBody: { error: { code: "invalid_api_key" } } },
+      { message: JSON.stringify({ ...body, code: "invalid_api_key" }) },
+      { message: json.slice(0, -1) },
+    ]) {
+      expect(projectProviderError(fields).errorCode).not.toBe("gateway_credential_missing");
+    }
+  });
+
+  it("keeps a specific provider code over a gateway-like label", () => {
+    expect(
+      projectProviderError({
+        status: 401,
+        code: "invalid_api_key",
+        errorBody: { error: "no_service" },
+      }).errorCode,
+    ).toBe("invalid_api_key");
+  });
+  it.each([429, 500, 503])("keeps status %s for a gateway-like outage label", (status) => {
+    expect(projectProviderError({ status, errorBody: { error: "no_service" } }).errorCode).toBe(
+      String(status),
+    );
+  });
+  it("keeps the HTTP status for unrelated machine labels", () => {
+    expect(
+      projectProviderError({ status: 401, errorBody: { error: "authentication_error" } }).errorCode,
+    ).toBe("401");
   });
 
   it("does not promote arbitrary gateway error prose to a machine error code", () => {

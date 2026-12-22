@@ -15,8 +15,9 @@ import {
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
   parseApiErrorInfo,
   parseApiErrorPayload,
+  readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
-import { GATEWAY_CREDENTIAL_ERROR_CODE } from "../../shared/provider-run-failure-shape.js";
+import { GATEWAY_CREDENTIAL_COPY } from "../../shared/provider-run-failure-shape.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -444,9 +445,9 @@ export function resolveProviderRequestFailureCopy(params: {
   status?: number;
   code?: string;
 }) {
-  const credentialCopy = formatGatewayCredentialError(params.rawError, params.code);
-  if (credentialCopy) {
-    return { code: GATEWAY_CREDENTIAL_ERROR_CODE, userMessage: credentialCopy };
+  const gateway = readGatewayCredentialFailure(params.rawError, params.code, params.status);
+  if (gateway) {
+    return { code: gateway, userMessage: GATEWAY_CREDENTIAL_COPY[gateway] };
   }
   const code = resolveProviderRequestFailureCode(params);
   if (!code) {

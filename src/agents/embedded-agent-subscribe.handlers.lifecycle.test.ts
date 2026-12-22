@@ -194,7 +194,7 @@ describe("embedded lifecycle", () => {
     const { ctx, onAgentEvent } = errorContext("401 status code (no body)", {
       provider: "fixture",
       model: "test-model",
-      errorCode: "no_service",
+      errorCode: "gateway_credential_missing",
     });
     await handleAgentEnd(ctx);
     expectEvent(
@@ -204,7 +204,7 @@ describe("embedded lifecycle", () => {
           "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
         errorObservation: expect.objectContaining({
           failoverReason: "auth",
-          providerErrorCode: "credential_not_found",
+          providerErrorCode: "gateway_credential_missing",
         }),
       }),
     );

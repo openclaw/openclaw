@@ -340,7 +340,7 @@ it("saves a credential gateway's missing key with vault guidance and no Models a
     const saved = report.selectReport(undefined);
     expect(saved?.content).toContain(guidance);
     expect(saved?.details).toMatchObject({
-      cause: { provider: "anthropic", failoverReason: "auth", code: "credential_not_found" },
+      cause: { provider: "anthropic", failoverReason: "auth", code: "gateway_credential_missing" },
       presentation: {
         title: "Credentials not found",
         description: guidance,
@@ -362,7 +362,7 @@ it("saves a credential gateway's missing key with vault guidance and no Models a
       errorObservation: {
         provider: "anthropic",
         failoverReason: "auth",
-        providerErrorCode: "credential_not_found",
+        providerErrorCode: "gateway_credential_missing",
         httpStatus: 401,
       },
     });
