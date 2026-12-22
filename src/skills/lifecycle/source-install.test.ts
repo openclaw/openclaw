@@ -130,6 +130,19 @@ function mutateAfterStat(marker: string, mutate: () => void) {
 }
 
 describe("installSkillFromSource", () => {
+  it("preserves a nested skill source link when its referent is outside the target", async () => {
+    await writeSkill(sourceDir);
+    const slug = "linked-skill";
+    const target = path.join(workspaceDir, "skills", slug);
+    await fs.mkdir(target, { recursive: true });
+    const alias = path.join(target, "local");
+    await fs.symlink(sourceDir, alias, "junction");
+    await expect(install({ spec: alias, slug, force: true })).rejects.toThrow(
+      "inside the install directory",
+    );
+    expect(await fs.realpath(alias)).toBe(await fs.realpath(sourceDir));
+  });
+
   it.each(["", "Display name with spaces"])(
     "uses the source label for display name %j",
     async (name) => {

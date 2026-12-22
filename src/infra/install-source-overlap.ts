@@ -1,3 +1,4 @@
+import path from "node:path";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
 
@@ -15,16 +16,34 @@ export function describeInstallSourceOverlap(params: {
     (input) => input !== undefined,
   );
   for (const input of inputs) {
-    if (isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input))) {
+    // Protect both the link entry (including through an aliased parent) and its referent.
+    if (
+      isPathStrictlyInside(params.targetDir, input) ||
+      isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input)) ||
+      isPathStrictlyInside(
+        targetDir,
+        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
+      )
+    ) {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (params.sourceDir === undefined) {
-    return undefined;
-  }
-  const sourceDir = resolvePathViaExistingAncestorSync(params.sourceDir);
-  if (isPathInside(sourceDir, resolvePathViaExistingAncestorSync(params.stageParentDir))) {
-    return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
+  return describeInstallStagingOverlap(params.sourceDir, params.stageParentDir);
+}
+
+// Both target discovery and the transaction can create the staging parent.
+export function describeInstallStagingOverlap(
+  sourceDir: string | undefined,
+  parent: string,
+): string | undefined {
+  if (
+    sourceDir !== undefined &&
+    isPathInside(
+      resolvePathViaExistingAncestorSync(sourceDir),
+      resolvePathViaExistingAncestorSync(parent),
+    )
+  ) {
+    return `source ${sourceDir} contains ${parent}, where the install is staged`;
   }
   return undefined;
 }

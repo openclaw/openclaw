@@ -279,6 +279,7 @@ async function installValidatedHookDirectory(
 
   const target = await runtime.resolveCanonicalInstallTarget({
     ...targetParams,
+    sourceDir: source.directory,
     boundaryLabel: "hooks directory",
   });
   if (!target.ok) {

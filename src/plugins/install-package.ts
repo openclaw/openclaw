@@ -121,6 +121,7 @@ async function installBundleFromSourceDir(
   }
 
   const targetResult = await resolvePreparedDirectoryInstallTarget({
+    sourceDir: params.sourceDir,
     runtime,
     pluginId,
     extensionsDir: params.extensionsDir,
@@ -230,23 +231,6 @@ async function installPluginFromPackageDir(
     defaultLogger,
   );
   let preparedTarget: PreparedInstallTarget | undefined;
-  const resolvePreparedTargetForPluginId = async (pluginId: string) => {
-    if (!preparedTarget) {
-      const targetResult = await resolvePreparedDirectoryInstallTarget({
-        runtime,
-        pluginId,
-        extensionsDir: params.extensionsDir,
-        requestedMode: mode,
-        nameEncoder: encodePluginInstallDirName,
-      });
-      if (!targetResult.ok) {
-        throw new Error(targetResult.error);
-      }
-      preparedTarget = targetResult.target;
-    }
-    return preparedTarget;
-  };
-
   const validated = await validatePackagePluginInstallSource({
     runtime,
     packageDir: params.packageDir,
@@ -260,15 +244,30 @@ async function installPluginFromPackageDir(
     installPolicyRequest: params.installPolicyRequest,
     logger,
     mode,
-    resolveEffectiveMode: async (pluginId) =>
-      (await resolvePreparedTargetForPluginId(pluginId)).effectiveMode,
+    resolveEffectiveMode: async (pluginId) => {
+      const result = await resolvePreparedDirectoryInstallTarget({
+        sourceDir: params.packageDir,
+        runtime,
+        pluginId,
+        extensionsDir: params.extensionsDir,
+        requestedMode: mode,
+        nameEncoder: encodePluginInstallDirName,
+      });
+      if (!result.ok) {
+        return result;
+      }
+      preparedTarget = result.target;
+      return preparedTarget.effectiveMode;
+    },
   });
   if (!validated.ok) {
     return validated;
   }
   const { plugin } = validated;
 
-  preparedTarget = await resolvePreparedTargetForPluginId(plugin.pluginId);
+  if (!preparedTarget) {
+    return { ok: false, error: "Plugin install target was not resolved" };
+  }
   const effectiveMode = preparedTarget.effectiveMode;
   params.onEffectiveMode?.(effectiveMode);
   const shouldInstallRuntimeDeps =

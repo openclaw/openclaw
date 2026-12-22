@@ -20,6 +20,7 @@ import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS as clawHubMarkers,
   applyExtractedSkillRoot,
   installExtractedSkillRoot,
+  installSkillArchiveFromPath,
 } from "./archive-install.js";
 import { resolveWorkspaceSkillInstallDir } from "./install-paths.js";
 import { digestClawHubSkillTree } from "./skill-tree-digest.js";
@@ -109,6 +110,28 @@ async function fixture(content: string) {
 afterEach(async () => {
   resetGlobalHookRunner();
   await tempDirs.cleanup();
+});
+
+it.each(["directory", "archive"])("preserves install input for a skill %s", async (kind) => {
+  const workspaceDir = await tempDirs.make("skill-input-");
+  const slug = "demo";
+  const target = resolveWorkspaceSkillInstallDir(workspaceDir, slug);
+  const extractedRoot = path.join(target, "local");
+  await fs.mkdir(extractedRoot, { recursive: true });
+  await fs.writeFile(path.join(extractedRoot, "SKILL.md"), "local");
+  const archivePath = path.join(target, "local.zip");
+  await writeZipArchive({ archivePath, entries: { "demo/SKILL.md": "new" } });
+  const bytes = await fs.readFile(archivePath);
+  const result =
+    kind === "archive"
+      ? await installSkillArchiveFromPath({ workspaceDir, slug, archivePath, force: true })
+      : await applyExtractedSkillRoot({ workspaceDir, slug, extractedRoot, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("inside the install directory"),
+  });
+  expect(await read(extractedRoot)).toBe("local");
+  expect(await fs.readFile(archivePath)).toEqual(bytes);
 });
 
 describe("skill archive install", () => {

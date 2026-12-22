@@ -91,6 +91,57 @@ describe("installPackageDir", () => {
     return { fixtureRoot, sourceDir, targetDir };
   }
 
+  it.each(["alias", "outbound link", "aliased parent"])(
+    "preserves install input: %s",
+    async (kind) => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("overlap");
+      const inner = path.join(targetDir, "input");
+      const alias = path.join(fixtureRoot, "alias");
+      if (kind === "outbound link" || kind === "aliased parent") {
+        if (kind === "aliased parent") {
+          await fs.symlink(targetDir, alias, "junction");
+        }
+        await fs.symlink(sourceDir, inner, "junction");
+      } else {
+        await fs.mkdir(inner);
+        await fs.symlink(inner, alias, "junction");
+      }
+      const input =
+        kind === "alias" ? alias : kind === "aliased parent" ? path.join(alias, "input") : inner;
+      const result = await installPackageDir(updateOptions(input, targetDir));
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("inside the install directory"),
+      });
+      expect((await fs.readdir(targetDir)).toSorted()).toEqual(["input", "marker.txt"]);
+      expect(await fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+    },
+  );
+
+  it("preserves install input before creating a nested staging base", async () => {
+    const { sourceDir, fixtureRoot } = await createSourceFixture();
+    const alias = path.join(fixtureRoot, "alias");
+    await fs.symlink(sourceDir, alias, "junction");
+    const result = await installPackageDir(
+      updateOptions(sourceDir, path.join(alias, "new", "demo")),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("where the install is staged"),
+    });
+    expect(await fs.readdir(sourceDir)).toEqual([]);
+  });
+
+  it("allows a sibling source sharing the target name prefix", async () => {
+    const { targetDir } = await createFixture("control");
+    const source = `${targetDir}-next`;
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, "marker.txt"), "new");
+    expect(await installPackageDir(updateOptions(source, targetDir))).toEqual({ ok: true });
+    await expectText(source, "new");
+    await expectText(targetDir, "new");
+  });
+
   async function writeManifest(
     sourceDir: string,
     overrides: {

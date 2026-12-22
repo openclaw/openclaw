@@ -2,15 +2,25 @@ import fs from "node:fs/promises";
 import { formatErrorMessage } from "./errors.js";
 import { pathExists } from "./fs-safe.js";
 import { assertCanonicalPathWithinBase, resolveSafeInstallDir } from "./install-safe-path.js";
+import { describeInstallStagingOverlap } from "./install-source-overlap.js";
 
 /** Resolves and verifies an install target directory under a canonical base directory. */
 export async function resolveCanonicalInstallTarget(params: {
   baseDir: string;
+  sourceDir?: string;
   id: string;
   invalidNameMessage: string;
   boundaryLabel: string;
   nameEncoder?: (id: string) => string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+  try {
+    const error = describeInstallStagingOverlap(params.sourceDir, params.baseDir);
+    if (error) {
+      return { ok: false, error };
+    }
+  } catch (err) {
+    return { ok: false, error: formatErrorMessage(err) };
+  }
   await fs.mkdir(params.baseDir, { recursive: true });
   const targetDirResult = resolveSafeInstallDir({
     baseDir: params.baseDir,
