@@ -8,6 +8,7 @@ import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-sup
 import type { SecurityAuditFinding } from "../security/audit.types.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { CORE_HEALTH_CHECKS, createCoreHealthChecks } from "./doctor-core-checks.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -91,6 +92,19 @@ describe("CORE_HEALTH_CHECKS", () => {
     mocks.collectSecurityWarnings.mockReset();
     mocks.collectWorkspaceSuggestionNotes.mockReset();
     tmp = undefined;
+  });
+
+  it("suggests the owner configuration command for the active profile on Windows", async () => {
+    const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/command-owner");
+    const findings = await withEnvAsync(
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined, MSYSTEM: undefined },
+      () => withMockedPlatform("win32", () => check.detect(context({}))),
+    );
+    expectFinding(findings, {
+      fixHint: expect.stringContaining(
+        `openclaw --profile work config set commands.ownerAllowFrom "['telegram:123456789']"`,
+      ),
+    });
   });
 
   it("does not discover unavailable skills without an unambiguous workspace", async () => {

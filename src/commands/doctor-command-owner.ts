@@ -133,6 +133,14 @@ export function formatCommandOwnerHint(params: {
   return `Ask the operator to run \`${command} '${owners}'\` in a terminal to make this sender a command owner.`;
 }
 
+export function formatCommandOwnerExample(): string {
+  // PowerShell 5.1 and cmd alter quotes in single-quoted arguments.
+  // Bash, including Git Bash (identified by MSYSTEM), needs single quotes to protect ! in IDs.
+  const useWindowsQuoting = process.platform === "win32" && !process.env.MSYSTEM;
+  const value = useWindowsQuoting ? `"['telegram:123456789']"` : `'["telegram:123456789"]'`;
+  return formatCliCommand(`openclaw config set commands.ownerAllowFrom ${value}`);
+}
+
 export function noteCommandOwnerHealth(cfg: OpenClawConfig): void {
   if (hasConfiguredCommandOwners(cfg)) {
     return;
@@ -146,7 +154,7 @@ export function noteCommandOwnerHealth(cfg: OpenClawConfig): void {
       `For external channels, run ${formatCliCommand("openclaw channels add")} and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.`,
       `For CLI channel pairing, run ${formatCliCommand("openclaw pairing approve <channel> <code> --owner")} to set the first owner, only when no command owner is configured.`,
       "Without --owner, approval grants DM access only. Control UI channel-sender approval has a separate owner checkbox.",
-      `For an existing channel sender, set commands.ownerAllowFrom to your channel user id, for example ${formatCliCommand("openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'")}`,
+      `For an existing channel sender, set commands.ownerAllowFrom to your channel user id, for example ${formatCommandOwnerExample()}`,
       "Restart the Gateway after changing commands.ownerAllowFrom if it is already running.",
     ].join("\n"),
     "Command owner",
