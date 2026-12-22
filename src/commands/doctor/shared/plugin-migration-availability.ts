@@ -40,6 +40,10 @@ import {
   collectConfiguredPluginIds,
 } from "./missing-configured-plugin-install.ids.js";
 
+export function formatUnavailablePluginMigrationReason(pluginId: string): string {
+  return `The migration owner is unavailable. Install or enable plugin "${pluginId}" to migrate its retained data and settings. For a retired plugin, ask its maintainer for a supported migration or recovery path.`;
+}
+
 export type PluginMigrationInspection = {
   requiredPluginIds: readonly string[];
   inspectionRequiredPluginIds: readonly string[];
@@ -161,13 +165,15 @@ export async function inspectPluginMigrationAvailability(params: {
             if (blocked) {
               discoveryBlockedPluginIds.push(pluginId);
             }
-            const unavailable =
+            const packageUnavailable =
               Boolean(blocked) ||
               !context.knownIds.has(pluginId) ||
               (Object.hasOwn(context.records, pluginId) &&
                 isPayloadMissing(env, context.records[pluginId]?.installPath)) ||
-              context.installedPluginIdsWithRepairablePackages.has(pluginId) ||
-              context.configuredPluginIdsWithStaleDescriptors.has(pluginId);
+              context.installedPluginIdsWithRepairablePackages.has(pluginId);
+            const staleDescriptor =
+              !packageUnavailable && context.configuredPluginIdsWithStaleDescriptors.has(pluginId);
+            const unavailable = packageUnavailable || staleDescriptor;
             if (unavailable || !plugin) {
               unavailablePluginIds.push(pluginId);
             }
@@ -189,6 +195,25 @@ export async function inspectPluginMigrationAvailability(params: {
             if (!selected.has(pluginId) || available) {
               return [];
             }
+            let reason: string;
+            let command = "openclaw update repair";
+            if (blocked) {
+              reason =
+                "The configured plugin is present but blocked. Fix the blocked plugin path before retrying its data/settings upgrade.";
+              command = "openclaw doctor --fix";
+            } else if (params.deferInstallation) {
+              reason =
+                "Package convergence must wait until the updating parent releases its install records.";
+            } else if (context.installedPluginIdsWithRepairablePackageDiagnostics.has(pluginId)) {
+              reason =
+                "The installed plugin has an unusable extension entry. Repair or reinstall the plugin.";
+            } else if (staleDescriptor) {
+              reason =
+                "The installed plugin is missing channelConfigs metadata in openclaw.plugin.json. Update to a plugin version that declares its channel schemas.";
+              command = "openclaw doctor --fix";
+            } else {
+              reason = formatUnavailablePluginMigrationReason(pluginId);
+            }
             return [
               {
                 pluginId,
@@ -201,12 +226,8 @@ export async function inspectPluginMigrationAvailability(params: {
                   pluginId,
                   compatibilityMigrationPaths: plugin?.configContracts?.compatibilityMigrationPaths,
                 }),
-                reason: blocked
-                  ? "The configured plugin is present but blocked. Fix the blocked plugin path before retrying its data/settings upgrade."
-                  : params.deferInstallation
-                    ? "Package convergence must wait until the updating parent releases its install records."
-                    : "The configured plugin package is missing or has not converged.",
-                command: blocked ? "openclaw doctor --fix" : "openclaw update repair",
+                reason,
+                command,
               },
             ];
           });

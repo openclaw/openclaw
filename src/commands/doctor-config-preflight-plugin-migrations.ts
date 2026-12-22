@@ -41,6 +41,7 @@ import {
 } from "../state/openclaw-state-db-readonly.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
+  formatUnavailablePluginMigrationReason,
   inspectPluginMigrationAvailability,
   type PluginMigrationInspection,
 } from "./doctor/shared/plugin-migration-availability.js";
@@ -465,14 +466,14 @@ export function createDoctorPluginMigrationPreparation(params: {
       const pending = [...previousById.values()]
         .filter((plugin) => !resolvedIds.has(plugin.pluginId))
         .map((plugin) =>
-          hasOwner(unavailablePluginIds, plugin.pluginId) &&
-          !hasOwner(discoveryBlockedPluginIds, plugin.pluginId) &&
-          !installationDeferred
-            ? Object.assign(plugin, {
-                reason: `The migration owner is unavailable. Install or enable plugin "${plugin.pluginId}" to migrate its retained data and settings. For a retired plugin, ask its maintainer for a supported migration or recovery path.`,
-              })
-            : hasOwner(unavailableIds, plugin.pluginId)
-              ? plugin
+          hasOwner(unavailableIds, plugin.pluginId)
+            ? plugin
+            : hasOwner(unavailablePluginIds, plugin.pluginId) &&
+                !hasOwner(discoveryBlockedPluginIds, plugin.pluginId) &&
+                !installationDeferred
+              ? Object.assign(plugin, {
+                  reason: formatUnavailablePluginMigrationReason(plugin.pluginId),
+                })
               : Object.assign(plugin, {
                   reason:
                     "The installed plugin has not confirmed that its saved data and settings are ready for this version. If Doctor cannot finish the upgrade, report this warning to the plugin maintainer.",
