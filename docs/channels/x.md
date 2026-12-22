@@ -323,11 +323,11 @@ duplicate turns.
 
 ## Thread context and replies
 
-The agent sees reply ancestors, the recent conversation, and quoted posts, oldest
-first, with the mention marked. At `threadContext.maxPosts`, the root and newest
-posts are kept. Search covers the last seven days, and deleted posts are omitted.
-If the budget runs out, the context is marked "thread context truncated by
-budget."
+Search covers the last seven days. OpenClaw can fetch older thread roots,
+reply ancestors, and quoted posts by ID. The agent sees posts oldest first,
+with the mention marked and deleted posts omitted. At `threadContext.maxPosts`,
+OpenClaw keeps the root and newest posts. Exceeding the budget adds
+"thread context truncated by budget."
 
 Replies are split into a chain of posts of at most 280 weighted characters;
 each URL counts as 23. The last post gets `replySignature`.
