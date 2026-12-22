@@ -497,69 +497,69 @@ export async function runSessionReadWithCapacityWait<T>(
         throw error;
       }
       let blocked = { message: error.message, capacityAvailable: error.capacityAvailable };
-      for (;;) {
-        const remaining = deadline - performance.now();
-        if (remaining > 0) {
-          await waitForCapacityOrDeadline(blocked.capacityAvailable, remaining, signal);
-        }
-        if (deadline - performance.now() <= 0) {
-          if (blocked.capacityAvailable === error.capacityAvailable) {
-            throw error;
+      const wait = createSessionCapacityWait(signal);
+      try {
+        for (;;) {
+          const remaining = deadline - performance.now();
+          if (remaining > 0) {
+            await wait.untilAvailable(blocked.capacityAvailable, remaining);
           }
-          throw new WorkerTaskError(blocked.message, error.code, {
-            cause: error,
-            capacityAvailable: blocked.capacityAvailable,
-            recheckCapacity: error.recheckCapacity,
-          });
+          if (deadline <= performance.now()) {
+            if (blocked.capacityAvailable === error.capacityAvailable) {
+              throw error;
+            }
+            throw new WorkerTaskError(blocked.message, error.code, {
+              cause: error,
+              capacityAvailable: blocked.capacityAvailable,
+              recheckCapacity: error.recheckCapacity,
+            });
+          }
+          const next = error.recheckCapacity?.();
+          if (!next || getGatewayShutdownCleanupSignal().aborted) {
+            break;
+          }
+          blocked = next;
         }
-        const next = error.recheckCapacity?.();
-        if (!next || getGatewayShutdownCleanupSignal().aborted) {
-          break;
-        }
-        blocked = next;
+      } finally {
+        wait.close();
       }
     }
   }
 }
 
-function waitForCapacityOrDeadline(
-  available: Promise<void>,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const finish = () => {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", abort);
+function createSessionCapacityWait(signal?: AbortSignal) {
+  let wake: PromiseWithResolvers<void>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onDeadline = () => {
+    timer = undefined;
+    wake.resolve();
   };
   const abort = () => {
-    finish();
     const reason = signal?.reason;
-    reject(
+    wake.reject(
       reason instanceof Error ? reason : new WorkerTaskError("session read aborted", "unavailable"),
     );
   };
-  const timer = setTimeout(() => {
-    finish();
-    resolve();
-  }, timeoutMs);
-  timer.unref?.();
-  if (signal?.aborted) {
-    abort();
-    return promise;
-  }
   signal?.addEventListener("abort", abort, { once: true });
-  void available.then(
-    () => {
-      finish();
-      resolve();
+  return {
+    untilAvailable(available: Promise<void>, remaining: number) {
+      wake = Promise.withResolvers<void>();
+      if (signal?.aborted) {
+        abort();
+        return wake.promise;
+      }
+      if (timer === undefined) {
+        timer = setTimeout(onDeadline, Math.ceil(remaining));
+        timer.unref?.();
+      }
+      void available.then(wake.resolve, wake.reject);
+      return wake.promise;
     },
-    (error: unknown) => {
-      finish();
-      reject(error);
+    close() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
     },
-  );
-  return promise;
+  };
 }
 
 export async function prepareSessionStoreCandidatesInWorker(
