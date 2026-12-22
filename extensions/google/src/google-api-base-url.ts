@@ -63,6 +63,57 @@ export function isGoogleVertexBaseUrl(baseUrl?: string | null): boolean {
   return url !== null && isGoogleVertexHostname(url.hostname);
 }
 
+export function resolveGoogleVertexProjectId(params?: {
+  project?: unknown;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = params?.env ?? process.env;
+  return (
+    normalizeOptionalString(params?.project) ||
+    normalizeOptionalString(env.GOOGLE_CLOUD_PROJECT) ||
+    normalizeOptionalString(env.GCLOUD_PROJECT)
+  );
+}
+
+export function resolveGoogleVertexLocationId(params?: {
+  location?: unknown;
+  baseUrl?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  const env = params?.env ?? process.env;
+  return (
+    normalizeOptionalString(params?.location) ||
+    resolveGoogleVertexBaseUrlLocation(params?.baseUrl) ||
+    normalizeOptionalString(env.GOOGLE_CLOUD_LOCATION)
+  );
+}
+
+export function hasGoogleVertexEndpointConfig(params?: {
+  baseUrl?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  return Boolean(resolveGoogleVertexProjectId(params) && resolveGoogleVertexLocationId(params));
+}
+
+export function normalizeGoogleVertexEndpointBaseUrl(
+  baseUrl: string,
+  options?: { preserveProxyPath?: boolean },
+): string {
+  const trimmed = trimTrailingSlashes(baseUrl);
+  const url = URL.parse(trimmed);
+  if (!url) {
+    return trimmed;
+  }
+  if (!options?.preserveProxyPath || isGoogleVertexHostname(url.hostname)) {
+    return url.origin;
+  }
+  if (/\/v1(?:beta1)?$/iu.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/\/v1(?:beta1)?$/iu, "");
+    return trimTrailingSlashes(url.toString());
+  }
+  return trimmed;
+}
+
 export function normalizeGoogleApiBaseUrl(baseUrl?: string): string {
   const raw = trimTrailingSlashes(normalizeOptionalString(baseUrl) || DEFAULT_GOOGLE_API_BASE_URL);
   const url = URL.parse(raw);

@@ -6,14 +6,13 @@ import type {
   MusicGenerationRequest,
 } from "openclaw/plugin-sdk/music-generation";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   VideoGenerationModeCapabilities,
   VideoGenerationProvider,
   VideoGenerationProviderConfiguredContext,
 } from "openclaw/plugin-sdk/video-generation";
 import type { GoogleGenerationCapability } from "./model-auth-policy.js";
-import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
+import { hasGoogleVertexEndpointConfig } from "./src/google-api-base-url.js";
 
 export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-nano-banana-2.1";
 const NANO_BANANA_3 = "gemini-nano-banana-3";
@@ -136,21 +135,6 @@ export function createGoogleMediaUnderstandingProviderMetadata(): Omit<
   };
 }
 
-function hasGoogleVertexMediaUnderstandingConfig(
-  baseUrl: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const hasProject = Boolean(
-    normalizeOptionalString(env.GOOGLE_CLOUD_PROJECT) ||
-    normalizeOptionalString(env.GCLOUD_PROJECT),
-  );
-  const hasLocation = Boolean(
-    resolveGoogleVertexBaseUrlLocation(baseUrl) ||
-    normalizeOptionalString(env.GOOGLE_CLOUD_LOCATION),
-  );
-  return hasProject && hasLocation;
-}
-
 export function createGoogleVertexMediaUnderstandingProviderMetadata(): Omit<
   MediaUnderstandingProvider,
   "transcribeAudio"
@@ -163,7 +147,7 @@ export function createGoogleVertexMediaUnderstandingProviderMetadata(): Omit<
     sharedEntryCapabilities: ["image"],
     defaultModels: { ...GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS },
     resolveAuth: (ctx) =>
-      hasGoogleVertexMediaUnderstandingConfig(ctx.providerConfig?.baseUrl)
+      hasGoogleVertexEndpointConfig({ baseUrl: ctx.providerConfig?.baseUrl })
         ? { kind: "none", source: "google-vertex-adc" }
         : null,
   };

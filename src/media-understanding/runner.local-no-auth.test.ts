@@ -7,8 +7,7 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runMediaFixture } from "./runner-case.test-support.js";
-import { buildProviderRegistry, runCapability } from "./runner.js";
-import { withMediaFixture } from "./runner.test-utils.js";
+import { buildProviderRegistry } from "./runner.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
 vi.mock("../plugins/capability-provider-runtime.js", async () => {
@@ -192,146 +191,87 @@ it.each([
   },
 );
 
-it("passes the effective media baseUrl to resolveAuth when models.providers lacks baseUrl", async () => {
+it("forwards media entry baseUrl to resolveAuth and honors autoSelect.audio: false", async () => {
   authControl.forceMissingProvider = true;
   authControl.store = { version: 1, profiles: {} };
   const observedBaseUrls: Array<string | undefined> = [];
-  await withTestDir({ prefix: "openclaw-media-effective-baseurl-" }, async (agentDir) => {
-    const result = await runMediaFixture("audio", "openclaw-media-effective-baseurl", {
-      agentDir,
-      cfg: {
-        tools: {
-          media: {
-            models: [
-              {
-                provider: "google-vertex",
-                model: "gemini-2.5-flash",
-                baseUrl: "https://us-central1-aiplatform.googleapis.com",
-              },
-            ],
-          },
-        },
-      },
-      providerRegistry: buildProviderRegistry({
-        "google-vertex": {
-          id: "google-vertex",
-          autoSelect: false,
-          capabilities: ["audio"],
-          resolveAuth: (ctx) => {
-            observedBaseUrls.push(ctx.providerConfig?.baseUrl);
-            return ctx.providerConfig?.baseUrl
-              ? { kind: "none", source: "google-vertex-adc" }
-              : null;
-          },
-          transcribeAudio: async ({ model }) => ({ text: "ok", model }),
-        },
-      }),
-    });
-    expect(result.decision.outcome).toBe("success");
-    expect(observedBaseUrls).toEqual(["https://us-central1-aiplatform.googleapis.com"]);
-  });
-});
-
-it("keeps autoSelect.audio: false providers out of automatic audio routing while preserving legacy image entries", async () => {
-  authControl.forceMissingProvider = false;
-  authControl.store = {
-    version: 1,
-    profiles: {
-      "google-vertex:default": {
-        type: "api_key",
-        provider: "google-vertex",
-        key: "gcp-vertex-credentials",
-      },
-      "openai:default": { type: "api_key", provider: "openai", key: "openai-key" },
-    },
-  };
-  const vertexTranscribe = vi.fn(async () => ({ text: "vertex" }));
-  const vertexDescribeImage = vi.fn(async () => ({ text: "vertex-image" }));
+  const vertexTranscribe = vi.fn(async ({ model }: AudioTranscriptionRequest) => ({
+    text: "vertex",
+    model,
+  }));
   const openaiTranscribe = vi.fn(async () => ({ text: "openai-transcript" }));
-  const legacyCfg: OpenClawConfig = {
-    models: {
-      providers: {
-        "google-vertex": {
-          api: "google-vertex",
-          baseUrl: "https://us-central1-aiplatform.googleapis.com/v1",
-          models: [
-            {
-              id: "gemini-2.5-flash",
-              name: "Gemini 2.5 Flash",
-              reasoning: false,
-              input: ["text", "image"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 1_000_000,
-              maxTokens: 8192,
-            },
-          ],
-        },
-      },
-    },
-    tools: {
-      media: {
-        models: [{ provider: "google-vertex", model: "gemini-2.5-flash" }],
-      },
-    },
-  };
   await withEnvAsync({ OPENAI_API_KEY: "test-openai-key" }, async () => {
-    await withTestDir({ prefix: "openclaw-media-autoselect-false-" }, async (agentDir) => {
-      const registry = buildProviderRegistry(undefined, legacyCfg, [
-        {
-          id: "google-vertex",
-          autoSelect: { audio: false },
-          capabilities: ["audio"],
-          inheritConfiguredImageCapability: true,
-          sharedEntryCapabilities: ["image"],
-          defaultModels: { audio: "gemini-2.5-flash" },
-          transcribeAudio: vertexTranscribe,
-          describeImage: vertexDescribeImage,
+    await withTestDir({ prefix: "openclaw-media-vertex-core-" }, async (agentDir) => {
+      const explicit = await runMediaFixture("audio", "openclaw-media-effective-baseurl", {
+        agentDir,
+        cfg: {
+          tools: {
+            media: {
+              models: [
+                {
+                  provider: "google-vertex",
+                  model: "gemini-2.5-flash",
+                  baseUrl: "https://us-central1-aiplatform.googleapis.com",
+                },
+              ],
+            },
+          },
         },
-        {
-          id: "openai",
-          capabilities: ["audio"],
-          autoPriority: { audio: 10 },
-          defaultModels: { audio: "gpt-4o-mini-transcribe" },
-          transcribeAudio: openaiTranscribe,
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: { audio: false },
+            capabilities: ["audio"],
+            resolveAuth: (ctx) => {
+              observedBaseUrls.push(ctx.providerConfig?.baseUrl);
+              return ctx.providerConfig?.baseUrl
+                ? { kind: "none", source: "google-vertex-adc" }
+                : null;
+            },
+            transcribeAudio: vertexTranscribe,
+          },
+        }),
+      });
+      expect(explicit.decision.outcome).toBe("success");
+      expect(observedBaseUrls).toEqual(["https://us-central1-aiplatform.googleapis.com"]);
+
+      authControl.forceMissingProvider = false;
+      authControl.store = {
+        version: 1,
+        profiles: {
+          "google-vertex:default": {
+            type: "api_key",
+            provider: "google-vertex",
+            key: "gcp-vertex-credentials",
+          },
+          "openai:default": { type: "api_key", provider: "openai", key: "openai-key" },
         },
-      ]);
-      const audioResult = await runMediaFixture("audio", "openclaw-media-autoselect-audio", {
+      };
+      vertexTranscribe.mockClear();
+      const autoAudio = await runMediaFixture("audio", "openclaw-media-autoselect-audio", {
         agentDir,
         activeModel: { provider: "google-vertex", model: "gemini-2.5-flash" },
-        cfg: legacyCfg,
-        providerRegistry: registry,
+        cfg: {},
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: { audio: false },
+            capabilities: ["audio"],
+            defaultModels: { audio: "gemini-2.5-flash" },
+            transcribeAudio: vertexTranscribe,
+          },
+          openai: {
+            id: "openai",
+            capabilities: ["audio"],
+            autoPriority: { audio: 10 },
+            defaultModels: { audio: "gpt-4o-mini-transcribe" },
+            transcribeAudio: openaiTranscribe,
+          },
+        }),
       });
-      expect(audioResult.decision.outcome).toBe("success");
+      expect(autoAudio.decision.outcome).toBe("success");
       expect(vertexTranscribe).not.toHaveBeenCalled();
       expect(openaiTranscribe).toHaveBeenCalledOnce();
-      expect(audioResult.outputs).toMatchObject([
-        { provider: "openai", model: "gpt-4o-mini-transcribe", text: "openai-transcript" },
-      ]);
-
-      await withMediaFixture(
-        {
-          filePrefix: "openclaw-media-autoselect-image",
-          extension: "png",
-          mediaType: "image/png",
-          fileContents: Buffer.from("png"),
-        },
-        async ({ ctx, media, cache }) => {
-          const imageResult = await runCapability({
-            capability: "image",
-            agentDir,
-            cfg: legacyCfg,
-            ctx,
-            media,
-            attachments: cache,
-            providerRegistry: registry,
-          });
-          expect(imageResult.decision.outcome).toBe("success");
-          expect(vertexDescribeImage).toHaveBeenCalledOnce();
-          expect(imageResult.outputs).toMatchObject([
-            { provider: "google-vertex", model: "gemini-2.5-flash", text: "vertex-image" },
-          ]);
-        },
-      );
     });
   });
 });

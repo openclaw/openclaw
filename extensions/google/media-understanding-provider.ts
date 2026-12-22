@@ -13,7 +13,6 @@ import {
   resolveProviderHttpRequestConfig,
   type ProviderRequestTransportOverrides,
 } from "openclaw/plugin-sdk/provider-http";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
 import {
   createGoogleMediaUnderstandingProviderMetadata,
@@ -24,7 +23,11 @@ import {
 import { resolveGoogleGenerativeAiHttpRequestConfig } from "./http-request.js";
 import { normalizeGoogleModelId } from "./model-id.js";
 import { GOOGLE_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-transcription.generated.js";
-import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
+import {
+  normalizeGoogleVertexEndpointBaseUrl,
+  resolveGoogleVertexLocationId,
+  resolveGoogleVertexProjectId,
+} from "./src/google-api-base-url.js";
 import { resolveGoogleVertexAuthorizedUserHeaders } from "./vertex-adc.js";
 
 const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
@@ -150,56 +153,21 @@ async function generateGeminiInlineDataText(params: {
   }
 }
 
-function resolveGoogleVertexMediaProject(): string {
-  const project =
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_PROJECT) ||
-    normalizeOptionalString(process.env.GCLOUD_PROJECT);
+export async function transcribeGoogleVertexAudio(
+  params: AudioTranscriptionRequest,
+): Promise<AudioTranscriptionResult> {
+  const project = resolveGoogleVertexProjectId();
   if (!project) {
     throw new Error(
       "Vertex AI media understanding requires a project ID. Set GOOGLE_CLOUD_PROJECT or GCLOUD_PROJECT.",
     );
   }
-  return project;
-}
-
-function resolveGoogleVertexMediaLocation(baseUrl: string | undefined): string {
-  const location =
-    resolveGoogleVertexBaseUrlLocation(baseUrl) ||
-    normalizeOptionalString(process.env.GOOGLE_CLOUD_LOCATION);
+  const location = resolveGoogleVertexLocationId({ baseUrl: params.baseUrl });
   if (!location) {
     throw new Error(
       "Vertex AI media understanding requires a location. Set a Vertex baseUrl or GOOGLE_CLOUD_LOCATION.",
     );
   }
-  return location;
-}
-
-function normalizeGoogleVertexMediaBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/u, "");
-  try {
-    const parsed = new URL(trimmed);
-    const hostname = parsed.hostname.toLowerCase();
-    if (
-      hostname === "aiplatform.googleapis.com" ||
-      hostname.endsWith("-aiplatform.googleapis.com")
-    ) {
-      return parsed.origin;
-    }
-    if (/\/v1(?:beta1)?$/iu.test(parsed.pathname)) {
-      parsed.pathname = parsed.pathname.replace(/\/v1(?:beta1)?$/iu, "");
-      return parsed.toString().replace(/\/+$/u, "");
-    }
-  } catch {
-    return trimmed;
-  }
-  return trimmed;
-}
-
-export async function transcribeGoogleVertexAudio(
-  params: AudioTranscriptionRequest,
-): Promise<AudioTranscriptionResult> {
-  const project = resolveGoogleVertexMediaProject();
-  const location = resolveGoogleVertexMediaLocation(params.baseUrl);
   const requestedModel = params.model?.trim();
   const model = requestedModel
     ? normalizeGoogleModelId(requestedModel)
@@ -238,7 +206,7 @@ export async function transcribeGoogleVertexAudio(
   }
 
   const url =
-    `${normalizeGoogleVertexMediaBaseUrl(baseUrl)}/v1/projects/${encodeURIComponent(project)}` +
+    `${normalizeGoogleVertexEndpointBaseUrl(baseUrl, { preserveProxyPath: true })}/v1/projects/${encodeURIComponent(project)}` +
     `/locations/${encodeURIComponent(location)}/publishers/google/models/` +
     `${encodeURIComponent(model)}:generateContent`;
   const { prompt, generationConfig } = buildGeminiInlineMediaPromptConfig({
