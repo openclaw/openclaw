@@ -444,7 +444,7 @@ export async function prepareSessionsSendCommunication(params: {
             caller?.approvalAuthority &&
             !validateAgentRunDelegatedAuthority(caller.approvalAuthority)
           ) {
-            throw new Error("Session communication requester is no longer active.");
+            throw new Error("Session communication requires valid delegated approval authority.");
           }
           if (dirty || changedBindings.size > 0) {
             throw new Error("Session communication state changed before approval.");
