@@ -72,7 +72,7 @@ export async function agentsSetIdentityCommand(opts: {
     opts.agent === undefined ? null : normalizeAgentIdSelectorStrict(opts.agent);
   if (normalizedAgent && !normalizedAgent.ok) {
     throwExpectedCliError(
-      `Agent "${opts.agent}" not found. Create it with \`openclaw agents add\`.`,
+      `Agent "${opts.agent}" not found. Create it with \`${formatCliCommand("openclaw agents add")}\`.`,
     );
   }
   let agentId = normalizedAgent?.value;
@@ -121,7 +121,7 @@ export async function agentsSetIdentityCommand(opts: {
   const resolvedAgentIds = listAgentIds(cfg).map((id) => normalizeAgentId(id));
   if (!resolvedAgentIds.includes(resolvedAgentId)) {
     throwExpectedCliError(
-      `Agent "${resolvedAgentId}" not found. Create it with \`openclaw agents add\`.`,
+      `Agent "${resolvedAgentId}" not found. Create it with \`${formatCliCommand("openclaw agents add")}\`.`,
     );
   }
   let identityFromFile: AgentIdentityFile | null = null;

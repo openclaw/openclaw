@@ -6,6 +6,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { defaultRuntime } from "../runtime.js";
 import { makeTempWorkspace } from "../test-helpers/workspace.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createTestConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const TEST_MAX_IDENTITY_FILE_BYTES = 4 * 1024 * 1024;
@@ -259,11 +260,33 @@ describe("agents set-identity command", () => {
     { agent: "main", identityFile: "/missing/IDENTITY.md" },
   ])("rejects unknown agent $agent before reading or writing identity", async (options) => {
     setAgents({ entries: { ops: {} } });
-    await expectIdentityCommandFailure(
-      options,
-      `Agent "${options.agent}" not found. Create it with \`openclaw agents add\`.`,
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        await expectIdentityCommandFailure(
+          options,
+          `Agent "${options.agent}" not found. Create it with \`openclaw agents add\`.`,
+        );
+      },
     );
   });
+
+  it.each([
+    ["work", "work", undefined, "openclaw --profile work agents add"],
+    ["bad/id", "work", undefined, "openclaw --profile work agents add"],
+    ["work", "dev", undefined, "openclaw --profile dev agents add"],
+    ["work", undefined, "demo", "openclaw --container demo agents add"],
+  ] as const)(
+    "keeps the selected profile or container in the hint for %s (profile=%s, container=%s)",
+    async (agent, profile, container, command) => {
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+        expectIdentityCommandFailure(
+          { agent, name: "Work" },
+          `Agent "${agent}" not found. Create it with \`${command}\`.`,
+        ),
+      );
+    },
+  );
 
   it("errors when an explicit identity file exceeds the size cap", async () => {
     const { workspace } = await createIdentityWorkspace();
