@@ -208,6 +208,7 @@ it.each([
     "extensions/codex/src/app-server/isolated-completion.real-binary.live.test.ts",
     "OPENCLAW_LIVE_CODEX_OUTPUT_SCHEMA",
   ],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
   [
