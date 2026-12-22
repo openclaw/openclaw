@@ -67,6 +67,18 @@ afterEach(() => {
   fetchWithSsrFGuardMock.mockReset();
 });
 
+it("lists Requesty Free without changing the default", () => {
+  expect(REQUESTY_DEFAULT_MODEL_ID).toBe("claude-sonnet-5-5");
+  expect(
+    getStaticRequestyModelCatalog().find((model) => model.id === "requesty-free"),
+  ).toMatchObject({
+    reasoning: true,
+    input: ["text"],
+    contextWindow: 1048576,
+    maxTokens: 65536,
+  });
+});
+
 it("returns fresh static rows on every call", () => {
   getStaticRequestyModelCatalog()[0]!.input.push("image");
   expect(getStaticRequestyModelCatalog()[0]?.input).toEqual(["text", "image"]);
