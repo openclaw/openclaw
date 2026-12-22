@@ -412,10 +412,22 @@ function parseMutationReceipt(
   };
 }
 
-function hasNewerGeneration(current: SubagentRunRecord): boolean {
-  return [...getSubagentRunsForChildSession(current.childSessionKey, current.childAgentId)].some(
-    (candidate) => compareSubagentRunGeneration(candidate, current) > 0,
-  );
+function assertLatestCompletionSource(
+  current: SubagentRunRecord,
+  retirement?: { now: number; endedAt: number },
+): void {
+  if (
+    (retirement && retiredCancellationEndedAt(current, retirement.now) !== retirement.endedAt) ||
+    [...getSubagentRunsForChildSession(current.childSessionKey, current.childAgentId)].some(
+      (candidate) => compareSubagentRunGeneration(candidate, current) > 0,
+    )
+  ) {
+    throw new SubagentCompletionSourceChangedError("Subagent completion source was replaced");
+  }
+}
+
+function sameDeliveryGeneration(current: SubagentRunRecord, expected: SubagentRunRecord): boolean {
+  return current.delivery?.generation === expected.delivery?.generation;
 }
 
 export async function admitSubagentCompletionDelivery(params: {
@@ -440,9 +452,7 @@ export async function admitSubagentCompletionDelivery(params: {
     [params.runId],
     (rows) => {
       const current = currentCompletionOwner(rows, expected);
-      if (hasNewerGeneration(current)) {
-        throw new SubagentCompletionSourceChangedError("Subagent completion source was replaced");
-      }
+      assertLatestCompletionSource(current);
       const prepared = params.plan(current);
       return {
         value: {
@@ -644,7 +654,7 @@ export async function settleSubagentCompletionDelivery(
     [params.subagent],
     (rows) => {
       const current = currentCompletionOwner(rows, params.subagent);
-      if (current.delivery?.generation !== params.subagent.delivery?.generation) {
+      if (!sameDeliveryGeneration(current, params.subagent)) {
         throw new SubagentCompletionSourceChangedError(
           "Subagent completion delivery generation changed",
         );
@@ -838,9 +848,7 @@ export async function reconcileRetiredSubagentCancellation(
   try {
     const result = await mutateCompletion([expected], (rows) => {
       const current = currentCompletionOwner(rows, expected);
-      if (retiredCancellationEndedAt(current, now) !== endedAt || hasNewerGeneration(current)) {
-        throw new SubagentCompletionSourceChangedError("Subagent completion source was replaced");
-      }
+      assertLatestCompletionSource(current, { now, endedAt });
       return { kind: "reconcileCancelled", expected: current, now };
     });
     return result.applied ?? undefined;
@@ -898,7 +906,7 @@ function currentRequesterEntries(
     }
     if (
       !committed &&
-      (current.delivery?.generation !== expected.delivery?.generation ||
+      (!sameDeliveryGeneration(current, expected) ||
         !sameCompletionCancellationOwner(current, expected) ||
         (operation !== "settle" &&
           !isDeepStrictEqual(

@@ -6,6 +6,7 @@ import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limi
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
+  createInactiveAdmittedRunError,
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -242,7 +243,10 @@ export async function runPreparedEmbeddedLoop(
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
-        throw new Error("embedded run requires an active admitted run");
+        throw createInactiveAdmittedRunError(
+          preparedRuntime.admittedRunContext,
+          "embedded run requires an active admitted run",
+        );
       }
       assertAdmittedActive();
       providerReview.beginAttempt();
