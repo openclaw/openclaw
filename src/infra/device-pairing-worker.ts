@@ -121,6 +121,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         : captureDevicePairingPublication(context.admission);
     const mutation = publication?.beginMutation();
     let admission: SqliteWorkerOperationAdmission | undefined;
+    let nativeStopped: Promise<void> | undefined;
     let published = false;
     let cacheCleanup: Promise<boolean> | undefined;
     let publishEnvironment: ReturnType<typeof reserveWorkerEnvironmentNativePublication>;
@@ -179,7 +180,8 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         },
         {
           assertCurrent: options.assertCurrent,
-          createAdmission: () => {
+          createAdmission: (retained) => {
+            nativeStopped = retained.nativeStopped;
             let committed = false;
             admission = createSqliteWorkerOperationAdmission((request, grant) => {
               if (committed || (request.stage !== "transaction" && request.stage !== "commit")) {
@@ -210,7 +212,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
       try {
         install();
       } finally {
-        mutation?.finish(!admission || admission.settlement?.kind === "completed");
+        mutation?.finish(!admission || admission.settlement?.kind === "completed", nativeStopped);
         removeService?.();
         // Unknown outcomes can have committed; retry discovery without reviving authority.
         if (
