@@ -30,6 +30,7 @@ import {
   withNativeFixture,
   withPersistenceFixture,
 } from "./agentsapi-persistence-fixture.test-support.js";
+import { registerScheduledPreflightTests } from "./agentsapi-scheduled.test-support.js";
 import { createHostedSession } from "./agentsapi.test-support.js";
 
 const { createSession, fetchWithSsrFGuardMock, resolveProviderAuth } = vi.hoisted(() => ({
@@ -501,6 +502,8 @@ it("reports unsupported tool restrictions without replacing the bound native ses
       const restricted = harness.runAttempt({
         ...params,
         runId: "restricted-run",
+        trigger: "user",
+        jobId: "fixture-job",
         pluginHarnessToolPolicyRestricted: true,
       });
       await expect(restricted).rejects.toBeInstanceOf(AgentHarnessPreflightError);
@@ -518,6 +521,8 @@ it("reports unsupported tool restrictions without replacing the bound native ses
     },
   );
 });
+
+registerScheduledPreflightTests();
 
 it("reports Gateway sandbox placement with images", async () => {
   await withOpenClawTestState({ label: "agentsapi-sandbox-preflight" }, async (state) => {
