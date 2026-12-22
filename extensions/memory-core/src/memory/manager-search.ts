@@ -129,6 +129,9 @@ function selectKeywordSnippet(
   return best;
 }
 
+// These scripts put no spaces between words, so a word inside a longer run is still a whole word.
+const UNSPACED_SCRIPT_WORD = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc]+$/u;
+
 function literalSearchMatcher(value: string, whole = false): RegExp {
   const literal = escapeRegExp(value.normalize("NFC"));
   return new RegExp(whole ? `^(?:${literal})$` : literal, "iu");
@@ -394,6 +397,9 @@ export async function searchKeyword(
       params.boostFallbackRanking && terms.length > 0
         ? `${WHOLE_WORDS_SQL_FUNCTION}(text) DESC`
         : "";
+    // Indexed matches must not crowd out notes that hold more of the query in short words.
+    const loadShortWordsSeparately =
+      mixedOr && wholeWordOrder && terms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
     const [term] = terms;
     const asciiTerm = !mixedOr && terms.length === 1 && term && isAscii(term) ? term : undefined;
     if (asciiTerm) {
@@ -404,12 +410,13 @@ export async function searchKeyword(
     if (terms.length > 0) {
       registerSubstringSqlFunction(params.db, terms);
       if (wholeWordOrder) {
-        resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map(
-          (word) =>
-            new RegExp(
-              `(?<![\\p{L}\\p{N}_]\\p{M}*)${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
-              "iu",
-            ),
+        resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map((word) =>
+          params.matchAny && UNSPACED_SCRIPT_WORD.test(word)
+            ? literalSearchMatcher(word)
+            : new RegExp(
+                `(?<![\\p{L}\\p{N}_]\\p{M}*)${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
+                "iu",
+              ),
         );
       }
     }
@@ -426,7 +433,7 @@ export async function searchKeyword(
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
     const sql = mixedOr
       ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
-           ${substrings} LIMIT max(0, ? - (SELECT count(*) FROM matches))
+           ${substrings} LIMIT ${loadShortWordsSeparately ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
          )
          SELECT * FROM matches UNION ALL SELECT * FROM substrings
          ORDER BY rank ${rankOrder} NULLS LAST`
@@ -454,14 +461,14 @@ export async function searchKeyword(
   );
 
   const queryMatchers = queryTokens.map((token) => ({
-    word: literalSearchMatcher(token, true),
+    word: literalSearchMatcher(token, !(params.matchAny && UNSPACED_SCRIPT_WORD.test(token))),
     substring: literalSearchMatcher(token),
   }));
   const snippetPhrases =
     usedMatch && params.ftsTokenizer !== "trigram"
       ? unicode61SnippetQueryPhrases(plan.tokens)
       : undefined;
-  return rows.map((row) => {
+  const results = rows.map((row) => {
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
     const score = params.boostFallbackRanking
       ? scoreFallbackKeywordResult({
@@ -485,6 +492,9 @@ export async function searchKeyword(
       hasBodyMatch: true as const,
     });
   });
+  return results.length > params.limit
+    ? results.toSorted((left, right) => right.score - left.score).slice(0, params.limit)
+    : results;
 }
 
 export async function searchPathKeyword(
