@@ -1,10 +1,15 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { bindReplyAdmissionRelease } from "../../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
+import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
+import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { clearPromptCacheObservations } from "../../embedded-agent-runner/prompt-cache-observability.js";
 import { beginOpenAIObservation } from "../../embedded-agent-runner/prompt-cache-observability.test-support.js";
@@ -493,6 +498,7 @@ it("holds a child's status until the running parent's turn ends", () =>
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const input = armRequesterWake({ subagent: completedChild(scope) });
+    input.subagent.completionRequesterSessionId = scope.sessionId;
     seedSubagentCompletionOwner(input);
     using driver = requesterWakeDriver([input]);
     driver.wake.mockImplementation(async (params) => {
@@ -503,7 +509,12 @@ it("holds a child's status until the running parent's turn ends", () =>
       });
       return false;
     });
-    await withSessionTurn(scope, () => driver.run());
+    await withSessionTurn(scope, async () => {
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+      await driver.run();
+      expect(driver.wake).toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
+    });
     expect(await customRows(scope, "subagent-completion")).toEqual([]);
     expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
     const owed = subagentRuns.get("child-run");
@@ -519,15 +530,176 @@ it("delivers a status held for a running parent after a Gateway restart", () =>
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
+    child.completionRequesterSessionId = scope.sessionId;
     seedSubagentCompletionOwner({ subagent: child });
-    await withSessionTurn(scope, async () => {
+    const target = captureSessionTarget({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      storeScope: state.statePath("agents/main/sessions/sessions.json"),
+      physicalStorePath: scope.storePath,
+      incarnation: scope.sessionId,
+    });
+    await withSessionTurn({ ...scope, target }, async () => {
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
       expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      await expect(
+        settleSubagentCompletionInHistory({
+          subagent: child,
+          assertCurrent() {
+            throw new Error("Gateway stopped");
+          },
+        }),
+      ).rejects.toThrow("Gateway stopped");
+      expect(lookup).not.toHaveBeenCalled();
     });
     await restartRegistry(scope);
     expect(await customRows(scope, "subagent-completion")).toEqual([]);
     const restored = subagentRuns.get(child.runId)!;
     expect(await settleSubagentCompletionInHistory({ subagent: restored })).toBe(true);
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+    await expectIdleParentNotice(scope);
+  }));
+
+it("defers while the same active turn still owns the prior parent session", () =>
+  withOpenClawTestState({ label: "child-status-active-owner" }, async (state) => {
+    const scope = await seedRequester(state);
+    const child = completedChild(scope);
+    child.completionRequesterSessionId = scope.sessionId;
+    seedSubagentCompletionOwner({ subagent: child });
+    await withSessionTurn(scope, async (operation) => {
+      if (!operation) {
+        throw new Error("Expected an active parent turn");
+      }
+      operation.updateSessionId("continued-parent");
+      expect(operation.hasOwnedSessionId(scope.sessionId)).toBe(true);
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      expect(lookup).not.toHaveBeenCalled();
+    });
+  }));
+
+it.each([
+  { owner: "current", reads: 0 },
+  { owner: "previous", reads: 1 },
+])("checks the $owner parent during a reset turn", ({ owner, reads }) =>
+  withOpenClawTestState({ label: "child-status-reset-parent" }, async (state) => {
+    const scope = await seedRequester(state);
+    const previous = "before-reset";
+    const operation = createReplyOperation({
+      sessionKey: scope.sessionKey,
+      sessionId: previous,
+      agentId: scope.agentId,
+      resetTriggered: true,
+      target: captureSessionTarget({
+        agentId: scope.agentId,
+        sessionKey: scope.sessionKey,
+        storeScope: scope.storePath,
+        physicalStorePath: scope.storePath,
+        incarnation: previous,
+      }),
+    });
+    try {
+      operation.updateSessionId(scope.sessionId);
+      expect(operation.hasOwnedSessionId(previous)).toBe(true);
+      const child = completedChild(scope);
+      child.completionRequesterSessionId = owner === "current" ? scope.sessionId : previous;
+      seedSubagentCompletionOwner({ subagent: child });
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      expect(lookup).toHaveBeenCalledTimes(reads);
+    } finally {
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  }),
+);
+
+it("reads the parent again when the active turn belongs to a different session", () =>
+  withOpenClawTestState({ label: "child-status-replaced-parent" }, async (state) => {
+    const scope = await seedRequester(state);
+    const child = completedChild(scope);
+    child.completionRequesterSessionId = "previous-parent";
+    seedSubagentCompletionOwner({ subagent: child });
+    await withSessionTurn(scope, async () => {
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      expect(lookup).toHaveBeenCalled();
+    });
+  }));
+
+it("uses the admitted reader when a channel turn only carries its logical store", () =>
+  withOpenClawTestState({ label: "child-status-admitted-store" }, async (state) => {
+    const scope = await seedRequester(state);
+    const child = completedChild(scope);
+    child.completionRequesterSessionId = scope.sessionId;
+    seedSubagentCompletionOwner({ subagent: child });
+    const storePath = state.statePath("agents/main/sessions/sessions.json");
+    await withSessionTurn({ ...scope, storePath }, async (operation) => {
+      if (!operation) {
+        throw new Error("Expected an active parent turn");
+      }
+      const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+      bindReplyAdmissionRelease({
+        operation,
+        admission: undefined,
+        databaseClaim,
+        sessionId: scope.sessionId,
+        sessionKey: scope.sessionKey,
+      });
+      expect(getReplyOperationSessionReader(operation)?.database.path).toBe(scope.storePath);
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      expect(lookup).not.toHaveBeenCalled();
+    });
+  }));
+
+it("defers without a read when two stores run the same parent", () =>
+  withOpenClawTestState({ label: "child-status-two-stores" }, async (state) => {
+    const scope = await seedRequester(state);
+    const child = completedChild(scope);
+    child.completionRequesterSessionId = scope.sessionId;
+    seedSubagentCompletionOwner({ subagent: child });
+    const other = { ...scope, storePath: state.statePath("second.sqlite") };
+    await withSessionTurn(other, () =>
+      withSessionTurn(scope, async () => {
+        using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+        expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+        expect(lookup).not.toHaveBeenCalled();
+      }),
+    );
+  }));
+
+it("reads the parent when only the logical store path matches", () =>
+  withOpenClawTestState({ label: "child-status-replaced-store" }, async (state) => {
+    const scope = await seedRequester(state);
+    const child = completedChild(scope);
+    child.completionRequesterSessionId = scope.sessionId;
+    seedSubagentCompletionOwner({ subagent: child });
+    const target = captureSessionTarget({
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      storeScope: scope.storePath,
+      physicalStorePath: state.statePath("other.sqlite"),
+      incarnation: scope.sessionId,
+    });
+    await withSessionTurn({ ...scope, target }, async () => {
+      using lookup = vi.spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker");
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      expect(lookup).toHaveBeenCalled();
+    });
+  }));
+
+it("settles history when only another agent holds the recorded requester ID", () =>
+  withOpenClawTestState({ label: "child-status-other-owner" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    const other = { ...scope, agentId: "worker", sessionId: "previous-parent" };
+    child.completionRequesterSessionId = other.sessionId;
+    seedSubagentCompletionOwner({ subagent: child });
+    await withSessionTurn(other, async () => {
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe(true);
+    });
     await expectIdleParentNotice(scope);
   }));
 

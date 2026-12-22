@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
+import {
+  isFollowupRunAborted,
+  type FollowupRun,
+  type QueueSettings,
+} from "../auto-reply/reply/queue/types.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
@@ -24,6 +28,7 @@ import { notify } from "./session-controller.lifecycle-state.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
+  publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
 } from "./session-controller.mailbox-source.js";
@@ -118,6 +123,26 @@ export function getExistingSessionControllerMailbox(key: string, target?: Sessio
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
+  const mailbox = getExistingSessionControllerMailbox(key, target);
+  return (
+    mailbox?.entries.some(
+      (input) =>
+        input.sourceAdapter?.projectSessionActive !== false &&
+        (input.phase === "claimed" ||
+          (input.phase === "waiting" && (input.task || input.ready || input.payload === "ready")) ||
+          (input.phase === "injecting" && input.payload === "ready")) &&
+        !input.retirementRequested &&
+        !input.abortSignal.aborted &&
+        !input.claim?.releaseRequested &&
+        !input.claim?.abortController.signal.aborted &&
+        (input.sourceSessionId ?? input.source?.run.sessionId ?? input.target?.incarnation) ===
+          target.incarnation &&
+        (!input.source || !isFollowupRunAborted(input.source)),
+    ) ?? false
+  );
+}
+
 export function* sessionControllerMailboxes() {
   for (const owner of sessionControllers.values()) {
     if (owner.mailbox) {
@@ -204,6 +229,7 @@ export function claimSessionControllerInput(
     notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
   }
   logSessionControllerSourceClaim(input, "waiting");
+  publishSessionControllerTurn(input);
   input.mailbox.wake();
   return pending.promise;
 }

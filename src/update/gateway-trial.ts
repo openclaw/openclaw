@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
+import { resolveIsNixMode } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -34,6 +35,9 @@ import {
 const log = createSubsystemLogger("gateway/update-run");
 
 export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?: boolean }): void {
+  if (resolveIsNixMode()) {
+    return;
+  }
   wakeUpdateRunWatcher(undefined, async () => {
     const phase = (await readTrial(resolvePrefix()))?.phase;
     if (phase === "pending" || phase === "trial" || phase === "restoring") {

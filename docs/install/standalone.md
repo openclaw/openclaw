@@ -63,7 +63,7 @@ On macOS, the builder uses `scripts/build-mac-sqlite.sh` and the pin in
 target architecture. It respects `OPENCLAW_MACOS_DEPLOYMENT_TARGET` (default
 `15.0`). Standalone builds prefer this library before host discovery; an explicit
 `OPENCLAW_SQLITE_LIBRARY` remains an override. Homebrew is not required to run
-the artifact. See [SQLite library selection](/install/bun-compatibility#sqlite-library-selection).
+the artifact. See [SQLite library selection](/install/bun#sqlite-library-selection).
 
 The build produces exactly these deliverables:
 
@@ -96,18 +96,19 @@ module-resolution context.
 ```
 
 The production-pinned Bun supports JIT and bytecode. It does not provide the
-experimental AOT compiler, which ships in the current
-[Bun canary](https://github.com/oven-sh/bun/releases/tag/canary). Download the
-canary for the build host and run the builder with it:
+experimental AOT compiler, which ships in stable Bun starting with
+[1.5.0](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0). Download the
+latest stable release for the build host and run the builder with it:
 
 ```bash
 ./bun-darwin-aarch64/bun scripts/build-bun-standalone.mjs ./standalone-aot --compile-aot
 ```
 
-Canary builds change daily and can rename or remove compiler options; the builder
-follows the current canary and keeps no support for older ones. Selecting `--compile-aot` with a Bun that lacks that
-capability stops with a diagnostic; it does not silently fall back to JIT or
-bytecode. An AOT artifact needs its own runtime and signing qualification.
+AOT is experimental in Bun, so a release can rename or remove compiler options.
+The builder follows the latest stable release and keeps no support for older AOT
+compilers. If you select `--compile-aot` with a Bun that lacks the compiler, the
+build stops with a diagnostic instead of falling back to JIT or bytecode. An AOT
+artifact needs its own runtime and signing qualification.
 
 AOT artifacts select the `embedded-aot` [runtime execution profile](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 Host Code Mode using the Node executor, QA expressions, and plugins fetched after
@@ -564,6 +565,7 @@ boundaries. The sidecar contains the resources read from disk:
 - Session-card fonts, HTML export templates, and bundled hook metadata.
 - Native addons, shared libraries, dependency resources, and their package and
   license metadata.
+- The Chrome MCP server that browser profiles start as a separate process.
 - The host-owned plugin loading and transform package.
 - Runtime identity and startup metadata, install-owner metadata, and license notices.
 
