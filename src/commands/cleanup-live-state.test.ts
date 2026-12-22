@@ -21,6 +21,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as cleanupUtils from "./cleanup-utils.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
 const gatewayService = vi.hoisted(() => ({
   notLoadedText: "is not installed",
@@ -144,6 +145,40 @@ function quietRuntime(runtime = createNonExitingRuntime()) {
   vi.spyOn(runtime, "error").mockImplementation(() => {});
   return runtime;
 }
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "preserves only the installed OpenClaw.app CLI through a full reset (exact shim: %s)",
+  async (exact) => {
+    const state = await makeState({ OPENCLAW_PROFILE: "default" });
+    mockProcessPlatform("darwin");
+    const dir = path.join(state.stateDir, "runtime");
+    const current = path.join(dir, "current");
+    const root = path.join(dir, "build-1/lib/node_modules/openclaw");
+    const owner = path.join(root, "openclaw-install-owner.json");
+    const command = path.join(state.stateDir, "bin/openclaw");
+    await fs.mkdir(root, { recursive: true });
+    await fs.mkdir(path.dirname(command), { recursive: true });
+    await fs.symlink("build-1", current);
+    await fs.writeFile(owner, MACOS_APP_INSTALL_OWNER_MARKER);
+    const shim = `#!/bin/sh
+# OpenClaw.app managed CLI (bundled runtime)
+export OPENCLAW_SQLITE_LIBRARY='${current}/lib/libsqlite3.dylib'
+exec '${current}/bin/bun' '${current}/lib/node_modules/openclaw/openclaw.mjs' "$@"
+`;
+    await fs.writeFile(command, exact ? shim : `${shim}# edited`, { mode: 0o755 });
+    const env = path.join(state.stateDir, ".env");
+    await fs.writeFile(env, "# discarded");
+    await runCleanup(false, quietRuntime());
+    await expect(fs.stat(env)).rejects.toMatchObject({ code: "ENOENT" });
+    if (exact) {
+      expect(await fs.readFile(command, "utf8")).toBe(shim);
+      expect(await fs.readlink(current)).toBe("build-1");
+      expect(await fs.readFile(owner, "utf8")).toBe(MACOS_APP_INSTALL_OWNER_MARKER);
+    } else {
+      await expect(fs.stat(command)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
 
 function runCleanup(
   uninstall: boolean,
