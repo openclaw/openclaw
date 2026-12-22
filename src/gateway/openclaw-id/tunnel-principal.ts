@@ -39,6 +39,11 @@ export function setOpenClawIdMemberAccountLookup(
   memberAccountLookup = next;
 }
 
+/** False while OpenClaw ID is starting, switching versions or stopped. */
+export function isOpenClawIdMembershipReady(): boolean {
+  return memberAccountLookup !== undefined;
+}
+
 export function isOpenClawIdProfileMember(accountIds: readonly string[] | undefined): boolean {
   return accountIds?.some((accountId) => memberAccountLookup?.(accountId) === true) ?? false;
 }
