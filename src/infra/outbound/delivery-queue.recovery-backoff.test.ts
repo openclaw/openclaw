@@ -219,7 +219,7 @@ describe("outbound delivery recovery retry backoff", () => {
     await expect(loadPendingDeliveries(stateDir)).resolves.toEqual([]);
   });
 
-  it("expires a proven-unsent delivery at three hours without another send", async () => {
+  it("stops extra attempts for a proven-unsent delivery at three hours", async () => {
     const { id, stateDir, deliver, log, recoverAtAge } = await queueDelivery();
     deliver.mockRejectedValue(mediaUploadFailure());
     await recoverAtAge(10 * MINUTE_MS);
@@ -235,6 +235,19 @@ describe("outbound delivery recovery retry backoff", () => {
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining("expired unsent after 180m (19/5 attempts)"),
     );
+  });
+
+  it("keeps the normal attempts for a proven-unsent delivery older than three hours", async () => {
+    const { stateDir, deliver, recoverAtAge } = await queueDelivery();
+    deliver.mockRejectedValueOnce(mediaUploadFailure());
+    await recoverAtAge(10 * MINUTE_MS);
+
+    deliver.mockResolvedValue([{ channel: "demo-channel-a", messageId: "sent" }]);
+    await expect(recoverAtAge(MAX_AGE_MS + 60 * MINUTE_MS)).resolves.toMatchObject({
+      recovered: 1,
+    });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    await expect(loadPendingDeliveries(stateDir)).resolves.toEqual([]);
   });
 
   it("does not resend an interrupted send that follows a proven-unsent failure", async () => {
