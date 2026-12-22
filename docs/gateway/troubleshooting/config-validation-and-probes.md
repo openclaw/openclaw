@@ -60,14 +60,14 @@ Look for:
     - `Config write rejected:` → the write tried to drop required shape, shrink the file sharply, or persist invalid config.
     - `config reload skipped (invalid config):` → a direct edit failed validation and was ignored by the running Gateway.
     - `Invalid config at ...` → startup failed before Gateway services booted.
-    - `missing-meta-vs-last-good`, `gateway-mode-missing-vs-last-good`, or `size-drop-vs-last-good:*` → an OpenClaw-owned write was rejected because it lost fields or size compared with the last-known-good backup.
-    - `Config last-known-good promotion skipped` → the candidate contained redacted secret placeholders such as `***`.
+    - `gateway-mode-missing-vs-last-good` or `size-drop-vs-last-good:*` → the config lost `gateway.mode` or a lot of its size compared with the last working config. With `Config write rejected:`, the change was not saved. With `promotion skipped`, your edit can be in use and the previous good copy was kept.
+    - `Config last-known-good promotion skipped` → the config contains redacted secrets such as `***` (put the real values back), or it lost a lot compared with the last working config. If you did not make that change, open the copy named in the message, check that it has your settings, and copy it back.
 
   </Accordion>
   <Accordion title="Fix options">
     An interactive startup can offer to run `openclaw doctor --fix` and retry once when automatic legacy-key migration is not enough. Non-interactive startup prints the repair command instead.
 
-    1. Run `openclaw doctor --fix` to let doctor repair prefixed/clobbered config or restore last-known-good.
+    1. Compare your file with `.last-good` and `.bak`. Save your current file before copying back a backup. `openclaw doctor --fix` can remove a non-JSON prefix, but it does not undo valid edits just because the file shrank.
     2. Copy only the intended keys from `.clobbered.*` or `.rejected.*`, then apply them with `openclaw config set` or `config.patch`.
     3. Run `openclaw config validate` before restarting.
     4. If you edit by hand, keep the full JSON5 config, not just the partial object you wanted to change.

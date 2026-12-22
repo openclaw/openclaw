@@ -124,8 +124,8 @@ read_when:
     Recover:
 
     - Check `openclaw logs --follow` for `Invalid config at`, `Config write rejected:`, or `config reload skipped (invalid config)`.
-    - Inspect the newest `openclaw.json.clobbered.*` or `openclaw.json.rejected.*` beside the active config.
-    - Run `openclaw config validate` and `openclaw doctor --fix`.
+    - Inspect `openclaw.json.last-good`, `openclaw.json.bak`, and the newest `openclaw.json.clobbered.*` or `openclaw.json.rejected.*` beside the active config.
+    - Save the current file before copying a backup over it, then run `openclaw config validate`. Doctor does not undo valid edits just because the file shrank.
     - Copy only the intended keys back with `openclaw config set` or `config.patch`.
     - No last-known-good or rejected payload: restore from backup, or re-run `openclaw doctor` and reconfigure channels/models.
     - Unexpected loss: file a bug with your last known config or a backup. A local coding agent can often reconstruct a working config from logs or history.

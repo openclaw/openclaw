@@ -130,9 +130,11 @@ When validation still fails:
 - Run `openclaw doctor` to see exact issues
 - Run `openclaw doctor --fix` (`--repair` is the same flag, and `--yes` skips prompts) to apply repairs
 
-The Gateway keeps a trusted last-known-good copy after each successful startup,
-but startup and hot reload do not restore it automatically - only `openclaw doctor --fix`
-does. If `openclaw.json` remains invalid after eligible startup migrations (including
+If you edit the file yourself and keep a valid `gateway.mode`, OpenClaw keeps your valid edits even when the file becomes much smaller. The Gateway log and `openclaw doctor` can name a recovery copy to compare. Save your current file before restoring a copy manually.
+
+If a changed file loses `gateway.mode`, OpenClaw can restore a usable `.bak` automatically. `openclaw doctor --fix` can also restore a good copy for invalid values it cannot repair. For syntax errors, Doctor can remove extra text before a valid config. Otherwise, fix the file or restore a copy manually.
+
+If `openclaw.json` remains invalid after eligible startup migrations (including
 plugin-local validation), Gateway startup fails. An invalid hot reload is skipped and
 the current runtime keeps the last accepted config. When a write is blocked as an
 accidental clobber, OpenClaw attempts to save the rejected payload as
@@ -146,7 +148,7 @@ skipped when a candidate contains a redacted secret placeholder such as `***` or
 Suspicious external reductions and stub-shaped snapshots also leave the trusted
 recovery copy unchanged during startup and hot reload. An ordinary accepted edit
 to an already-truncated file does not approve that earlier loss for replacing the
-backup, so Doctor can still restore the intact configuration.
+backup, so the intact configuration remains available for recovery.
 The health owner carries that anomaly across automatic metadata stamping and later
 reads; stamping a missing `meta` section does not restore the lost settings.
 Explicit Doctor repair can restore a suspicious reduction even when the remaining
