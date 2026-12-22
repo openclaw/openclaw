@@ -1711,6 +1711,10 @@ ensure_node() {
             fi
         fi
         ensure_default_node_active_shell || return 1
+        if [[ "$INSTALL_METHOD" == npm ]] && ! command -v npm >/dev/null 2>&1; then
+            ui_error "The installer couldn’t find npm. Install npm for your version of Node.js, then run the installer again."
+            return 1
+        fi
     done
 }
 
