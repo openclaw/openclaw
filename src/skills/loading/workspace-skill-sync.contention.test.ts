@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-filesystem-block.js";
 import { closeSkillsWatchers, prepareLocalSkillSources } from "../runtime/refresh.js";
@@ -155,7 +159,7 @@ it("leaves shared file I/O threads free while a batch waits on its source", asyn
   );
   try {
     await vi.waitFor(() => expect(waiting.size).toBeGreaterThan(0));
-    await new Promise((resolve) => setImmediate(resolve));
+    await nextEventLoopTurn();
     expect(waiting.size).toBeLessThan(defaultIoThreads);
   } finally {
     released.resolve();
