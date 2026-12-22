@@ -21,7 +21,7 @@ import { wizardHandlers } from "./wizard.js";
 
 const hooks = vi.hoisted(() => ({
   login: vi.fn(),
-  choice: vi.fn(),
+  choices: vi.fn<() => ProviderAuthChoiceMetadata[]>(),
   activate: vi.fn<typeof SetupExecution.activateGatewaySetupInference>(),
   admission: vi.fn(),
   catalog: vi.fn(),
@@ -31,11 +31,9 @@ vi.mock("./models-list-result.js", async (importOriginal) => ({
   buildModelsListResult: hooks.catalog,
 }));
 vi.mock("../../commands/models/auth.js", () => ({ runModelsAuthLoginFlowForGateway: hooks.login }));
-vi.mock("../../plugins/provider-auth-choices.js", () => ({
-  resolveManifestDeclaredProviderAuthChoices: () => {
-    const choice = hooks.choice();
-    return choice ? [choice].flat() : [];
-  },
+vi.mock("../../plugins/provider-auth-choices.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-auth-choices.js")>()),
+  resolveManifestDeclaredProviderAuthChoices: hooks.choices,
 }));
 vi.mock("./system-agent-execution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof SetupExecution>()),
@@ -186,7 +184,7 @@ describe("models.authLogin ownership", () => {
   );
 
   beforeEach(() => {
-    hooks.choice.mockReturnValue(choice);
+    hooks.choices.mockReturnValue([choice]);
     hooks.login.mockResolvedValue(result);
     hooks.admission.mockImplementation(async (_stateDir: string, run: () => Promise<unknown>) =>
       run(),
@@ -213,7 +211,7 @@ describe("models.authLogin ownership", () => {
     { ...choice, pluginId: "replacement" },
   ])("rejects an unavailable choice before login", async (unavailable) => {
     const h = harness();
-    hooks.choice.mockReturnValue(unavailable);
+    hooks.choices.mockReturnValue([unavailable]);
     const respond = await h.start();
     expectRejected(respond, { code: "INVALID_REQUEST" });
     expect(h.tracker.wizardSessions.size).toBe(0);
@@ -230,7 +228,7 @@ describe("models.authLogin ownership", () => {
       credentialOnly: undefined,
       methodId: "api-key",
     };
-    hooks.choice.mockReturnValue([
+    hooks.choices.mockReturnValue([
       { ...key, methodId: "regional-key" },
       { ...key, choiceId: "default" },
       { ...key, providerId: "other", choiceId: "other" },
@@ -277,7 +275,7 @@ describe("models.authLogin ownership", () => {
     async (credentialOnly) => {
       const h = harness();
       const finish = gate();
-      hooks.choice.mockReturnValue({ ...choice, credentialOnly });
+      hooks.choices.mockReturnValue([{ ...choice, credentialOnly }]);
       void mockLogin(() => finish.promise, false);
       hooks.activate.mockImplementation(async () => {
         await finish.promise;
@@ -646,7 +644,7 @@ describe("models.authLogin ownership", () => {
       wrote = true;
     }, false);
     const session = await h.begin();
-    hooks.choice.mockReturnValue({ ...choice, methodId: "other-method" });
+    hooks.choices.mockReturnValue([{ ...choice, methodId: "other-method" }]);
     release.resolve();
     await whenAdmittedWizardSessionSettled(session);
     expect(session.getStatus()).toBe("error");
