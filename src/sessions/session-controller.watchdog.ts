@@ -511,8 +511,7 @@ export function createSessionControllerWatchdog(params: {
       } else {
         previousAttempt?.close();
       }
-      // Maintenance owns its deadline and resources, not the enclosing run's binding.
-      const maintenanceExecution: OwnedExecution | undefined = parent ? {} : undefined;
+      const maintenanceExecution: OwnedExecution | undefined = nested ? {} : undefined;
       if (maintenanceExecution) {
         executions.add(maintenanceExecution);
         maintenance.add(maintenanceExecution);
