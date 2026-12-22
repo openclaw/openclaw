@@ -2,6 +2,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import {
   deliveredMessageTextKey,
+  progressSendMark,
   projectMessagingToolText,
   type MessagingToolText,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
@@ -109,6 +110,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       to: readFirstString(params.args, ["to", "target", "recipient"]),
       threadId: readFirstString(params.args, ["threadId", "thread_id", "messageThreadId"]),
       ...projectMessagingToolText(undefined, readDeliveredMessageText(params.mediaTrustResult)),
+      ...progressSendMark(params.toolName, params.args),
     },
     sourceReplyFinal: params.sourceReplyFinal,
   });

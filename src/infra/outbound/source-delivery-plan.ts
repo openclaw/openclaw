@@ -1,5 +1,6 @@
 // Source-delivery plans decide whether final output is visible through the
 // message tool, direct fallback delivery, both, or neither.
+import { isProgressSend } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -136,11 +137,14 @@ export function resolveSourceDeliveryOutcome(
   const hasVerifiedMessageToolDelivery = visibleDeliveries.some(
     (delivery) => didSendViaMessageTool && delivery.verifiedTarget,
   );
+  const hasVerifiedReport = visibleDeliveries.some(
+    (delivery) =>
+      didSendViaMessageTool && delivery.verifiedTarget && !isProgressSend(delivery.target),
+  );
   return {
     visibleDeliveries,
     verifiedMessageToolDelivery: hasVerifiedMessageToolDelivery,
-    satisfiesSourceDelivery:
-      plan.fallback.skipWhenMessageToolSentToTarget && hasVerifiedMessageToolDelivery,
+    satisfiesSourceDelivery: plan.fallback.skipWhenMessageToolSentToTarget && hasVerifiedReport,
     unverifiedMessageToolDelivery:
       didSendViaMessageTool && sentTargets.length > 0 && !hasVerifiedMessageToolDelivery,
   };
