@@ -212,6 +212,7 @@ export class GatewayClient {
   private approvedGrantRetryPending = false;
   // Track last tick to detect silent stalls.
   private lastTick: number | null = null;
+  private lastTickMonotonic = 0;
   private requestTimedOutSinceLastActivity = false;
   private tickIntervalMs = 30_000;
   private tickTimer: NodeJS.Timeout | null = null;
@@ -521,7 +522,7 @@ export class GatewayClient {
             this.protocol.closeSocket(1012, "gateway protocol upgraded");
             return;
           }
-          this.lastTick = Date.now();
+          this.recordActivity();
           this.startTickWatch();
         };
         return stored instanceof Promise ? stored.then(complete) : complete();
@@ -576,7 +577,7 @@ export class GatewayClient {
       onGap: (info) => this.opts.onGap?.(info),
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
       onActivity: () => {
-        this.lastTick = Date.now();
+        this.recordActivity();
         this.requestTimedOutSinceLastActivity = false;
       },
       onCallbackError: (label, error) =>
@@ -1161,6 +1162,11 @@ export class GatewayClient {
     }
   }
 
+  private recordActivity() {
+    this.lastTick = Date.now();
+    this.lastTickMonotonic = performance.now();
+  }
+
   private startTickWatch() {
     clearInterval(this.tickTimer ?? undefined);
     const rawMinInterval = this.opts.tickWatchMinIntervalMs;
@@ -1173,7 +1179,7 @@ export class GatewayClient {
       if (this.stopped) {
         return;
       }
-      if (!this.lastTick) {
+      if (this.lastTick === null) {
         return;
       }
       const allPendingRequestsHaveTimeouts =
@@ -1184,7 +1190,7 @@ export class GatewayClient {
       if (allPendingRequestsHaveTimeouts && !this.requestTimedOutSinceLastActivity) {
         return;
       }
-      const gap = Date.now() - this.lastTick;
+      const gap = Math.max(Date.now() - this.lastTick, performance.now() - this.lastTickMonotonic);
       const rawTimeoutMs = this.opts.tickWatchTimeoutMs;
       // Normal gateways use the server-advertised tick interval. Long-running
       // harness clients can widen the threshold without mutating internals.
