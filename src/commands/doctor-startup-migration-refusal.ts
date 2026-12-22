@@ -1,3 +1,4 @@
+import { formatCliCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -84,7 +85,7 @@ export async function refuseStartupMigrationsForLiveGatewayOwner(
   const activeGateway = await readActiveGatewayLockIdentity({ env });
   if (activeGateway) {
     throwStartupMigrationRefusal(
-      `Another gateway (pid ${activeGateway.pid}) already owns this state directory; refusing to run automatic startup migrations or report the gateway ready. Stop it with "openclaw gateway stop" (or select a different OPENCLAW_STATE_DIR), then retry startup.`,
+      `Another gateway (pid ${activeGateway.pid}) already owns this state directory; refusing to run automatic startup migrations or report the gateway ready. Stop it with "${formatCliCommand("openclaw gateway stop", env)}" (or select a different OPENCLAW_STATE_DIR), then retry startup.`,
     );
   }
 }

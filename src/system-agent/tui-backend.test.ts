@@ -415,16 +415,23 @@ describe("runSystemAgentTui", () => {
   });
 
   it("launches setup handoffs after the chat TUI is disposed", async () => {
-    const cases: Array<[Extract<SystemAgentOperation, { kind: "open-setup" }>, string]> = [
+    const cases: Array<
+      [
+        handoff: Extract<SystemAgentOperation, { kind: "open-setup" }>,
+        expected: string,
+        profile?: string,
+      ]
+    > = [
       [
         { kind: "open-setup", target: "channels", channel: "slack" },
         "channels:slack:false:function",
       ],
       [{ kind: "open-setup", target: "search" }, "search:function"],
       [{ kind: "open-setup", target: "gateway" }, "gateway:guarded"],
+      [{ kind: "open-setup", target: "gateway" }, "gateway:guarded", "work"],
     ];
 
-    for (const [handoff, expected] of cases) {
+    for (const [handoff, expected, profile] of cases) {
       const events: string[] = [];
       vi.mocked(channelsAddCommand).mockImplementation(async (opts, _runtime, params) => {
         events.push(
@@ -440,6 +447,8 @@ describe("runSystemAgentTui", () => {
       vi.mocked(runHostedGatewaySetup).mockImplementation(
         async (_prompter, beforePersistentEffect) => {
           await beforePersistentEffect(runtime);
+          vi.stubEnv("OPENCLAW_PROFILE", profile);
+          vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
           events.push("gateway:guarded");
           return "applied";
         },
@@ -481,13 +490,20 @@ describe("runSystemAgentTui", () => {
         },
         { ...verified, setupWorkspace: "/tmp/custom-workspace" },
         runtime,
-      );
+      ).finally(() => {
+        if (handoff.target === "gateway") {
+          vi.unstubAllEnvs();
+        }
+      });
 
+      const restartCommand = profile
+        ? "openclaw --profile work gateway restart"
+        : "openclaw gateway restart";
       expect(events).toEqual([
         "disposed",
         expected,
         ...(handoff.target === "gateway"
-          ? ["log:Done — gateway settings saved. Run `openclaw gateway restart` to apply them."]
+          ? [`log:Done — gateway settings saved. Run \`${restartCommand}\` to apply them.`]
           : []),
       ]);
     }
