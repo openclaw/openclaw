@@ -168,7 +168,7 @@ Cleanup runs at startup and then hourly while the Gateway is idle. Startup can r
 
 #### Model catalog workers
 
-Configured agents share one model-catalog worker per plugin inventory. Its V8 old-generation heap limit is 512 MiB, separate from the Gateway's heap flags. Provider discovery has a 180-second deadline. When a worker fails, the Gateway logs the reason, counts it in `status` as `workerPools.modelCatalog.workerFailures`, and normally republishes the affected catalogs on a new worker.
+Configured agents share one model-catalog worker per plugin inventory. Its V8 old-generation heap limit is 512 MiB, separate from the Gateway's heap flags. Provider discovery has a 180-second deadline. When a worker fails, the Gateway logs the reason, counts it in `status` as `workerPools.modelCatalog.workerFailures`, and normally republishes the affected catalogs on a new worker. Timeouts while importing or preparing a plugin, before or after native reference verification, also recover this way. Recovery publishes a static catalog and does not replay the failed request, so a persistent filesystem stall can recur on a later discovery request. Only a native reference verification stall stops the worker without recovery.
 
 ### Activation planning
 
