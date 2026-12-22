@@ -445,6 +445,12 @@
   }
   --menu-surface: color-mix(in srgb, var(--card) 85%, transparent);
   --menu-backdrop: blur(12px);
+
+  /* Late plugin registration must not grow the existing answer footer. */
+  & .oc-menu-trigger.chat-footer-btn {
+    height: 24px;
+    vertical-align: top;
+  }
 }
 :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn,
 .chat-comment-preview__actions button {
