@@ -17,6 +17,8 @@ import type {
 } from "./device-pairing-read.types.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
+type NodeLifetimes = Map<string, Readonly<{ generation: string; principal: string }>>;
+
 type Publication = {
   identity: string;
   canonicalPath: string;
@@ -28,7 +30,7 @@ type Publication = {
   rows: Map<string, DevicePairingBinding | null>;
   devices: Record<string, PairedDevice | null>;
   nodes?: DevicePairingNodeSnapshot;
-  nodeLifetimes: Map<string, Readonly<{ generation: string; principal: string }>>;
+  nodeLifetimes: NodeLifetimes;
   pending: Set<() => void>;
 };
 
@@ -82,6 +84,25 @@ function discardPublication(publication: Publication) {
   }
 }
 
+const nodeLifetimesByDatabase = resolveGlobalSingleton(
+  Symbol.for("openclaw.devicePairingNodeLifetimes"),
+  () => new WeakMap<SharedArrayBuffer, { epoch: bigint; nodes: NodeLifetimes }>(),
+);
+
+function nodeLifetimesForDatabase(admission: OpenClawStateDatabaseReadAdmission): NodeLifetimes {
+  const lifetime = admission.captureIntegrity?.().lifetime;
+  if (!lifetime) {
+    return new Map();
+  }
+  const held = nodeLifetimesByDatabase.get(lifetime.revision);
+  if (held?.epoch === lifetime.epoch) {
+    return held.nodes;
+  }
+  const nodes: NodeLifetimes = new Map();
+  nodeLifetimesByDatabase.set(lifetime.revision, { epoch: lifetime.epoch, nodes });
+  return nodes;
+}
+
 export function captureDevicePairingPublication(admission: OpenClawStateDatabaseReadAdmission) {
   const path = admission.databasePath;
   const { identity } = admission;
@@ -98,7 +119,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       blocked: false,
       complete: false,
       rows: new Map(),
-      nodeLifetimes: new Map(),
+      nodeLifetimes: nodeLifetimesForDatabase(admission),
       devices: Object.create(null),
       pending: new Set(),
     };

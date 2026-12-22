@@ -9,9 +9,16 @@ import {
 import { pushHandlers } from "../gateway/server-methods/push.js";
 import { registerNodeApnsEvent } from "../gateway/server-node-events-apns.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { captureNodePairingGeneration } from "./device-pairing-node-state.js";
+import {
+  captureDevicePairingPublication,
+  findPublishedNodePairingLifetime,
+  getPublishedPairedDeviceBinding,
+  peekPublishedNodePairingLifetime,
+} from "./device-pairing-publication.js";
 import {
   loadDevicePairingStoreState,
   persistDevicePairingStoreState,
@@ -378,6 +385,57 @@ describe("push APNs registration store", () => {
       }
     },
   );
+
+  it.each(["unchanged pairing", "new pairing", "new account"] as const)(
+    "reconciles spent relay renewal after the native worker stops without a later mutation: %s",
+    async (change) => {
+      const { nodeId, publish, reject } = await pairedRelay();
+      await reject();
+      await expect(publish()).resolves.toBe("relay_renew_once");
+
+      const { admission } = captureOpenClawStateWorkerContext({ env: databaseEnv() });
+      const retired = captureDevicePairingPublication(admission);
+      const stopped = Promise.withResolvers<void>();
+      retired.beginMutation().finish(false, stopped.promise);
+      stopped.resolve();
+      await stopped.promise;
+      expect(retired.isCurrent()).toBe(false);
+      expect(retired.readDevice(nodeId)).toBeUndefined();
+      expect(findPublishedNodePairingLifetime(nodeId)).toBeUndefined();
+      expect(peekPublishedNodePairingLifetime(nodeId)).toBeUndefined();
+      expect(() => getPublishedPairedDeviceBinding(nodeId)).toThrow(/current worker publication/);
+
+      if (change === "unchanged pairing") {
+        await expect(publish()).resolves.toBe("relay_registration_stale");
+        await expect(publish()).resolves.toBe("relay_registration_stale");
+      } else {
+        const next =
+          change === "new account"
+            ? pairDevice(nodeId, "a", "new-profile")
+            : pairDevice(nodeId, "b");
+        await expect(publish({}, next)).resolves.toBe("registered");
+        await reject();
+        await expect(publish({}, next)).resolves.toBe("relay_renew_once");
+      }
+      expect(retired.readDevice(nodeId)).toBeUndefined();
+    },
+  );
+
+  it("keeps spent renewal local to its live database when both databases have the same pairing", async () => {
+    const first = await pairedRelay();
+    await first.reject();
+    await expect(first.publish()).resolves.toBe("relay_renew_once");
+
+    const original = baseDir;
+    baseDir = await tempDirs.make("openclaw-push-other-store-");
+    const second = await pairedRelay();
+    await second.reject();
+    await expect(second.publish()).resolves.toBe("relay_renew_once");
+
+    baseDir = original;
+    vi.stubEnv("OPENCLAW_STATE_DIR", original);
+    await expect(first.publish()).resolves.toBe("relay_registration_stale");
+  });
 
   it("does not transfer a relay rejection across account or pairing replacement", async () => {
     const { nodeId, publish, reject } = await pairedRelay();
