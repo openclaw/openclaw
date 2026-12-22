@@ -245,6 +245,7 @@ export async function add(
       (previousJob, nextJob) => {
         mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },
+      opts?.captureRuntimeAuthority !== undefined,
     )
       .then((prepared) => {
         if (prepared.job) {
@@ -271,6 +272,7 @@ export async function add(
     if (!existing?.pluginCommand) {
       reconcileRuntimeAuthority({
         job,
+        previousJob: existing,
         ...captured,
         explicitlyMutatesToolsAllow: normalizedInput.payload.toolsAllow !== undefined,
       });
@@ -458,6 +460,7 @@ async function updateLoadedJob(params: {
       }
       mutation.patch = retargetFailureDelivery(state, previousJob, nextJob, mutation.patch);
     },
+    opts?.captureRuntimeAuthority !== undefined,
   );
   const nextJob = plan.job;
   const previousJob = plan.previous.jobs.find((entry) => entry.id === id);
@@ -469,6 +472,7 @@ async function updateLoadedJob(params: {
   if (!previousJob.pluginCommand) {
     reconcileRuntimeAuthority({
       job: nextJob,
+      previousJob,
       ...captured,
       explicitlyMutatesToolsAllow:
         patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),

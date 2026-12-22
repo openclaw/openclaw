@@ -218,7 +218,10 @@ export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronS
   return {
     scriptExecutionChanged,
     executionChanged:
-      (cronJobNameEntersPrompt(next) && next.name !== previous.name) || scriptExecutionChanged,
+      (cronJobNameEntersPrompt(next) && next.name !== previous.name) ||
+      scriptExecutionChanged ||
+      !isDeepStrictEqual(previous.runtimeAuthority, next.runtimeAuthority) ||
+      previous.runtimeAuthorityRecoveryRequired !== next.runtimeAuthorityRecoveryRequired,
   };
 }
 
@@ -620,6 +623,7 @@ function reconcileToolsAllowProvenance(params: {
 
 export function reconcileRuntimeAuthority(params: {
   job: CronStoredJob;
+  previousJob?: CronStoredJob;
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
   explicitlyMutatesToolsAllow: boolean;
@@ -644,7 +648,11 @@ export function reconcileRuntimeAuthority(params: {
     }
     return;
   }
-  if (params.explicitlyMutatesToolsAllow) {
+  if (
+    params.explicitlyMutatesToolsAllow &&
+    (!params.previousJob ||
+      !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow))
+  ) {
     if (params.job.runtimeAuthority) {
       params.job.runtimeAuthorityRecoveryRequired = true;
       delete params.job.runtimeAuthority;

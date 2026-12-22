@@ -30,6 +30,7 @@ import {
   canRetainCronRecipientSource,
   clearCronInferenceBindingForUpdate,
   isCronReceivingOwnerSource,
+  reconcileRuntimeAuthority,
   resolveCronExecutionChanges,
   cronOwnerDeviceSource,
   resolveCronOperatorExecutionRevision,
@@ -514,6 +515,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
+      reconcileRuntimeAuthority({
+        job: nextJob,
+        previousJob: currentJob,
+        captured: capture !== undefined,
+        runtimeAuthority,
+        explicitlyMutatesToolsAllow:
+          patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
+      });
       const { scriptExecutionChanged, executionChanged } = resolveCronExecutionChanges(
         currentJob,
         nextJob,

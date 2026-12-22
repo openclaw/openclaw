@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { toPublicCronJob } from "../public-job.js";
 import { readCronJobScratchState } from "../scratch-store.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
+import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { add, remove, update, updateWithPrecondition } from "./ops-mutations.js";
 import { writeScratch } from "./ops-read.js";
 import { createOkIsolatedCronStateFactory } from "./ops.test-support.js";
-import type { CronAddOptions, CronAddResult } from "./state.js";
+import type { CronAddOptions, CronAddResult, CronUpdateOptions } from "./state.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({
   prefix: "cron-service-ops-authority",
@@ -31,6 +33,128 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 }
 
 describe("scheduled tool policy provenance", () => {
+  it.each(["update", "declarative"] as const)(
+    "requires the saved requester before replacing an app grant through %s",
+    async (mode) => {
+      const { storePath } = await makeStorePath();
+      const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+      const source = (profileId: string): NonNullable<CronAddOptions["operatorSource"]> => ({
+        version: 1,
+        kind: "gateway",
+        agentId: "main",
+        sourceRunId: profileId,
+        snapshot: operatorRecoverySnapshotFixture(profileId, "fixture", {
+          scopes: ["operator.write"],
+        }),
+      });
+      const original = {
+        version: 1 as const,
+        runtimeId: "fixture-runtime",
+        namespace: "fixture-calendar",
+        payload: { account: "calendar", actions: ["read"] },
+      };
+      const replacement = {
+        ...original,
+        payload: { account: "calendar", actions: ["read", "delete"] },
+      };
+      const input = {
+        ...jobInput,
+        agentId: "main",
+        ...(mode === "declarative" ? { declarationKey: "fixture:sealed-app-authority" } : {}),
+        payload: { ...jobInput.payload, toolsAllow: ["calendar_search"] },
+      };
+      const created = await add(state, input, {
+        operatorSource: source("owner"),
+        captureRuntimeAuthority: () => original,
+      });
+      const patch = { payload: { kind: "agentTurn" as const, toolsAllow: ["calendar_search"] } };
+      const mutate = (
+        options?: Pick<
+          CronUpdateOptions,
+          | "captureRuntimeAuthority"
+          | "operatorSource"
+          | "operatorSourceCaptured"
+          | "operatorSourceExecutionRevision"
+        >,
+      ) =>
+        mode === "update"
+          ? update(state, created.id, { ...patch, description: "Timing form echo" }, options)
+          : add(state, { ...input, description: "Timing form echo" }, options);
+      await mutate();
+      const before = await loadCronStore(storePath);
+      expect(before.jobs[0]?.runtimeAuthority).toEqual(original);
+      const captureRuntimeAuthority = () => replacement;
+      await expect(mutate({ captureRuntimeAuthority })).rejects.toThrow("original requester");
+      await expect(
+        mutate({
+          captureRuntimeAuthority,
+          operatorSource: source("other-manager"),
+          operatorSourceCaptured: true,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(before.jobs[0]!),
+        }),
+      ).rejects.toThrow("original requester");
+      expect(await loadCronStore(storePath)).toEqual(before);
+      await mutate({
+        captureRuntimeAuthority,
+        operatorSource: source("owner"),
+        operatorSourceCaptured: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(before.jobs[0]!),
+      });
+      expect((await loadCronStore(storePath)).jobs[0]?.runtimeAuthority).toEqual(replacement);
+    },
+  );
+
+  it("accepts a pending recipient's app grant after preliminary validation", async () => {
+    const { storePath } = await makeStorePath();
+    const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+    const original = {
+      version: 1 as const,
+      runtimeId: "fixture-runtime",
+      namespace: "fixture-calendar",
+      payload: { account: "old-account" },
+    };
+    const created = await add(
+      state,
+      { ...jobInput, enabled: false, agentId: "main" },
+      { captureRuntimeAuthority: () => original },
+    );
+    const pending = { ...created, ownerProfileId: "recipient", ownerTransferPending: true };
+    await writeCronStoreSnapshot({ storePath, jobs: [pending] });
+    const replacement = { ...original, payload: { account: "recipient-account" } };
+    const captureRuntimeAuthority = vi.fn(() => replacement);
+    const options = {
+      captureRuntimeAuthority,
+      operatorSource: {
+        version: 1 as const,
+        kind: "gateway" as const,
+        agentId: "main",
+        sourceRunId: "recipient",
+        snapshot: operatorRecoverySnapshotFixture("recipient", "fixture", {
+          scopes: ["operator.write"],
+        }),
+      },
+      operatorSourceCaptured: true as const,
+      operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+        ...pending,
+        enabled: true,
+      }),
+    };
+    await expect(
+      update(state, created.id, { schedule: { kind: "cron", expr: "0 0 30 2 *" } }, options),
+    ).rejects.toThrow(/no upcoming run time/);
+    expect(captureRuntimeAuthority).not.toHaveBeenCalled();
+    await update(state, created.id, { enabled: true }, options);
+    expect(captureRuntimeAuthority).toHaveBeenCalledOnce();
+    const saved = (await loadCronStore(storePath)).jobs[0];
+    expect(saved).toMatchObject({
+      enabled: true,
+      useTransferredOwnerAccount: true,
+      runtimeAuthority: replacement,
+      operatorSource: { source: { snapshot: { profileId: "recipient" } } },
+    });
+    expect(saved?.ownerTransferPending).toBeUndefined();
+  });
+
   it.each(["agentTurn", "script"] as const)(
     "retains a %s continuation source and refuses executable edits without its requester",
     async (kind) => {

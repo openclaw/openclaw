@@ -66,7 +66,7 @@ function applyCronStreamOperatorSource(params: {
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
-> & { nowMs: number };
+> & { nowMs: number; runtimeAuthorityPending?: boolean };
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
   const {
@@ -490,6 +490,7 @@ export function planCronJobMutation(
           Object.hasOwn(mutation.patch.payload, "toolsAllow");
     reconcileRuntimeAuthority({
       job: nextJob,
+      previousJob,
       captured: options.captured,
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
@@ -529,7 +530,11 @@ export function planCronJobMutation(
       const acceptingPendingOwner =
         previousJob?.ownerTransferPending === true && receivingOwnerCaptured;
       if (acceptingPendingOwner) {
-        if (previousJob?.runtimeAuthority && !options.runtimeAuthority) {
+        if (
+          previousJob?.runtimeAuthority &&
+          !options.runtimeAuthority &&
+          !snapshot.runtimeAuthorityPending
+        ) {
           throw new TypeError(
             "This automation needs its new owner's app authorization before it can transfer.",
           );

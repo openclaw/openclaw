@@ -376,6 +376,7 @@ export async function prepareCronJobMutation(
   mutation: CronJobMutation,
   snapshot: CronJobMutationSnapshot,
   prepareDelivery?: Parameters<typeof planCronJobMutation>[3],
+  runtimeAuthorityPending = false,
 ): Promise<CronJobMutationPlan> {
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
   source.assertCurrent();
@@ -385,6 +386,7 @@ export async function prepareCronJobMutation(
     {
       ...snapshot.scheduler?.config,
       nowMs: snapshot.nowMs,
+      runtimeAuthorityPending,
     },
     prepareDelivery,
   );
