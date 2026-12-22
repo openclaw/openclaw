@@ -1,5 +1,6 @@
 import type { SessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { projectSessionSandboxAdmission } from "../../config/sessions/session-sandbox-admission.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
@@ -13,7 +14,7 @@ export async function prepareWorkerSandboxGuard(
   options: WorkerTurnLauncherOptions,
 ) {
   const reader = getReplyOperationSessionReader(turn.replyOperation);
-  const placementEntry = await readSessionEntryReadOnlyInWorker(
+  const entry = await readSessionEntryReadOnlyInWorker(
     {
       ...identity,
       storePath: reader?.database.path ?? resolveSessionStorePathForScope(identity),
@@ -21,7 +22,8 @@ export async function prepareWorkerSandboxGuard(
     assertCurrent,
     reader,
   );
-  if (placementEntry?.sessionId !== identity.sessionId) {
+  const placementEntry = projectSessionSandboxAdmission(entry, identity.sessionId);
+  if (!placementEntry) {
     throw new Error("Worker turn session source is unavailable; retry.");
   }
   return (environmentId?: string | null) => {
