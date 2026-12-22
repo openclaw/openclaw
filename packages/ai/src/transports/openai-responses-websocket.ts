@@ -102,17 +102,18 @@ function invalidateOwnedWebSocketSession(
   entry: CachedWebSocketConnection,
   reason = "done",
 ): void {
+  if (websocketSessionCache.get(cacheKey) === entry) {
+    websocketSessionCache.delete(cacheKey);
+  }
   if (entry.idleTimer) {
     clearTimeout(entry.idleTimer);
     entry.idleTimer = undefined;
   }
+  entry.continuation = undefined;
   closeWebSocketSilently(entry.socket, reason);
   entry.steeringContinuation?.steering.close(new Error("Responses steering connection closed"));
   void entry.steeringContinuation?.iterator.return?.().catch(() => undefined);
   entry.steeringContinuation = undefined;
-  if (websocketSessionCache.get(cacheKey) === entry) {
-    websocketSessionCache.delete(cacheKey);
-  }
 }
 
 function scheduleSessionWebSocketExpiry(cacheKey: string, entry: CachedWebSocketConnection): void {
@@ -309,6 +310,11 @@ function acquireWebSocket(
     busy: true,
     createdAt: Date.now(),
   };
+  socket.on("close", () => {
+    if (!entry.busy && websocketSessionCache.get(cacheKey) === entry) {
+      invalidateOwnedWebSocketSession(cacheKey, entry);
+    }
+  });
   websocketSessionCache.set(cacheKey, entry);
   return createCachedWebSocketLease(cacheKey, entry, false);
 }
