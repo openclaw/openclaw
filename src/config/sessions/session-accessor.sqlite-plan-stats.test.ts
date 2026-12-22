@@ -112,6 +112,52 @@ describe.each(["none", "analyzed", "team"] as const)("%s statistics", (state) =>
     );
     expect(plan).not.toContainEqual(expect.stringMatching(/^SEARCH event .*\(session_id=\?\)/u));
   });
+  it("checks only unresolved dependency identities by sequence", () => {
+    db.exec("SAVEPOINT dependency_probes");
+    try {
+      db.exec(`INSERT INTO session_transcript_active_event_facts
+        (session_id, seq, serialized_bytes, dependency_navigation_json)
+        SELECT session_id, seq, coalesce(event_utf8_bytes, octet_length(event_json)) + 1, '{}'
+        FROM transcript_events JOIN transcript_event_identities USING (session_id, seq)
+        WHERE session_id = 'long' AND event_type = 'message'`);
+      const { result, queries } = captureTranscriptSql(db, () =>
+        readSessionTranscriptBoundedActiveContextCore(scope, {
+          maxEvents: 20,
+          maxBytes: 100000,
+          transaction: database,
+        }),
+      );
+      expect(result).toMatchObject({ boundaryCount: 3, totalEvents: 20000 });
+      const dependencies = queries.filter(
+        ({ columns }) => columns.includes("event_seq") && columns.includes("navigation_json"),
+      );
+      expect(dependencies).toHaveLength(1);
+      const sql = dependencies[0]!.sql;
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all()
+        .map((row) => String(row.detail));
+      expect(plan).toContainEqual(
+        expect.stringMatching(
+          /^SEARCH transcript_event_identities .*\(session_id=\? AND seq=\?\)/u,
+        ),
+      );
+
+      const probes: string[] = [];
+      db.function("observe_dependency_type", (type) => {
+        probes.push(String(type));
+        return type;
+      });
+      db.exec(`CREATE TEMP VIEW transcript_event_identities AS
+        SELECT session_id, seq, event_id, observe_dependency_type(event_type) AS event_type
+        FROM main.transcript_event_identities`);
+      expect(db.prepare(sql).all()).toHaveLength(2);
+      expect(probes).toContain("reset");
+      expect(probes).not.toContain("message");
+    } finally {
+      db.exec("ROLLBACK TO dependency_probes; RELEASE dependency_probes");
+    }
+  });
   it("reads a recent active tail without scanning or sorting payloads", () => {
     expect(
       expectActiveProbes(
