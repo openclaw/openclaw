@@ -196,10 +196,16 @@ function isUnpublishedMigrationMove(
     move.kind === "database-backup" ||
     (move.kind === "legacy-store" && move.sourcePath !== target.storePath) ||
     move.artifact?.disposal.state !== "retained" ||
-    statMigrationPath(move.archivePath) ||
     !source?.isFile() ||
     source.nlink !== 1
   ) {
+    return false;
+  }
+  try {
+    if (fs.lstatSync(move.archivePath, { throwIfNoEntry: false })) {
+      return false;
+    }
+  } catch {
     return false;
   }
   assertSafeSessionSqliteMigrationMove(move, target);
