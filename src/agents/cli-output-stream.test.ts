@@ -655,6 +655,32 @@ it("delivers completed shared-prefix results before settlement and retains retry
   expect(parser.getOutput()).toMatchObject({ text: results.join("\n"), textParts: results });
 });
 
+it.each(["Checking.\n\n", "MEDIA:/tmp/chart.png\n\n"])(
+  "does not redeliver a bare repeat of an answer that followed %j",
+  (note) => {
+    const completed: string[] = [];
+    const parser = createClaudeParser({
+      omitPreToolText: true,
+      onCompletedReply: (text) => completed.push(text),
+    });
+    const held = result("Tests pass.", { openclaw_interim_result: true });
+    finishFrames(
+      parser,
+      init("bare-repeat"),
+      ...message(note),
+      toolStart("run", 1),
+      messageStop,
+      ...message("Tests pass."),
+      messageStop,
+      held,
+      held,
+      result("Tests pass."),
+    );
+    expect(completed).toHaveLength(1);
+    expect(parser.getOutput()?.textParts).toEqual(completed);
+  },
+);
+
 it("does not redeliver repeated or empty held result acknowledgments", () => {
   const completed: string[] = [];
   const parser = createClaudeParser({ onCompletedReply: (text) => completed.push(text) });

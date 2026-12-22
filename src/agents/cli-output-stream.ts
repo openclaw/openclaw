@@ -80,6 +80,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentMessageStart = 0;
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
+  let lastAnswerText: string | undefined;
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -480,8 +481,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         nextText,
-        candidate,
+        !streamedText && candidate === lastAnswerText
+          ? output?.streamedTextParts?.at(-1)
+          : candidate,
       );
+      if (completedText) {
+        lastAnswerText = result.text.trim() || completedText;
+      }
       const completedStreamedText = completedText && streamedTextParts.at(-1);
       const partIndex = textParts.length - 1;
       let accepted = output?.preToolText;
