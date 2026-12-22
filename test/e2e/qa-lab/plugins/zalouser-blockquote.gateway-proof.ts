@@ -1,0 +1,873 @@
+// The caller supplies the original command deadline, established BEFORE installs/builds.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  createQaGatewayChild,
+  startQaMockOpenAiServer,
+} from "../../../../extensions/qa-lab/api.js";
+import { runtimeFiles, startZalouserFixture } from "./zalouser-sdk.fixture.mjs";
+
+const BASELINE = "e86434ea4002cdd7ff484a06811256e126fd0612";
+const BASELINE_TREE = "b49c00b19f31c943a79526f75a2b358a6c487455";
+const ACCOUNT = "default";
+// The explicit paragraph break survives the mock directive's outer trim. The
+// unchanged IR keeps two newlines; 28 quote levels clamp to wire style ind_50.
+const STRESS = "probe\n\n" + "   >".repeat(28) + "x";
+const BENIGN = "**🦊x**";
+const CLEANUP_MS = 60_000; // Native owner: 30s TERM + 10s KILL + log/client/profile settlement.
+const PROFILE_FLUSH_MS = 8_000;
+const SAMPLE_MS = 210_000;
+const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+function object(value: unknown): Record<string, unknown> {
+  assert(isRecord(value));
+  return value;
+}
+function string(value: unknown): string {
+  assert.equal(typeof value, "string");
+  return value as string;
+}
+function number(value: unknown): number {
+  assert.equal(typeof value, "number");
+  return value as number;
+}
+
+const { values } = parseArgs({
+  options: {
+    "baseline-root": { type: "string" },
+    "candidate-root": { type: "string" },
+    "candidate-sha": { type: "string" },
+    "output-dir": { type: "string" },
+    "command-deadline-ms": { type: "string" },
+  },
+});
+for (const name of [
+  "baseline-root",
+  "candidate-root",
+  "candidate-sha",
+  "output-dir",
+  "command-deadline-ms",
+] as const) {
+  assert(values[name], "missing --" + name);
+}
+assert.equal(process.versions.node.split(".")[0], "24");
+assert(!process.versions.bun && !process.env.OPENCLAW_QA_ZALOUSER_FIXTURE_URL);
+assert(/^[a-f0-9]{40}$/.test(values["candidate-sha"]!));
+const commandDeadline = Number(values["command-deadline-ms"]);
+assert(Number.isSafeInteger(commandDeadline) && commandDeadline > Date.now() + CLEANUP_MS);
+assert(commandDeadline <= Date.now() + 40 * 60_000, "caller reset the original command budget");
+const output = path.resolve(values["output-dir"]!);
+await mkdir(output, { recursive: true, mode: 0o700 });
+const fixtureUrl = new URL("./zalouser-sdk.fixture.mjs", import.meta.url);
+
+function git(root: string, ...args: string[]) {
+  assert(commandDeadline > Date.now(), "command deadline reached before source readback");
+  return execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    timeout: Math.max(1, Math.min(10_000, commandDeadline - Date.now())),
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+  }).trim();
+}
+async function identity(input: string, sha: string) {
+  const root = await realpath(input);
+  assert.equal(git(root, "rev-parse", "HEAD"), sha);
+  assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "");
+  const tree = git(root, "rev-parse", "HEAD^{tree}");
+  if (sha === BASELINE) assert.equal(tree, BASELINE_TREE);
+  for (const [file, field] of [
+    [".buildstamp", "head"],
+    [".runtime-postbuildstamp", "head"],
+    ["build-info.json", "commit"],
+  ] as const) {
+    assert.equal(
+      object(JSON.parse(await readFile(path.join(root, "dist", file), "utf8")))[field],
+      sha,
+    );
+  }
+  const entries = [];
+  // Match the native CLI resolver's built-entry order; both may coexist.
+  for (const name of ["index.mjs", "index.js"]) {
+    const filename = path.join(root, "dist", name);
+    if (
+      await stat(filename).then(
+        (s) => s.isFile(),
+        () => false,
+      )
+    ) {
+      entries.push(await realpath(filename));
+      break;
+    }
+  }
+  assert.equal(entries.length, 1, "prepared CLI entry missing");
+  const plugin = path.join(root, "dist", "extensions", "zalouser");
+  const files = runtimeFiles(plugin);
+  const require = createRequire(path.join(plugin, "package.json"));
+  const sdk = await realpath(require.resolve("zca-js"));
+  return {
+    root,
+    sha,
+    tree,
+    entry: entries[0]!,
+    entryHash: hash(await readFile(entries[0]!)),
+    runtimeHash: hash(JSON.stringify(files)),
+    files,
+    sdkSha256: hash(await readFile(sdk)),
+  };
+}
+const baseline = await identity(values["baseline-root"]!, BASELINE);
+const candidate = await identity(values["candidate-root"]!, values["candidate-sha"]!);
+assert.notEqual(baseline.root, candidate.root);
+for (const file of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
+  assert.equal(
+    hash(await readFile(path.join(baseline.root, file))),
+    hash(await readFile(path.join(candidate.root, file))),
+    "frozen input drift: " + file,
+  );
+}
+type Identity = Awaited<ReturnType<typeof identity>>;
+type Observation = { kind: string; at: number; data: Record<string, unknown> };
+type RpcResult = {
+  accepted?: Record<string, unknown>;
+  acceptedAt?: number;
+  terminal?: Record<string, unknown>;
+  terminalAt?: number;
+  promptSha256?: string;
+  error?: string;
+};
+type Health = { start: number; end: number; ok: boolean; error?: string };
+
+// An observation deadline is never a stopped-process receipt. Native owner.stop
+// supplies cancellation/settlement; expiry leaves a durable unknown outcome.
+async function observeUntil<T>(task: Promise<T>, deadline: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              Object.assign(new Error(label + " observation deadline"), {
+                code: "OBSERVATION_DEADLINE",
+              }),
+            ),
+          Math.max(0, deadline - Date.now()),
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function inspectorClient(url: string, deadline: number, signal: AbortSignal) {
+  assert.equal(new URL(url).hostname, "127.0.0.1");
+  signal.throwIfAborted();
+  const socket = new WebSocket(url);
+  const pending = new Map<
+    number,
+    { resolve: (result: unknown) => void; reject: (error: Error) => void }
+  >();
+  let sequence = 0;
+  let failure: Error | undefined;
+  let closing = false;
+  function fail(error: Error) {
+    failure ??= error;
+    for (const task of pending.values()) task.reject(error);
+    pending.clear();
+  }
+  socket.addEventListener("error", () => fail(new Error("inspector socket error")));
+  socket.addEventListener("close", () => {
+    if (!closing) fail(new Error("inspector socket closed"));
+  });
+  socket.addEventListener("message", (event) => {
+    try {
+      const text = String(event.data);
+      assert(Buffer.byteLength(text) <= 8 * 1024 * 1024);
+      const message = object(JSON.parse(text));
+      if (typeof message.id !== "number") return;
+      const task = pending.get(message.id);
+      if (!task) return;
+      pending.delete(message.id);
+      message.error
+        ? task.reject(new Error(string(object(message.error).message)))
+        : task.resolve(message.result);
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)));
+      socket.close();
+    }
+  });
+  const abortOpen = () => {
+    closing = true;
+    try {
+      socket.close();
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)));
+    }
+  };
+  signal.addEventListener("abort", abortOpen, { once: true });
+  try {
+    await once(socket, "open", {
+      signal: AbortSignal.any([
+        signal,
+        AbortSignal.timeout(Math.max(1, Math.min(2_000, deadline - Date.now()))),
+      ]),
+    });
+    signal.throwIfAborted();
+  } catch (error) {
+    closing = true;
+    if (socket.readyState !== WebSocket.CLOSED) {
+      const closed = once(socket, "close", { signal: AbortSignal.timeout(2_000) });
+      try {
+        socket.close();
+        await closed;
+      } catch (closeError) {
+        throw new AggregateError([error, closeError], "inspector acquisition cleanup unconfirmed");
+      }
+    }
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", abortOpen);
+  }
+  return {
+    async post(method: string) {
+      if (failure) throw failure;
+      assert(!closing && socket.readyState === WebSocket.OPEN);
+      const id = ++sequence;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await new Promise<unknown>((resolve, reject) => {
+          timer = setTimeout(
+            () => {
+              pending.delete(id);
+              reject(new Error(method + " deadline"));
+            },
+            Math.max(1, Math.min(2_000, deadline - Date.now())),
+          );
+          pending.set(id, { resolve, reject });
+          socket.send(JSON.stringify({ id, method }));
+        });
+      } finally {
+        clearTimeout(timer);
+        pending.delete(id);
+      }
+    },
+    async close() {
+      closing = true;
+      for (const task of pending.values()) task.reject(new Error("inspector stopping"));
+      pending.clear();
+      if (socket.readyState !== WebSocket.CLOSED) {
+        const closed = once(socket, "close", { signal: AbortSignal.timeout(2_000) });
+        socket.close();
+        await closed;
+      }
+      if (failure) throw failure;
+    },
+  };
+}
+
+async function profileBinding(
+  profile: Record<string, unknown>,
+  target: Identity,
+  stagedRoot: string,
+  requireSelectedSamples: boolean,
+) {
+  assert(Array.isArray(profile.nodes) && Array.isArray(profile.samples));
+  assert(profile.nodes.length > 0 && profile.samples.length > 0, "empty CPU profile");
+  const nodes = profile.nodes.map((node: unknown) => object(node));
+  const byId = new Map(nodes.map((node) => [number(node.id), node]));
+  const parents = new Map<number, number>();
+  for (const node of nodes) {
+    if (Array.isArray(node.children))
+      for (const child of node.children as unknown[]) {
+        parents.set(number(child), number(node.id));
+      }
+  }
+  const permitted = new Map(target.files.map((file) => [file.path, file.sha256]));
+  const sourceNodes = new Map<number, { path: string; sha256: string; functionName: string }>();
+  for (const node of nodes) {
+    const frame = object(node.callFrame);
+    if (typeof frame.url !== "string" || !frame.url.startsWith("file:")) continue;
+    try {
+      const file = await realpath(fileURLToPath(frame.url));
+      const relative = path.relative(stagedRoot, file);
+      if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+      const digest = hash(await readFile(file));
+      if (permitted.get(relative) === digest)
+        sourceNodes.set(number(node.id), {
+          path: relative,
+          sha256: digest,
+          functionName: string(frame.functionName),
+        });
+    } catch {
+      /* Native/virtual scripts are not evidence for a selected artifact. */
+    }
+  }
+  let matchedSamples = 0;
+  for (const value of profile.samples as unknown[]) {
+    let id: number | undefined = number(value);
+    const seen = new Set<number>();
+    while (id !== undefined && !seen.has(id) && byId.has(id)) {
+      seen.add(id);
+      if (sourceNodes.has(id)) {
+        matchedSamples++;
+        break;
+      }
+      id = parents.get(id);
+    }
+  }
+  if (requireSelectedSamples)
+    assert(matchedSamples > 0, "baseline profile missed the selected Zalo artifact");
+  return {
+    samples: profile.samples.length,
+    matchedSamples,
+    sourceFrames: [...sourceNodes.values()],
+  };
+}
+
+async function sample(
+  side: "baseline" | "candidate",
+  target: Identity,
+  iteration: number,
+  profiled: boolean,
+) {
+  const id = (profiled ? "profile" : "timing") + "-" + side + "-" + iteration;
+  assert(commandDeadline - Date.now() > SAMPLE_MS, "insufficient remaining command budget");
+  const sampleDeadline = Math.min(commandDeadline, Date.now() + SAMPLE_MS);
+  const profileDeadline = sampleDeadline - CLEANUP_MS;
+  const activeDeadline = profileDeadline - PROFILE_FLUSH_MS;
+  const stop = new AbortController();
+  const owner = createQaGatewayChild();
+  const pending = new Set<Promise<unknown>>();
+  const report: Record<string, unknown> = {
+    id,
+    side,
+    profiled,
+    sha: target.sha,
+    tree: target.tree,
+    entryHash: target.entryHash,
+    runtimeHash: target.runtimeHash,
+    sampleDeadline,
+    workDeadline: activeDeadline,
+    profileDeadline,
+    timingKind: "instrumented synthetic provider/channel transport",
+    timingCondition: "fresh Gateway warmed by one fixed readiness turn; fresh stress session",
+    arrivalMetric: "real SDK request arrival at synthetic transport",
+    completionMetric: "successful agent.wait terminal after SDK send",
+  };
+  let mock: Awaited<ReturnType<typeof startQaMockOpenAiServer>> | undefined;
+  let fixture: Awaited<ReturnType<typeof startZalouserFixture>> | undefined;
+  let profiler: Awaited<ReturnType<typeof inspectorClient>> | undefined;
+  let inspectorOpening: ReturnType<typeof inspectorClient> | undefined;
+  let profileWrite: Promise<void> | undefined;
+  let profileWriteSettled = false;
+  let profileStarted = false;
+  let work: Promise<void> | undefined;
+  let healthTask: Promise<void> | undefined;
+  let observing = false;
+  const health: Health[] = [];
+  const errors: string[] = [];
+  const spawned: Array<{ kind: "gateway" | "cli"; pid: number; at: number }> = [];
+  report.processes = spawned;
+  const expiry = setTimeout(
+    () => stop.abort(new Error("sample operational deadline")),
+    activeDeadline - Date.now(),
+  );
+  function track<T>(task: Promise<T>): Promise<T> {
+    pending.add(task);
+    void task.then(
+      () => pending.delete(task),
+      () => pending.delete(task),
+    );
+    return task;
+  }
+  try {
+    work = (async () => {
+      mock = await startQaMockOpenAiServer();
+      report.mockOrigin = mock.baseUrl;
+      stop.signal.throwIfAborted();
+      fixture = await startZalouserFixture({
+        upstreamBaseUrl: mock.baseUrl,
+        deadlineMs: activeDeadline,
+      });
+      report.fixtureOrigin = fixture.baseUrl;
+      stop.signal.throwIfAborted();
+      const gateway = await owner.start({
+        onProcessSpawn: (process) => {
+          assert(spawned.length < 64);
+          spawned.push({ ...process, at: performance.now() });
+        },
+        repoRoot: target.root,
+        providerMode: "mock-openai",
+        providerBaseUrl: fixture.providerBaseUrl + "/v1",
+        forcedRuntime: "openclaw",
+        runtimeSelection: "forced",
+        controlUiEnabled: false,
+        transportBaseUrl: fixture.baseUrl,
+        transport: {
+          requiredPluginIds: ["zalouser"],
+          createGatewayConfig: () => ({
+            channels: {
+              zalouser: { enabled: true, profile: ACCOUNT, dmPolicy: "open", allowFrom: ["*"] },
+            },
+          }),
+        },
+        command: { executablePath: process.execPath, cwd: target.root, argsPrefix: [target.entry] },
+        runtimePreloads: [fixtureUrl.href],
+        runtimeEnvPatch: {
+          OPENCLAW_QA_ZALOUSER_FIXTURE_URL: fixture.baseUrl,
+          OPENCLAW_QA_ZALOUSER_FIXTURE_TOKEN: fixture.token,
+          OPENCLAW_QA_ZALOUSER_PROFILE: profiled ? "1" : "0",
+          OPENCLAW_QA_ZALOUSER_RUNTIME_HASH: target.runtimeHash,
+        },
+      });
+      assert.equal(gateway.cliCommand?.executablePath, process.execPath);
+      assert(gateway.cliCommand?.argsPrefix.includes(target.entry));
+      assert.equal(gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME, "openclaw");
+      assert.equal(object(object(gateway.cfg.channels).zalouser).profile, ACCOUNT);
+      const call = (
+        method: string,
+        args: Record<string, unknown>,
+        cap = 10_000,
+        expectFinal = true,
+      ) => {
+        stop.signal.throwIfAborted();
+        return track(
+          gateway.call(method, args, { deadlineMs: activeDeadline, timeoutMs: cap, expectFinal }),
+        );
+      };
+      await call("web.login.start", { channel: "zalouser", accountId: ACCOUNT, timeoutMs: 5_000 });
+      const login = object(
+        await call("web.login.wait", { channel: "zalouser", accountId: ACCOUNT, timeoutMs: 5_000 }),
+      );
+      assert.equal(login.connected, true);
+      const loginWitness = await fixture.waitFor(
+        (entry: Observation) => entry.kind === "witness" && entry.data.phase === "loginQR",
+        activeDeadline,
+        stop.signal,
+      );
+      function validateWitness(value: unknown) {
+        const witness = object(value);
+        assert.equal(witness.pid, gateway.pid);
+        assert.equal(witness.threadId, 0);
+        assert.equal(witness.runtimeHash, target.runtimeHash);
+        assert.equal(witness.sdkSha256, target.sdkSha256);
+        assert(Array.isArray(witness.caller) && witness.caller.length > 0);
+        return witness;
+      }
+      const execution = validateWitness(loginWitness.data);
+      report.execution = {
+        pid: execution.pid,
+        threadId: execution.threadId,
+        node: execution.node,
+        sdkSha256: execution.sdkSha256,
+        caller: execution.caller,
+      };
+      async function deliver(text: string, label: string, observation: RpcResult) {
+        const prompt = "Proof sample " + id + "-" + label + ". Reply exactly \x60" + text + "\x60.";
+        observation.promptSha256 = hash(prompt);
+        fixture!.armModel(prompt, text);
+        observation.accepted = object(
+          await call(
+            "agent",
+            {
+              sessionKey: "agent:main:proof-" + id + "-" + label,
+              message: prompt,
+              deliver: true,
+              replyChannel: "zalouser",
+              replyTo: "user:200",
+              replyAccountId: ACCOUNT,
+              idempotencyKey: randomUUID(),
+            },
+            15_000,
+            false,
+          ),
+        );
+        observation.acceptedAt = performance.now();
+        const runId = string(observation.accepted.runId);
+        observation.terminal = object(
+          await call("agent.wait", { runId, timeoutMs: 20_000 }, 25_000),
+        );
+        assert.equal(observation.terminal.status, "ok");
+        observation.terminalAt = performance.now();
+        return observation.terminalAt;
+      }
+      const benignRpc: RpcResult = {};
+      await deliver(BENIGN, "readiness", benignRpc);
+      const benign = await fixture.waitFor(
+        (entry: Observation) => entry.kind === "delivery",
+        activeDeadline,
+        stop.signal,
+      );
+      const benignParams = object(benign.data.params);
+      assert.equal(benignParams.toid, "200");
+      assert.equal(benignParams.message, "🦊x");
+      assert.deepEqual(JSON.parse(string(benignParams.textProperties)), {
+        styles: [{ start: 0, len: 3, st: "b" }],
+        ver: 0,
+      });
+      validateWitness(benign.data.witness);
+      const benignModel = await fixture.waitFor(
+        (entry: Observation) =>
+          entry.kind === "model" && entry.data.promptSha256 === benignRpc.promptSha256,
+        activeDeadline,
+        stop.signal,
+      );
+      assert.equal(benignModel.data.text, BENIGN);
+      await call("health", {}, 1_000);
+      report.readiness = {
+        connected: true,
+        agent: benignRpc,
+        wireReceipt: benign.data.receipt,
+        verifiedModelOutput: benignModel,
+      };
+      if (profiled) {
+        stop.signal.throwIfAborted();
+        inspectorOpening = inspectorClient(
+          string(execution.inspectorUrl),
+          profileDeadline,
+          stop.signal,
+        );
+        profiler = await inspectorOpening;
+        stop.signal.throwIfAborted();
+        await profiler.post("Profiler.enable");
+        await profiler.post("Profiler.start");
+        profileStarted = true;
+      }
+      const marker = fixture.records.length;
+      observing = true;
+      healthTask = (async () => {
+        while (observing && !stop.signal.aborted && health.length < 4096) {
+          const start = performance.now();
+          let ok = true;
+          let error: string | undefined;
+          try {
+            await call("health", {}, 500);
+          } catch (cause) {
+            ok = false;
+            error = String(cause);
+          }
+          health.push({ start, end: performance.now(), ok, error });
+          if (observing) await sleep(50, undefined, { signal: stop.signal }).catch(() => {});
+        }
+      })();
+      const agent: RpcResult = {};
+      const completion = track(
+        deliver(STRESS, "stress", agent).catch((error: unknown) => {
+          agent.error = String(error);
+          throw error;
+        }),
+      );
+      void completion.catch(() => {});
+      report.agent = agent;
+      report.health = health;
+      const forwarded = await fixture.waitFor(
+        (entry: Observation, index: number) =>
+          index >= marker &&
+          entry.kind === "model-start" &&
+          entry.data.promptSha256 === agent.promptSha256,
+        activeDeadline,
+        stop.signal,
+      );
+      report.providerStart = forwarded;
+      const deadline = Math.min(
+        activeDeadline,
+        Date.now() + Math.max(0, 2_000 - (performance.now() - forwarded.at)),
+      );
+      let replyWindowEnd = forwarded.at + 2_000;
+      let turnEnd: number;
+      try {
+        try {
+          const delivered = await fixture.waitFor(
+            (entry: Observation, index: number) => index >= marker && entry.kind === "delivery",
+            deadline,
+            stop.signal,
+          );
+          const replyMs = delivered.at - forwarded.at;
+          assert(replyMs >= 0, "SDK delivery preceded the first forwarded provider byte");
+          const params = object(delivered.data.params);
+          assert.equal(params.toid, "200");
+          assert.equal(params.message, "probe\n\nx");
+          assert.deepEqual(JSON.parse(string(params.textProperties)), {
+            styles: [{ start: 7, len: 1, st: "ind_50" }],
+            ver: 0,
+          });
+          validateWitness(delivered.data.witness);
+          report.wireReceipt = delivered.data.receipt;
+          report.arrivalMs = replyMs;
+          if (replyMs <= 2_000) {
+            turnEnd = await observeUntil(completion, deadline, "Gateway/SDK completion");
+            const completionMs = turnEnd - forwarded.at;
+            assert(completionMs >= 0, "Gateway terminal preceded the provider origin");
+            if (completionMs <= 2_000) {
+              report.outcome = "completed";
+              report.completionMs = completionMs;
+              replyWindowEnd = turnEnd;
+            } else {
+              assert.equal(
+                side,
+                "baseline",
+                "candidate Gateway/SDK completion exceeded the recorded 2s bound",
+              );
+              report.outcome = "censored-at-2s";
+              report.observedLateCompletionMs = completionMs;
+            }
+          } else {
+            assert.equal(side, "baseline", "candidate SDK delivery exceeded the recorded 2s bound");
+            report.outcome = "censored-at-2s";
+            report.observedLateReplyMs = replyMs;
+            turnEnd = performance.now();
+          }
+        } catch (error) {
+          if (
+            !isRecord(error) ||
+            !["FIXTURE_TIMEOUT", "OBSERVATION_DEADLINE"].includes(String(error.code)) ||
+            agent.error ||
+            side !== "baseline"
+          )
+            throw error;
+          turnEnd = performance.now();
+          report.outcome = "censored-at-2s";
+        }
+        const model = await fixture.waitFor(
+          (entry: Observation, index: number) =>
+            index >= marker &&
+            entry.kind === "model" &&
+            entry.data.promptSha256 === agent.promptSha256,
+          activeDeadline,
+          stop.signal,
+        );
+        assert.equal(model.data.text, STRESS);
+        assert.equal(model.data.firstForwardedAt, forwarded.at);
+        assert.equal(model.data.promptSha256, forwarded.data.promptSha256);
+        report.verifiedModelOutput = model;
+      } finally {
+        observing = false;
+        await healthTask;
+        healthTask = undefined;
+      }
+      assert(health.length > 0);
+      const acceptedAt = number(agent.acceptedAt);
+      const wholeTurn = health.filter((probe) => probe.start < turnEnd! && probe.end > acceptedAt);
+      assert(
+        wholeTurn.length > 0,
+        "health overlap with the observed agent turn was not established",
+      );
+      if (side === "candidate") assert(wholeTurn.every((probe) => probe.ok));
+      const replyWindow = health.filter(
+        (probe) => probe.start < replyWindowEnd && probe.end > forwarded.at,
+      );
+      report.healthObservation = {
+        scope: "agent-acceptance-received to terminal-received or censor observation",
+        wholeTurn: {
+          start: acceptedAt,
+          end: turnEnd!,
+          probes: wholeTurn.length,
+          healthy: wholeTurn.filter((probe) => probe.ok).length,
+        },
+        replyWindow: {
+          scope: "first forwarded provider byte to completion or 2s censor",
+          start: forwarded.at,
+          end: replyWindowEnd,
+          probes: replyWindow.length,
+          healthy: replyWindow.filter((probe) => probe.ok).length,
+          overlapObserved: replyWindow.length > 0,
+        },
+      };
+    })();
+    void work.catch(() => {});
+    await observeUntil(work, activeDeadline, "sample work");
+  } catch (error) {
+    errors.push(String(error));
+  } finally {
+    observing = false;
+    stop.abort(new Error("sample work complete or cut off"));
+    clearTimeout(expiry);
+    let cleanupUnknown = false;
+    let persisted = false;
+    const persist = (phase: string) => {
+      report.phase = phase;
+      report.errors = errors;
+      // Flush the pending disposition before any cleanup await. An observer
+      // timeout cannot turn a still-running native cleanup into success.
+      writeFileSync(path.join(output, id + ".json"), JSON.stringify(report, null, 2) + "\n", {
+        flag: persisted ? "w" : "wx",
+        mode: 0o600,
+        flush: true,
+      });
+      persisted = true;
+    };
+    try {
+      persist("cleanup-pending");
+    } catch (error) {
+      errors.push("pending record: " + String(error));
+    }
+    if (inspectorOpening) {
+      try {
+        profiler = await observeUntil(
+          inspectorOpening,
+          profileDeadline,
+          "inspector acquisition join",
+        );
+      } catch (error) {
+        cleanupUnknown = true;
+        errors.push("inspector acquisition: " + String(error));
+      }
+    }
+    if (profiler) {
+      try {
+        if (profileStarted) {
+          const reply = object(
+            await observeUntil(profiler.post("Profiler.stop"), profileDeadline, "profile flush"),
+          );
+          const profile = object(reply.profile);
+          const bytes = JSON.stringify(profile);
+          const filename = id + ".cpuprofile";
+          const savedProfile = { file: filename, sha256: hash(bytes) };
+          report.profile = savedProfile;
+          profileWrite = writeFile(path.join(output, filename), bytes, {
+            flag: "wx",
+            mode: 0o600,
+            flush: true,
+          });
+          void profileWrite.then(
+            () => {
+              profileWriteSettled = true;
+            },
+            () => {
+              profileWriteSettled = true;
+            },
+          );
+          try {
+            await observeUntil(profileWrite, profileDeadline, "profile persistence");
+          } catch (error) {
+            cleanupUnknown = true;
+            throw error;
+          }
+          const witness = fixture?.records.find((r: Observation) => r.kind === "witness");
+          assert(witness);
+          report.profile = {
+            ...savedProfile,
+            ...(await observeUntil(
+              profileBinding(profile, target, string(witness.data.stagedRoot), side === "baseline"),
+              profileDeadline,
+              "profile attribution",
+            )),
+          };
+        }
+      } catch (error) {
+        if (profileWrite && !profileWriteSettled) cleanupUnknown = true;
+        errors.push("profile: " + String(error));
+      }
+      try {
+        await observeUntil(profiler.close(), profileDeadline, "inspector close");
+      } catch (error) {
+        cleanupUnknown = true;
+        errors.push("inspector close unconfirmed: " + String(error));
+      }
+    }
+    let nativeStopped = false;
+    try {
+      const result = await observeUntil(owner.stop(), sampleDeadline, "native Gateway cleanup");
+      report.cleanup = result;
+      nativeStopped = result.process === "confirmed-stopped" || result.process === "never-spawned";
+      assert(nativeStopped);
+      assert.deepEqual(result.errors, []);
+    } catch (error) {
+      cleanupUnknown = true;
+      errors.push("Gateway cleanup unconfirmed: " + String(error));
+    }
+    if (nativeStopped) {
+      let joined = false;
+      try {
+        await observeUntil(
+          Promise.allSettled([
+            ...pending,
+            ...(work ? [work] : []),
+            ...(healthTask ? [healthTask] : []),
+            ...(inspectorOpening ? [inspectorOpening] : []),
+            ...(profileWrite ? [profileWrite] : []),
+          ]),
+          sampleDeadline,
+          "work, acquisition, write and probe join",
+        );
+        joined = true;
+      } catch (error) {
+        cleanupUnknown = true;
+        errors.push("work join unconfirmed: " + String(error));
+      }
+      if (joined)
+        for (const close of [() => fixture?.stop(), () => mock?.stop()]) {
+          try {
+            await observeUntil(Promise.resolve(close()), sampleDeadline, "fixture cleanup");
+          } catch (error) {
+            cleanupUnknown = true;
+            errors.push("fixture cleanup unconfirmed: " + String(error));
+          }
+        }
+    }
+    report.cleanupUnknown = cleanupUnknown;
+    report.resourceDisposition = cleanupUnknown
+      ? "retain unknown resources; outer command owner must reconcile"
+      : "settled";
+    persist(cleanupUnknown ? "cleanup-unconfirmed" : "settled");
+  }
+  assert.equal(errors.length, 0, "sample failed; inspect retained partial record " + id);
+  return report;
+}
+
+const results: Record<string, unknown>[] = [];
+try {
+  for (let i = 1; i <= 5; i++) {
+    results.push(await sample("baseline", baseline, i, false));
+    results.push(await sample("candidate", candidate, i, false));
+  }
+  results.push(await sample("baseline", baseline, 1, true));
+  results.push(await sample("candidate", candidate, 1, true));
+  const [finalBaseline, finalCandidate] = await observeUntil(
+    Promise.all([identity(baseline.root, baseline.sha), identity(candidate.root, candidate.sha)]),
+    commandDeadline,
+    "final source/artifact readback",
+  );
+  assert.deepEqual(finalBaseline, baseline);
+  assert.deepEqual(finalCandidate, candidate);
+  console.log(
+    JSON.stringify(
+      {
+        kind: "zalouser-real-gateway-proof",
+        status: "complete",
+        node: process.versions.node,
+        baseline: { sha: baseline.sha, tree: baseline.tree },
+        candidate: { sha: candidate.sha, tree: candidate.tree },
+        finalSourceAndArtifactReadback: "unchanged",
+        results,
+      },
+      null,
+      2,
+    ),
+  );
+} catch (error) {
+  console.log(
+    JSON.stringify(
+      {
+        kind: "zalouser-real-gateway-proof",
+        status: "incomplete",
+        node: process.versions.node,
+        error: String(error),
+        results,
+      },
+      null,
+      2,
+    ),
+  );
+  process.exitCode = 1;
+}
