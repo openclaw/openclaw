@@ -2766,7 +2766,6 @@
 ["src/cli/update-cli/update-command-plugin-preflight.test.ts","../../infra/install-source-utils.js","ca34315dcb6918f49ad1ad12062fa45ffc15b267ff4e9e4e654049e6ce595467",1]
 ["src/cli/update-cli/update-command-plugin-preflight.test.ts","../../plugins/installed-plugin-index-records.js","347ff625144a43d8abdfd3168ea2933dfdfb8f3026ff7e83ded4a9fb84074a44",1]
 ["src/cli/update-cli/update-command-plugins.persistence.test.ts","../../commands/doctor/shared/post-core-plugin-convergence.js","b4a0159880e42f8e493f1e77bf351e5854c59bcee01d1a3344809a96820fa4bd",1]
-["src/cli/update-cli/update-command-post-core-root.test.ts","./update-execution.runtime.js","a404a23acf30e32d07014d7e76bb86de888c6d58ecc0bacc122204614b654f4a",1]
 ["src/cli/update-cli/update-command-post-update-repair.test.ts","./update-command-convergence.js","320bbdc8ca4d342cbf372602eb80776e749f9eab43900aa230aa8282eb4dcac9",1]
 ["src/cli/update-cli/update-command-post-update-repair.test.ts","./update-command-rollback.js","5d20aa38cb09004056e95a8eb35a06db3a6540fd419f5b0bb71b83c9c6ecfcd0",1]
 ["src/cli/update-cli/update-command-post-update.test.ts","../../plugins/installed-plugin-index-records.js","5262db2d845f1a7d01ebec9e7371b984281bf0a0629410129071e1f7d89fa14e",1]
