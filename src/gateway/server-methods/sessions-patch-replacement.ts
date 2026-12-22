@@ -84,11 +84,10 @@ export function prepareSessionPatchReplacement(params: {
   };
 }
 
+const PATCH_TARGET_KEYS = ["key", "agentId", "expectedSessionId", "expectedLifecycleRevision"];
+const LABEL_PATCH_KEYS = new Set([...PATCH_TARGET_KEYS, "label"]);
 const FIELD_PATCH_KEYS = new Set([
-  "key",
-  "agentId",
-  "expectedSessionId",
-  "expectedLifecycleRevision",
+  ...PATCH_TARGET_KEYS,
   "expectedMarkedUnreadAt",
   "unread",
   "fastMode",
@@ -178,11 +177,7 @@ export function createSessionPatchGroupWriter(params: {
       !isIncognitoSessionKey(first.canonicalKey) &&
       params.store.sessionKeys.every((key) => key === first.canonicalKey) &&
       Object.entries(patch).every(
-        ([key, value]) =>
-          value === undefined ||
-          ["key", "agentId", "expectedSessionId", "expectedLifecycleRevision", "label"].includes(
-            key,
-          ),
+        ([key, value]) => value === undefined || LABEL_PATCH_KEYS.has(key),
       )
         ? { sessionKey: first.canonicalKey, sessionId: first.initialEntry.sessionId }
         : undefined,

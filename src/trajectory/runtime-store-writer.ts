@@ -284,7 +284,8 @@ function buildSqliteTrajectoryRuntimeSink(
       : trajectoryLogQueue.enqueue(
           trajectoryLogPath(resolveOpenClawAgentSqlitePath(databaseOptions), marker.sessionId),
           () =>
-            run(async (input, settle) => {
+            run(async (batch, settle) => {
+              const input = { ...batch, sessionId: marker.sessionId };
               const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
               try {
                 using session = retainTrajectorySession(execution.path, input.sessionId, () => {
@@ -358,7 +359,6 @@ function buildSqliteTrajectoryRuntimeSink(
               events: [...batch.events.keys()],
               discardPrevious: batch.discardPrevious,
               maxRuntimeBytes: params.maxRuntimeFileBytes,
-              sessionId: marker.sessionId,
             },
             (outcome) => {
               if (outcome === "committed") {
@@ -468,7 +468,7 @@ function buildSqliteTrajectoryRuntimeSink(
 
 type TrajectoryWrite = (
   append: (
-    input: SqliteTrajectoryRuntimeAppend & { maxRuntimeBytes: number },
+    input: Omit<SqliteTrajectoryRuntimeAppend, "sessionId"> & { maxRuntimeBytes: number },
     settle: (outcome: "committed" | "unknown") => void,
   ) => Promise<void>,
 ) => Promise<void>;
@@ -553,10 +553,8 @@ async function runPostgresTrajectoryWrite(
           });
           generation.assertCurrent();
         }
-        return run(async (input, settle) => {
-          if (input.sessionId !== target.sessionId) {
-            throw new Error("Trajectory append changed its admitted session");
-          }
+        return run(async (batch, settle) => {
+          const input = { ...batch, sessionId: target.sessionId };
           transaction = undefined;
           const written = await owned.runExisting(source, async (worker) => {
             const fileIdentity = owned.fileIdentity;

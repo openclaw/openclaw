@@ -173,10 +173,9 @@ async function loadAgentEntryReadOperations() {
 }
 
 async function loadAgentEntryPatchOperations() {
-  const [kernel, { readOptionalTerminalActivityInDatabase }] = await Promise.all([
-    import("../config/sessions/session-entry-patch.worker.js"),
-    import("../gateway/session-row-transcript-backfill.worker.js"),
-  ]);
+  const kernel = await import("../config/sessions/session-entry-patch.worker.js");
+  const { readOptionalTerminalActivityInDatabase } =
+    await import("../gateway/session-row-transcript-backfill.worker.js");
   return {
     "session.entry.patch.prepare": (
       input: Parameters<typeof kernel.readSessionEntryPatchSnapshot>[1],

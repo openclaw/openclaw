@@ -63,17 +63,20 @@ vi.mock("node:http", async (original) => ({
     };
   },
 }));
-vi.mock("../../src/infra/runtime-worker-url.js", () => ({
+vi.mock("../../src/infra/runtime-worker-url.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/infra/runtime-worker-url.js")>()),
   resolveRuntimeWorkerUrl: () => new URL("../fixtures/bench-stop-profiling.mjs", import.meta.url),
 }));
-vi.mock("../../src/gateway/test-openai-responses-model.js", () => ({
+vi.mock("../../src/gateway/test-openai-responses-model.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/gateway/test-openai-responses-model.js")>()),
   buildMockOpenAiResponsesProvider: () => ({
     modelRef: "test/model",
     providerId: "test",
     config: {},
   }),
 }));
-vi.mock("../helpers/openclaw-test-instance.js", () => ({
+vi.mock("../helpers/openclaw-test-instance.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../helpers/openclaw-test-instance.js")>()),
   createOpenClawTestInstance: () => io.fixture(),
 }));
 

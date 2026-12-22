@@ -44,6 +44,7 @@ const repositoryToolEntries = [
 ] as const;
 
 const sourceTestConsumerEntries = [
+  "src/gateway/server-methods/chat-terminal-cancellation.postgres.test.ts!",
   "src/scripts/docs-link-audit.test.ts!",
   "src/scripts/ci-changed-scope.contract-fixtures.test.ts!",
   "src/scripts/ci-changed-scope.control-ui.test.ts!",

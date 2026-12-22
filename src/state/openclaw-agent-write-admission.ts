@@ -181,7 +181,7 @@ async function observeWriteAdmission<T>(
   observed.operation ??= operation;
   observed.caller ??= caller;
   observed.worker ??= worker;
-  if (reportingReservations.has(observed)) {
+  if ((timing && !getDatabaseEngineInput("agent")) || reportingReservations.has(observed)) {
     return run(observed);
   }
   reportingReservations.add(observed);

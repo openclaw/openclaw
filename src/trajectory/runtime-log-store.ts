@@ -583,7 +583,7 @@ async function maintainLogs(
           trajectoryLogQueue.enqueue(file, async () => {
             session.assertCurrent();
             const current = await visitTrajectoryLog(file, () => {});
-            if (current?.sessionId !== id || current.importedDigest !== digest) {
+            if (!current || current.importedDigest !== digest) {
               throw new Error("Existing trajectory log does not cover the database history");
             }
             await syncTrajectoryLog(file);

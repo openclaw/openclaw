@@ -3,6 +3,7 @@ import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { SessionEntryPatchOperation } from "../config/sessions/session-entry-patch-operation.js";
 import {
   matchesProviderReviewWriter,
@@ -13,6 +14,7 @@ import {
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { runSessionReadWithCapacityWait } from "../config/sessions/session-transcript-worker-resources.js";
+import { resolveSessionStopOwnership } from "../config/sessions/terminal-cancellation-ownership.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -173,23 +175,12 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                     { cause: error },
                   );
                 }
-                const row = refreshed.entry;
                 if (
                   isReplaySuperseded() ||
-                  (row.sessionId && row.sessionId !== sessionEntry.entry?.sessionId) ||
-                  (row.lifecycleRevision &&
-                    row.lifecycleRevision !== sessionEntry.entry?.lifecycleRevision) ||
-                  (row.activeWriterRunId && row.activeWriterRunId !== params.event.runId) ||
-                  (row.lifecycleRunId && row.lifecycleRunId !== params.event.runId)
-                ) {
-                  return;
-                }
-                if (
-                  row.status === "killed" &&
-                  row.lastRunId === params.event.runId &&
-                  row.lifecycleRunId === undefined &&
-                  row.sessionId === sessionEntry.entry?.sessionId &&
-                  row.lifecycleRevision === sessionEntry.entry?.lifecycleRevision
+                  resolveSessionStopOwnership(params.event, {
+                    original: sessionEntry.entry,
+                    entry: refreshed.entry,
+                  }).skipReplay
                 ) {
                   return;
                 }
@@ -270,19 +261,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
+  const stop = resolveSessionStopOwnership(params.event, {
+    entry: previousEntry,
+    clientRunId: params.clientRunId,
+  });
   if (
     isPostgresStopSettlement(params.event) &&
     !providerReview &&
     !params.expectedWriter &&
     !resumeOnShutdown &&
     !requiresCommitReceipt &&
-    previousEntry.status === "killed" &&
-    previousEntry.abortedLastRun === true &&
-    !previousEntry.lifecycleRunId &&
-    params.event.runId &&
-    previousEntry.lastRunId === params.event.runId &&
-    previousEntry.activeWriterRunId === params.event.runId &&
-    previousEntry.sessionId === params.event.sessionId
+    stop.settled
   ) {
     return;
   }
@@ -291,8 +280,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     !providerReview &&
     !resumeOnShutdown &&
     !parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId &&
-    !(params.clientRunId && params.clientRunId !== params.event.runId) &&
-    !(params.event.clientRunId && params.event.clientRunId !== params.event.runId)
+    stop.direct
       ? target
       : undefined;
   if (requiresCommitReceipt && !candidate) {
@@ -327,8 +315,14 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           });
           return (
             membership?.members.length === 0 &&
-            membership.entry?.sessionId === previousEntry.sessionId &&
-            membership.entry.lifecycleRevision === previousEntry.lifecycleRevision
+            matchesSessionGeneration(
+              {
+                exact: "transcript",
+                sessionId: previousEntry.sessionId,
+                lifecycleRevision: previousEntry.lifecycleRevision,
+              },
+              membership.entry,
+            )
           );
         })()
       : false;

@@ -11,7 +11,7 @@ import {
 } from "../agents/session-activity-notes.js";
 import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import { resolveSessionStopOwnership } from "../config/sessions/terminal-cancellation-ownership.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getTerminalCancellationReceiptIdentity } from "../sessions/terminal-cancellation-save.js";
@@ -62,35 +62,6 @@ const MAX_DIGESTS_PER_RUN = 40;
 const MAX_LIVE_DIGESTS_PER_RUN = MAX_DIGESTS_PER_RUN - 1;
 const MAX_CONSECUTIVE_FAILURES = 2;
 const FINAL_DIGEST_MIN_RUN_MS = 30_000;
-function ownsSavedStop(session: SessionEntry | undefined, runId: string): boolean {
-  return Boolean(
-    session?.lifecycleRevision?.trim() &&
-    runId.trim() &&
-    session.status === "killed" &&
-    session.lifecycleRunId === undefined &&
-    session.lastRunId === runId &&
-    (session.activeWriterRunId === undefined || session.activeWriterRunId === runId),
-  );
-}
-
-function matchesRetainedStopWriter(session: SessionEntry, runId: string): boolean {
-  return (
-    session.lifecycleRunId === undefined &&
-    (session.status === undefined || session.status === "killed") &&
-    (session.activeWriterRunId === undefined || session.activeWriterRunId === runId) &&
-    (session.lastRunId === undefined ||
-      session.lastRunId === runId ||
-      session.activeWriterRunId === runId)
-  );
-}
-
-function resolveSavedStopStart(session: SessionEntry, runId: string): number | undefined {
-  if (session.lastRunId !== runId && session.activeWriterRunId !== runId) {
-    return undefined;
-  }
-  const start = asFiniteNumber(session.startedAt);
-  return start !== undefined && start > 0 ? start : undefined;
-}
 
 function bindSavedStopReader(
   reader: SessionObserverRead,
@@ -98,17 +69,17 @@ function bindSavedStopReader(
   retained?: Pick<SessionObserverState, "sessionId" | "lifecycleRevision">,
 ): SessionObserverRead {
   const receipt = getTerminalCancellationReceiptIdentity(event);
-  const { runId } = event;
   let owner = retained;
   return {
     ...reader,
     withRead: (consume) =>
       reader.withRead((session) => {
+        const stop = resolveSessionStopOwnership(event, { entry: session });
         if (
           !session ||
           (receipt && !isSameSessionObserverLifecycle(receipt, session)) ||
           (owner && !isSameSessionObserverLifecycle(owner, session)) ||
-          !(retained ? matchesRetainedStopWriter(session, runId) : ownsSavedStop(session, runId))
+          !(retained ? stop.readableAfterStop : stop.saved)
         ) {
           return consume(undefined);
         }
@@ -298,7 +269,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       accepted &&
       accepted.event.sessionKey?.trim() === state.sessionKey &&
       accepted.event.agentId?.trim() === state.agentId &&
-      (accepted.event.sessionId === undefined || accepted.event.sessionId === state.sessionId)
+      resolveSessionStopOwnership(accepted.event, { observer: state }).observed
     ) {
       accepted.retained = dormant;
     }
@@ -327,9 +298,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       resolveSessionSubscriptionKey(event.sessionKey.trim(), event.agentId.trim()),
     );
     const accepted = {
-      ...(active?.runId === event.runId &&
-      active.utilityModelRef &&
-      (event.sessionId === undefined || event.sessionId === active.sessionId)
+      ...(active?.utilityModelRef &&
+      resolveSessionStopOwnership(event, { observer: active }).observed
         ? {
             finalNotes: active.notes.filter(
               (note) => note.sequence > active.lastDigestNoteSequence,
@@ -339,7 +309,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       event,
       ...(dormant?.sessionKey === event.sessionKey.trim() &&
       dormant.agentId === event.agentId.trim() &&
-      (event.sessionId === undefined || event.sessionId === dormant.sessionId)
+      resolveSessionStopOwnership(event, { observer: dormant }).observed
         ? { retained: dormant }
         : {}),
     };
@@ -374,10 +344,10 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const active = states.get(resolveSessionSubscriptionKey(sessionKey, agentId));
     const owner = active ?? dormantRuns.get(runId) ?? accepted.retained;
     if (
-      owner?.runId === runId &&
+      owner &&
       owner.sessionKey === sessionKey &&
       owner.agentId === agentId &&
-      (event.sessionId === undefined || event.sessionId === owner.sessionId)
+      resolveSessionStopOwnership(event, { observer: owner }).observed
     ) {
       accepted.retained = active ? createDormantSessionObserverRun(active) : owner;
       pendingTerminalRuns.set(runId, accepted.retained);
@@ -432,7 +402,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         const confirmed = confirmedFinals.get(state);
         if (
           confirmed &&
-          (!session || (confirmed.first && session.observerDigest?.runId === state.runId))
+          (!session ||
+            (confirmed.first && resolveSessionStopOwnership(state, { entry: session }).savedDigest))
         ) {
           lifecycle.dropState(state);
           throw new Error("Session observer terminal owner or digest changed");
@@ -716,7 +687,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     if (primary && agentId) {
       const scope = resolveSessionSubscriptionKey(sessionKey, agentId);
       const active = states.get(scope);
-      if (active && active.runId !== event.runId) {
+      if (resolveSessionStopOwnership(event, { observer: active }).superseded) {
         pendingTerminalRuns.delete(event.runId);
         dormantRuns.delete(event.runId);
         disabledRuns.delete(event.runId);
@@ -781,28 +752,33 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         !disabledRuns.has(event.runId)
       ) {
         const session = yield { sessionKey, agentId, reader };
+        const stop = resolveSessionStopOwnership(event, { entry: session, observer: retained });
         if (
           !stillCurrent() ||
           !session ||
           (retained && !isSameSessionObserverLifecycle(retained, session)) ||
-          (event.sessionId !== undefined && event.sessionId !== session.sessionId)
+          (event.sessionId !== undefined && !stop.selected)
         ) {
           discard();
           return;
         }
+        const durableStart = asFiniteNumber(stop.startedAt);
         const startedAt = Math.min(
           unknownRpcStart ? Infinity : (reportedStart ?? Infinity),
           asFiniteNumber(retained?.startedAt) ?? Infinity,
-          resolveSavedStopStart(session, event.runId) ?? Infinity,
+          durableStart !== undefined && durableStart > 0 ? durableStart : Infinity,
         );
         const longRun =
           (asFiniteNumber(event.data.endedAt) ?? event.ts) - startedAt >= FINAL_DIGEST_MIN_RUN_MS;
         const route =
-          (retained?.previousDigest?.runId === event.runId ? notes?.length : longRun) &&
+          (stop.observedDigest ? notes?.length : longRun) &&
           audience.classify(sessionKey, agentId) === "direct" &&
           deps.getConfig().gateway?.controlUi?.sessionObserver !== false &&
-          (session.observerDigest?.runId !== event.runId ||
-            (retained && notes?.length && session.observerDigest.revision <= retained.revision))
+          (!stop.savedDigest ||
+            (retained &&
+              notes?.length &&
+              session.observerDigest &&
+              session.observerDigest.revision <= retained.revision))
             ? lifecycle.admissionRoute(scope, agentId, session, true, false)
             : undefined;
         if (route?.utilityModelRef) {
@@ -904,7 +880,7 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     const firstStop = pendingFirstStops.get(scopeKey);
     if (
       firstStop &&
-      firstStop.runId !== event.runId &&
+      resolveSessionStopOwnership(event, { observer: firstStop }).superseded &&
       (isRunStart || (isPreamble && admissionRoute))
     ) {
       pendingFirstStops.delete(scopeKey);

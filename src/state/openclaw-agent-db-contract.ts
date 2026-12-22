@@ -68,6 +68,11 @@ export type AgentLeaseRowIdentity = {
   ownerStartTime: number | null;
 };
 
+export type OpenClawAgentDatabaseWorkerLeaseReceipt = AgentLeaseRowIdentity & {
+  sharedStatePath: string;
+  sharedStateIdentity: string;
+};
+
 export type OpenClawRegisteredAgentDatabase = {
   agentId: string;
   path: string;

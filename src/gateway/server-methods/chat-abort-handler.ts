@@ -8,6 +8,7 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { resolveSessionStopOwnership } from "../../config/sessions/terminal-cancellation-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -482,7 +483,10 @@ export async function handleChatAbortRequestWithLifecycle(
         return;
       }
       const selectedSession = await runSessionSnapshot(reserved);
-      const selectedEntry = selectedSession.ok ? selectedSession.value.entry : undefined;
+      const { selected } = resolveSessionStopOwnership(
+        { runId, sessionId: activeIdentity.sessionId },
+        { entry: selectedSession.ok ? selectedSession.value.entry : undefined },
+      );
       let aborted = false;
       let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
       const stopped = stopSession({
@@ -509,10 +513,7 @@ export async function handleChatAbortRequestWithLifecycle(
             agentId: activeIdentity.agentId,
             requesterTurnRunId: runId,
             sessionId: activeIdentity.sessionId,
-            lifecycleRevision:
-              selectedEntry?.sessionId === activeIdentity.sessionId
-                ? selectedEntry.lifecycleRevision
-                : undefined,
+            lifecycleRevision: selected?.lifecycleRevision,
             assertCurrent,
             stopSource: "client-run",
           });
@@ -629,20 +630,21 @@ export async function handleChatAbortRequestWithLifecycle(
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   assertCurrent();
   const selectedSession = await runSessionSnapshot(active.input);
-  const selectedEntry = selectedSession.ok ? selectedSession.value.entry : undefined;
+  const { selected } = resolveSessionStopOwnership(
+    { runId, sessionId },
+    { entry: selectedSession.ok ? selectedSession.value.entry : undefined },
+  );
   if (
     params.userInitiated &&
     selectedSession.ok &&
-    selectedEntry?.sessionId !== sessionId &&
+    !selected &&
     requiresRpcCancellationInitialTarget(active, runId)
   ) {
     respondError(respond, ErrorCodes.INVALID_REQUEST, "session incarnation changed");
     return;
   }
   const selectedReadSource =
-    selectedSession.ok && selectedEntry?.sessionId === sessionId
-      ? selectedSession.value.capturedReadSource
-      : undefined;
+    selectedSession.ok && selected ? selectedSession.value.capturedReadSource : undefined;
   lifecycle.markPhase?.("stopSettlement");
   const { aborted, descendants, failure } = await exactRun.stopExactClientRun({
     ops,
@@ -651,8 +653,7 @@ export async function handleChatAbortRequestWithLifecycle(
     active,
     diagnosticReason: params.userInitiated ? "user-stop" : "rpc",
     selectedReadSource: selectedReadSource && Object.freeze({ ...selectedReadSource }),
-    lifecycleRevision:
-      selectedEntry?.sessionId === sessionId ? selectedEntry.lifecycleRevision : undefined,
+    lifecycleRevision: selected?.lifecycleRevision,
     assertCurrent,
     hookContext: stopHookContext,
     afterParent: cancelWorker,

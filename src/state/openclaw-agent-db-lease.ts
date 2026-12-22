@@ -30,6 +30,7 @@ import {
   TRANSCRIPT_PLANNER_LEASE_PREFIX,
   type AgentLeaseRowIdentity,
   type OpenClawAgentDatabase,
+  type OpenClawAgentDatabaseWorkerLeaseReceipt,
 } from "./openclaw-agent-db-contract.js";
 import { withExistingAgentLeaseWrite } from "./openclaw-agent-db-existing-write.js";
 import {
@@ -455,9 +456,7 @@ function readOpenClawAgentDatabaseLeaseClaim(
   return { database, held };
 }
 
-export type OpenClawAgentDatabaseWorkerLeaseReceipt = ReturnType<
-  typeof readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim
->;
+export type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-contract.js";
 
 export function prepareOpenClawAgentDatabaseWorkerLease(
   params: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
@@ -528,7 +527,7 @@ export function prepareOpenClawAgentDatabaseWorkerLease(
 export function readOpenClawAgentDatabaseWorkerLeaseReceiptFromClaim(
   leaseId: string,
   params: { agentId: string; path: string; env?: NodeJS.ProcessEnv },
-) {
+): OpenClawAgentDatabaseWorkerLeaseReceipt {
   const { database, held } = readOpenClawAgentDatabaseLeaseClaim(leaseId, params);
   return {
     leaseId,
