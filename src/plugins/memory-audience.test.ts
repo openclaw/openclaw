@@ -198,7 +198,7 @@ it.each([
       creatorSession: {
         sessionKey: ROOT_KEY,
         sessionId: creator.sessionId,
-        senderIsOwner,
+        requesterSenderIsOwner: senderIsOwner,
         spawnDepth: 1,
       },
     };

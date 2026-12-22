@@ -11,7 +11,7 @@ it("keeps an independent session's inherited tool limits after a rollover", () =
     creatorSession: {
       sessionKey: "agent:main:main",
       sessionId: "creator",
-      senderIsOwner: true,
+      requesterSenderIsOwner: true,
       spawnDepth: 1,
     },
     inheritedToolPolicyVersion: 1,

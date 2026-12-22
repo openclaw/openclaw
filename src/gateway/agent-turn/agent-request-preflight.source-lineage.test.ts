@@ -241,7 +241,7 @@ it("keeps an opening assignment only from an independent session's own creator",
           creatorSession: {
             sessionKey: creator,
             sessionId: "creator-id",
-            senderIsOwner: true,
+            requesterSenderIsOwner: true,
             spawnDepth: 1,
           },
         },

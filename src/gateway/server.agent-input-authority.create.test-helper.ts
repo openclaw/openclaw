@@ -318,9 +318,11 @@ export async function runIndependentCreationInputCase(
             id: "main",
             delegatedBy: { type: "human", source: "profile", id: operator.authority.profileId },
           },
-      spawnedBy: sourceKey,
-      spawnDepth: 1,
+      creatorSession: { sessionKey: sourceKey, spawnDepth: 1 },
+      spawnDepth: 0,
     });
+    expect(target.entry?.spawnedBy).toBeUndefined();
+    expect(target.entry?.parentSessionKey).toBeUndefined();
     if (guest) {
       expect(target.entry?.sandbox).toBe("required");
       expect(operator.authority.scopes).toEqual(["operator.sessions.write"]);
@@ -358,7 +360,7 @@ export async function runIndependentCreationInputCase(
       provenance: {
         kind: "inter_session",
         sourceSessionKey: sourceKey,
-        sourceTool: "sessions_spawn",
+        sourceTool: "sessions_create",
       },
     });
     expect(recorder.getPersistedMessage?.()).not.toHaveProperty("__openclaw.senderIdentity");

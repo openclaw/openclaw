@@ -544,9 +544,15 @@ describe("sessions_send communication boundary", () => {
     await denied(input, "disabled");
   });
   it.each([
-    ["an ancestor's restriction", neverSend, { communication: { send: "always" } }, {}, neverSend],
-    ["the strictest mode", askSend, neverSend, {}, neverSend],
-    ["nothing beyond the defaults", {}, {}, { send: "ask" }, {}],
+    [
+      "an ancestor's restriction",
+      neverSend,
+      { communication: { send: "always" } },
+      {},
+      { send: "never" },
+    ],
+    ["the strictest mode", askSend, neverSend, {}, { send: "never" }],
+    ["nothing beyond the defaults", {}, {}, { send: "ask" }, undefined],
     ["an unrestricted choice", {}, { communication: { send: "always" } }, {}, undefined],
   ] as const)(
     "records %s for an independent session",
@@ -563,10 +569,10 @@ describe("sessions_send communication boundary", () => {
         creator: source,
         assertCurrent() {},
       });
-      expect(policy).toEqual(expected?.communication);
+      expect(policy).toEqual(expected);
       state.rows.delete(parent.sessionKey);
       state.rows.delete(source.sessionKey);
-      const input = operation(endpoint("source", { ...(policy ? { communication: policy } : {}) }));
+      const input = operation(endpoint("source", policy ? { communication: policy } : {}));
       await (policy?.send === "never" ? denied(input, "disabled") : delivered(input));
     },
   );

@@ -458,7 +458,7 @@ async function createGatewaySessionInScope(
       ? {
           sessionKey: canonicalParentSessionKey,
           sessionId: creatorSessionId,
-          senderIsOwner: params.creation?.requesterSenderIsOwner === true,
+          requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
           spawnDepth:
             (await getSubagentDepthFromSessionStoreInWorker(canonicalParentSessionKey, {
               cfg: params.cfg,

@@ -24,7 +24,7 @@ it("counts spawn limits from an independent root's creation depth", () => {
     creatorSession: {
       sessionKey: parent,
       sessionId: "parent-id",
-      senderIsOwner: true,
+      requesterSenderIsOwner: true,
       spawnDepth: 3,
     },
     spawnDepth: 0,

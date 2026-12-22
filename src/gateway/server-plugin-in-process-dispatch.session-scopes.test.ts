@@ -557,8 +557,9 @@ describe("independent session creation tool", () => {
           sandbox: "required",
           permissionMode: "read-only",
           inheritedToolDeny: ["exec"],
-          spawnedBy: parentKey,
+          creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
         });
+        expect(read(receipt.sessionKey)?.spawnedBy).toBeUndefined();
         expect(kickoff.internal).not.toHaveBeenCalled();
         expect(kickoff.external).not.toHaveBeenCalled();
       }, "channel"),
@@ -634,7 +635,7 @@ describe("independent session creation tool", () => {
       }, source),
   );
 
-  it("creates a guest-owned idle visible session with spawn lineage and a bounded receipt", () =>
+  it("creates a guest-owned idle visible session without a parent and a bounded receipt", () =>
     withHostedCreation(async ({ tool, toolCreate, read, profileId }) => {
       expect(tool?.name).toBe("sessions_create");
       const result = await toolCreate({ label: "Independent investigation" });
@@ -650,9 +651,11 @@ describe("independent session creation tool", () => {
         sessionId: receipt.sessionId,
         createdVia: "spawn",
         sandbox: "required",
-        spawnedBy: parentKey,
-        spawnDepth: 1,
+        creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+        spawnDepth: 0,
       });
+      expect(entry?.spawnedBy).toBeUndefined();
+      expect(entry?.parentSessionKey).toBeUndefined();
       const guest = { type: "human", source: "profile", id: profileId } as const;
       expect(entry?.createdActor).toEqual({ ...guest, delegatedBy: guest });
       expect(entry?.permissionMode).not.toBe("full");
@@ -701,7 +704,7 @@ describe("independent session creation tool", () => {
         systemInputProvenance: {
           kind: "inter_session",
           sourceSessionKey: parentKey,
-          sourceTool: "sessions_spawn",
+          sourceTool: "sessions_create",
         },
         suppressCommandInterpretation: true,
       });
@@ -774,9 +777,10 @@ describe("independent session creation tool", () => {
         expect(entry).toMatchObject({
           createdVia: "spawn",
           sandbox: "required",
-          spawnedBy: parentKey,
-          spawnDepth: 1,
+          creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+          spawnDepth: 0,
         });
+        expect(entry?.spawnedBy).toBeUndefined();
         if (source === "scheduled") {
           expect(entry?.createdActor).toBeUndefined();
         } else {

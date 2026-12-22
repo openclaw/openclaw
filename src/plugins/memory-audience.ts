@@ -257,7 +257,10 @@ export async function resolveMemoryAudienceFromEntry(
       }
       const source =
         entry.spawnedBy === undefined
-          ? entry.creatorSession
+          ? entry.creatorSession && {
+              ...entry.creatorSession,
+              senderIsOwner: entry.creatorSession.requesterSenderIsOwner,
+            }
           : {
               sessionKey: entry.spawnedBy,
               sessionId: entry.spawnedBySessionId,

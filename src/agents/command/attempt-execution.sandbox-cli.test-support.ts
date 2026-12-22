@@ -73,7 +73,7 @@ export function registerSandboxedDelegatedCliTests(harness: SandboxedCliHarness)
         creatorSession: {
           sessionKey: parent,
           sessionId: "creator",
-          senderIsOwner: true,
+          requesterSenderIsOwner: true,
           spawnDepth: 1,
         },
       },

@@ -214,7 +214,7 @@ export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 export type SessionCreatorSource = {
   sessionKey: string;
   sessionId: string;
-  senderIsOwner: boolean;
+  requesterSenderIsOwner: boolean;
   spawnDepth: number;
 };
 
@@ -224,7 +224,7 @@ export function readSessionCreatorSource(value: unknown): SessionCreatorSource |
     typeof value.sessionKey !== "string" ||
     !value.sessionKey.trim() ||
     typeof value.sessionId !== "string" ||
-    typeof value.senderIsOwner !== "boolean" ||
+    typeof value.requesterSenderIsOwner !== "boolean" ||
     typeof value.spawnDepth !== "number" ||
     !Number.isInteger(value.spawnDepth) ||
     value.spawnDepth < 1
@@ -234,7 +234,7 @@ export function readSessionCreatorSource(value: unknown): SessionCreatorSource |
   return {
     sessionKey: value.sessionKey,
     sessionId: value.sessionId,
-    senderIsOwner: value.senderIsOwner,
+    requesterSenderIsOwner: value.requesterSenderIsOwner,
     spawnDepth: value.spawnDepth,
   };
 }

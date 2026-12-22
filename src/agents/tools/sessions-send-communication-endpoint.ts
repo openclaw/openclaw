@@ -165,10 +165,10 @@ export async function readInheritedCommunicationPolicy(params: {
   const defaults = resolveSessionCommunicationPolicy({ config });
   const inherited: SessionCommunicationPolicy = {};
   for (const direction of ["send", "receive"] as const) {
-    const modes = chain.map((endpoint) =>
-      resolveEndpointCommunicationMode(config, endpoint, direction),
+    const modes = new Set(
+      chain.map((endpoint) => resolveEndpointCommunicationMode(config, endpoint, direction)),
     );
-    const mode = (["never", "ask"] as const).find((value) => modes.includes(value)) ?? "always";
+    const mode = (["never", "ask"] as const).find((value) => modes.has(value)) ?? "always";
     if (
       mode !== defaults[direction] ||
       (mode !== "always" && chain.some(({ entry }) => entry?.communication?.[direction] === mode))
