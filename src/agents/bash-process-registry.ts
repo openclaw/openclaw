@@ -39,7 +39,7 @@ export { tail } from "./bash-process-output.js";
 
 const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000;
 const MIN_JOB_TTL_MS = 60 * 1000;
-const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
+export const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;

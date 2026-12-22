@@ -58,6 +58,7 @@ import {
   listYieldAwaitableExecs,
   markExitNoticeAdopted,
   markProcessAwaitedByYield,
+  MAX_JOB_TTL_MS,
   execResultId,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
@@ -640,10 +641,11 @@ export function watchNotifyOnExitWithdrawal(
 // after one last attempt. A withdrawal only ends the wait: `run` decides what to do then.
 function retryWhileQueuesAreFull<T>(run: () => Promise<T>, withdrawn?: AbortSignal): Promise<T> {
   const signal = getGatewayShutdownCleanupSignal();
+  const retryUntil = Date.now() + MAX_JOB_TTL_MS;
   let last = false;
   return retryWhile(
     () => {
-      last = signal.aborted;
+      last = signal.aborted || Date.now() >= retryUntil;
       return run();
     },
     {
@@ -737,6 +739,7 @@ export function settleBeforeShutdown<T>(
 ): Promise<T> {
   const shutdown = getGatewayShutdownCleanupSignal();
   const stop = new AbortController();
+  const retryUntil = Date.now() + MAX_JOB_TTL_MS;
   const write = retryWhile(
     async () => {
       const result = await run();
@@ -750,6 +753,10 @@ export function settleBeforeShutdown<T>(
       shouldRetry: (error) =>
         !stop.signal.aborted && !shutdown.aborted && isTemporarySaveFailure(error),
       wait: async (ms, refusal) => {
+        if (Date.now() >= retryUntil) {
+          // A new error, so this counts as failed and not as still to be tried at the next start.
+          throw new Error("the database queues stayed full too long");
+        }
         const ended = AbortSignal.any(withdrawn ? [stop.signal, withdrawn] : [stop.signal]);
         if (!closing.signal.aborted) {
           await sleepWithAbort(ms, AbortSignal.any([closing.signal, shutdown, ended]), {

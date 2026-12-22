@@ -27,6 +27,7 @@ import {
   enqueueSystemEvent,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -982,6 +983,47 @@ for (const expired of [false, true]) {
       await stop();
       await initializeDurableProcesses();
       assert.deepEqual(await readRetiredOutputs(), outputs);
+    });
+  });
+}
+
+for (const attempt of ["succeeds", "fails", "is not made"] as const) {
+  void it(`handles a result owed for over three hours when its delivery ${attempt}`, async (t) => {
+    await withResultOwedToNextStart(1, async ({ state, store, logPath, stop }) => {
+      const later = Date.now() + 4 * 60 * 60_000;
+      const [owed] = await store.list();
+      await store.upsert({ ...owed!, endedAt: Date.now() - 4 * 60 * 60_000 });
+      const file = path.join(state.stateDir, "retention.log");
+      setLoggerOverride({ level: "warn", file });
+      const reads = attempt === "succeeds" ? undefined : fillSessionReadQueue();
+      try {
+        await initializeDurableProcesses();
+        // The first refused lookup starts the three hours; only then may the clock move.
+        await delay(500);
+        if (attempt === "is not made") {
+          await settleExecCompletionSaves(250);
+          await stop();
+          assert.equal((await store.list())[0]?.notificationSettled, false);
+          await fs.access(logPath);
+          return;
+        }
+        if (attempt === "fails") {
+          t.mock.method(Date, "now", () => later);
+        }
+        await waitUntil(async () => (await store.list()).length === 0);
+        t.mock.restoreAll();
+        assert.deepEqual(await store.list(), []);
+        await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+        await flushLogger();
+        const log = await fs.readFile(file, "utf8").catch(() => "");
+        assert.equal(log.includes("was not delivered"), attempt === "fails");
+        await reads?.release();
+        assert.equal((await readRetiredOutputs()).length, attempt === "succeeds" ? 1 : 0);
+      } finally {
+        t.mock.restoreAll();
+        setLoggerOverride(null);
+        await reads?.release();
+      }
     });
   });
 }

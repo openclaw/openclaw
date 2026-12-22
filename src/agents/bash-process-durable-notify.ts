@@ -1,6 +1,8 @@
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { logWarn } from "../logger.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
@@ -104,11 +106,14 @@ export async function prepareAdoptedDurableProcessNotification(
     session.notifyOnExit = false;
     if (
       (session.exited || session.finalizing) &&
-      isUnfinishedLookup(error) &&
       !isNotifyOnExitWithdrawn(session) &&
       areNotificationsEnabled()
     ) {
-      session.notifyOnNextStart = true;
+      if (isUnfinishedLookup(error)) {
+        session.notifyOnNextStart = true;
+      } else {
+        logWarn(`exec: completion ${session.id} was not delivered (${formatErrorMessage(error)}).`);
+      }
     }
   }
 }
