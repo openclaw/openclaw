@@ -1118,6 +1118,53 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "does not charge a home directory grant for a literal launcher in the working directory",
+    async () => {
+      const cwd = fixtureDir("literal-launcher-");
+      const literalDir = path.join(cwd, "~", "bin");
+      const homeDir = path.join(sharedOpenClawHome, "bin");
+      fs.mkdirSync(literalDir, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      const script = { pattern: executable(cwd, "job.sh") };
+      const home = { pattern: executable(homeDir, "nice") };
+      const literal = { pattern: executable(literalDir, "nice") };
+      const invoke = (launcher: string, grant: typeof home) => {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist: [grant, script] } }),
+        );
+        return runLocal({
+          security: "allowlist",
+          ask: "off",
+          cwd,
+          command: ["/bin/sh", "-c", `'${launcher}' /bin/sh ./job.sh report`],
+        });
+      };
+      await withEnvAsync({ HOME: sharedOpenClawHome }, async () => {
+        const ambiguous = await invoke("~/bin/nice", home);
+        expect(ambiguous.runCommand).not.toHaveBeenCalled();
+        expectError(ambiguous.sendInvokeResult, "absolute executable path");
+        expectOk((await invoke(home.pattern, home)).sendInvokeResult);
+        expectOk((await invoke("./~/bin/nice", literal)).sendInvokeResult);
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist: [script] } }),
+        );
+        const direct = await runLocal({
+          security: "allowlist",
+          ask: "off",
+          cwd,
+          command: ["~/bin/nice", "/bin/sh", "./job.sh", "report"],
+        });
+        expectOk(direct.sendInvokeResult);
+        expect(runArgv(direct.runCommand)).toEqual([
+          fs.realpathSync("/bin/sh"),
+          "./job.sh",
+          "report",
+        ]);
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "rechecks each direct env launcher and the script after local authorization",
     async () => {
       const cwd = fixtureDir("env-identity-");

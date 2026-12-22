@@ -439,7 +439,12 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
     for (const execution of launchers) {
       if (!execution.resolvedRealPath && !execution.resolvedPath) {
-        return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a resolved executable" };
+        return {
+          ok: false,
+          message: execution.rawExecutable.startsWith("~")
+            ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous. Retry with the intended absolute executable path and an explicit working directory."
+            : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+        };
       }
       executions.push({ argv: [execution.rawExecutable], execution });
     }

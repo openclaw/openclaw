@@ -140,11 +140,28 @@ export async function resolveExternalLaunchers(params: {
   const launchers: ShellLauncher[] = [];
   let blocksScript = params.wrapperArgv !== undefined;
   const lookup = { cwd: params.cwd, env: params.env, useCache: false };
+  const addLauncher = async (argv: string[], literal: boolean) => {
+    const rawExecutable = argv[0] ?? "";
+    const homePrefix = /^~[\\/]/u.test(rawExecutable);
+    const execution =
+      homePrefix && !literal
+        ? {
+            kind: "executable" as const,
+            rawExecutable,
+            executableName: path.basename(rawExecutable),
+          }
+        : await buildExecutableResolution(
+            homePrefix ? `./${rawExecutable}` : rawExecutable,
+            lookup,
+          );
+    launchers.push({ ...execution, argv });
+  };
   const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
     const plan = resolveExecWrapperTrustPlan(argv);
     blocksScript ||=
       plan.policyBlocked || (position === "outer" && plan.shellInlineCommand === null);
-    let shellPosition = params.shellCommand && position !== "outer";
+    const literal = !params.shellCommand || position === "outer";
+    let shellPosition = !literal;
     for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
       if (shellPosition && (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")) {
         blocksScript ||=
@@ -153,16 +170,10 @@ export async function resolveExternalLaunchers(params: {
         continue;
       }
       shellPosition = false;
-      launchers.push({
-        ...(await buildExecutableResolution(sourceArgv[0] ?? "", lookup)),
-        argv: sourceArgv,
-      });
+      await addLauncher(sourceArgv, literal);
     }
     if (position !== "command") {
-      launchers.push({
-        ...(await buildExecutableResolution(plan.argv[0] ?? "", lookup)),
-        argv: plan.argv,
-      });
+      await addLauncher(plan.argv, literal);
     }
   };
   if (params.transportArgv) {

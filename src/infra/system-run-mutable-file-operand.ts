@@ -154,11 +154,16 @@ export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] 
   return unwrapArgvForMutableOperand(argv).argv;
 }
 
-export function resolveMutablePosixShell(command: string[]) {
+function resolveMutableShellStep(command: string[]) {
   const { policyArgv } = resolveExecWrapperTrustPlan(command);
-  const argv = unwrapSystemRunMutableFileOperandArgv(policyArgv);
+  const { argv, baseIndex } = unwrapArgvForMutableOperand(policyArgv);
   const executable = normalizeExecutableToken(argv[0] ?? "");
-  return isPosixScriptShell(executable) ? { argv, executable, policyArgv } : undefined;
+  return { argv, executable, policyArgv, baseIndex };
+}
+
+export function resolveMutablePosixShell(command: string[]) {
+  const step = resolveMutableShellStep(command);
+  return isPosixScriptShell(step.executable) ? step : undefined;
 }
 
 async function resolveOptionFilteredFileOperandIndex(params: {
@@ -372,20 +377,19 @@ function isMutableScriptRunner(executable: string): boolean {
   );
 }
 
-async function resolveDirectScriptExecutableIndex(params: {
-  argv: string[];
-  cwd: string | undefined;
-}): Promise<number | null> {
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
+async function resolveDirectScriptExecutableIndex(
+  unwrapped: { argv: string[]; baseIndex: number },
+  cwd: string | undefined,
+): Promise<number | null> {
   const executable = readTrimmedArgToken(unwrapped.argv, 0);
   if (
     PACKAGE_MANAGER_EXECUTABLES.has(normalizeExecutableToken(executable)) ||
     !looksLikeExplicitPathToken(executable) ||
-    !(await resolvesToExistingFile(executable, params.cwd))
+    !(await resolvesToExistingFile(executable, cwd))
   ) {
     return null;
   }
-  const resolvedPath = path.resolve(params.cwd ?? process.cwd(), executable);
+  const resolvedPath = path.resolve(cwd ?? process.cwd(), executable);
   return (await pathLooksMutableForShellPayload(resolvedPath)) ? unwrapped.baseIndex : null;
 }
 
@@ -439,7 +443,7 @@ async function resolveMutableFileOperandIndex(
     return null;
   }
   if (!isMutableScriptRunner(executable)) {
-    return await resolveDirectScriptExecutableIndex({ argv, cwd });
+    return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
   }
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
@@ -450,7 +454,7 @@ async function resolveMutableFileOperandIndex(
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }
 
-async function hasUnboundShellScript(command: string): Promise<boolean> {
+async function hasUnboundShellScript(command: string, cwd: string | undefined): Promise<boolean> {
   const parsed = await explainShellCommand(command).catch(() => null);
   if (!parsed?.ok) {
     return true;
@@ -462,11 +466,14 @@ async function hasUnboundShellScript(command: string): Promise<boolean> {
   );
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
-    const shell = resolveMutablePosixShell(step.argv);
-    if (!shell) {
+    const target = resolveMutableShellStep(step.argv);
+    if (!isPosixScriptShell(target.executable)) {
+      if ((await resolveDirectScriptExecutableIndex(target, cwd)) !== null) {
+        return true;
+      }
       continue;
     }
-    const operand = resolvePosixShellOperand(shell.argv, shell.executable);
+    const operand = resolvePosixShellOperand(target.argv, target.executable);
     if (operand && (!operand.inline || blocked || !parsedWrappers.has(step.id))) {
       return true;
     }
@@ -485,7 +492,7 @@ async function shellPayloadNeedsStableBinding(
   if (needsLiteralCheck && shellExecutable !== "sh") {
     return true;
   }
-  if (isPosixScriptShell(shellExecutable) && (await hasUnboundShellScript(shellCommand))) {
+  if (isPosixScriptShell(shellExecutable) && (await hasUnboundShellScript(shellCommand, cwd))) {
     return true;
   }
   const globIndexes: number[] = [];

@@ -81,6 +81,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");
+    const shell = path.join(binDir, "sh");
+    fs.symlinkSync("/bin/sh", shell);
     fs.writeFileSync(script, "# inert");
     fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
     saveExecApprovals({
@@ -102,12 +104,14 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       safeBins: [],
       messageProvider: "webchat",
     });
-    const run = (arg: string) => tool.execute(arg, { command: `./nice /bin/sh ./job.sh ${arg}` });
+    const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
     expect((await run("changed")).details.status).toBe("failed");
     expect(spawn).not.toHaveBeenCalled();
     expect((await run("report")).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
-    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe("/bin/sh ./job.sh report");
+    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
+      `${fs.realpathSync(shell)} ./job.sh report`,
+    );
   });
 
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {

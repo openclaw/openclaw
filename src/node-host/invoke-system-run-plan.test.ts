@@ -557,9 +557,11 @@ describe("hardenApprovedExecutionPaths", () => {
     async () => {
       const cwd = createFixtureDir("openclaw-carried-script-");
       fs.writeFileSync(path.join(cwd, "-x"), "# inert");
+      fs.writeFileSync(path.join(cwd, "job.sh"), "# inert", { mode: 0o755 });
       for (const command of [
         "command /bin/sh - -x report",
         "! /bin/sh - -x report",
+        "! ./job.sh",
         "exec /bin/sh - -x report",
         "echo ok\n/bin/sh - -x report",
         "LANG=C /bin/sh - -x report",
@@ -575,6 +577,8 @@ describe("hardenApprovedExecutionPaths", () => {
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("! false", cwd)).ok).toBe(true);
+      expect((await shellPlan("! /bin/echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("echo '! ./job.sh'", cwd)).ok).toBe(true);
       expect((await shellPlan("! /bin/sh -c 'exit 1'", cwd)).ok).toBe(true);
       expect((await shellPlan('echo "$HOME"', cwd)).ok).toBe(true);
       expect((await shellPlan("echo 'ok\n/bin/sh - -x report'", cwd)).ok).toBe(true);
