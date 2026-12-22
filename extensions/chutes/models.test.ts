@@ -164,7 +164,11 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     clearLiveCatalogCacheForTests();
     const dupModels = await discoverRows([
       ...pair,
-      { id: "vendor/dup-ignored", input_modalities: ["text", "audio"] },
+      {
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: true },
+        input_modalities: ["text", "audio"],
+      },
       {
         id: "vendor/dup-ignored",
         active: false,
@@ -177,7 +181,7 @@ it("preserves advertised audio input modalities and honors explicit audio denial
       {
         id: "vendor/inactive-first",
         active: false,
-        capabilities: { audio_input: { supported: false } },
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
       },
       { id: "vendor/inactive-first", input_modalities: ["text", "audio"] },
     ]);

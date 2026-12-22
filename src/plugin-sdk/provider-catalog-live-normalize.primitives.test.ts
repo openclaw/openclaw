@@ -188,6 +188,53 @@ describe("live model catalog primitive fields", () => {
     expect(crossEndpointPreserved?.input).toEqual(["text", "audio"]);
     expect(crossEndpointPreserved?.inference?.audioInput).toBeUndefined();
 
+    const [azureDistinctResource] = buildOpenAICompatibleLiveModels(
+      [{ id: "azure-audio-model", input_modalities: ["text"] }],
+      {
+        api: "azure-openai-responses",
+        baseUrl: "https://a.openai.azure.com/openai/v1",
+        models: [
+          {
+            id: "azure-audio-model",
+            name: "Azure Audio",
+            api: "azure-openai-responses",
+            baseUrl: "https://b.openai.azure.com/openai/v1",
+            reasoning: false,
+            input: ["text", "audio"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+    );
+    expect(azureDistinctResource?.input).toEqual(["text", "audio"]);
+    expect(azureDistinctResource?.inference?.audioInput).toBeUndefined();
+
+    const explicitChatAudio = {
+      id: "chat-evidence-diff",
+      capabilities: { completion_chat: true },
+      input_modalities: ["text", "audio"],
+    };
+    const unspecifiedChatDenied = {
+      id: "chat-evidence-diff",
+      capabilities: { audio_input: { supported: false } },
+    };
+    for (const pair of [
+      [explicitChatAudio, unspecifiedChatDenied],
+      [unspecifiedChatDenied, explicitChatAudio],
+    ]) {
+      const [reconciled] = buildOpenAICompatibleLiveModels(
+        pair,
+        { api: "openai-completions", baseUrl: "https://proxy.example.com/v1", models: [] },
+        undefined,
+        undefined,
+        "account",
+      );
+      expect(reconciled?.input).toEqual(["text"]);
+      expect(reconciled?.inference).toMatchObject({ chat: true, audioInput: false });
+    }
+
     const ordinaryDenied = {
       id: "opencode/unknown-dup",
       capabilities: { audio_input: { supported: false } },

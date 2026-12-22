@@ -1,11 +1,9 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import {
   applyAudioInputModality,
-  readEligibleOpenAICompatibleLiveModelId,
-  readLiveModelAudioInputDecision,
+  collectEligibleLiveModelCapabilities,
   readLiveModelChatCapability,
   projectUpstreamProviderCatalogModel,
   readLiveModelCatalogId,
@@ -88,52 +86,23 @@ export function projectProviderCatalogSnapshotRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
 ): ProjectedUpstreamProviderCatalogModel[] {
-  const byId = new Map<string, ProjectedUpstreamProviderCatalogModel>();
+  const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
+    readLiveModelCatalogId(row)?.toLowerCase(),
+  );
+  const seen = new Set<string>();
+  const models: ProjectedUpstreamProviderCatalogModel[] = [];
   for (const row of rows) {
     const id = readLiveModelCatalogId(row)?.toLowerCase();
-    if (!id) {
+    if (!id || seen.has(id)) {
       continue;
     }
-    const record = asOptionalRecord(row);
-    const eligible =
-      record !== undefined && readEligibleOpenAICompatibleLiveModelId(record) !== undefined;
-    const audioDecision = eligible ? readLiveModelAudioInputDecision(record) : undefined;
-    const existing = byId.get(id);
-    if (existing) {
-      if (
-        record &&
-        existing.inference?.chat !== false &&
-        readLiveModelChatCapability(record) !== false &&
-        eligible
-      ) {
-        if (audioDecision === false && existing.inference?.audioInput !== false) {
-          const nextInput = applyAudioInputModality(existing.input, false, true);
-          byId.set(id, {
-            ...existing,
-            ...(nextInput !== existing.input ? { input: nextInput } : {}),
-            inference: {
-              ...existing.inference,
-              chat: existing.inference?.chat ?? true,
-              audioInput: false,
-            },
-          });
-        } else if (
-          audioDecision === true &&
-          existing.inference?.audioInput !== false &&
-          existing.api !== "anthropic-messages"
-        ) {
-          const nextInput = applyAudioInputModality(existing.input, true);
-          if (nextInput !== existing.input) {
-            byId.set(id, { ...existing, input: nextInput });
-          }
-        }
-      }
-      continue;
-    }
+    seen.add(id);
     const entry = snapshot.get(id);
     if (entry && !entry.status) {
-      const chat = readLiveModelChatCapability(row);
+      const eligible = eligibleCapabilities.get(id);
+      const chat = eligible ? eligible.chat : readLiveModelChatCapability(row);
       const effectiveChat = chat ?? entry.model.inference?.chat ?? true;
+      const audioDecision = eligible?.audioDecision;
       const routeAllowsAudio = entry.model.api !== "anthropic-messages";
       const nextInput =
         !effectiveChat || !routeAllowsAudio
@@ -160,8 +129,7 @@ export function projectProviderCatalogSnapshotRows(
               chat: effectiveChat,
               audioInput: false,
             };
-      byId.set(
-        id,
+      models.push(
         !inferenceChanged && nextInput === entry.model.input
           ? entry.model
           : {
@@ -172,7 +140,7 @@ export function projectProviderCatalogSnapshotRows(
       );
     }
   }
-  return [...byId.values()];
+  return models;
 }
 
 export function listProviderCatalogSnapshotEntries(

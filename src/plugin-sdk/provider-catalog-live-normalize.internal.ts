@@ -8,7 +8,10 @@ import {
   resolveVendorModelFacts,
 } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
-import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../agents/model-compat-catalog.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -308,6 +311,7 @@ type LiveCatalogCandidate = {
   id: string;
   chat: boolean | undefined;
   servingTokens: number | undefined;
+  audioDenied?: boolean;
   peers?: Record<string, unknown>[];
 };
 
@@ -347,29 +351,39 @@ export function selectLiveCatalogRows(
     if (!id || options?.accept?.(model) === false) {
       continue;
     }
+    const nextChat = readLiveModelChatCapability(model);
+    const nextAudioDenied = nextChat !== false && readLiveModelAudioInputDecision(model) === false;
     const next: LiveCatalogCandidate = {
       source,
       id,
-      chat: readLiveModelChatCapability(model),
+      chat: nextChat,
       servingTokens: asPositiveSafeInteger(model.max_model_len),
+      ...(nextAudioDenied ? { audioDenied: true } : {}),
     };
     const previous = selected.get(id);
     if (!previous) {
       selected.set(id, next);
       continue;
     }
+    const combinedAudioDenied =
+      (previous.chat !== false && previous.audioDenied === true) ||
+      (next.chat !== false && next.audioDenied === true);
     // An endpoint can publish a chat and an embedding under one ID. A bare
     // duplicate can't turn an explicit negative into a chat model.
     if (previous.chat !== next.chat) {
-      if (next.chat === true || previous.chat === undefined) {
-        selected.set(id, next);
+      const winner = next.chat === true || previous.chat === undefined ? next : previous;
+      if (winner.chat !== false && combinedAudioDenied) {
+        winner.audioDenied = true;
       }
+      selected.set(id, winner);
       continue;
     }
     if (options?.prefer && options.prefer(model) !== options.prefer(previous.source.model)) {
-      if (options.prefer(model)) {
-        selected.set(id, next);
+      const winner = options.prefer(model) ? next : previous;
+      if (winner.chat !== false && combinedAudioDenied) {
+        winner.audioDenied = true;
       }
+      selected.set(id, winner);
       continue;
     }
     // For equally eligible rows keep the tighter ceiling, and withhold
@@ -378,6 +392,9 @@ export function selectLiveCatalogRows(
     peers.push(model);
     const chosen = preferDeployment(next, previous) ? next : previous;
     chosen.peers = peers;
+    if (chosen.chat !== false && combinedAudioDenied) {
+      chosen.audioDenied = true;
+    }
     selected.set(id, chosen);
   }
   return [...selected.values()];
@@ -408,7 +425,13 @@ export function projectLiveCatalogRow({
     selected.model = model;
   }
   if (
-    entry.peers?.some((peer) => readLiveModelAudioInputDecision(peer) === false) &&
+    entry.chat !== false &&
+    (entry.audioDenied === true ||
+      entry.peers?.some(
+        (peer) =>
+          readLiveModelChatCapability(peer) !== false &&
+          readLiveModelAudioInputDecision(peer) === false,
+      )) &&
     readLiveModelAudioInputDecision(selected.model) !== false
   ) {
     selected.model = {
@@ -417,6 +440,49 @@ export function projectLiveCatalogRow({
     };
   }
   return selected;
+}
+
+export type EligibleLiveModelCapabilities = {
+  chat: boolean | undefined;
+  audioDecision: boolean | undefined;
+};
+
+export function collectEligibleLiveModelCapabilities(
+  rows: readonly unknown[],
+  readId: (row: unknown) => string | undefined,
+): Map<string, EligibleLiveModelCapabilities> {
+  const byId = new Map<string, EligibleLiveModelCapabilities>();
+  for (const row of rows) {
+    const record = asOptionalRecord(row);
+    if (!record || readEligibleOpenAICompatibleLiveModelId(record) === undefined) {
+      continue;
+    }
+    const id = readId(row);
+    if (!id) {
+      continue;
+    }
+    const rowChat = readLiveModelChatCapability(record);
+    const rowAudio = rowChat === false ? undefined : readLiveModelAudioInputDecision(record);
+    const existing = byId.get(id);
+    if (!existing) {
+      byId.set(id, { chat: rowChat, audioDecision: rowAudio });
+      continue;
+    }
+    const chat =
+      existing.chat === true || rowChat === true
+        ? true
+        : existing.chat === false || rowChat === false
+          ? false
+          : undefined;
+    const audioDecision =
+      existing.audioDecision === false || rowAudio === false
+        ? false
+        : existing.audioDecision === true || rowAudio === true
+          ? true
+          : undefined;
+    byId.set(id, { chat, audioDecision });
+  }
+  return byId;
 }
 
 function readLiveModelAudioCapability(
@@ -550,7 +616,7 @@ function buildOpenAICompatibleLiveModel(
   if (exact && metadataPolicy !== "account") {
     const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
-    const exactRouteMatches = modelTransportRoutesMatch(fallback, exact);
+    const exactRouteMatches = modelTransportRoutesPhysicallyMatch(fallback, exact);
     const exactInput = Array.isArray(exact.input)
       ? exactRouteMatches
         ? applyAudioInputModality(exact.input, allowExactAudio, audioDecision === false)

@@ -1,7 +1,6 @@
 import {
   buildLiveModelProviderConfig,
-  readEligibleOpenAICompatibleLiveModelId,
-  readLiveModelAudioInputDecision,
+  collectEligibleLiveModelCapabilities,
   readLiveModelCatalogStringField,
   readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -142,7 +141,7 @@ export async function discoverKilocodeModels(
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(KILOCODE_BASE_URL),
     auditContext: "kilocode.model_discovery",
     projectRows(rows: readonly unknown[]): ModelDefinitionConfig[] {
-      const byId = new Map<string, ModelDefinitionConfig>();
+      const validEntries: Array<{ id: string; entry: GatewayModelEntry }> = [];
       for (const rawEntry of rows) {
         const id = readLiveModelCatalogStringField(rawEntry, "id");
         try {
@@ -150,66 +149,57 @@ export async function discoverKilocodeModels(
           if (!id || entry.architecture?.output_modalities?.includes("image")) {
             continue;
           }
-          const eligible =
-            isRecord(rawEntry) && readEligibleOpenAICompatibleLiveModelId(rawEntry) !== undefined;
-          const chat = readLiveModelChatCapability(entry);
-          const audioDecision = eligible ? readLiveModelAudioInputDecision(entry) : undefined;
-          const existing = byId.get(id);
-          if (existing) {
-            if (existing.inference?.chat !== false && chat !== false && eligible) {
-              if (audioDecision === false && existing.inference?.audioInput !== false) {
-                const input = existing.input.filter((modality) => modality !== "audio");
-                byId.set(id, {
-                  ...existing,
-                  input: input.length > 0 ? input : ["text"],
-                  inference: { ...existing.inference, chat: true, audioInput: false },
-                });
-              } else if (
-                audioDecision === true &&
-                existing.inference?.audioInput !== false &&
-                !existing.input.includes("audio")
-              ) {
-                byId.set(id, { ...existing, input: [...existing.input, "audio"] });
-              }
-            }
-            continue;
-          }
-          const inference =
-            chat === false
-              ? { chat: false }
-              : audioDecision === false
-                ? { chat: true, audioInput: false }
-                : undefined;
-          const fallbackCost =
-            entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
-          byId.set(id, {
-            id: entry.id,
-            name: entry.name || entry.id,
-            ...(inference ? { inference } : {}),
-            reasoning: parseReasoning(entry),
-            input: parseModality(entry, chat, audioDecision),
-            ...(Array.isArray(entry.supported_parameters)
-              ? { compat: { supportsTools: entry.supported_parameters.includes("tools") } }
-              : {}),
-            cost: {
-              input: toPricePerMillion(entry.pricing.prompt, fallbackCost?.input),
-              output: toPricePerMillion(entry.pricing.completion, fallbackCost?.output),
-              cacheRead: toPricePerMillion(entry.pricing.input_cache_read),
-              cacheWrite: toPricePerMillion(entry.pricing.input_cache_write),
-            },
-            contextWindow:
-              asPositiveSafeInteger(entry.top_provider?.context_length) ??
-              asPositiveSafeInteger(entry.context_length) ??
-              KILOCODE_DEFAULT_CONTEXT_WINDOW,
-            maxTokens:
-              asPositiveSafeInteger(entry.top_provider?.max_completion_tokens) ??
-              KILOCODE_DEFAULT_MAX_TOKENS,
-          });
+          validEntries.push({ id, entry });
         } catch {}
       }
-      const models = [...byId.values()];
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(
+        validEntries.map(({ entry }) => entry),
+        (row) => readLiveModelCatalogStringField(row, "id"),
+      );
+      const models: ModelDefinitionConfig[] = [];
+      const discoveredIds = new Set<string>();
+      for (const { id, entry } of validEntries) {
+        if (discoveredIds.has(id)) {
+          continue;
+        }
+        discoveredIds.add(id);
+        const eligible = eligibleCapabilities.get(id);
+        const chat = eligible ? eligible.chat : readLiveModelChatCapability(entry);
+        const audioDecision = eligible?.audioDecision;
+        const inference =
+          chat === false
+            ? { chat: false }
+            : audioDecision === false
+              ? { chat: true, audioInput: false }
+              : undefined;
+        const fallbackCost =
+          entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
+        models.push({
+          id: entry.id,
+          name: entry.name || entry.id,
+          ...(inference ? { inference } : {}),
+          reasoning: parseReasoning(entry),
+          input: parseModality(entry, chat, audioDecision),
+          ...(Array.isArray(entry.supported_parameters)
+            ? { compat: { supportsTools: entry.supported_parameters.includes("tools") } }
+            : {}),
+          cost: {
+            input: toPricePerMillion(entry.pricing.prompt, fallbackCost?.input),
+            output: toPricePerMillion(entry.pricing.completion, fallbackCost?.output),
+            cacheRead: toPricePerMillion(entry.pricing.input_cache_read),
+            cacheWrite: toPricePerMillion(entry.pricing.input_cache_write),
+          },
+          contextWindow:
+            asPositiveSafeInteger(entry.top_provider?.context_length) ??
+            asPositiveSafeInteger(entry.context_length) ??
+            KILOCODE_DEFAULT_CONTEXT_WINDOW,
+          maxTokens:
+            asPositiveSafeInteger(entry.top_provider?.max_completion_tokens) ??
+            KILOCODE_DEFAULT_MAX_TOKENS,
+        });
+      }
       for (const staticModel of models.length > 0 ? buildStaticCatalog() : []) {
-        if (!byId.has(staticModel.id)) {
+        if (!discoveredIds.has(staticModel.id)) {
           models.unshift(staticModel);
         }
       }

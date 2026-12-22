@@ -213,6 +213,7 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
       {
         ...chatModel,
         id: "vendor/dup-ignored",
+        capabilities: { completion_chat: true },
         architecture: { input_modalities: ["text", "audio"] },
       },
       {
@@ -230,7 +231,7 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
         ...chatModel,
         id: "vendor/inactive-first",
         active: false,
-        capabilities: { audio_input: { supported: false } },
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
       },
       {
         ...chatModel,

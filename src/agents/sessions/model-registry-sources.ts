@@ -9,7 +9,10 @@ import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "../model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
@@ -259,14 +262,16 @@ export function readGeneratedPluginModelCatalogProviders<
           return model;
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
+        const discoveredRoute = {
+          api: model.api ?? provider.api,
+          baseUrl: model.baseUrl ?? provider.baseUrl,
+        };
         const sameRoute = modelTransportRoutesMatch(
           row,
-          {
-            api: model.api ?? provider.api,
-            baseUrl: model.baseUrl ?? provider.baseUrl,
-          },
+          discoveredRoute,
           params.pluginMetadataSnapshot?.owners,
         );
+        const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(row, discoveredRoute);
         // Keep the saved endpoint's sizing facts when refreshing its description by ID.
         // A different host can serve a smaller or larger model under the same name.
         if (
@@ -277,7 +282,7 @@ export function readGeneratedPluginModelCatalogProviders<
           delete metadata.family;
         }
         const { inference: discoveredInference, ...discovered } = model;
-        const audioDenied = sameRoute && discoveredInference?.audioInput === false;
+        const audioDenied = samePhysicalRoute && discoveredInference?.audioInput === false;
         const inference =
           discoveredInference?.chat === false
             ? discoveredInference
@@ -286,7 +291,7 @@ export function readGeneratedPluginModelCatalogProviders<
               : row.inference;
         const routeApi = model.api ?? provider.api;
         let input = metadata.input;
-        if (sameRoute && input) {
+        if (samePhysicalRoute && input) {
           if (audioDenied && input.includes("audio")) {
             const filtered = input.filter((modality) => modality !== "audio");
             input = filtered.length > 0 ? filtered : ["text"];
