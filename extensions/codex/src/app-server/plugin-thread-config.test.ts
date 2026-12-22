@@ -29,6 +29,10 @@ import {
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
 import {
+  companySecurityReviewPluginConfig,
+  calendarPluginConfig,
+} from "./plugin-thread-config.fixture.test-support.js";
+import {
   buildCodexPluginAppsConfigPatchFromPolicyContext,
   buildCodexPluginThreadConfig,
   buildCodexPluginThreadConfigInputFingerprint,
@@ -1862,6 +1866,7 @@ describe("Codex plugin thread config", () => {
       "meetings-app": { enabled: true },
     });
     expect(config.provisionalAppIds).toEqual(["calendar-app", "meetings-app"]);
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("plugin/list");
     expect(request.mock.calls.filter(([method]) => method === "plugin/install")).toHaveLength(2);
     expect(request.mock.calls.filter(([method]) => method === "app/installed")).toEqual([
       ["app/installed", { forceRefresh: true }],
@@ -2456,26 +2461,6 @@ async function cacheApps(
     request: async (method, params) => codexAppInventoryResponse(method, apps, params, options),
   });
   return cache;
-}
-
-function companySecurityReviewPluginConfig(): CodexPluginConfig {
-  return codexPluginConfig({
-    plugins: {
-      "security-review@company-tools": {
-        marketplaceName: "company-tools",
-        pluginName: "security-review",
-      },
-    },
-  });
-}
-
-function calendarPluginConfig(
-  policy: Omit<NonNullable<CodexPluginConfig["codexPlugins"]>, "plugins"> = {},
-): CodexPluginConfig {
-  return codexPluginConfig({
-    ...policy,
-    plugins: { "google-calendar": curatedPlugin("google-calendar") },
-  });
 }
 
 async function buildReadyGoogleCalendarThreadConfig(

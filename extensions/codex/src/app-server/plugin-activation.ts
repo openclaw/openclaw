@@ -11,6 +11,7 @@ import {
   isOpenAiCuratedMarketplaceName,
   listCodexPluginMetadata,
   pluginReadParams,
+  requestInstalledCodexPlugins,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
 import type { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -41,6 +42,7 @@ export type CodexPluginActivationResult = {
 
 type EnsureCodexPluginActivationParams = {
   identity: ResolvedCodexPluginPolicy;
+  installedAtStartup?: boolean;
   request: CodexPluginRuntimeRequest;
   appCache?: CodexAppInventoryCache;
   appCacheKey?: string;
@@ -79,7 +81,12 @@ export async function ensureCodexPluginActivation(
     });
   }
 
-  const listed = await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME);
+  const listed = params.installedAtStartup
+    ? await requestInstalledCodexPlugins(
+        params.request,
+        params.configCwd ? { cwds: [params.configCwd] } : {},
+      )
+    : await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME);
   const resolved = findCodexMarketplacePluginSummary(
     listed,
     params.identity.marketplaceName,
@@ -205,7 +212,9 @@ export async function refreshCodexPluginRuntimeState(params: {
   if (params.appCacheKey) {
     params.metadataCache?.invalidate(params.appCacheKey);
   }
-  await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME, { forceRefetch: true });
+  if (!params.deferAppInventoryRefresh) {
+    await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME, { forceRefetch: true });
+  }
 
   if (params.appCache && params.appCacheKey) {
     try {

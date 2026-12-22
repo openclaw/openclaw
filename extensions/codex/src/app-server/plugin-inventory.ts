@@ -1,4 +1,6 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { z } from "zod";
 import { findCodexAppById } from "./app-identity.js";
 import type {
   CodexAppInventoryCache,
@@ -25,6 +27,30 @@ const CODEX_PLUGINS_REMOTE_MARKETPLACE_NAME = `${CODEX_PLUGINS_MARKETPLACE_NAME}
 // the same logical catalog, so configured `openai-curated` plugins resolve
 // from it and marketplace refs normalize back to CODEX_PLUGINS_MARKETPLACE_NAME.
 const CODEX_PLUGINS_API_MARKETPLACE_NAME = "openai-api-curated";
+
+const pluginSummarySchema = z.custom<v2.PluginSummary>(
+  (value) =>
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.name === "string" &&
+    value.name.length > 0 &&
+    typeof value.installed === "boolean" &&
+    typeof value.enabled === "boolean" &&
+    (value.remotePluginId == null || typeof value.remotePluginId === "string") &&
+    (value.availability === undefined || typeof value.availability === "string") &&
+    (value.installPolicy === undefined || typeof value.installPolicy === "string"),
+);
+const installedPluginInventory = z.object({
+  marketplaces: z.array(
+    z.object({
+      name: z.string().min(1),
+      path: z.string().nullish(),
+      plugins: z.array(pluginSummarySchema),
+    }),
+  ),
+  marketplaceLoadErrors: z.array(z.object({ marketplacePath: z.string(), message: z.string() })),
+});
 
 export type CodexPluginRuntimeRequest = (method: string, params?: unknown) => Promise<unknown>;
 
@@ -323,6 +349,17 @@ export async function listCodexPluginMetadata(
         marketplaceMatchesConfiguredName(marketplace, marketplaceName),
       ),
   });
+}
+
+export async function requestInstalledCodexPlugins(
+  request: CodexPluginRuntimeRequest,
+  params: v2.PluginInstalledParams,
+): Promise<v2.PluginInstalledResponse> {
+  const response = installedPluginInventory.safeParse(await request("plugin/installed", params));
+  if (!response.success) {
+    throw new Error("Codex returned an incomplete installed plugin inventory.");
+  }
+  return response.data;
 }
 
 async function readInstalledCodexPluginMetadata(

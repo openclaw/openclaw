@@ -197,6 +197,7 @@ export async function buildCodexPluginThreadConfig(
     const activation = await ensureCodexPluginActivation({
       ...inventoryParams,
       identity: record.policy,
+      installedAtStartup: record.summary.installed,
       deferAppInventoryRefresh: true,
       targetAppIds: record.ownedAppIds,
     });
