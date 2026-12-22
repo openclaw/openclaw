@@ -146,6 +146,79 @@ it.each(["age", "bytes"])(
   },
 );
 
+it.each([
+  "nothing",
+  "acknowledgment",
+  "guard",
+  "limit",
+  "restart",
+  "run without an id",
+  "active run over the limit",
+])("rereads a guarded log over its limit only when rows can be freed (%s)", async (change) => {
+  const { options, storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  using read = vi.spyOn(logs, "readTrajectoryLog");
+  const limit = 3000;
+  let windowFacts: Awaited<ReturnType<typeof appendTrajectoryLog>> | undefined;
+  const append = async (
+    items: ReturnType<typeof event>[],
+    maxRuntimeBytes = limit,
+    guard = true,
+  ) => {
+    read.mockClear();
+    windowFacts = await appendTrajectoryLog(
+      options,
+      {
+        sessionId: "a",
+        maxRuntimeBytes,
+        windowFacts,
+        events: items.map((item) => ({ ...item, line: JSON.stringify(item) })),
+      },
+      () => ({ trajectoryArchiveGuard: guard }),
+      () => {},
+    );
+    return read.mock.calls.length > 0;
+  };
+  const stored = () =>
+    loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).map((row) => row.event);
+  const old = [event("a", "old", "session.started", now, 4096), event("a", "old", "session.ended")];
+  const tool = (runId: string, payloadSize?: number) =>
+    event("a", runId, "tool.result", now, payloadSize);
+  // Written under a higher limit, so the old run is over the limit without being the active one.
+  await append(old, 10_000);
+  const small = tool("active");
+  expect(await append([tool("other")])).toBe(true);
+  expect(await append([small])).toBe(false);
+  const kept = [...old, tool("other"), small];
+  expect(stored()).toEqual(kept);
+
+  let next = tool("active");
+  let expected = [...kept, next];
+  if (change === "acknowledgment") {
+    clock.mockReturnValue(now + delay);
+    expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+    expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(true);
+    expected = [tool("other"), small, next];
+  } else if (change === "guard") {
+    await append([tool("third", 2500)], limit, false);
+    expected = [tool("third", 2500), next];
+    expect(stored()).toEqual(expected.slice(0, 1));
+  } else if (change === "restart") {
+    windowFacts = undefined;
+  } else if (change === "run without an id") {
+    next = { ...next, runId: undefined };
+    // Rows without a run are never archived, so they are the first to go.
+    expected = kept;
+  } else if (change === "active run over the limit") {
+    next = tool("active", 2400);
+    expected = [...old, tool("other"), next];
+  }
+  const reread = await append([next], change === "limit" ? limit - 1 : limit);
+  expect(reread).toBe(change !== "nothing");
+  expect(stored()).toEqual(expected);
+});
+
 it("resumes archive registration after the per-pass limit", async () => {
   const { storePath, options } = await setup();
   const { call } = archiveGateway(storePath);
