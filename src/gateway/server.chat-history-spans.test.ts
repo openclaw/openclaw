@@ -70,18 +70,20 @@ async function setup(name: string) {
     ),
   );
   const trace = createDiagnosticTraceContext();
-  const readTraced = async () => {
+  const readTraced = async (params: { limit?: number; cursor?: string } = {}) => {
     const id = randomUUID();
-    const reply = onceMessage<{ type: string; id: string; ok: boolean }>(
-      ws,
-      (message) => message.type === "res" && message.id === id,
-    );
+    const reply = onceMessage<{
+      type: string;
+      id: string;
+      ok: boolean;
+      payload?: { olderCursor?: string };
+    }>(ws, (message) => message.type === "res" && message.id === id);
     ws.send(
       JSON.stringify({
         type: "req",
         id,
         method: "chat.history",
-        params: { sessionKey },
+        params: { sessionKey, ...params },
         traceparent: formatDiagnosticTraceparent(trace),
       }),
     );
@@ -92,12 +94,20 @@ async function setup(name: string) {
   return { ws, scope, sessionKey, trace, phases, handlers, readTraced };
 }
 
-function expectOrderedPhases(phases: PhaseEvent[], traceId: string, outcome: "ok" | "error") {
-  expect(phases.map((phase) => [phase.name, phase.details?.outcome])).toEqual([
-    ["session.history.wait_before", outcome],
-    ["session.history.read", outcome],
-    ["session.history.wait_after", outcome],
+function expectOrderedPhases(
+  phases: PhaseEvent[],
+  traceId: string,
+  outcome: "ok" | "error",
+  read = "rpc",
+) {
+  expect(phases.map(({ name, details }) => [name, details?.read, details?.outcome])).toEqual([
+    ["session.history.wait_before", read, outcome],
+    ["session.history.read", read, outcome],
+    ["session.history.wait_after", read, outcome],
   ]);
+  expect(phases.slice(1).map((phase) => phase.startedAt)).toEqual(
+    phases.slice(0, -1).map((phase) => phase.endedAt),
+  );
   for (const phase of phases) {
     expect(phase.trace?.traceId).toBe(traceId);
     // A worker clock with its own zero point would make one of the waits negative.
@@ -115,6 +125,24 @@ test("splits a traced chat.history read into its waits and the worker read", asy
   expect(handler?.reply).toEqual({ type: "page", bytes: expect.any(Number) });
   const split = phases.reduce((total, phase) => total + (phase.durationMs ?? 0), 0);
   expect(split).toBeLessThanOrEqual(handler!.durationMs + 1);
+});
+
+test("tells the ownership read of an older page apart from the page read", async () => {
+  const { scope, trace, phases, readTraced } = await setup("spans-older-page");
+  await appendTranscriptMessage(scope, {
+    eventId: "latest",
+    message: { role: "assistant", content: "Private latest text" },
+  });
+  await waitForSessionTranscriptProjection(scope);
+  const cursor = (await readTraced({ limit: 1 })).payload?.olderCursor;
+  assert(cursor);
+  phases.length = 0;
+  expect(await readTraced({ cursor })).toMatchObject({ ok: true });
+  expect(phases).toHaveLength(6);
+  for (const read of ["transcript-binding", "rpc"]) {
+    const phasesOfRead = phases.filter((phase) => phase.details?.read === read);
+    expectOrderedPhases(phasesOfRead, trace.traceId, "ok", read);
+  }
 });
 
 test("closes the spans when the worker read fails", async () => {

@@ -124,8 +124,10 @@ function readQueuedHistory(
   signal?.throwIfAborted();
   const observation =
     input.kind === "history-page" &&
-    (input.request.kind === "rpc" || input.request.kind === "delta")
-      ? observeSessionHistoryRead()
+    (input.request.kind === "rpc" ||
+      input.request.kind === "delta" ||
+      input.request.kind === "transcript-binding")
+      ? observeSessionHistoryRead(input.request.kind)
       : undefined;
   const existing = queuedHistoryReads.get(key);
   if (existing) {
