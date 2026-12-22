@@ -77,6 +77,7 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";
   };
+  orchestratorProfileId?: string;
   inboundAudio?: boolean;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;

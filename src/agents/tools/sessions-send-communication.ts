@@ -532,20 +532,18 @@ export async function prepareSessionsSendCommunication(params: {
               expectedParentSessionId: params.source.entry?.sessionId,
             },
             context,
-            params.revisionOf
-              ? {
-                  source: params.source,
-                  target: currentTarget,
-                  caller,
-                  revisionOf: params.revisionOf,
-                }
-              : undefined,
+            {
+              source: params.source,
+              target: currentTarget,
+              caller,
+              revisionOf: params.revisionOf,
+            },
           )
         : undefined;
     const ownerRequest =
       run &&
       grant?.matchesCaller(caller) &&
-      grant.isOriginalInput() &&
+      grant.isEligibleInput() &&
       worker &&
       sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
       (!worker.owner ||
