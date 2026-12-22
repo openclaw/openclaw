@@ -4,6 +4,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { ensureCliExecutionBootstrap } from "../cli/command-execution-startup.js";
 import { resolveCliStartupPolicy } from "../cli/command-startup-policy.js";
+import { prepareCliDatabaseEngine } from "../cli/database-engine-selection.js";
 import { loadCliDotEnv } from "../cli/dotenv.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../cli/json-output-mode.js";
 import { createNodeWorkerCommand } from "../cli/node-cli/command-options.js";
@@ -71,6 +72,7 @@ async function runMacNodeWorkerEntry(argv: string[] = process.argv): Promise<voi
   await withConsoleLogsRoutedToStderrForJson(
     parsed.argv,
     async () => {
+      await prepareCliDatabaseEngine(parsed.argv);
       await ensureCliExecutionBootstrap({
         runtime: defaultRuntime,
         commandPath: [...COMMAND_PATH],
