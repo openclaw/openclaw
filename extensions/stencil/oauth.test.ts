@@ -69,6 +69,7 @@ it("opens the prefilled approval page, polls, and honors slow_down", async () =>
   reply({ error: "authorization_pending" }, 400);
   reply({ error: "slow_down" }, 400);
   reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
+  reply({ sub: "account-1", preferred_username: "tester" });
   const { ctx, deviceCode, openUrl } = context();
   const result = loginStencilOAuth(ctx);
   await vi.advanceTimersByTimeAsync(7_999);
@@ -78,6 +79,12 @@ it("opens the prefilled approval page, polls, and honors slow_down", async () =>
     access: "access",
     refresh: "refresh",
     expires: Date.now() + 3_540_000,
+    accountId: "account-1",
+    displayName: "tester",
+  });
+  expect(guardedFetch.mock.calls[4]![0]).toMatchObject({
+    url: "https://auth.stencil.so/oauth/userinfo",
+    init: { headers: { Authorization: "Bearer access" } },
   });
   expect(openUrl).toHaveBeenCalledWith("https://auth.stencil.so/device?user_code=ABCD-EFGH");
   expect(deviceCode).toHaveBeenCalledWith(expect.objectContaining({ code: "ABCD-EFGH" }));
@@ -101,6 +108,15 @@ it.each([
   expect(guardedFetch).toHaveBeenCalledTimes(2);
 });
 
+it("rejects a sign-in without the account id that token rotation needs", async () => {
+  device();
+  reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
+  reply({ preferred_username: "tester" });
+  const rejection = expect(loginStencilOAuth(context().ctx)).rejects.toThrow("no account id");
+  await vi.advanceTimersByTimeAsync(1_000);
+  await rejection;
+});
+
 it("never opens an approval page outside stencil.so", async () => {
   device({ verification_uri: "https://stencil.so.example.com/device" });
   const { ctx, openUrl } = context();
@@ -117,7 +133,12 @@ it.each([undefined, "rotated"])("refreshes with refresh token %s", async (refres
       access: "old-access",
       refresh: "old-refresh",
       expires: 1,
+      accountId: "account-1",
     }),
-  ).resolves.toMatchObject({ access: "new-access", refresh: refreshToken ?? "old-refresh" });
+  ).resolves.toMatchObject({
+    access: "new-access",
+    refresh: refreshToken ?? "old-refresh",
+    accountId: "account-1",
+  });
   expect(formAt(0)).toMatchObject({ grant_type: "refresh_token", refresh_token: "old-refresh" });
 });

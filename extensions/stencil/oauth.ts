@@ -31,22 +31,31 @@ class StencilOAuthError extends Error {
   }
 }
 
-async function postOAuthForm(
-  endpoint: "device_authorization" | "token",
-  fields: Record<string, string>,
+async function requestOAuthJson(
+  endpoint: "device_authorization" | "token" | "userinfo",
+  request: { form: Record<string, string> } | { accessToken: string },
   signal?: AbortSignal,
   beforeRequest?: () => void,
 ): Promise<Record<string, unknown>> {
+  const form = "form" in request ? request.form : undefined;
   const { response, release } = await fetchWithSsrFGuard({
     url: `${OAUTH_BASE_URL}/${endpoint}`,
-    init: {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({ client_id: CLIENT_ID, ...fields }),
-    },
+    init:
+      "form" in request
+        ? {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({ client_id: CLIENT_ID, ...request.form }),
+          }
+        : {
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${request.accessToken}`,
+            },
+          },
     signal,
     beforeRequest,
     timeoutMs: REQUEST_TIMEOUT_MS,
@@ -60,7 +69,7 @@ async function postOAuthForm(
       requestHeaders: {},
     });
     if (!response.ok || payload.error !== undefined) {
-      if (fields.grant_type === "refresh_token") {
+      if (form?.grant_type === "refresh_token") {
         throw createOAuthRefreshResponseError("omp pass token refresh", response.status, payload);
       }
       throw new StencilOAuthError(payload.error, response.status);
@@ -102,15 +111,17 @@ function readVerificationUrl(value: unknown): string | undefined {
     : undefined;
 }
 
-export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<OAuthCredentials> {
+type StencilLogin = OAuthCredentials & { accountId: string; displayName?: string };
+
+export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<StencilLogin> {
   const assertCurrent = () => {
     throwIfOAuthLoginAborted(ctx.signal);
     ctx.assertCurrent?.();
   };
   assertCurrent();
-  const payload = await postOAuthForm(
+  const payload = await requestOAuthJson(
     "device_authorization",
-    { scope: SCOPE },
+    { form: { scope: SCOPE } },
     ctx.signal,
     assertCurrent,
   );
@@ -172,19 +183,39 @@ export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<OAuth
         break;
       }
       try {
-        const token = await postOAuthForm(
+        const token = await requestOAuthJson(
           "token",
           {
-            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-            device_code: deviceCode,
+            form: {
+              grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+              device_code: deviceCode,
+            },
           },
           ctx.signal,
           assertCurrent,
         );
         assertCurrent();
         const credentials = parseToken(token);
+        // Stencil rotates refresh tokens, so core needs a stable account id to
+        // accept a refreshed credential as the same account.
+        const account = await requestOAuthJson(
+          "userinfo",
+          { accessToken: credentials.access },
+          ctx.signal,
+          assertCurrent,
+        );
+        assertCurrent();
+        if (typeof account.sub !== "string" || !account.sub.trim()) {
+          throw new Error("omp pass sign-in returned no account id. Retry sign-in.");
+        }
         completed = true;
-        return credentials;
+        return {
+          ...credentials,
+          accountId: account.sub,
+          ...(typeof account.preferred_username === "string"
+            ? { displayName: account.preferred_username }
+            : {}),
+        };
       } catch (error) {
         assertCurrent();
         const code = error instanceof StencilOAuthError ? error.code : undefined;
@@ -211,9 +242,8 @@ export async function refreshStencilOAuthCredential(
   if (!credential.refresh.trim()) {
     throw new Error("omp pass refresh token is missing. Sign in again.");
   }
-  const payload = await postOAuthForm("token", {
-    grant_type: "refresh_token",
-    refresh_token: credential.refresh,
+  const payload = await requestOAuthJson("token", {
+    form: { grant_type: "refresh_token", refresh_token: credential.refresh },
   });
   try {
     return { ...credential, ...parseToken(payload, credential.refresh) };

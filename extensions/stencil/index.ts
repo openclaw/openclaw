@@ -97,6 +97,8 @@ export default defineSingleProviderPluginEntry({
             access: credentials.access,
             refresh: credentials.refresh,
             expires: credentials.expires,
+            displayName: credentials.displayName,
+            credentialExtra: { accountId: credentials.accountId },
           });
         },
       },
