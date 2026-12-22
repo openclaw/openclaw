@@ -36,6 +36,7 @@ export type AutomaticUtilityModelParams = {
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
   readCatalog?: () => OfferedModels | undefined;
   modelPolicy?: RolePolicy;
+  requireUtility?: boolean;
 };
 
 export type UtilityModelSelectionParams = {
@@ -48,6 +49,7 @@ export type UtilityModelSelectionParams = {
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
   readCatalog?: () => OfferedModels | undefined;
   modelPolicy?: RolePolicy;
+  requireUtility?: boolean;
 };
 
 function isUtilityModelOffered(
@@ -206,6 +208,7 @@ export function resolveAutomaticUtilityModel(
     return { disabled: "role-policy" };
   }
   if (
+    !params.requireUtility &&
     !routed &&
     declaredRef &&
     primaryModelId &&
@@ -365,6 +368,7 @@ export function selectUtilityModel(params: UtilityModelSelectionParams): Utility
     readCatalog: params.readCatalog,
     metadataSnapshot: params.metadataSnapshot,
     modelPolicy: params.modelPolicy,
+    requireUtility: params.requireUtility,
   });
   return "modelRef" in automatic
     ? {

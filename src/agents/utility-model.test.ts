@@ -410,6 +410,15 @@ it("disables utility work for a role that refuses it instead of spending the mai
     { disabled: "role-policy" },
     { disabled: "role-policy" },
   ]);
+  expect(
+    resolveUtilityModelSelectionForAgent({
+      cfg,
+      agentId: "main",
+      catalog: withoutSmall,
+      metadataSnapshot,
+      requireUtility: true,
+    }),
+  ).toEqual({ disabled: "not-offered" });
   expect(select(withoutSmall, { allows: () => true })).toEqual({
     modelRef: "fixture/primary",
     source: "provider-default",
