@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "acorn";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createStandaloneArtifactAdapter } from "../../scripts/lib/bun-standalone-artifacts.mjs";
 import { parseStandaloneArguments } from "../../scripts/lib/bun-standalone-contract.mjs";
 import { standaloneEmbeddedPathsExpression } from "../../scripts/lib/bun-standalone-data.mjs";
@@ -31,7 +31,7 @@ const bunCommand = configuredBun || "bun";
 const hasBun =
   Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
-function fixture(failSupport = false) {
+function fixture(failSupport = false, crash?: { signal: NodeJS.Signals; times: number }) {
   const root = tempDirs.make("standalone-support-");
   const outputRoot = path.join(root, "staging");
   const compileRoot = path.join(outputRoot, "modules");
@@ -80,6 +80,13 @@ if (process.versions.bun) throw new Error('The synthetic compiler must run under
 if (args[0] === 'build') throw new Error('The synthetic compiler accepts only the build API driver');
 if (require('node:path').basename(args[0]) === 'compile-standalone.mjs') {
   const compiler = {build: async (options) => {
+    const crash = ${JSON.stringify(crash ?? null)};
+    const attempts = ${JSON.stringify(path.join(root, "attempts"))};
+    fs.appendFileSync(attempts, 'x');
+    if (crash && fs.statSync(attempts).size <= crash.times) {
+      process.kill(process.pid, crash.signal);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+    }
     if (${failSupport} && !options.compile.aot) process.exit(42);
     fs.writeFileSync(options.compile.outfile, JSON.stringify({aot: options.compile.aot === true, bytecode: options.bytecode === true, source: fs.readFileSync(options.entrypoints[0], 'utf8')}));
     fs.writeFileSync(options.compile.outfile + '.options.json', JSON.stringify(options));
@@ -578,6 +585,35 @@ console.log(JSON.stringify({
         mode: "jit",
         sqliteLibrary: "synthetic-override",
       });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "compiles again after Bun crashes and reports each retry",
+    async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      const input = fixture(false, { signal: "SIGTRAP", times: 2 });
+      await compile(input);
+      expect(warn.mock.calls.flat()).toEqual([
+        "Bun crashed with SIGTRAP during standard compilation. Starting attempt 2 of 3.",
+        "Bun crashed with SIGTRAP during standard compilation. Starting attempt 3 of 3.",
+      ]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    { signal: "SIGTRAP", attempts: 3 },
+    { signal: "SIGTERM", attempts: 1 },
+  ] as const)(
+    "stops after $attempts compiler attempts ended by $signal",
+    async ({ signal, attempts }) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      const input = fixture(false, { signal, times: 5 });
+      await expect(compile(input)).rejects.toThrow(`standard compilation failed (${signal})`);
+      expect(fs.readFileSync(path.join(input.root, "attempts"), "utf8")).toHaveLength(attempts);
+      expect(fs.existsSync(path.join(input.root, "aot"))).toBe(false);
     },
   );
 
