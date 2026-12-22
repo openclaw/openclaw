@@ -22,65 +22,44 @@ function planColdPlaceholderReclamation(
   database: OpenClawAgentReadOnlyDatabase,
   archiveDirectory: string,
 ): { entries: SessionEntryRemovalPlan[]; deletePlans: SessionStateDeletePlan[] } {
-  const db = getSessionKysely(database.db);
   const rows = executeSqliteQuerySync(
     database.db,
-    db
+    getSessionKysely(database.db)
       .selectFrom("session_nodes as node")
       .innerJoin("session_windows as window", "window.session_key", "node.session_key")
-      .select(["node.session_key", "window.session_id"])
+      .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
+      .select(["node.session_key", "window.session_id", "cold.session_id as cold_session_id"])
       .where("node.entry_valid", "=", -1)
-      .where("node.entry_json", "=", "{}")
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("session_windows as hot")
-              .select("hot.session_id")
-              .whereRef("hot.session_key", "=", "node.session_key")
-              .where((hotEb) =>
-                hotEb.not(
-                  hotEb.exists(
-                    hotEb
-                      .selectFrom("session_transcript_cold_archives as cold")
-                      .select("cold.session_id")
-                      .whereRef("cold.session_id", "=", "hot.session_id"),
-                  ),
-                ),
-              ),
-          ),
-        ),
-      )
-      .orderBy("node.session_key")
-      .orderBy("window.session_id"),
+      .where("node.entry_json", "=", "{}"),
   ).rows.filter((row) => isSyntheticSessionMaintenanceKey(row.session_key));
-  const windowsByKey = new Map<string, string[]>();
-  for (const row of rows) {
-    windowsByKey.set(row.session_key, [
-      ...(windowsByKey.get(row.session_key) ?? []),
-      row.session_id,
-    ]);
-  }
   const referenced = readReferencedSessionIds(
     database,
-    new Set(windowsByKey.keys()),
+    new Set(rows.map((row) => row.session_key)),
     rows.map((row) => row.session_id),
   );
+  const plansByKey = new Map<string, SessionStateDeletePlan[] | null>();
+  for (const row of rows) {
+    const plans = plansByKey.get(row.session_key);
+    if (plans === null) {
+      continue;
+    }
+    const plan =
+      row.cold_session_id === null
+        ? null
+        : planSessionStateDeleteIfUnreferenced({
+            archiveTranscript: true,
+            reclaimCold: true,
+            archiveDirectory,
+            database,
+            referencedSessionIds: referenced,
+            sessionId: row.session_id,
+          });
+    plansByKey.set(row.session_key, plan ? [...(plans ?? []), plan] : null);
+  }
   const entries: SessionEntryRemovalPlan[] = [];
   const deletePlans: SessionStateDeletePlan[] = [];
-  for (const [sessionKey, windows] of windowsByKey) {
-    const plans = windows.flatMap(
-      (sessionId) =>
-        planSessionStateDeleteIfUnreferenced({
-          archiveTranscript: true,
-          reclaimCold: true,
-          archiveDirectory,
-          database,
-          referencedSessionIds: referenced,
-          sessionId,
-        }) ?? [],
-    );
-    if (plans.length === windows.length) {
+  for (const [sessionKey, plans] of plansByKey) {
+    if (plans) {
       entries.push({ sessionKey, expectedEntry: undefined });
       deletePlans.push(...plans);
     }

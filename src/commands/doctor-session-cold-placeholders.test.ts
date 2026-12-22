@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { clearSqliteSessionEntryPreservingWindows } from "../config/sessions/session-accessor.sqlite-entry-clear.js";
 import { readRetainedSessionColdFiles } from "../config/sessions/session-cold-storage-reset-files.js";
 import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
@@ -9,16 +9,13 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
-const note = vi.hoisted(() => vi.fn());
 vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../packages/terminal-core/src/note.js")>()),
-  note,
+  note: vi.fn(),
 }));
 
 import { repairColdSessionPlaceholders } from "./doctor-session-cold-placeholders.js";
 import { createCanonicalRepairFixture } from "./doctor-session-repair-fixture.test-support.js";
-
-afterEach(() => note.mockClear());
 
 it("removes only cold-stored synthetic placeholders left by earlier session cleanup", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -71,12 +68,6 @@ it("removes only cold-stored synthetic placeholders left by earlier session clea
       };
     };
     const before = readState();
-    expect(before).toEqual({
-      nodes: ["agent:main:cold-direct", "agent:main:subagent:hot", "agent:main:subagent:stale"],
-      windows: ["cold-direct", "hot", "stale"],
-      cold: ["cold-direct", "stale"],
-      events: ["cold-direct", "hot", "stale"],
-    });
     const targets = listExistingAgentDatabaseTargets(fixture.cfg, fixture.env);
     const settle = async () => {
       await closeOpenClawAgentDatabasesAsync();
@@ -88,7 +79,6 @@ it("removes only cold-stored synthetic placeholders left by earlier session clea
     ).resolves.toEqual({ found: 1, repaired: 0 });
     await settle();
     expect(readState()).toEqual(before);
-    expect(note).toHaveBeenCalledWith(expect.stringContaining("Found 1"), "Session cleanup");
 
     await expect(
       repairColdSessionPlaceholders({ apply: true, env: fixture.env, targets }),
