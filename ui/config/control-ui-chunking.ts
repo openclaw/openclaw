@@ -219,10 +219,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/styles/panel-loading-skeleton.css":
       // Keep the inline string with its renderer so recursive Chat grouping cannot capture it.
       return "deferred-ui-support";
+    case "ui/src/lib/mcp-app-confirm-text.ts":
+    case "ui/src/lib/mcp-app-message.ts":
+    case "ui/src/lib/mcp-app-new-conversation.ts":
+    case "ui/src/lib/mcp-app-message-content.ts":
+      return "mcp-app-preview";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
     case "ui/src/components/mcp-app-security.ts":
-    case "ui/src/lib/mcp-app-message-content.ts":
     case "ui/src/lib/protocol-validators.generated/board.js":
     case "ui/src/lib/board/provider.ts":
     case "ui/src/lib/board/gateway-provider.ts":

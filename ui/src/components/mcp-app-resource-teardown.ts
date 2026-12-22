@@ -18,3 +18,12 @@ export async function teardownAppFrame(resources: McpAppResources) {
   await resources.transport?.close().catch(() => undefined);
   resources.iframe.remove();
 }
+
+export function addResourceCleanup(resources: McpAppResources, cleanup: () => void): () => void {
+  resources.cleanups.add(cleanup);
+  return () => {
+    if (resources.cleanups.delete(cleanup)) {
+      cleanup();
+    }
+  };
+}

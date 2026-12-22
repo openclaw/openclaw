@@ -248,12 +248,16 @@ describe("mcp-app-view localization", () => {
     const dialog = confirmation(view);
     expect(dialog!.textContent).toContain("Parts library");
     expect(dialog!.textContent).toContain("Send this message to the agent?");
-    const previewElement = [...dialog!.querySelectorAll<HTMLElement>("[title]")].find(
-      (element) => element.title === preview,
-    )!;
-    expect(previewElement.title).toBe(preview);
-    expect(previewElement.textContent).toContain(preview.slice(0, 200));
-    expect(previewElement.textContent).not.toContain(preview);
+    expect(dialog!.querySelector(".mcp-app-confirm__excerpt")?.textContent).toBe(
+      preview.slice(0, 200) + "…",
+    );
+    expect(dialog!.querySelector(".mcp-app-confirm__preview")).toBeNull();
+    dialog!.querySelector<HTMLButtonElement>(".mcp-app-confirm__review")!.click();
+    await waitForSolid(() =>
+      expect(dialog!.querySelector(".mcp-app-confirm__preview")).not.toBeNull(),
+    );
+    const previewElement = dialog!.querySelector(".mcp-app-confirm__preview");
+    expect(previewElement?.textContent).toBe(JSON.stringify([{ type: "text", text: preview }]));
     await waitForSolid(() => expect(document.activeElement).toBe(dialog));
     clickButton(dialog, "Cancel");
     expect(await cancelled).toEqual({ isError: true });

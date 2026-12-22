@@ -226,6 +226,15 @@ describe("MCP app pane actions", () => {
     expect(f.state.handleOpenSidebar).toHaveBeenCalledTimes(3);
   });
 
+  it("rejects active delivery if the session changes while loading the sender", async () => {
+    const f = fixture();
+    const sent = message(f.state.sessionKey);
+    expect(f.claim(MCP_APP_MESSAGE_EVENT, sent.detail)).toBe(true);
+    f.state.sessionKey = "agent:main:other";
+    expect(await sent.receipt.promise).toBe(false);
+    expect(f.state.handleSendChat).not.toHaveBeenCalled();
+  });
+
   it("acknowledges active message custody only after the captured outbox accepts it", async () => {
     const f = fixture();
     const pending = createDeferred();
@@ -237,6 +246,8 @@ describe("MCP app pane actions", () => {
       return pending.promise;
     });
     expect(f.claim(MCP_APP_MESSAGE_EVENT, sent.detail)).toBe(true);
+    expect(sent.respond).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.state.handleSendChat).toHaveBeenCalledOnce());
     expect(sent.respond).not.toHaveBeenCalled();
     expect(attachments).toEqual([expect.objectContaining({ fileName: "Part measurements" })]);
     expect(vi.mocked(f.state.handleSendChat).mock.calls[0]?.[0]).toBe("Compare parts");

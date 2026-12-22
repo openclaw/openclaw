@@ -7,6 +7,7 @@ import { navigateMcpAppLink } from "../app/mcp-app-routing.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { i18n, t as translate } from "../i18n/index.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
+import { summarizeMcpMessage } from "../lib/mcp-app-message-content.ts";
 import { parseMcpAppLink } from "../lib/mcp-app-route.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -19,7 +20,7 @@ import {
   waitForMcpAppHandlerRegistration,
   waitForMcpAppInitialization,
 } from "./mcp-app-frame.ts";
-import { teardownAppFrame } from "./mcp-app-resource-teardown.ts";
+import { addResourceCleanup, teardownAppFrame } from "./mcp-app-resource-teardown.ts";
 import {
   buildMcpAppHostCapabilities,
   dispatchMcpAppMessage,
@@ -315,15 +316,6 @@ export function createMcpAppView(
     }
   }
 
-  function addResourceCleanup(resources: McpAppResources, cleanup: () => void): () => void {
-    resources.cleanups.add(cleanup);
-    return () => {
-      if (resources.cleanups.delete(cleanup)) {
-        cleanup();
-      }
-    };
-  }
-
   async function teardownResources(resources: McpAppResources | null | undefined) {
     if (!resources || resources.disposed) {
       await teardownPromise;
@@ -534,12 +526,17 @@ export function createMcpAppView(
       const request = <T = unknown>(method: string, params: Record<string, unknown>) =>
         requestOwner<T>(binding, method, params, createdResources.requestAbort.signal);
       const isCurrent = () => isCurrentBinding(binding, createdResources, signal);
-      const confirm = (text: string, kind: "message" | "file") =>
+      const confirm = (
+        text: string,
+        kind: "message" | "file",
+        messageSummary?: ReturnType<typeof summarizeMcpMessage>,
+      ) =>
         confirmation.request({
           frame: iframe,
           title: host.title || translate("mcpApp.title"),
           text,
           kind,
+          messageSummary,
           isCurrent,
         });
       const refreshModelContext = (clearedUpdateId?: string) => {
@@ -584,7 +581,7 @@ export function createMcpAppView(
             iframe,
             { sessionKey, viewId },
             params,
-            (prompt) => confirm(prompt, "message"),
+            (prompt) => confirm(prompt, "message", summarizeMcpMessage(params.content)),
             isCurrent,
           );
           return accepted ? {} : { isError: true };
