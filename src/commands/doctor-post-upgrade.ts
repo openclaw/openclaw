@@ -3,9 +3,10 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import type { UpdateChannel } from "../infra/update-channels.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
+import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/config-state.js";
 import { isOptionalPluginManifestFile } from "../plugins/installed-plugin-index-manifest.js";
 import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
 import { createInstalledPluginOwnershipResolver } from "../plugins/installed-plugin-package-ownership.js";
@@ -56,7 +57,7 @@ function isBundledSourceCheckoutPluginRoot(pluginRootDir: string): boolean {
   }
 }
 
-export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
+export async function runPostUpgradeProbes(config: OpenClawConfig = {}) {
   const findings: PostUpgradeFinding[] = [];
   const installs = await readPersistedInstalledPluginIndex();
   if (!installs) {
@@ -86,7 +87,7 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
     detectPluginVersionDrift({
       gatewayVersion: VERSION,
       installRecords,
-      config: { update: { channel: updateChannel } },
+      config: { update: { channel: config.update?.channel } },
     }),
   );
   for (const entry of drift.drifts) {
@@ -190,6 +191,28 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
           plugin: record.pluginId,
         });
       }
+    }
+  }
+
+  const pluginsConfig = normalizePluginsConfig(config.plugins);
+  for (const installOwner of Object.keys(installs.installRecords)) {
+    const update = ownership.resolveUpdate(installOwner);
+    if (
+      update.ok &&
+      update.value.kind === "orphan" &&
+      resolveEffectiveEnableState({
+        id: installOwner,
+        origin: "global",
+        config: pluginsConfig,
+        rootConfig: config,
+      }).enabled
+    ) {
+      findings.push({
+        level: "error",
+        code: "plugin.entry_unresolved",
+        message: `Plugin ${installOwner}: enabled, but missing from the installed plugin index. Restore it and run \`openclaw plugins registry --refresh\`, reinstall it, or remove it with \`openclaw plugins uninstall ${installOwner}\`. For the cause, run \`openclaw doctor --lint --only core/doctor/workspace-status\`.`,
+        plugin: installOwner,
+      });
     }
   }
 

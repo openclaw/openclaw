@@ -239,6 +239,40 @@ it("flags a plugin whose manifest hash differs from the installed index", async 
   expect(finding).toMatchObject({ level: "warn", plugin: "drifted" });
 });
 
+describe("runPostUpgradeProbes — installed plugin without an index entry", () => {
+  const linkedConfig = (enabled: boolean) => ({
+    plugins: { entries: { "linked-fixture": { enabled } } },
+  });
+
+  beforeEach(async () => {
+    await writePersistedInstalledPluginIndex(
+      {
+        ...createCurrentIndex(),
+        plugins: [],
+        installRecords: {
+          "linked-fixture": { source: "path", sourcePath: path.join(root, "moved-away") },
+        },
+      },
+      { stateDir: root },
+    );
+  });
+
+  it("keeps reporting an enabled plugin that a registry refresh dropped", async () => {
+    expectFinding(await runPostUpgradeProbes(linkedConfig(true)), {
+      level: "error",
+      code: "plugin.entry_unresolved",
+      plugin: "linked-fixture",
+    });
+  });
+
+  it.each([
+    ["the plugin is disabled", linkedConfig(false)],
+    ["plugins are turned off", { plugins: { ...linkedConfig(true).plugins, enabled: false } }],
+  ])("ignores the missing plugin when %s", async (_reason, config) => {
+    expect((await runPostUpgradeProbes(config)).findings).toEqual([]);
+  });
+});
+
 describe("runPostUpgradeProbes — plugin.version_drift", () => {
   beforeEach(() => {
     vi.mocked(fetchClawHubPackageDetail).mockReset();
@@ -274,7 +308,7 @@ describe("runPostUpgradeProbes — plugin.version_drift", () => {
         },
       });
 
-      const report = await runPostUpgradeProbes(channel);
+      const report = await runPostUpgradeProbes({ update: { channel } });
 
       expectFinding(report, {
         code: "plugin.version_drift",
