@@ -269,6 +269,20 @@ describe("cli session history", () => {
     );
   });
 
+  it("keeps the image turn identity when recovery removes a receipt-matched prompt", async () => {
+    const original = imageTurn("upload", "Look here", 1, "shape");
+    const marker = formatCliImageTurnContext(hashCliImageTurnEntryId("upload"));
+    const text = `${transformedPrompt}\n\n${marker}`;
+    const { messages } = await readBoundHistory(
+      [claudeUser([{ type: "text", text }, nativeImage], { uuid: "recovered" })],
+      [original],
+      receipt(text),
+    );
+    expect(messages).toMatchObject([
+      { ...original, __openclaw: { ...original["__openclaw"], externalId: "recovered" } },
+    ]);
+  });
+
   it("matches an oversized native image without retaining its prompt or image bytes", async () => {
     const id = "large-upload";
     const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));

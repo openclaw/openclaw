@@ -336,6 +336,7 @@ export function parseClaudeCliHistoryEntry(
     if (isClaudeCliInterrupt(entry, content)) {
       return null;
     }
+    let recoveredImageTurnKey: string | undefined;
     const reseedState = options.reseedState;
     const promptTextCandidates = resolveClaudeCliPromptTextCandidates(entry, content);
     if (
@@ -351,6 +352,7 @@ export function parseClaudeCliHistoryEntry(
           if (candidate.blockIndex === undefined || !Array.isArray(content)) {
             return null;
           }
+          recoveredImageTurnKey = readCliImageTurnContext(candidate.text);
           const nextContent = removeContentBlock(content, candidate.blockIndex);
           if (!nextContent) {
             return null;
@@ -388,7 +390,8 @@ export function parseClaudeCliHistoryEntry(
     const candidates = resolveClaudeCliPromptTextCandidates(entry, content);
     const prompt = candidates.length === 1 ? candidates[0] : undefined;
     const internalSourceTool = prompt ? resolveClaudeCliInternalSourceTool(prompt.text) : undefined;
-    const cliImageTurnKey = prompt ? readCliImageTurnContext(prompt.text) : undefined;
+    const cliImageTurnKey =
+      recoveredImageTurnKey ?? (prompt ? readCliImageTurnContext(prompt.text) : undefined);
     if (prompt && cliImageTurnKey) {
       const text = stripCliImageTurnContext(prompt.text, cliImageTurnKey);
       if (typeof content === "string") {
