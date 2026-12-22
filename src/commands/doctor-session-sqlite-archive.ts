@@ -26,7 +26,6 @@ import {
   recordPlannedMigrationMoves,
   recordCompletedMigrationMoves,
   updateMigrationManifestTarget,
-  writeSessionSqliteMigrationManifest,
   type ActiveSessionSqliteMigrationRun,
   type SessionSqliteMigrationMove,
   type SessionSqliteMigrationMoveKind,
@@ -186,7 +185,7 @@ export function tryArchiveImportedSessionDirectory(params: {
   coverage: ReturnType<typeof gatherLegacyArchiveCoverage>;
   assertCurrent: () => void;
   publishSourceRemoval: (remove: () => void, retainSource: () => void) => void;
-}): boolean {
+}): boolean | SessionSqliteMigrationMove[] {
   const { owner, activeRun, coverage, assertCurrent, publishSourceRemoval } = params;
   const { target, report } = owner;
   const source = path.dirname(target.storePath);
@@ -309,9 +308,10 @@ export function tryArchiveImportedSessionDirectory(params: {
     isNoReplaceUnsupported(result.issues[0].cause)
   ) {
     assertCurrent();
-    manifestTarget.plannedMoves = [];
-    writeSessionSqliteMigrationManifest(activeRun);
-    return false;
+    assertSafeSessionSqliteMigrationDirectory(archive);
+    fs.mkdirSync(archive, { recursive: true });
+    assertSafeSessionSqliteMigrationDirectory(archive);
+    return moves;
   }
   if (
     result?.transition !== "committed" ||
@@ -372,12 +372,16 @@ export async function archiveImportedLegacySessionStores(
         target.plannedMoves.filter((item) => item.kind === "transcript"),
       );
       const artifact = readVerifiedIndexArtifact(storePath, entries, transcripts, coverage);
-      const move = planSessionJsonlArchiveMove({
-        archiveKey: "legacy-store",
-        kind: "legacy-store",
-        sourcePathRaw: storePath,
-        target: entries[0]!.target,
-      });
+      const move =
+        manifestTargets
+          .flatMap((target) => target.plannedMoves)
+          .find((planned) => planned.kind === "legacy-store" && planned.sourcePath === storePath) ??
+        planSessionJsonlArchiveMove({
+          archiveKey: "legacy-store",
+          kind: "legacy-store",
+          sourcePathRaw: storePath,
+          target: entries[0]!.target,
+        });
       move.artifact = artifact;
       for (const { target } of entries) {
         assertCurrent?.();

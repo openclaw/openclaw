@@ -73,17 +73,25 @@ function historicalFixture(version: 1 | 2, interrupted = false) {
 }
 
 it.each([
-  { interrupted: false, changed: false },
-  { interrupted: false, changed: true },
-  { interrupted: true, changed: false },
-  { interrupted: true, changed: true },
+  { interrupted: false, changed: false, plannedOnly: false },
+  { interrupted: false, changed: true, plannedOnly: false },
+  { interrupted: true, changed: false, plannedOnly: false },
+  { interrupted: true, changed: true, plannedOnly: false },
+  { interrupted: true, changed: false, plannedOnly: true },
 ])(
-  "checks retained receipts after a device change (interrupted=$interrupted, changed=$changed)",
-  async ({ interrupted, changed }) => {
+  "checks retained receipts after a device change (interrupted=$interrupted, changed=$changed, plannedOnly=$plannedOnly)",
+  async ({ interrupted, changed, plannedOnly }) => {
     const { store, imported, archivePath } = await createVerifiedRecoveryStore();
     const manifestPath = expectDefined(imported.migrationRun?.manifestPath, "migration receipt");
     const original = fs.readFileSync(archivePath, "utf8");
     const originalIdentity = fs.statSync(archivePath, { bigint: true });
+    if (plannedOnly) {
+      const planned = readManifest(manifestPath);
+      for (const target of planned.targets) {
+        target.completedMoves = [];
+      }
+      writeManifest(manifestPath, planned);
+    }
     if (interrupted) {
       const unlink = fs.unlinkSync;
       using unlinkSpy = vi.spyOn(fs, "unlinkSync");

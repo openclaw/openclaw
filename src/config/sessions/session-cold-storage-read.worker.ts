@@ -1,6 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
@@ -89,6 +94,24 @@ export function readSessionColdStorageInventoryInWorker(
     return { ...inventory, detachPreview };
   }, options);
   return counts.found ? counts.value : readSessionColdStorageInventory();
+}
+
+export function readSessionColdSessionIdsInWorker(
+  options: OpenClawAgentDatabaseOptions,
+  sessionIds: readonly string[],
+): string[] {
+  const result = withOpenClawAgentDatabaseReadOnly(
+    ({ db }) =>
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<DB>(db)
+          .selectFrom("session_transcript_cold_archives")
+          .select("session_id")
+          .where("session_id", "in", sqliteStringSet(sessionIds)),
+      ).rows.map(({ session_id }) => session_id),
+    options,
+  );
+  return result.found ? result.value : [];
 }
 
 export function readSessionColdMetadataInWorker(

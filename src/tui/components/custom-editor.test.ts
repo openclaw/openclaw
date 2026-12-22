@@ -83,6 +83,33 @@ describe("CustomEditor", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("/help\n");
   });
 
+  it("dispatches Ctrl+V, Alt+V, bracketed paste interception, and empty Backspace hooks", () => {
+    const onPasteImage = vi.fn();
+    const onBracketedPaste = vi.fn((content: string) => content === "/tmp/shot.png");
+    const onBackspaceEmpty = vi.fn(() => true);
+    editor.onPasteImage = onPasteImage;
+    editor.onBracketedPaste = onBracketedPaste;
+    editor.onBackspaceEmpty = onBackspaceEmpty;
+
+    editor.handleInput("\u0016");
+    editor.handleInput("\u001bv");
+    expect(onPasteImage).toHaveBeenCalledTimes(2);
+
+    editor.handleInput("\u001b[200~/tmp/shot.png\u001b[201~");
+    expect(onBracketedPaste).toHaveBeenCalledWith("/tmp/shot.png");
+    expect(editor.getText()).toBe("");
+
+    editor.handleInput("\u001b[200~normal paste\u001b[201~");
+    expect(editor.getText()).toBe("normal paste");
+
+    editor.handleInput("\u007f");
+    expect(onBackspaceEmpty).not.toHaveBeenCalled();
+
+    editor.setText("");
+    editor.handleInput("\u007f");
+    expect(onBackspaceEmpty).toHaveBeenCalledTimes(1);
+  });
+
   it("replaces complete emoji shortcodes atomically on the closing colon", () => {
     const changes: string[] = [];
     editor.onChange = (value) => changes.push(value);

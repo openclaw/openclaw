@@ -32,6 +32,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState as withState } from "../test-utils/openclaw-test-state.js";
+import { restoreSessionSqliteMigrationRuns } from "./doctor-session-sqlite-restore.js";
 import {
   editAndDeleteImportedSessions,
   seedConcurrentDeferredPluginMigration as seedConcurrent,
@@ -258,9 +259,16 @@ it.each([
       expect(fs.readFileSync(protectedSource)).toEqual(originals.get(protectedSource));
 
       await resolvePlugin(state.env);
-      expectImport(await run(), 0);
+      const settled = await run();
+      expectImport(settled, 0);
       expectMissing(storePath);
       expectTranscriptsArchived(originals);
+      const restored = await restoreSessionSqliteMigrationRuns({
+        env: state.env,
+        trustedTargets: settled.targets,
+      });
+      expect(restored.conflicts).toEqual([]);
+      expectOriginals(originals);
     }),
 );
 

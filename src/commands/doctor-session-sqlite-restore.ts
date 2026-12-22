@@ -162,7 +162,57 @@ async function reconcileRestorePublications(
           },
         );
       }
+      if (
+        target.validationBeforeArchive === "passed" &&
+        isRegularFileWithoutFollowingSymlinks(target.storePath)
+      ) {
+        const completed = new Set(target.completedMoves.map(migrationMoveKey));
+        const consumed = collectRecordedConsumedArchives(context.manifest);
+        const planned = target.plannedMoves.filter(
+          (move) =>
+            (sourcePath !== undefined &&
+              canonicalMigrationFilePath(sourcePath) !== move.sourcePath) ||
+            completed.has(migrationMoveKey(move)) ||
+            consumed.has(move.archivePath) ||
+            !isUnpublishedMigrationMove(move, target),
+        );
+        if (planned.length !== target.plannedMoves.length) {
+          assertDoctorSqliteMaintenancePathsNotAliased(
+            "session recovery publication",
+            [context.manifestPath, ...resolveSqliteDatabaseFilePaths(target.sqlitePath)],
+            [stateDir],
+          );
+          target.plannedMoves = planned;
+          writeSessionSqliteMigrationManifest(context);
+        }
+      }
     }
+  }
+}
+
+function isUnpublishedMigrationMove(
+  move: SessionSqliteMigrationMove,
+  target: SessionSqliteMigrationTargetManifest,
+): boolean {
+  const source = statMigrationPath(move.sourcePath);
+  if (
+    move.kind === "database-backup" ||
+    (move.kind === "legacy-store" && move.sourcePath !== target.storePath) ||
+    move.artifact?.disposal.state !== "retained" ||
+    Buffer.byteLength(path.basename(move.archivePath), "utf8") > 255 ||
+    !source?.isFile() ||
+    source.nlink !== 1
+  ) {
+    return false;
+  }
+  try {
+    if (fs.lstatSync(move.archivePath, { throwIfNoEntry: false })) {
+      return false;
+    }
+    assertSafeSessionSqliteMigrationMove(move, target);
+    return true;
+  } catch {
+    return false;
   }
 }
 

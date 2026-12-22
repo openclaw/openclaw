@@ -1,12 +1,9 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
-  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
-  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { LegacyAcpMigrationSource } from "../../infra/legacy-acp-migration-source.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   runOpenClawAgentWriteTransaction,
   resolveOpenClawAgentSqlitePath,
@@ -37,6 +34,8 @@ import {
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 import type { SessionEntry } from "./types.js";
@@ -199,18 +198,15 @@ export async function restoreColdSessionTranscriptsForImport(params: {
   context.admission.assertCurrent();
   let coldSessionIds = sessionIds;
   try {
-    const cold = withOpenClawAgentDatabaseReadOnly(
-      ({ db }) =>
-        executeSqliteQuerySync(
-          db,
-          getSessionKysely(db)
-            .selectFrom("session_transcript_cold_archives")
-            .select("session_id")
-            .where("session_id", "in", sqliteStringSet(sessionIds)),
-        ).rows,
+    const cold = await withSessionHistoryWorkerDatabase(
       toDatabaseOptions(resolveSqliteReadScope(params)),
+      (owner) => owner.readColdSessionIds({ sessionIds, env: params.env ?? process.env }),
+      sessionStoreLane,
     );
-    const selected = new Set(cold.found ? cold.value.map(({ session_id }) => session_id) : []);
+    context.maintenanceScope?.assertAdmission();
+    context.admission.assertCurrent();
+    params.assertCurrent?.();
+    const selected = new Set(cold);
     coldSessionIds = sessionIds.filter((sessionId) => selected.has(sessionId));
   } catch {
     context.maintenanceScope?.assertAdmission();
