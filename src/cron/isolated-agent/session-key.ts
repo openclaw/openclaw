@@ -3,7 +3,7 @@ import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session
 import type { SessionScope } from "../../config/sessions/types.js";
 import { isCronSessionKey, toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 
 /** Resolves a cron session key into the canonical agent-scoped session-store key. */
 export function resolveCronAgentSessionKey(params: {
@@ -29,7 +29,7 @@ export function resolveCronAgentSessionKey(params: {
 
 /** Selects the execution identity and any creating conversation before session admission. */
 export function resolveCronRunSessionKeys(params: {
-  job: CronJob;
+  job: CronJob & Pick<CronStoredJob, "sourceConversation">;
   sessionKey?: string;
   agentId: string;
   cfg: { session?: { scope?: SessionScope; mainKey?: string } };
@@ -59,5 +59,16 @@ export function resolveCronRunSessionKeys(params: {
     currentBoundSourceKey && resolvedBaseSessionKey !== agentSessionKey
       ? resolvedBaseSessionKey
       : undefined;
-  return { baseSessionKey, usesDetachedRunSession, agentSessionKey, sourceSessionKey };
+  const depthSourceSessionKey = usesDetachedRunSession
+    ? sourceSessionKey ||
+      job.owner?.sessionKey?.trim() ||
+      job.sourceConversation?.sessionKey?.trim()
+    : undefined;
+  return {
+    baseSessionKey,
+    usesDetachedRunSession,
+    agentSessionKey,
+    sourceSessionKey,
+    depthSourceSessionKey,
+  };
 }

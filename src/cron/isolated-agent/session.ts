@@ -1,6 +1,8 @@
 /** Resolves session rollover and carried state for isolated cron runs. */
 import crypto from "node:crypto";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
+import { getSubagentDepthFromEntryLookup } from "../../agents/subagents/spawn/subagent-depth-policy.js";
+import { getSubagentDepthFromSessionStoreInWorker } from "../../agents/subagents/spawn/subagent-depth.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { hasProviderOwnedSession } from "../../config/sessions/entry-freshness.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
@@ -23,6 +25,7 @@ import { preserveCreationStamp } from "../../config/sessions/session-entry-prove
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
 const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
@@ -145,6 +148,7 @@ type CronSessionParams = {
   nowMs: number;
   agentId: string;
   forceNew?: boolean;
+  depthSourceSessionKey?: string;
   /**
    * The run executes in a hidden `:run:` row, so the base row's revision names
    * this run's generation for continuation ownership and must be minted per run.
@@ -172,7 +176,16 @@ export async function prepareCronSession(params: CronSessionParams) {
     ),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
+  const depthSourceSessionKey = params.depthSourceSessionKey?.trim();
+  const creatorSpawnDepth =
+    params.forceNew && depthSourceSessionKey
+      ? await getSubagentDepthFromSessionStoreInWorker(depthSourceSessionKey, {
+          cfg: params.cfg,
+          agentId: parseAgentSessionKey(depthSourceSessionKey)?.agentId ?? params.agentId,
+        })
+      : undefined;
   return resolveCronSession({
+    creatorSpawnDepth,
     ...params,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
@@ -184,6 +197,7 @@ export async function prepareCronSession(params: CronSessionParams) {
 export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
+    creatorSpawnDepth?: number;
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
   },
@@ -264,6 +278,12 @@ export function resolveCronSession(
       ? entry?.lifecycleRevision
       : undefined;
   const lifecycleRevision = reusedLifecycleRevision ?? crypto.randomUUID();
+  const depthSourceSessionKey = params.depthSourceSessionKey?.trim();
+  const creatorDepth =
+    params.creatorSpawnDepth ??
+    (params.forceNew && depthSourceSessionKey
+      ? getSubagentDepthFromEntryLookup(depthSourceSessionKey, (key) => store[key])
+      : undefined);
   const sessionEntry: SessionEntry = {
     // Fresh cron sessions keep user preference/auth overrides but drop resume
     // handles and auto-fallback model overrides that belong to the old run.
@@ -298,6 +318,9 @@ export function resolveCronSession(
   }
   if (targetEntry) {
     copySessionFields(sessionEntry, targetEntry, ["usageFamilyKey", "usageFamilySessionIds"]);
+  }
+  if (params.forceNew && creatorDepth !== undefined && creatorDepth > 0) {
+    sessionEntry.spawnDepth = creatorDepth;
   }
   return {
     storePath,
