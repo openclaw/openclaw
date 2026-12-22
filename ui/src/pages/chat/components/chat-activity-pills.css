@@ -141,19 +141,18 @@
   stroke-width: 3;
 }
 .chat-activity-pills .activity-pill__spinner {
+  --spinner-art: var(--ring-mask);
   display: inline-block;
   width: 14px;
   height: 14px;
   flex: none;
   color: var(--accent);
   border-radius: 999px;
-  animation: btn-spinner-spin 1.6s linear infinite;
 }
 .chat-activity-pills .activity-pill__badge .activity-pill__spinner {
-  --spinner-art: var(--spinner-mask-small);
+  --spinner-art: var(--ring-mask-small);
   width: 9px;
   height: 9px;
-  animation-duration: 1.5s;
 }
 .chat-activity-pills [data-family="progress"] {
   gap: 7px;
@@ -211,7 +210,7 @@
   border-radius: var(--radius-sm);
   background: var(--avatar-bg);
   color: var(--avatar-ink);
-  animation: activity-pill-wave 10.6s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  animation: activity-pill-wave 10.6s steps(6, end) infinite;
   animation-delay: var(--wave-delay);
 }
 .chat-activity-pills .activity-pill__avatar + .activity-pill__avatar {
@@ -248,7 +247,7 @@
   left: 0;
   width: 100%;
   height: 6100%;
-  animation: activity-pill-frames 1.8s steps(60, end) infinite;
+  animation: activity-pill-frames 6s steps(60, end) infinite;
   will-change: transform;
 }
 .chat-activity-pills .activity-pill__atlas::before {
@@ -289,13 +288,16 @@
   opacity: 0.6;
   pointer-events: none;
 }
-.chat-activity-pills:is([data-document-hidden], [data-presented="false"])
-  :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas),
-.chat-activity-pills
-  [data-out-of-view]
-  :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas) {
+.chat-activity-pills:is([data-document-hidden], [data-presented="false"]) .activity-pill__avatar,
+.chat-activity-pills:is([data-document-hidden], [data-presented="false"]) .activity-pill__atlas,
+.chat-activity-pills [data-out-of-view] .activity-pill__avatar,
+.chat-activity-pills [data-out-of-view] .activity-pill__atlas {
   animation-play-state: paused;
   will-change: auto;
+}
+.chat-activity-pills:is([data-document-hidden], [data-presented="false"]) .activity-pill__spinner,
+.chat-activity-pills [data-out-of-view] .activity-pill__spinner {
+  animation: none;
 }
 @keyframes activity-pill-wave {
   0% {
@@ -315,8 +317,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-activity-pills .activity-pill__avatar,
-  .chat-activity-pills .activity-pill__spinner {
+  .chat-activity-pills .activity-pill__avatar {
     animation: none;
   }
   .chat-activity-pills .activity-pill__flow {

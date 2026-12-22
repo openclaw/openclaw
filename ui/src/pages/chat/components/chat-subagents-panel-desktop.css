@@ -170,6 +170,7 @@
 }
 
 .subagents-desktop__spinner {
+  --spinner-art: var(--ring-mask);
   position: absolute;
   right: -3px;
   bottom: -3px;
@@ -179,15 +180,6 @@
   border-radius: 50%;
   background: var(--bg);
   box-shadow: 0 0 0 2px var(--bg);
-  animation: btn-spinner-spin 1.5s linear infinite;
-}
-
-.subagents-desktop__spinner::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: currentColor;
-  mask: var(--spinner-mask);
 }
 
 .subagents-desktop__identity {
@@ -333,17 +325,6 @@
   .subagents-desktop__row .subagents-desktop__stop:disabled {
     opacity: 0.45;
   }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .subagents-desktop__spinner {
-    animation: none;
-  }
-}
-
-.subagents-desktop[hidden] .subagents-desktop__spinner,
-.subagents-desktop[hidden] .subagents-desktop__working {
-  animation-play-state: paused;
 }
 
 .subagents-desktop__content:has(> openclaw-panel-empty-state) {

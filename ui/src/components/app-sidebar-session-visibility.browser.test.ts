@@ -81,8 +81,8 @@ const agents = {
   agents: [{ id: "main", name: "Main" }],
 };
 const ring = (row: HTMLElement) => row.querySelector<HTMLElement>(".session-glyph__ring")!;
-const trace = (row: HTMLElement) => row.querySelector<SVGElement>(".session-glyph__trace-run")!;
-const indicatorSelector = ".session-glyph__ring, .session-glyph__trace-run";
+const trace = (row: HTMLElement) => row.querySelector<SVGElement>(".session-glyph__trace")!;
+const indicatorSelector = ".session-glyph__ring, .session-glyph__trace";
 const owner = { actor: { type: "human", id: "ada", label: "Ada" } } as const;
 const pair: Pick<GatewaySessionRow, "owner" | "participants" | "participantCount"> = {
   owner,
@@ -91,9 +91,9 @@ const pair: Pick<GatewaySessionRow, "owner" | "participants" | "participantCount
 };
 const offscreen = (indicator: Element) =>
   indicator.classList.contains("session-run-indicator--offscreen");
-function expectIndicator(indicator: Element, hidden: boolean, animation: string) {
+function expectIndicator(indicator: Element, hidden: boolean, animation: "run-breathe" | "none") {
   expect(offscreen(indicator)).toBe(hidden);
-  expect(getComputedStyle(indicator).animationPlayState).toBe(animation);
+  expect(getComputedStyle(indicator).animationName).toBe(animation);
 }
 function sizeSidebar(sidebar: Parameters<typeof settleRoster>[0], height: number) {
   sidebar.style.cssText = `display:block;position:fixed;inset:0 auto auto 0;width:280px;height:${height}px`;
@@ -193,7 +193,7 @@ it.each([32, 44])(
       expect(sidebar.querySelectorAll("[data-session-key]").length).toBeLessThan(40);
     });
     const first = row(0)!;
-    expectIndicator(ring(first), false, "running");
+    expectIndicator(ring(first), false, "run-breathe");
     expect(probe.activeObservers.size).toBe(1);
     const totalHeight = scroller.scrollHeight;
     scroller.scrollTop = 25 * (rowFloor + 2);
@@ -220,10 +220,10 @@ it.each([32, 44])(
     await waitForSolid(() =>
       expect(ring(row(29)!).classList.contains("session-glyph__ring--queued")).toBe(true),
     );
-    expectIndicator(ring(row(29)!), false, "paused");
+    expectIndicator(ring(row(29)!), false, "none");
     await updateRows({ status: "running", icon: "", ...pair });
     await waitForSolid(() => expect(offscreen(trace(row(29)!))).toBe(false));
-    expectIndicator(trace(row(29)!), false, "running");
+    expectIndicator(trace(row(29)!), false, "run-breathe");
     const viewportTop = scroller.getBoundingClientRect().top;
     const anchor = [...sidebar.querySelectorAll<HTMLElement>("[data-session-key]")].find(
       (element) => element.getBoundingClientRect().top >= viewportTop,
@@ -245,7 +245,7 @@ it.each([32, 44])(
     scroller.dispatchEvent(new Event("scroll"));
     await waitForSolid(() => expect(row(0)).not.toBeNull());
     await waitForSolid(() => expect(offscreen(trace(row(0)!))).toBe(false));
-    expectIndicator(trace(row(0)!), false, "running");
+    expectIndicator(trace(row(0)!), false, "run-breathe");
     await updateRows({ hasActiveRun: false, status: "done" });
     expect(sidebar.querySelector(indicatorSelector)).toBeNull();
     expect(probe.activeObservers.size).toBe(0);
@@ -359,7 +359,7 @@ it.each(["chip", "roster"] as const)(
       expect(aggregate.getBoundingClientRect().bottom).toBeLessThan(
         scroller.getBoundingClientRect().bottom,
       );
-      expectIndicator(original[0]!, false, "running");
+      expectIndicator(original[0]!, false, "run-breathe");
     }
     const rowSelector = ".session-row-host";
     const originalRows = original.map((element) => element.closest<HTMLElement>(rowSelector)!);

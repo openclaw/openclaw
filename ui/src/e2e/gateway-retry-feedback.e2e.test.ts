@@ -76,7 +76,7 @@ suite.define(() => {
         const moving = async () => {
           const before = await spinnerLocator.evaluate((element) => ({
             time: Number(element.getAnimations()[0]!.currentTime),
-            transform: getComputedStyle(element).transform,
+            opacity: getComputedStyle(element).opacity,
           }));
           await expect
             .poll(() =>
@@ -88,7 +88,7 @@ suite.define(() => {
                 return {
                   advanced: Number(current.currentTime) > previous.time,
                   running: current.playState === "running",
-                  changed: getComputedStyle(element).transform !== previous.transform,
+                  changed: getComputedStyle(element).opacity !== previous.opacity,
                 };
               }, before),
             )

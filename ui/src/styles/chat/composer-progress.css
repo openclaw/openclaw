@@ -569,7 +569,6 @@
   display: block;
   width: var(--session-progress-marker-size);
   height: var(--session-progress-marker-size);
-  animation-duration: 1.8s;
 }
 
 .session-progress-card__summary-count {
@@ -671,8 +670,7 @@
 @media (prefers-reduced-motion: reduce) {
   .session-progress-card--composer,
   .session-progress-card__summary,
-  .session-progress-card__summary-chevron,
-  .session-progress-card__summary-indicator > .session-run-spinner {
+  .session-progress-card__summary-chevron {
     animation: none;
     transition: none;
   }

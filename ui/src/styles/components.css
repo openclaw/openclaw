@@ -339,7 +339,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph__ring {
-  --spinner-art: var(--spinner-mask-avatar);
+  --spinner-art: var(--ring-mask-avatar);
   position: absolute;
   inset: -2px;
   color: var(--accent);
@@ -348,7 +348,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 }
 
 .session-glyph--bare .session-glyph__ring {
-  --spinner-art: initial;
+  --spinner-art: var(--ring-mask);
   inset: 4px;
 }
 
@@ -359,25 +359,15 @@ openclaw-session-owner-chip .viewer-avatar__initials {
   width: 32px;
   height: 22px;
   overflow: hidden;
+  color: var(--accent);
   transform: translateZ(0);
   pointer-events: none;
 }
 
 .session-glyph__trace path {
   fill: none;
-  stroke-width: var(--spinner-trace-stroke);
-}
-
-.session-glyph__trace-track {
-  stroke: var(--accent);
-  opacity: 0.2;
-}
-
-.session-glyph__trace-run {
-  stroke: var(--accent);
-  stroke-linecap: round;
-  stroke-dasharray: var(--spinner-trace-dash);
-  animation: session-run-trace 2s steps(60, end) infinite;
+  stroke: currentColor;
+  stroke-width: 1.75px;
 }
 
 .session-glyph__badge {
@@ -3292,6 +3282,8 @@ openclaw-tooltip:last-child > .refresh-button,
 .activity-pill__spinner::before,
 .chat-details-processes__spinner::before,
 .chat-details-subagents__spinner::before,
+.chat-processes__spinner::before,
+.subagents-desktop__spinner::before,
 .approval-page__spinner::before,
 .custodian__history-spinner::before,
 .device-pair-setup__spinner::before,
@@ -3308,6 +3300,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-run-spinner {
+  --spinner-art: var(--ring-mask);
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -3316,14 +3309,26 @@ openclaw-tooltip:last-child > .refresh-button,
   border-radius: var(--radius-full);
 }
 
-.session-run-spinner,
-.session-glyph__ring {
-  animation: btn-spinner-spin 1.6s linear infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .session-run-spinner,
+  .session-glyph__ring,
+  .session-glyph__trace,
+  .session-row__spinner,
+  .activity-pill__spinner,
+  .chat-details__agent-avatar[data-status="running"]::after,
+  .chat-details__tally-segment[data-state="running"],
+  .chat-details-processes__spinner,
+  .chat-details-subagents__spinner,
+  .chat-processes__spinner::before,
+  .subagents-desktop__spinner::before {
+    animation: run-breathe 2.8s infinite;
+  }
 }
 
 .session-glyph__ring--queued,
-.session-glyph__trace--queued .session-glyph__trace-run {
-  animation-play-state: paused;
+.session-glyph__trace--queued {
+  color: var(--muted);
+  animation: none;
 }
 
 .session-run-indicator--offscreen {
@@ -3350,8 +3355,7 @@ openclaw-tooltip:last-child > .refresh-button,
     color: CanvasText !important;
   }
 
-  .session-glyph__trace-track,
-  .session-glyph__trace-run {
+  .session-glyph__trace path {
     forced-color-adjust: none;
     stroke: CanvasText;
   }
@@ -3363,23 +3367,20 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
-@keyframes session-run-trace {
-  to {
-    stroke-dashoffset: -100;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .session-run-spinner,
-  .session-glyph__ring {
-    animation: none;
+@keyframes run-breathe {
+  0%,
+  20% {
+    opacity: 1;
+    animation-timing-function: steps(8, end);
   }
 
-  .session-glyph__trace-run {
-    display: none;
+  45%,
+  75% {
+    opacity: 0.55;
+    animation-timing-function: steps(8, end);
   }
 
-  .session-glyph__trace-track {
+  100% {
     opacity: 1;
   }
 }

@@ -80,10 +80,10 @@ export async function readEngineIdleState(page: Page) {
       route: location.pathname,
       nodes: document.querySelectorAll("*").length,
       running: [...document.querySelectorAll<HTMLElement>(".sidebar-recent-session")]
-        .filter((row) => row.querySelector(".session-glyph__ring, .session-glyph__trace-run"))
+        .filter((row) => row.querySelector(".session-glyph__ring, .session-glyph__trace"))
         .map((row) => {
           const ring = row.querySelector<HTMLElement>(
-            ".session-glyph__ring, .session-glyph__trace-run",
+            ".session-glyph__ring, .session-glyph__trace",
           )!;
           const bounds = ring.getBoundingClientRect();
           const port = row.closest(".sidebar-shell__body")?.getBoundingClientRect();
@@ -393,9 +393,7 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
                 visibleRow:
                   row?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) === true,
                 labeledClock: Boolean(clock?.textContent?.trim()),
-                running: Boolean(
-                  row?.querySelector(".session-glyph__ring, .session-glyph__trace-run"),
-                ),
+                running: Boolean(row?.querySelector(".session-glyph__ring, .session-glyph__trace")),
                 visibleText:
                   clockStyle?.visibility === "visible" &&
                   clockStyle.opacity !== "0" &&

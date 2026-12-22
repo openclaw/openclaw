@@ -1604,7 +1604,7 @@ div.shell.shell--onboarding {
 }
 
 [data-session-section^="catalog:"] > .sidebar-recent-sessions__head:hover .session-run-spinner {
-  opacity: 0;
+  visibility: hidden;
 }
 
 [data-session-section^="catalog:"]:not(.sidebar-recent-sessions__group--collapsed)
@@ -2478,7 +2478,7 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-online__running .session-run-spinner {
-  --spinner-art: var(--spinner-mask-small);
+  --spinner-art: var(--ring-mask-small);
   width: calc(9px * var(--control-ui-text-scale));
   height: calc(9px * var(--control-ui-text-scale));
   margin-inline-end: 4px;

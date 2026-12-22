@@ -97,18 +97,13 @@
 }
 
 .chat-details-processes__spinner {
-  --spinner-art: var(--spinner-mask-small);
+  --spinner-art: var(--ring-mask-small);
   display: block;
   width: 8px;
   height: 8px;
   color: var(--accent);
   border-radius: 50%;
   corner-shape: round;
-  animation: btn-spinner-spin 1.5s linear infinite;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
 }
 
 .chat-details-processes__stop .chat-details-processes__spinner {

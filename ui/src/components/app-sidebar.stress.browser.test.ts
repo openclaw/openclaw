@@ -156,16 +156,11 @@ describe.runIf("__vitest_browser__" in globalThis)("full sidebar state stress", 
         expect(ownerChip()).not.toBeNull();
       }
       if (reduced) {
-        for (const ring of sidebar.querySelectorAll(".session-glyph__ring")) {
-          expect(getComputedStyle(ring).animationName).toBe("none");
-        }
-        for (const trace of sidebar.querySelectorAll(".session-glyph__trace")) {
-          expect(getComputedStyle(trace.querySelector(".session-glyph__trace-run")!).display).toBe(
-            "none",
-          );
-          expect(
-            getComputedStyle(trace.querySelector(".session-glyph__trace-track")!).display,
-          ).not.toBe("none");
+        for (const mark of sidebar.querySelectorAll(
+          ".session-glyph__ring, .session-glyph__trace",
+        )) {
+          expect(getComputedStyle(mark).animationName).toBe("none");
+          expect(getComputedStyle(mark).display).not.toBe("none");
         }
       }
       expect(issues).toEqual([]);

@@ -136,21 +136,19 @@ export function SessionGlyph(props: {
               }
             >
               <svg
-                class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
+                ref={(element) => observe?.(element)}
+                class={[
+                  "session-glyph__trace",
+                  {
+                    "session-glyph__trace--queued": props.queued,
+                    "session-run-indicator--offscreen": offscreen(),
+                  },
+                ]}
                 viewBox="-16 -11 32 22"
                 role="img"
                 aria-label={label()}
               >
-                <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-                <path
-                  ref={(element) => observe?.(element)}
-                  class={[
-                    "session-glyph__trace-run",
-                    { "session-run-indicator--offscreen": offscreen() },
-                  ]}
-                  d={PAIR_TRACE_PATH}
-                  pathLength="100"
-                />
+                <path d={PAIR_TRACE_PATH} />
               </svg>
             </Show>
           );
