@@ -13,7 +13,7 @@ type AccessInput = Partial<Parameters<typeof resolveMatrixMonitorAccessState>[0]
 function resolveAccess(overrides: AccessInput) {
   return resolveMatrixMonitorAccessState({
     allowFrom: [],
-    storeAllowFrom: [],
+    readStoreAllowFrom: async () => [],
     groupAllowFrom: [],
     roomUsers: [],
     senderId: alice,
@@ -89,7 +89,7 @@ describe("resolveMatrixMonitorAccessState", () => {
 
   it("does not let pairing-store entries authorize open DMs without wildcard", async () => {
     const state = await resolveAccess({
-      storeAllowFrom: [alice],
+      readStoreAllowFrom: async () => [alice],
       dmPolicy: "open",
       isRoom: false,
     });

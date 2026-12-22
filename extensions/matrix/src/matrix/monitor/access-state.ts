@@ -55,7 +55,7 @@ function resolveMatrixGroupIngress(params: {
 
 export async function resolveMatrixMonitorAccessState(params: {
   allowFrom: Array<string | number>;
-  storeAllowFrom: Array<string | number>;
+  readStoreAllowFrom: () => Promise<string[]>;
   dmPolicy?: "open" | "pairing" | "allowlist" | "disabled";
   groupPolicy?: "open" | "allowlist" | "disabled";
   groupAllowFrom: Array<string | number>;
@@ -81,7 +81,7 @@ export async function resolveMatrixMonitorAccessState(params: {
     channelId: "matrix",
     accountId,
     identity: matrixIngressIdentity,
-    readStoreAllowFrom: async () => params.storeAllowFrom,
+    readStoreAllowFrom: params.readStoreAllowFrom,
   });
   const resolveMessageIngress = async (
     contextBinding?: ChannelIngressContextBinding,
