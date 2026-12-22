@@ -437,6 +437,38 @@ describe("push APNs registration store", () => {
     await expect(first.publish()).resolves.toBe("relay_registration_stale");
   });
 
+  it.each(["identity", "generation"] as const)(
+    "does not transfer the spent relay offer when only the binding %s changes",
+    async (part) => {
+      const { nodeId, publish, reject } = await pairedRelay();
+      await reject();
+      await expect(publish()).resolves.toBe("relay_renew_once");
+      const before = getPublishedPairedDeviceBinding(nodeId);
+      const state = structuredClone(loadDevicePairingStoreState(baseDir));
+      const device = state.pairedByDeviceId[nodeId];
+      if (!before?.generation || !device?.nodeSurface || !device.tokens?.node) {
+        throw new Error("expected paired node with an active binding");
+      }
+      if (part === "identity") {
+        device.tokens.node.rotatedAtMs = 400;
+      } else {
+        device.nodeSurface.approvedAtMs++;
+      }
+      persistDevicePairingStoreState(state, baseDir, "paired");
+      const current = await captureNodePairingGeneration(nodeId);
+      if (!current) {
+        throw new Error("expected updated node generation");
+      }
+      const after = getPublishedPairedDeviceBinding(nodeId);
+      const same = part === "identity" ? "generation" : "identity";
+      expect(after?.[same]).toBe(before[same]);
+      expect(after?.[part]).not.toBe(before[part]);
+      await expect(publish({}, current.key)).resolves.toBe("registered");
+      await reject();
+      await expect(publish({}, current.key)).resolves.toBe("relay_renew_once");
+    },
+  );
+
   it("does not transfer a relay rejection across account or pairing replacement", async () => {
     const { nodeId, publish, reject } = await pairedRelay();
     await reject();
@@ -620,13 +652,16 @@ describe("push APNs registration store", () => {
     });
     await expect(load(nodeId)).resolves.toEqual(replacement);
 
+    const admitCandidate = vi.fn();
     await expect(
       registerDirect({
         nodeId,
         token: "ABCD1234ABCD1234ABCD1234ABCD1234",
         expectedPairingGeneration: generation,
+        admitCandidate,
       }),
     ).rejects.toBeInstanceOf(ApnsRegistrationPairingChangedError);
+    expect(admitCandidate).not.toHaveBeenCalled();
     await expect(load(nodeId)).resolves.toEqual(replacement);
   });
 

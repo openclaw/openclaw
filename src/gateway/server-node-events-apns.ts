@@ -76,7 +76,7 @@ async function applyNodeApnsEvent(
     if (obj.agentFinished === false) {
       ctx.agentFinishedPushVersions?.delete(nodeId);
     }
-    const recovery = captureRelayPublication(nodeId, gatewayDeviceId, expectedPairingGeneration);
+    const recovery = captureRelayPublication(nodeId, gatewayDeviceId);
     const legacyRelay =
       recovery && transport === "relay" && !normalizeOptionalString(obj.relayOrigin)
         ? resolveApnsRelayConfigFromEnv(process.env, ctx.getRuntimeConfig?.().gateway)

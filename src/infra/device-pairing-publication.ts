@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { pairingStateMatchesBinding } from "../gateway/node-registry-pairing.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -17,7 +18,7 @@ import type {
 } from "./device-pairing-read.types.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
-type NodeLifetimes = Map<string, Readonly<{ generation: string; principal: string }>>;
+type NodeLifetimes = Map<string, Readonly<DevicePairingBinding & { principal: string }>>;
 
 type Publication = {
   identity: string;
@@ -134,8 +135,8 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       const held = captured.nodeLifetimes.get(row.deviceId);
       if (
         held &&
-        (held.generation !== row.binding?.generation ||
-          held.principal !== nodePrincipal(row.device, row.binding))
+        (!pairingStateMatchesBinding(held, row.binding ?? undefined) ||
+          held.principal !== nodePrincipal(row.device))
       ) {
         captured.nodeLifetimes.delete(row.deviceId);
       }
@@ -301,15 +302,14 @@ export function getPublishedPairedDeviceBinding(
   return binding ? { ...binding } : null;
 }
 
-function nodePrincipal(device: PairedDevice | null, binding: DevicePairingBinding | null) {
+function nodePrincipal(device: PairedDevice | null) {
   return sha256Hex(
-    JSON.stringify([
-      binding?.identity,
-      ...["node", "operator"].map((role) => {
+    JSON.stringify(
+      ["node", "operator"].map((role) => {
         const token = device?.tokens?.[role];
         return [token?.person?.profileId, token?.approval?.peerKey, token?.issuer?.generation];
       }),
-    ]),
+    ),
   );
 }
 
@@ -342,8 +342,8 @@ export function findPublishedNodePairingLifetime(
     return undefined;
   }
   const lifetime = Object.freeze({
-    generation: binding.generation,
-    principal: nodePrincipal(device, binding),
+    ...binding,
+    principal: nodePrincipal(device),
   });
   publication.nodeLifetimes.set(deviceId, lifetime);
   return lifetime;

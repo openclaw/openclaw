@@ -56,7 +56,7 @@ function destination(
   );
 }
 
-export function captureRelayPublication(nodeId: string, gatewayId: string, generation: string) {
+export function captureRelayPublication(nodeId: string, gatewayId: string) {
   const pairing = peekPublishedNodePairingLifetime(nodeId);
   const state = pairing && rejected.get(pairing);
   if (!state || !pairing) {
@@ -67,10 +67,7 @@ export function captureRelayPublication(nodeId: string, gatewayId: string, gener
       if (registration.transport !== "relay") {
         return;
       }
-      if (
-        pairing.generation !== generation ||
-        findPublishedNodePairingLifetime(nodeId) !== pairing
-      ) {
+      if (findPublishedNodePairingLifetime(nodeId) !== pairing) {
         throw new ApnsRegistrationPairingChangedError();
       }
       const handle = destination(registration, gatewayId, legacyOrigin);
