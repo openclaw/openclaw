@@ -22,7 +22,11 @@ import {
   type VideoGenerationSourceAsset,
 } from "openclaw/plugin-sdk/video-generation";
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
-import { fetchOpenRouterVideoGet, resolveOpenRouterVideoUrl } from "./video-http.js";
+import {
+  fetchOpenRouterVideoGet,
+  resolveOpenRouterVideoUrl,
+  usesOpenRouterVideoAuth,
+} from "./video-http.js";
 import { resolveOpenRouterVideoModelCapabilities } from "./video-model-catalog.js";
 
 export { listOpenRouterVideoModelCatalog } from "./video-model-catalog.js";
@@ -336,9 +340,6 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           `videos/${encodeURIComponent(completedJobId)}/content?index=0`,
           baseUrl,
         );
-      const deliveryProtocol = unsignedUrl ? URL.parse(unsignedUrl)?.protocol : undefined;
-      const deliveryUrl =
-        deliveryProtocol === "https:" || deliveryProtocol === "http:" ? unsignedUrl : undefined;
       const downloadTimeoutMs = resolveProviderOperationTimeoutMs({
         deadline,
         defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
@@ -364,8 +365,9 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           label: "OpenRouter generated video download",
           maxBytes,
           validateBinaryResponse: true,
-          overflowUrl: deliveryUrl,
-          readOptions: { chunkTimeoutMs: 0 },
+          overflowUrl:
+            unsignedUrl && !usesOpenRouterVideoAuth(unsignedUrl, baseUrl) ? unsignedUrl : undefined,
+          readOptions: { chunkTimeoutMs: 0, requestHeaders: headers },
         });
       } finally {
         await releaseDownload();

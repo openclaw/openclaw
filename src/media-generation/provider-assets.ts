@@ -5,6 +5,10 @@ import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import {
+  collectRequestHeaderSecretValues,
+  createNormalizedSecretRedactor,
+} from "../infra/request-header-secrets.js";
+import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   fetchProviderDownload,
@@ -22,6 +26,20 @@ type GeneratedVideoResponseFactory = (params: {
   deadline: ProviderOperationDeadline;
   timeoutMs: () => number;
 }) => Promise<GeneratedVideoResponseHandle>;
+
+function canShareVideoUrl(value: string, providerHeaders?: HeadersInit): boolean {
+  const url = URL.parse(value);
+  if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+    return false;
+  }
+  for (const name of url.searchParams.keys()) {
+    if (/^(?:key|(?:x[-_](?:goog[-_])?)?api[-_]?key)$/iu.test(name)) {
+      return false;
+    }
+  }
+  const secrets = collectRequestHeaderSecretValues(providerHeaders ?? {});
+  return createNormalizedSecretRedactor(secrets)(value) === value;
+}
 
 export async function readGeneratedVideoAsset(
   response: Response,
@@ -56,7 +74,11 @@ export async function readGeneratedVideoAsset(
       : await readResponseWithLimit(response, maxBytes, readOptions);
     return { buffer, ...asset };
   } catch (error) {
-    if (exceededMaxBytes && params.overflowUrl) {
+    if (
+      exceededMaxBytes &&
+      params.overflowUrl &&
+      canShareVideoUrl(params.overflowUrl, params.readOptions?.requestHeaders)
+    ) {
       return { url: params.overflowUrl, ...asset };
     }
     throw error;
@@ -77,7 +99,9 @@ export async function downloadGeneratedVideoAsset(params: {
   chunkTimeoutMs?: number;
   metadata?: Record<string, unknown>;
   dispatcherPolicy?: PinnedDispatcherPolicy;
+  providerHeaders?: Headers;
   fetchResponse?: GeneratedVideoResponseFactory;
+  overflowUrl?: string;
 }): Promise<GeneratedVideoAsset> {
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs,
@@ -102,8 +126,10 @@ export async function downloadGeneratedVideoAsset(params: {
       label: params.label,
       maxBytes: params.maxBytes,
       index: params.index,
+      overflowUrl: params.fetchResponse ? params.overflowUrl : params.url,
       validateBinaryResponse: params.validateBinaryResponse,
       readOptions: {
+        requestHeaders: params.providerHeaders,
         chunkTimeoutMs: params.chunkTimeoutMs,
         timeoutMs,
         onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>

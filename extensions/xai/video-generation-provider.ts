@@ -333,6 +333,8 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       }
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
+        providerHeaders: headers,
+        overflowUrl: videoUrl,
         timeoutMs: createProviderOperationTimeoutResolver({
           deadline,
           defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,

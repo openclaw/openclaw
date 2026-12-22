@@ -436,6 +436,7 @@ export default definePluginEntry({
           videos.push(
             await downloadGeneratedVideoAsset({
               url,
+              providerHeaders: headers,
               timeoutMs,
               defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
               fetchFn,
