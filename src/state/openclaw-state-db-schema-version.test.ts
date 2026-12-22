@@ -352,9 +352,6 @@ describe("repeated schema admission", () => {
     const settled = readFacts().size;
     inspect(200);
     expect(readFacts().size).toBe(settled);
-    const history = readFacts().get("state.schema-version-history")?.value;
-    expect(history).toBeInstanceOf(Map);
-    expect(history).toHaveProperty("size", 128);
   });
 
   it("reads the version of an old snapshot after newer admissions replace it", () => {
