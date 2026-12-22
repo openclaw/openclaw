@@ -10,6 +10,7 @@ import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
@@ -51,9 +52,13 @@ export function bindPluginToolCallbacks(
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
+  const instance = record && getPluginInstance(record);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
-  const invoke = <T>(run: () => T): T => {
-    if (!authority?.()) {
+  const retainedAuthority =
+    instance && capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+  const invokeChecked = <T>(run: () => T, retained: boolean): T => {
+    if (!authority?.() && !(retained && retainedAuthority?.())) {
+      // The lifecycle check covers a replaced, quiesced or retired instance before any tool code runs.
       throw new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`);
     }
     assertInvocationCurrent?.();
@@ -67,6 +72,10 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
+  const invoke = <T>(run: () => T): T =>
+    instance
+      ? instance.runToolCallback(registry, (retained) => invokeChecked(run, retained))
+      : invokeChecked(run, false);
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;

@@ -6,10 +6,14 @@ import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-ch
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../plugins/plugin-instance.types.js";
+import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
+import type { PluginToolRegistration } from "../plugins/registry-types.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
+import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   reloadFailure,
@@ -624,4 +628,57 @@ export function registerPluginRetainedWorkReloadTests(
   ] as const)("preserves serving resources when retained work cannot finish during %s", (caller) =>
     verifySelfConsumerReload(createRecoveryFixture, caller),
   );
+  it("serves retained tools during quiescence and restores fresh calls after drain cancellation", async () => {
+    const controller = new AbortController();
+    const fixture = await createRecoveryFixture({
+      abortOnCandidateStart: false,
+      waitForDrain: true,
+      drainSignal: controller.signal,
+    });
+    const instance = fixture.instance();
+    const record = fixture.previousRegistry.plugins.find((candidate) => candidate.id === "first");
+    assert(record);
+    const scope = new PluginInvocationScope(fixture.previousRegistry, [instance], {
+      retained: true,
+    });
+    const raw: AnyAgentTool = {
+      name: "probe",
+      label: "Probe",
+      description: "probe",
+      parameters: { type: "object", properties: {} },
+      execute: async () => ({
+        content: [{ type: "text", text: instance.wrap(() => "served")() }],
+        details: undefined,
+      }),
+    };
+    const entry: PluginToolRegistration = {
+      pluginId: record.id,
+      source: record.source,
+      names: ["probe"],
+      optional: false,
+      factory: () => raw,
+    };
+    const tool = bindPluginToolCallbacks(entry, fixture.previousRegistry, raw);
+    const reloading = fixture.reload().catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(instance.acceptingCalls).toBe(false), { timeout: 10_000 });
+      await expect(tool.execute("fresh", {})).rejects.toThrow("no longer active");
+      await expect(scope.run(() => tool.execute("held", {}))).resolves.toMatchObject({
+        content: [{ type: "text", text: "served" }],
+      });
+      controller.abort(new Error("operator cancelled after held call"));
+      expect(await reloading).toMatchObject({
+        message: expect.stringContaining("operator cancelled"),
+      });
+      expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+      expect(instance.acceptingCalls).toBe(true);
+      await expect(tool.execute("fresh-after-rollback", {})).resolves.toMatchObject({
+        content: [{ type: "text", text: "served" }],
+      });
+    } finally {
+      controller.abort();
+      scope.release();
+      await reloading;
+    }
+  });
 }

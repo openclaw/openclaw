@@ -39,6 +39,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly hasRetainedConsumers: boolean;
   readonly owner?: PluginInstanceOwner;
   toolRegistrationComplete: boolean;
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T;
   runConsumer<T>(consume: () => T): T;
   retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
   adopt<T>(value: T): T;
@@ -286,4 +287,35 @@ export function setPluginOriginalValue(
 export function runPluginStreamConsumer<T>(stream: object, consume: () => T): T {
   const instance = getPluginValueInstance(stream);
   return instance ? instance.runConsumer(consume) : consume();
+}
+
+export function canRunRetainedToolCall(instance: PluginInstanceHandle): boolean {
+  return (
+    !instance.acceptingCalls &&
+    !instance.owner?.revoked &&
+    !instance.disposing &&
+    !instance.lifecycle.signal.aborted &&
+    pluginInvocationContext.getStore()?.retainedInstances?.includes(instance) === true
+  );
+}
+
+export function refuseFreshPluginCall(
+  pluginId: string,
+  accepting: boolean,
+  settled: Promise<void> | undefined,
+): PluginInstanceUnavailableError {
+  /**
+   * Settlement a refused fresh host call may wait for before resolving its
+   * target again. Offered only after quiesce, when the reload no longer waits on
+   * retained work, and never to plugin code or work the drain is joining, since
+   * the reload could be waiting on that caller.
+   */
+  const replacement: Promise<void> | undefined =
+    settled &&
+    !accepting &&
+    !pluginInstanceInvocation.getStore() &&
+    !currentPluginWorkHoldsPendingReplacement()
+      ? settled
+      : undefined;
+  return new PluginInstanceUnavailableError(pluginId, replacement);
 }

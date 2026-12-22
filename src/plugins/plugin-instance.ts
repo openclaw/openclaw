@@ -9,7 +9,8 @@ import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { pluginInstanceInvocation as invocation } from "./plugin-instance-invocation.js";
 import {
   pluginInstanceState,
-  currentPluginWorkHoldsPendingReplacement,
+  canRunRetainedToolCall,
+  refuseFreshPluginCall,
   pluginInvocationContext,
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
@@ -186,9 +187,20 @@ export class PluginInstance {
       return scoped.run(run);
     }
     if (!this.accepting || this.owner?.revoked) {
-      throw this.refuseFreshCall(this.accepting);
+      throw refuseFreshPluginCall(this.pluginId, this.accepting, this.replacement.settled);
     }
     return this.invoke(run);
+  }
+
+  // A retained turn may finish a tool call while ordinary admission is closed.
+  // Use a real call lease so nested callbacks share its lifetime, not the turn's.
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T {
+    if (canRunRetainedToolCall(this)) {
+      return this.hasActiveCall
+        ? run(true)
+        : this.invoke(() => run(true), this.lease({ registry }));
+    }
+    return run(false);
   }
 
   runInRegistry<T>(
@@ -202,7 +214,7 @@ export class PluginInstance {
     }
     // Fresh ordinary calls never inherit a scope's retained-consumer admission.
     if (!this.accepting || this.owner?.revoked) {
-      throw this.refuseFreshCall(this.accepting);
+      throw refuseFreshPluginCall(this.pluginId, this.accepting, this.replacement.settled);
     }
     return this.invoke(run, this.lease({ registry, joinDisposal: options?.joinDisposal }));
   }
@@ -226,7 +238,7 @@ export class PluginInstance {
   /** Service owners stop and join this authority before instance teardown. */
   retainOwnerWork() {
     if (!this.accepting || this.owner?.revoked) {
-      throw this.refuseFreshCall(this.accepting);
+      throw refuseFreshPluginCall(this.pluginId, this.accepting, this.replacement.settled);
     }
     return this.bindings.retainOwnerWork();
   }
@@ -305,23 +317,6 @@ export class PluginInstance {
   }
 
   /** The refusal for a fresh call, carrying the reload settlement when one is offered. */
-  private refuseFreshCall(accepting: boolean): PluginInstanceUnavailableError {
-    /**
-     * Settlement a refused fresh host call may wait for before resolving its
-     * target again. Offered only after quiesce, when the reload no longer waits on
-     * retained work, and never to plugin code or work the drain is joining, since
-     * the reload could be waiting on that caller.
-     */
-    const replacement: Promise<void> | undefined =
-      this.replacement.settled &&
-      !accepting &&
-      !invocation.getStore() &&
-      !currentPluginWorkHoldsPendingReplacement()
-        ? this.replacement.settled
-        : undefined;
-    return new PluginInstanceUnavailableError(this.pluginId, replacement);
-  }
-
   /** Retain executable use or idle donor custody through its physical completion. */
   retainConsumer(
     invoke?: <T>(run: () => T) => T,
@@ -333,7 +328,9 @@ export class PluginInstance {
     const parent = current && this.consumers.get(current.token);
     // Only an exact live retained consumer can derive admission after ordinary closure.
     if ((!this.accepting || this.owner?.revoked) && !parent?.active) {
-      const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
+      const refusal = parent
+        ? undefined
+        : refuseFreshPluginCall(this.pluginId, this.accepting, this.replacement.settled);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
     }
     const token = { active: true, registry, kind };
@@ -463,8 +460,8 @@ export class PluginInstance {
   }
 
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
-    pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
+    pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {

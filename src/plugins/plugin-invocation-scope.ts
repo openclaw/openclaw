@@ -37,6 +37,11 @@ export async function runPluginCleanupScope<T>(values: readonly object[], run: (
       {
         lookup: (instance) =>
           (released ? undefined : bindings.get(instance)) ?? parent?.lookup(instance),
+        retainInvocation: (instance) => {
+          if (!released) {
+            parent?.retainInvocation?.(instance);
+          }
+        },
       },
       run,
     );
@@ -150,7 +155,6 @@ export class PluginInvocationScope {
       };
       this.bindings.set(instance, binding);
     }
-    this.retainInvocation(instance);
     return binding;
   }
 
