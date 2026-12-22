@@ -437,6 +437,20 @@ it.each([
     undefined,
   ],
   [
+    "a removed last-channel alert recipient while the report stays in the same chat",
+    {
+      delivery: {
+        ...primary,
+        to: b,
+        failureDestination: { mode: "announce", channel: "last", to: a },
+      },
+      failureAlert: topic,
+    },
+    moved,
+    {},
+    77,
+  ],
+  [
     "a different recipient on the last channel",
     { delivery: { ...primary, channel: "last" }, failureAlert: topic },
     moved,
@@ -491,15 +505,15 @@ it.each([
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
       expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
-      const expectDirectAlert = async () => {
+      const expectDirectAlert = async (to = b, threadId = expected) => {
         await cron.run(job.id, "force");
         expect(repair).not.toHaveBeenCalled();
         expect(send).toHaveBeenCalledTimes(1);
         const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
         expect([alert.channel, alert.to, alert.threadId, alert.accountId]).toEqual([
           "telegram",
-          b,
-          expected,
+          to,
+          threadId,
           undefined,
         ]);
         send.mockClear();
@@ -528,6 +542,20 @@ it.each([
       }
       expect(reloaded.state.lastFailureAlertAtMs).toBeUndefined();
       await expectDirectAlert();
+      if (expected === undefined) {
+        runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+        await cron.run(job.id, "force");
+        const followUp = cronTestInput({
+          declarationKey: input.declarationKey,
+          delivery: { ...moved, to: c },
+        });
+        await cron.add(followUp);
+        expect(await cron.add(followUp)).toMatchObject({ id: job.id, updated: false });
+        cron.stop();
+        cron = service();
+        await cron.start();
+        await expectDirectAlert(c, 77);
+      }
     } finally {
       cron.stop();
     }

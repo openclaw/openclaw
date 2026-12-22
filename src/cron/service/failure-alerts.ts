@@ -390,12 +390,8 @@ export function prepareDeclaredFailureAlert(
   if (!original) {
     return undefined;
   }
-  const sameTarget = delivery?.to && delivery.to === previous.delivery?.to;
-  if (
-    sameTarget &&
-    original.threadId !== undefined &&
-    resolveFailureAlert(state, asAnnouncement(previous))?.channel === "last"
-  ) {
+  const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
+  if (before && before.channel === "last" && before.to && before.to === delivery?.to) {
     return undefined;
   }
   const candidate = { ...next, failureAlert: { ...original } };
@@ -409,12 +405,17 @@ export function prepareDeclaredFailureAlert(
   }
   const bare =
     prior && !prior.channel && !prior.to && !prior.accountId && prior.threadId === undefined;
-  const nested = candidate.delivery?.failureDestination;
-  const failureDestination = bare && unpinned && Object.hasOwn(prior, "threadId") ? prior : nested;
-  return {
-    failureAlert,
-    delivery: failureDestination ? { ...delivery, failureDestination } : delivery,
-  };
+  const carry = bare && unpinned && Object.hasOwn(prior, "threadId");
+  if (carry && !prior.mode && delivery.threadId != null) {
+    const after = resolveFailureAlert(state, asAnnouncement(candidate));
+    if (after && sameFailureAlertRecipient(delivery, after)) {
+      return { failureAlert: { ...failureAlert, threadId: delivery.threadId } };
+    }
+  }
+  const failureDestination = carry ? prior : candidate.delivery?.failureDestination;
+  return failureDestination
+    ? { failureAlert, delivery: { ...delivery, failureDestination } }
+    : { failureAlert };
 }
 
 export function retargetFailureDelivery(
