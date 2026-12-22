@@ -75,8 +75,12 @@ function acquireAgentDatabaseWriter<T, Prepared>(
   return pending.then(({ operation }) => operation);
 }
 
+function currentHolder(storePath: string) {
+  return admission.queues.get(storePath)?.holders?.at(-1)?.timing;
+}
+
 function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
-  const holder = admission.queues.get(storePath)?.holder;
+  const holder = currentHolder(storePath);
   if (!holder || observed.holderAtEnqueue) {
     return;
   }
@@ -316,11 +320,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
           keys: concurrentBoardReads ? ["transcript"] : undefined,
           // Worker callbacks inherit their parent's async context, but not its native
           // writer lock. Their foreground writes must queue, never reenter that owner.
-          reentrant: reentrant && !admission.queues.get(storePath)?.holder?.worker,
+          reentrant: reentrant && !currentHolder(storePath)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
-            const previousHolder = queue.holder;
-            queue.holder = observed;
+            const holders = (queue.holders ??= []);
+            const holder = { timing: observed };
+            holders.push(holder);
             try {
               if (worker && !retained) {
                 if (identity.key.startsWith("file:")) {
@@ -367,7 +372,11 @@ async function runAgentDatabasePathWriteAdmission<T>(
               }
               return await run(currentIdentity, assertCurrent);
             } finally {
-              queue.holder = previousHolder;
+              if (holders.at(-1) === holder) {
+                holders.pop();
+              } else {
+                holders.splice(holders.indexOf(holder), 1);
+              }
             }
           },
           timing: observed,
@@ -397,7 +406,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
         const reentrantIdentity =
           reentrant &&
           retained &&
-          !admission.queues.get(retained.identity.canonicalPath)?.holder?.worker &&
+          !currentHolder(retained.identity.canonicalPath)?.worker &&
           isActiveStoreWriter(
             admission.queues,
             retained.identity.canonicalPath,
@@ -441,10 +450,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
     while ((draining = admission.queues.get(storePath)?.drainPromise)) {
       // A foreground owner can await this nested write before releasing its queue.
       // Let the normal reservation below enforce reentrancy instead of waiting on itself.
-      if (
-        !admission.queues.get(storePath)?.holder?.worker &&
-        isActiveStoreWriter(admission.queues, storePath)
-      ) {
+      if (!currentHolder(storePath)?.worker && isActiveStoreWriter(admission.queues, storePath)) {
         break;
       }
       await racePromiseWithAbortSignal(draining, signal, (aborted) => aborted.reason);
@@ -494,7 +500,7 @@ export function runOpenClawAgentBoardReadAdmission<T>(
             storePath: identity.canonicalPath,
             label: "agent database board read admission",
             keys: ["board"],
-            reentrant: !admission.queues.get(identity.canonicalPath)?.holder?.worker,
+            reentrant: !currentHolder(identity.canonicalPath)?.worker,
             fn: run,
           }),
         [],
@@ -565,11 +571,10 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     // A nested reader may share one foreground FIFO, never a reserved worker transaction.
     const conflicting = paths.find(
       (pathname) =>
-        inherited.includes(pathname) &&
-        (paths.length !== 1 || admission.queues.get(pathname)?.holder?.worker),
+        inherited.includes(pathname) && (paths.length !== 1 || currentHolder(pathname)?.worker),
     );
     if (conflicting !== undefined) {
-      const holder = admission.queues.get(conflicting)?.holder;
+      const holder = currentHolder(conflicting);
       const database = shortenHomePath(conflicting);
       // Keep the refusing admission self-identifying even when the RPC drops its stack.
       const facts = {

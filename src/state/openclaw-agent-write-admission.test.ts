@@ -602,6 +602,36 @@ it("releases earlier reservations when a later database path is invalid", async 
   expect(await follower).toBe("released");
 });
 
+it("keeps a worker active when an earlier nested read finishes first", async () => {
+  const { options, hold, entered, release } = makeFixture();
+  const workerEntered = createDeferred();
+  const releaseWorker = createDeferred();
+  await write(options, async () => {
+    const read = writeMany([options], hold);
+    await awaitGateBeforeSettlement(entered.promise, read, "Read did not enter");
+    const worker = workerWrite(options, () => {
+      workerEntered.resolve();
+      return releaseWorker.promise;
+    });
+    try {
+      await awaitGateBeforeSettlement(workerEntered.promise, worker, "Worker did not enter");
+      release.resolve();
+      await read;
+      await expect(writeMany([options], () => "unexpected")).rejects.toThrow(
+        "Session read batch cannot reenter an active SQLite writer admission",
+      );
+    } finally {
+      release.resolve();
+      releaseWorker.resolve();
+      await Promise.all([read, worker]);
+    }
+    const timing = {};
+    await write(options, () => undefined, true, timing);
+    expect(timing).toMatchObject({ holderAtEnqueue: { operation: "direct" } });
+    await expect(writeMany([options], () => "released")).resolves.toBe("released");
+  });
+});
+
 it.each(["worker", "multiple stores"] as const)(
   "identifies the inherited %s admission when refusing a nested session read",
   async (kind) => {
