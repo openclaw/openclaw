@@ -29,6 +29,7 @@ import {
   readGatewayLastShutdownAsync,
   readGatewayRecentCrashesAsync,
 } from "../../infra/gateway-boot-lifecycle.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { inspectPortConnections } from "../../infra/ports-inspect.js";
@@ -145,6 +146,7 @@ async function checkStatusStateSchema(
   stateEnv: NodeJS.ProcessEnv,
   inPlace: boolean,
   signal?: AbortSignal,
+  startupPid?: number,
 ): Promise<void> {
   const {
     preflightOpenClawDatabaseSchemas,
@@ -164,10 +166,19 @@ async function checkStatusStateSchema(
     (database) => database.kind === "state",
   );
   if (unreadableStateDatabase) {
+    const cause = getOpenClawDatabaseReadinessFailure(unreadableStateDatabase);
+    if (
+      startupPid &&
+      cause instanceof StateDatabaseOfflineMaintenanceError &&
+      cause.localHolder &&
+      cause.holderPid === startupPid
+    ) {
+      throw cause;
+    }
     const { problem, recovery } = describeUnreadableStateDatabase(
       unreadableStateDatabase.path,
       unreadableStateDatabase.reason,
-      { cause: getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
+      { cause },
     );
     throw new Error(`${problem}. ${recovery}`);
   }
@@ -185,6 +196,7 @@ async function gatherDaemonStatusImpl(
     pluginVersionTarget?: "running" | "restart";
   } & FindExtraGatewayServicesOptions,
 ) {
+  const startedAt = performance.now();
   const localPortOverride = resolveGatewayLocalPortOverride(opts.rpc);
   const timeoutMs = parseTimeoutMsWithFallback(opts.rpc.timeout, 10_000, {
     invalidType: "error",
@@ -468,7 +480,29 @@ async function gatherDaemonStatusImpl(
     !checkSchemaBeforeProbe &&
     publishedCrashes === undefined
   ) {
-    await checkStatusStateSchema(stateEnv, true, opts.signal);
+    // The managed Gateway may still own offline maintenance before RPC comes up.
+    // Recheck ownership and repeat the full inspection within the original probe budget.
+    if (
+      opts.requireRpc &&
+      serviceTargetsProbe &&
+      loaded &&
+      runtime?.status === "running" &&
+      runtime.pid
+    ) {
+      const { readServiceStartupState } = await import("./service-start-maintenance.js");
+      await readServiceStartupState(
+        () => checkStatusStateSchema(stateEnv, true, opts.signal, runtime.pid),
+        "status",
+        undefined,
+        {
+          serviceEnv,
+          signal: opts.signal,
+          remainingMs: () => Math.max(0, startedAt + timeoutMs - performance.now()),
+        },
+      );
+    } else {
+      await checkStatusStateSchema(stateEnv, true, opts.signal);
+    }
   }
   const lastShutdown =
     opts.deep && shouldInspectLocalGateway
