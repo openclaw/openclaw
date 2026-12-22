@@ -1,0 +1,184 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
+import type { GatewayClient } from "../src/gateway/client.js";
+import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
+import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
+import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
+import { connectRestartClient, restartToolNames } from "./gateway-restart.test-support.js";
+import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
+import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
+import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
+import { createDeferred } from "./helpers/promise.js";
+
+const sessionKey = "agent:main:saved-message";
+const SAVED = "PERSON-MESSAGE-SAVED-BEFORE-RESTART";
+const FRESH = "PERSON-MESSAGE-SENT-AFTER-RESTART";
+// The command text never contains its own output, so a match proves the result arrived.
+const RESULTS = ["one", "two", "three", "after-restart"].map((name) => ({
+  name,
+  output: `COMMAND-${name}-OUTPUT`,
+}));
+
+it.skipIf(process.platform === "win32")(
+  "runs a person's saved message without waiting for older command results after a restart",
+  { timeout: 300_000 },
+  async ({ signal, onTestFailed }) => {
+    let hold = createDeferred();
+    let started = 0;
+    let commands = 3;
+    const requests: string[] = [];
+    const count = (body: string, text: string) => body.split(text).length - 1;
+    const model = await startOpenAiResponsesModelServer({
+      modelId: "saved-message",
+      bindError: "Expected isolated model",
+      onRequest: async (request, response) => {
+        const body = await readRequestText(request);
+        const reply = (text: string) => {
+          if (!response.destroyed) {
+            writeOpenAiResponsesText(response, {
+              text,
+              messageId: `msg_${randomUUID()}`,
+              responseId: `resp_${randomUUID()}`,
+            });
+          }
+        };
+        if (isCompletionCheckRequest(body) || restartToolNames(JSON.parse(body)).length === 0) {
+          reply("Title");
+          return;
+        }
+        const command = RESULTS[started];
+        if (command && started < commands) {
+          started++;
+          writeToolCall(response, "exec", {
+            command: `sleep 2; printf 'COMMAND-%s-OUTPUT' ${command.name}`,
+            background: true,
+          });
+          return;
+        }
+        requests.push(body);
+        await hold.promise;
+        reply("Done.");
+      },
+    });
+    const config = createSubagentModelConfig("", {
+      baseUrl: `${model.baseUrl}/v1`,
+      modelId: "saved-message",
+      runtime: true,
+    });
+    delete config.agents!.defaults!.workspace;
+    config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
+    const instance = await createOpenClawTestInstance({
+      name: "saved-message-restart",
+      signal,
+      config: config as Record<string, unknown>,
+      env: { OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
+      startTimeoutMs: 120_000,
+      stopTimeoutMs: 60_000,
+      gracefulShutdownTimeoutMs: 60_000,
+    });
+    onTestFailed(() => {
+      process.stderr.write(instance.logs().slice(-12_000));
+    });
+    const queued = () => {
+      const database = openNodeSqliteDatabase(
+        path.join(instance.state.agentDir(), "openclaw-agent.sqlite"),
+      );
+      try {
+        return database
+          .prepare(
+            "SELECT idempotency_key, message_json FROM session_pending_inputs WHERE state = 'queued' ORDER BY seq",
+          )
+          .all()
+          .map((row) =>
+            String(row.message_json).includes(SAVED)
+              ? "saved"
+              : String(row.idempotency_key).split(":")[0],
+          );
+      } finally {
+        database.close();
+      }
+    };
+    let client: GatewayClient | undefined;
+    const send = (message: string) =>
+      client!.request("chat.send", {
+        sessionKey,
+        message,
+        idempotencyKey: randomUUID(),
+        deliver: false,
+      });
+    try {
+      await instance.startGateway();
+      client = await connectRestartClient(instance, {}, signal);
+      await client.request("sessions.create", {
+        key: sessionKey,
+        agentId: "main",
+        permissionMode: "full",
+      });
+      await send("Start three background commands.");
+      await vi.waitUntil(() => requests.length === 1, { timeout: 90_000 });
+      await vi.waitFor(() => expect(queued()).toEqual(["exec", "exec", "exec"]), {
+        timeout: 60_000,
+      });
+      await send(SAVED);
+      await vi.waitFor(() => expect(queued()).toEqual(["exec", "exec", "exec", "saved"]), {
+        timeout: 30_000,
+      });
+
+      // One more command finishes while the saved ones are still waiting.
+      commands = RESULTS.length;
+      const restart = async () => {
+        await client?.stopAndWait({ timeoutMs: 5_000 });
+        client = undefined;
+        const beforeRestart = hold;
+        await instance.stopGateway();
+        const before = requests.length;
+        hold = createDeferred();
+        beforeRestart.resolve();
+        await instance.startGateway();
+        client = await connectRestartClient(instance, {}, signal);
+        // This turn stays open, so no later command result can start.
+        await vi.waitUntil(() => requests.length > before, { timeout: 90_000 });
+      };
+      await restart();
+      const before = requests.length - 1;
+      const accepted = await Promise.race([
+        send(FRESH).then(
+          () => true,
+          () => false,
+        ),
+        delay(20_000, false, { signal }),
+      ]);
+      expect(accepted, "a new message is saved while older results wait").toBe(true);
+      await restart();
+      hold.resolve();
+      const turn = (text: string) =>
+        requests.findIndex((body, index) => index >= before && body.includes(text));
+      await vi.waitUntil(
+        () =>
+          [SAVED, FRESH, ...RESULTS.map(({ output }) => output)].every((text) => turn(text) >= 0),
+        { timeout: 90_000 },
+      );
+      await vi.waitFor(() => expect(queued()).toEqual([]), { timeout: 30_000 });
+
+      expect.soft(turn(SAVED), "people keep their order").toBeLessThan(turn(FRESH));
+      expect
+        .soft(turn(SAVED), "the saved message does not wait for every older result")
+        .toBeLessThan(Math.max(...RESULTS.map(({ output }) => turn(output))));
+      const last = requests.at(-1)!;
+      for (const text of [SAVED, FRESH, ...RESULTS.map(({ output }) => output)]) {
+        expect.soft(count(last, text), text).toBe(1);
+      }
+    } finally {
+      hold.resolve();
+      await client?.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
+      await instance.cleanup();
+      await model.close();
+    }
+  },
+);
