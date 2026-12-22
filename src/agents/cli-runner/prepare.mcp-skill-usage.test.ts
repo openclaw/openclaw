@@ -12,6 +12,7 @@ import { closeMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { waitForDiagnosticEventsDrained } from "../../infra/diagnostic-events.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { registerSkillUsageTracking } from "../../skills/runtime/skill-usage.js";
+import { writeWorkspaceSkills } from "../../skills/test-support/e2e-test-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   createClaudeMcpCliBackend,
@@ -24,15 +25,22 @@ import {
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
 
-it.each(["plain", "missing", "file URL", "@ reference"])(
-  "CLI MCP skill accounting: %s",
+it.each(["plain", "missing", "file URL", "@ reference", "toolsAllow", "toolExecutionAllow"])(
+  "CLI MCP skill access: %s",
   async (file) => {
     const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
     onTestFinished(() => fixture.cleanup());
     const { dir, sessionTarget } = fixture.session;
     const workspaceDir = join(dir, "workspace");
     mkdirSync(workspaceDir);
-    const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
+    const executionOnly = file === "toolExecutionAllow";
+    const { skillFilePath, snapshot } = createWeatherSkillFixture(
+      executionOnly ? workspaceDir : dir,
+      true,
+    );
+    if (executionOnly) {
+      await writeWorkspaceSkills(workspaceDir, [{ name: "calendar", description: "Events" }]);
+    }
     const config = {
       agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
       tools: { fs: { workspaceOnly: true } },
@@ -53,8 +61,29 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
       agentId: "main",
       provider: "claude-cli",
       workspaceDir,
-      cliToolAvailability: { native: [], openClaw: ["read", "write"] },
-      skillsSnapshot: snapshot,
+      ...(executionOnly
+        ? {
+            toolExecutionAllow: ["skills_read"],
+            sessionEntry: {
+              sessionId: sessionTarget.sessionId,
+              updatedAt: 0,
+              toolOverrides: { skills: { calendar: false } },
+            },
+          }
+        : file === "toolsAllow"
+          ? {
+              toolsAllow: ["skills_read"],
+              skillsSnapshot: {
+                ...snapshot,
+                prompt: "",
+                discoverySkills: snapshot.resolvedSkills,
+                resolvedSkills: [],
+              },
+            }
+          : {
+              cliToolAvailability: { native: [], openClaw: ["read", "write"] },
+              skillsSnapshot: snapshot,
+            }),
       sessionKey: sessionTarget.sessionKey,
     });
     onTestFinished(async () => {
@@ -97,7 +126,21 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
         denied,
       );
     }
-    expect(await call("read", { path, optional: true })).toMatchObject({
+    const skillOnly = file === "toolsAllow" || executionOnly;
+    if (executionOnly) {
+      expect(await call("skills_read", { name: "calendar" })).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining("not available") }] },
+      });
+    }
+    if (skillOnly) {
+      expect(await call("read", { path })).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining("not available") }] },
+      });
+    }
+    const result = skillOnly
+      ? await call("skills_read", { name: "weather" })
+      : await call("read", { path, optional: true });
+    expect(result).toMatchObject({
       result: {
         isError: false,
         content: [

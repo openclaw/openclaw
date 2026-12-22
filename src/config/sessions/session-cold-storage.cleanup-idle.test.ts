@@ -74,11 +74,11 @@ async function createFixture(prefix: string) {
   return { ...fixture, maintain: () => runSessionColdStorageMaintenance({ config }) };
 }
 
-it("skips preparation for recent and clean archived chats but picks up newly eligible history", async () => {
+it("skips preparation for recent, archived and protected chats until history becomes eligible", async () => {
   const root = tempDirs.make("openclaw-cold-recent-");
   const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
   databasePaths.push(storePath);
-  const { options } = await createSessionColdStorageFixture(storePath);
+  const { options, scope } = await createSessionColdStorageFixture(storePath);
   const config = maintenanceConfig(storePath);
   const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
   setTranscriptActivity(options, historicalId, Date.now());
@@ -94,6 +94,12 @@ it("skips preparation for recent and clean archived chats but picks up newly eli
   await runSessionColdStorageMaintenance({ config });
   expect(prepare).not.toHaveBeenCalled();
   setTranscriptActivity(options, currentId);
+  const reference = { ...scope, sessionKey: "agent:main:reference", sessionId: "reference" };
+  const entry = { sessionId: reference.sessionId, updatedAt: Date.now() };
+  replaceSessionEntrySync(reference, { ...entry, previousSessionId: currentId });
+  await runSessionColdStorageMaintenance({ config });
+  expect(prepare).not.toHaveBeenCalled();
+  replaceSessionEntrySync(reference, entry);
   await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
     archivedTranscripts: 1,
   });

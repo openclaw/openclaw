@@ -194,7 +194,8 @@ openclaw automations runs --all --status error --limit 20
 ```
 
 - `list` shows enabled jobs of all agents. `--all` adds disabled jobs. `--query` searches IDs, names, descriptions, and agents, but not prompts.
-- `show` accepts a job ID or exact name and prints a readable view. `get` prints the stored job as JSON.
+- `show` accepts a job ID, an exact job name, or the full display name from `list`. Name matching ignores case. IDs take precedence. If several jobs match, retry with one of the listed IDs.
+- `show` prints a readable view. `get` prints the stored job as JSON.
 - `list`, `show`, and `scratch` need `--json` for JSON. Most other commands always print JSON.
 
 ### Manual runs
@@ -309,7 +310,7 @@ openclaw automations create "*/30 * * * *" \
 
 Run `openclaw doctor --fix`. It updates old job fields, `cron.webhook` settings, and heartbeat jobs. See [Heartbeat migration](/gateway/heartbeat).
 
-If you still have `jobs.json`, `<name>-state.json`, or `runs/*.jsonl` files, install OpenClaw `2026.9.7` first, run `openclaw doctor --fix`, and then upgrade to the latest version.
+`openclaw doctor --fix` imports old `jobs.json` and `jobs-state.json` files and archives `runs/*.jsonl` history.
 
 `--wake` and `wakeMode` have no effect on scheduled jobs. For direct wakes, see [system events](/cli/system#system-event).
 

@@ -73,11 +73,11 @@ Status does not show a chat session's model override. Use [`/model status`](/con
 
 `--check` exit codes:
 
-| Code | Meaning                                                                                                 |
-| ---- | ------------------------------------------------------------------------------------------------------- |
-| `0`  | No auth or runtime issue found, and no selected credential is expiring. A model request can still fail. |
-| `1`  | Missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness.     |
-| `2`  | A selected credential is expiring.                                                                      |
+| Code | Meaning                                                                                                                        |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `0`  | No auth or runtime issue found, and no selected credential is expiring. A model request can still fail.                        |
+| `1`  | No default model resolves, missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness. |
+| `2`  | A selected credential is expiring.                                                                                             |
 
 A command failure also exits nonzero, and can return an error instead of the JSON status object. Check the exit code before you parse the output.
 
