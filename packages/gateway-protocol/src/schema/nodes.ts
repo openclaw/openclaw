@@ -66,6 +66,7 @@ export const NodeHostStatsPayloadSchema = Type.Refine(
     memoryFreeBytes: Type.Integer({ minimum: 0 }),
     diskTotalBytes: Type.Optional(Type.Integer({ minimum: 0 })),
     diskAvailableBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+    diskAvailableWithPurgeableBytes: Type.Optional(Type.Integer({ minimum: 0 })),
     cpuModel: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
     uptimeMs: Type.Optional(Type.Integer({ minimum: 0 })),
     networkRxBytes: Type.Optional(Type.Integer({ minimum: 0 })),

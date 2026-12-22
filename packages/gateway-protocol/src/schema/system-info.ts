@@ -47,6 +47,7 @@ export const SystemInfoResultSchema = closedObject({
   processMemory: Type.Optional(GatewayProcessMemorySchema),
   diskTotalBytes: Type.Optional(Type.Integer()),
   diskAvailableBytes: Type.Optional(Type.Integer()),
+  diskAvailableWithPurgeableBytes: Type.Optional(Type.Integer()),
   diskPath: Type.Optional(Type.String()),
   disks: Type.Optional(
     Type.Array(

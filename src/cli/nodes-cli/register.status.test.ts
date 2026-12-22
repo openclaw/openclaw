@@ -28,6 +28,11 @@ const hostStats: NodeHostStats = {
   diskAvailableBytes: Math.round(1.2 * 1024 ** 4),
   updatedAtMs: now - 27 * 24 * 60 * 60 * 1000,
 };
+const purgeableStats: NodeHostStats = {
+  ...hostStats,
+  diskAvailableBytes: 16 * 1024 ** 3,
+  diskAvailableWithPurgeableBytes: 452 * 1024 ** 3,
+};
 const memoryStats: NodeHostStats = {
   cpuCount: 2,
   memoryTotalBytes: 1024 ** 3,
@@ -45,6 +50,7 @@ describe.each(["status", "describe"])("nodes %s rendering", (command) => {
   it.each([
     ["connected", true, hostStats, "1.2.3", "v1.2.3"],
     ["last known", false, hostStats, "v1.2.3", "v1.2.3"],
+    ["purgeable disk", true, purgeableStats, "1.2.3", "v1.2.3"],
     ["memory only", true, memoryStats, "canary", "canary"],
     ["unavailable", false, undefined, "  V1.2.3  ", "V1.2.3"],
   ] as const)(
@@ -68,6 +74,8 @@ describe.each(["status", "describe"])("nodes %s rendering", (command) => {
       expect(output).toContain(`core ${display} · ui ${display}`);
       if (stats === hostStats) {
         expect(output).toContain("load 3.2/24 · mem 151/192 GB · disk 1.2 TB free");
+      } else if (stats === purgeableStats) {
+        expect(output).toContain("disk 16 GB free (452 GB with purgeable)");
       } else if (stats) {
         expect(output).toContain("mem 512 MB/1.0 GB");
         expect(output).not.toContain("load ");

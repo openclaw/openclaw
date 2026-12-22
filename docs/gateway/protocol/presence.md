@@ -97,6 +97,12 @@ CLI node hosts and the macOS app report resource use when they connect and then 
 | `memoryTotalBytes`, `memoryFreeBytes`  | Integer bytes. Free cannot exceed total. On macOS, free memory includes reclaimable memory. |
 | `diskTotalBytes`, `diskAvailableBytes` | Optional, sent together. They describe the volume that holds the home directory.            |
 
+`diskAvailableBytes` is what an ordinary write can use now. On macOS, hosts can also send
+`diskAvailableWithPurgeableBytes`, the larger figure that Finder and System Settings show. They
+send it only when the Gateway advertises `node-host-stats-purgeable-disk-v1` and the value is
+above `diskAvailableBytes`. Use it for display, not to check whether a write will fit. The saved
+offline sample leaves it out.
+
 Clients read the values as `hostStats` in `node.list` and `node.describe`, and receive
 `node.hostStats` events with `{ nodeId, hostStats }`. `updatedAtMs` is Gateway time. For an
 offline node, `hostStats` holds the last saved sample, which can be old; show its age.

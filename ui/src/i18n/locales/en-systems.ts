@@ -109,6 +109,7 @@ const enSystems = {
     deviceCountOne: "1 device",
     busyLoad: "busy · load {load}",
     free: "{value} free",
+    diskPurgeableTitle: "{value} available now, {withPurgeable} including space macOS can purge",
     sessionCount: "{count} sessions",
     sessionCountOne: "1 session",
     canDo: "Can do",

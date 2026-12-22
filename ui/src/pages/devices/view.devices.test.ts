@@ -671,6 +671,46 @@ describe("devices inventory rendering", () => {
     ).toEqual(["Manual wake required", "Disconnected"]);
   });
 
+  it("keeps the disk row the same height whether or not macOS reports purgeable space", () => {
+    const row = (platform: string, diskAvailableWithPurgeableBytes?: number) =>
+      getSettingsRow(
+        getInventorySection(
+          renderDevicesContainer({
+            nodes: [
+              {
+                nodeId: "host",
+                displayName: "Disk host",
+                platform,
+                connected: true,
+                paired: true,
+                hostStats: {
+                  ...createOfflineDeviceNode().hostStats,
+                  loadAverage: undefined,
+                  diskTotalBytes: 500 * 1024 ** 3,
+                  diskAvailableBytes: 16 * 1024 ** 3,
+                  ...(diskAvailableWithPurgeableBytes ? { diskAvailableWithPurgeableBytes } : {}),
+                },
+              },
+            ],
+          }),
+        ),
+        "Disk host",
+      );
+    const reading = (element: Element) => [
+      element.querySelector(".device-resource--disk .device-resource__label")?.textContent,
+      element.querySelector(".device-resource__purgeable")?.textContent,
+    ];
+
+    const reported = row("macOS 27.2.1", 452 * 1024 ** 3);
+    expect(reading(reported)).toEqual(["16 GB free", "452 GB with purgeable"]);
+    expect(reported.querySelector(".device-entry__alerts")?.textContent).toContain(
+      "Disk 16 GB free",
+    );
+    expect(reported.querySelector(".device-entry__alerts")?.textContent).not.toContain("purgeable");
+    expect(reading(row("macOS 27.2.1"))).toEqual(["16 GB free", "\u00a0"]);
+    expect(reading(row("linux"))).toEqual(["16 GB free", undefined]);
+  });
+
   it("preserves the slot-less exec affordance through node inventory", () => {
     const container = renderDevicesContainer({
       nodes: [

@@ -2,6 +2,7 @@ import os from "node:os";
 import type { NodeHostStatsPayload } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { tryReadDiskSpace } from "../infra/disk-space.js";
 import { readHostFreeMemoryBytes } from "../infra/host-memory.js";
+import { tryReadDiskAvailableWithPurgeable } from "../infra/macos-purgeable-disk.js";
 import { readNetworkCounters } from "../infra/network-counters.js";
 
 function clampFinite(value: number, maximum = Number.MAX_SAFE_INTEGER): number {
@@ -38,11 +39,20 @@ export function sampleNodeHostStats(diskPath = os.homedir()): NodeHostStatsPaylo
 /** Adds the machine facts and network counters that Gateways advertising host-stats details accept. */
 export async function sampleNodeHostStatsDetails(
   diskPath = os.homedir(),
+  options: { purgeableDisk?: boolean } = {},
 ): Promise<NodeHostStatsPayload> {
-  const network = await readNetworkCounters();
+  const stats = sampleNodeHostStats(diskPath);
+  const { diskTotalBytes: totalBytes, diskAvailableBytes: availableBytes } = stats;
+  const [network, diskAvailableWithPurgeableBytes] = await Promise.all([
+    readNetworkCounters(),
+    options.purgeableDisk && totalBytes !== undefined && availableBytes !== undefined
+      ? tryReadDiskAvailableWithPurgeable(diskPath, { availableBytes, totalBytes })
+      : undefined,
+  ]);
   const cpuModel = os.cpus()[0]?.model.trim().slice(0, 256);
   return {
-    ...sampleNodeHostStats(diskPath),
+    ...stats,
+    ...(diskAvailableWithPurgeableBytes !== undefined ? { diskAvailableWithPurgeableBytes } : {}),
     ...(cpuModel ? { cpuModel } : {}),
     uptimeMs: Math.round(clampFinite(os.uptime() * 1000)),
     ...(network ? { networkRxBytes: network.rxBytes, networkTxBytes: network.txBytes } : {}),

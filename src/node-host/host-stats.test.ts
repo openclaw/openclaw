@@ -2,6 +2,7 @@ import os from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { validateNodeHostStatsPayload } from "../../packages/gateway-protocol/src/index.js";
 import * as diskSpace from "../infra/disk-space.js";
+import * as purgeableDisk from "../infra/macos-purgeable-disk.js";
 import { persistedNodeHostStats } from "../shared/node-host-stats.js";
 import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 
@@ -67,6 +68,37 @@ it.each([
   expect(stats).not.toHaveProperty("loadAverage");
   expect(stats).not.toHaveProperty("diskTotalBytes");
   expect(stats).not.toHaveProperty("diskAvailableBytes");
+});
+
+it("reports purgeable space beside the writable figure only when asked to", async () => {
+  vi.spyOn(diskSpace, "tryReadDiskSpace").mockReturnValue({
+    targetPath: "/home",
+    checkedPath: "/home",
+    totalBytes: 500,
+    availableBytes: 16,
+  });
+  const read = vi.spyOn(purgeableDisk, "tryReadDiskAvailableWithPurgeable").mockResolvedValue(485);
+
+  const plain = await sampleNodeHostStatsDetails("/home");
+  expect(plain).not.toHaveProperty("diskAvailableWithPurgeableBytes");
+  expect(read).not.toHaveBeenCalled();
+
+  const stats = await sampleNodeHostStatsDetails("/home", { purgeableDisk: true });
+  expect(stats).toMatchObject({
+    diskTotalBytes: 500,
+    diskAvailableBytes: 16,
+    diskAvailableWithPurgeableBytes: 485,
+  });
+  expect(validateNodeHostStatsPayload(stats)).toBe(true);
+  expect(validateNodeHostStatsPayload({ ...stats, diskAvailableWithPurgeableBytes: 15 })).toBe(
+    false,
+  );
+  expect(validateNodeHostStatsPayload({ ...stats, diskAvailableWithPurgeableBytes: 501 })).toBe(
+    false,
+  );
+  expect(persistedNodeHostStats({ ...stats, updatedAtMs: 1 })).not.toHaveProperty(
+    "diskAvailableWithPurgeableBytes",
+  );
 });
 
 it("adds machine facts that the wire contract accepts and stored rows leave out", async () => {

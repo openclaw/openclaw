@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { validateSystemInfoResult } from "../../../packages/gateway-protocol/src/index.js";
 import * as diskSpace from "../../infra/disk-space.js";
+import * as purgeableDisk from "../../infra/macos-purgeable-disk.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -95,6 +96,25 @@ describe("system.info", () => {
     sampleElapsed = Math.max(sampleElapsed, performance.now());
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it("keeps writable disk space and adds the figure that includes purgeable space", async () => {
+    vi.spyOn(diskSpace, "tryReadDiskSpace").mockImplementation((targetPath) => ({
+      targetPath,
+      checkedPath: targetPath,
+      totalBytes: 500,
+      availableBytes: 16,
+    }));
+    vi.spyOn(purgeableDisk, "tryReadDiskAvailableWithPurgeable").mockResolvedValue(485);
+    const respond = vi.fn();
+    await requestSystemInfo(respond);
+    const payload = respond.mock.calls[0]?.[1];
+    expect(validateSystemInfoResult(payload)).toBe(true);
+    expect(payload).toMatchObject({
+      diskTotalBytes: 500,
+      diskAvailableBytes: 16,
+      diskAvailableWithPurgeableBytes: 485,
+    });
   });
 
   it("returns a schema-valid host resource snapshot", async () => {

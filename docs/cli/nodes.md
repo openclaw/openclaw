@@ -34,7 +34,7 @@ openclaw nodes describe --node <idOrNameOrIp>
 
 `status` and `list` accept `--connected` and `--last-connected <duration>` (for example `24h` or `7d`).
 
-Host stats look like `load 3.2/24 · mem 151/192 GB · disk 1.2 TB free`: 1-minute load over CPU count, memory used over total, and free disk. Offline nodes show their last known stats with an age. See [Node host stats](/gateway/protocol/presence#node-host-stats) and [Active computer presence](/nodes/presence).
+Host stats look like `load 3.2/24 · mem 151/192 GB · disk 1.2 TB free`: 1-minute load over CPU count, memory used over total, and free disk. When macOS reports purgeable space, the disk part also shows the larger figure that includes it, such as `disk 16 GB free (452 GB with purgeable)`. Offline nodes show their last known stats with an age. See [Node host stats](/gateway/protocol/presence#node-host-stats) and [Active computer presence](/nodes/presence).
 
 ## Pairing
 

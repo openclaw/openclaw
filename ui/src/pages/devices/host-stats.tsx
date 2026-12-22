@@ -17,6 +17,7 @@ type HostResources = Pick<
   | "memoryFreeBytes"
   | "diskTotalBytes"
   | "diskAvailableBytes"
+  | "diskAvailableWithPurgeableBytes"
 >;
 type Resource = {
   name: "load" | "memory" | "disk";
@@ -24,11 +25,12 @@ type Resource = {
   label: string;
   value: string;
   title: string;
+  purgeable?: string;
   warn?: number;
   danger?: number;
 };
 
-function resourceValues(stats: HostResources | null | undefined): Resource[] {
+function resourceValues(stats: HostResources | null | undefined, isMac = false): Resource[] {
   if (!stats) {
     return [];
   }
@@ -68,12 +70,25 @@ function resourceValues(stats: HostResources | null | undefined): Resource[] {
   ) {
     const available = formatResourceBytes(stats.diskAvailableBytes);
     const total = formatResourceBytes(stats.diskTotalBytes);
+    const withPurgeable =
+      stats.diskAvailableWithPurgeableBytes === undefined
+        ? undefined
+        : formatResourceBytes(stats.diskAvailableWithPurgeableBytes);
     resources.push({
       name: "disk",
       percent: (1 - stats.diskAvailableBytes / stats.diskTotalBytes) * 100,
       label: t("devices.inventory.diskFact"),
       value: t("devices.inventory.diskLabel", { available }),
-      title: t("devices.inventory.diskTitle", { available, total }),
+      purgeable:
+        withPurgeable === undefined
+          ? isMac
+            ? "\u00a0"
+            : undefined
+          : t("devices.inventory.diskPurgeableLabel", { withPurgeable }),
+      title:
+        withPurgeable === undefined
+          ? t("devices.inventory.diskTitle", { available, total })
+          : t("devices.inventory.diskPurgeableTitle", { available, withPurgeable, total }),
     });
   }
   return resources;
@@ -111,8 +126,11 @@ export function HostPressure(props: { stats: HostResources | null | undefined })
 export function HostStats(props: {
   stats: HostResources | null | undefined;
   lastKnownAtMs?: number;
+  platform?: string;
 }) {
-  const resources = createMemo(() => resourceValues(props.stats));
+  const resources = createMemo(() =>
+    resourceValues(props.stats, /^(mac|darwin)/iu.test(props.platform ?? "")),
+  );
   const lastKnown = () =>
     props.lastKnownAtMs === undefined
       ? undefined
@@ -151,6 +169,9 @@ function ResourceFact(props: { resource: Resource; lastKnown?: string; note?: st
           tone={props.lastKnown === undefined ? pressureTone(props.resource) : "stale"}
           label={title()}
         />
+        <Show when={props.resource.purgeable}>
+          <span class="device-resource__purgeable">{props.resource.purgeable}</span>
+        </Show>
       </span>
       <Show when={props.note}>
         <span class="device-resource__note">{props.note}</span>

@@ -93,6 +93,9 @@ const enDevices = {
       memoryTitle: "Memory: {used} used / {total} total",
       diskLabel: "{available} free",
       diskTitle: "Disk: {available} available / {total} total",
+      diskPurgeableLabel: "{withPurgeable} with purgeable",
+      diskPurgeableTitle:
+        "Disk: {available} available now, {withPurgeable} including space macOS can purge / {total} total",
       cleanupStale: "Clean up {count} stale",
       pendingApproval: "Pending approval",
       empty: "No paired devices yet.",

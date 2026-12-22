@@ -3,8 +3,15 @@ export function hasValidNodeHostResources(stats: {
   memoryTotalBytes: number;
   diskTotalBytes?: number;
   diskAvailableBytes?: number;
+  diskAvailableWithPurgeableBytes?: number;
 }): boolean {
+  const withPurgeable = stats.diskAvailableWithPurgeableBytes;
   return (
+    (withPurgeable === undefined ||
+      (stats.diskTotalBytes !== undefined &&
+        stats.diskAvailableBytes !== undefined &&
+        withPurgeable >= stats.diskAvailableBytes &&
+        withPurgeable <= stats.diskTotalBytes)) &&
     stats.memoryFreeBytes <= stats.memoryTotalBytes &&
     (stats.diskTotalBytes === undefined
       ? stats.diskAvailableBytes === undefined
