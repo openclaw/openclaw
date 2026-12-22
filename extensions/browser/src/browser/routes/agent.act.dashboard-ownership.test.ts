@@ -288,6 +288,7 @@ describe("dashboard action ownership", () => {
         closeListeners.delete(listener);
       },
       context: () => ({
+        browser: () => null,
         newCDPSession: async () => {
           const session = Object.assign(new EventEmitter(), {
             send: vi.fn(async (method: string) => {

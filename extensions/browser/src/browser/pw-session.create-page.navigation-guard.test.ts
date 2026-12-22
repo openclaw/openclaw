@@ -137,6 +137,7 @@ function installBrowserMocks() {
       targetLookupError = new Error("Target lookup failed");
     },
     disconnect: () => browserEvents.emit("disconnected"),
+    emitPage: (event: string, value: unknown) => pageEvents.emit(event, value),
     mainFrame,
     pushOpenPage: () => openPages.push(page),
   };
@@ -530,6 +531,65 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     await rejected;
     expect(f.pageGoto).not.toHaveBeenCalled();
     await expectClaimReleased();
+  });
+  it("starts the navigation within its timeout when browser-level interception never answers", async () => {
+    vi.useFakeTimers();
+    const hung = Object.assign(new EventEmitter(), {
+      send: async (method: string) =>
+        method === "Fetch.enable" ? await new Promise(() => {}) : {},
+      detach: vi.fn(async () => {}),
+    });
+    const browser = f.page.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: async () => hung });
+    const task = navigate({ timeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.pageGoto).toHaveBeenCalledWith(publicUrl, { timeout: 1000 });
+    vi.useRealTimers();
+    await expect(task).resolves.toBeNull();
+  });
+  it("captures a navigation download within its timeout when browser-level interception never answers", async () => {
+    vi.useFakeTimers();
+    const hung = Object.assign(new EventEmitter(), {
+      send: async (method: string) =>
+        method === "Fetch.enable" ? await new Promise(() => {}) : {},
+      detach: vi.fn(async () => {}),
+    });
+    const browser = f.page.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: async () => hung });
+    f.pushOpenPage();
+    const saveAs = vi.fn(async () => {
+      throw new Error("download save stub");
+    });
+    f.pageGoto.mockImplementationOnce(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 700);
+      });
+      f.emitPage("download", {
+        url: () => "https://93.184.216.34/export.csv",
+        suggestedFilename: () => "export.csv",
+        saveAs,
+        cancel: async () => {},
+      });
+      throw new Error("page.goto: Download is starting");
+    });
+    const task = pwAi
+      .navigateViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl,
+        url: publicUrl,
+        timeoutMs: 1000,
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.waitFor(() => expect(saveAs).toHaveBeenCalledOnce());
+    vi.useRealTimers();
+    expect(String(await task)).toContain("download save stub");
   });
   it("surfaces navigation interception cleanup failure while the page remains open", async () => {
     const error = cleanupFailure(false);

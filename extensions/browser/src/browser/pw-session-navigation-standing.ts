@@ -24,9 +24,11 @@ function networkOrigin(url: string): string | undefined {
 export function createStandingNavigationPolicy() {
   let policy: BrowserNavigationPolicyOptions | undefined;
   let denialLogged = false;
+  const frames = new Set<string>();
   const frameOrigins = new Map<string, string>();
   const pageRequested = new Map<string, string>();
   const frameCommitted = (frameId: string, url: string) => {
+    frames.add(frameId);
     const origin = networkOrigin(url);
     if (origin) {
       frameOrigins.set(frameId, origin);
@@ -52,8 +54,11 @@ export function createStandingNavigationPolicy() {
     },
     frameCommitted,
     seed,
-    /** Follow one target's frames; returns the unsubscribe. */
+    hasFrame: (frameId: string) => frames.has(frameId),
     observe(events: EventEmitter) {
+      const attached = (event: { frameId: string }) => {
+        frames.add(event.frameId);
+      };
       const committed = (event: { frame: { id: string; url: string } }) => {
         frameCommitted(event.frame.id, event.frame.url);
       };
@@ -64,14 +69,17 @@ export function createStandingNavigationPolicy() {
       const removed = (event: { frameId: string; reason?: string }) => {
         // A frame swapping process keeps its place; its new target reports it.
         if (event.reason !== "swap") {
+          frames.delete(event.frameId);
           frameOrigins.delete(event.frameId);
           pageRequested.delete(event.frameId);
         }
       };
+      events.on("Page.frameAttached", attached);
       events.on("Page.frameNavigated", committed);
       events.on("Page.frameRequestedNavigation", requested);
       events.on("Page.frameDetached", removed);
       return () => {
+        events.off("Page.frameAttached", attached);
         events.off("Page.frameNavigated", committed);
         events.off("Page.frameRequestedNavigation", requested);
         events.off("Page.frameDetached", removed);
