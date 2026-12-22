@@ -8647,7 +8647,7 @@ extension NodeAppModel {
                     lastToken: self.apnsLastRegisteredTokenHex,
                     lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
         }
-        @MainActor @Sendable func sameOwner() -> Bool {
+        @MainActor func sameOwner() -> Bool {
             shouldContinue() && self.gatewayConnected && self.gatewayRouteGeneration == generation &&
                 self.apnsDeviceTokenHex == token && NotificationServingPreference.isEnabled() &&
                 AgentFinishedNotification.enabled == agentFinished &&
@@ -8691,7 +8691,7 @@ extension NodeAppModel {
         defer {
             if usesRelayTransport, self.relayPublication?.id == attemptID { self.relayPublication = nil }
         }
-        @MainActor @Sendable func current() -> Bool {
+        @MainActor func current() -> Bool {
             sameOwner() && (!usesRelayTransport || self.relayPublication?.id == attemptID)
         }
 
