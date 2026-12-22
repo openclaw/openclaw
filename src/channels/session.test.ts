@@ -44,21 +44,6 @@ describe("recordInboundSession", () => {
     updateRoute.mockReset().mockResolvedValue(null);
   });
 
-  it("forwards the expected title owner to the metadata writer", async () => {
-    const expectedTitle = {
-      sessionId: "s1",
-      lifecycleRevision: null,
-      label: null,
-      displayName: "New Thread",
-      topicName: "New Thread",
-    };
-    await record({ createIfMissing: false, expectedTitle });
-    expect(recordMeta).toHaveBeenCalledWith(
-      expect.objectContaining({ createIfMissing: false, expectedTitle }),
-      { keepDeliveryRoute: false },
-    );
-  });
-
   it("settles metadata persistence before returning to the dispatcher", async () => {
     const started = createDeferred();
     const writer = createDeferred<null>();

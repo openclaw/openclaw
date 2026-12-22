@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createWizardPrompter as buildWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { PreparedModelCatalogConfigReplacedError } from "../agents/prepared-model-catalog.errors.js";
@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import * as programArgs from "../daemon/program-args.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { expectCallCount, expectNoCalls, mockCall } from "../test-utils/mock-call-assertions.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
@@ -35,6 +36,16 @@ type DefaultModelAuthStatus = Awaited<
 >;
 
 const runExec = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
 vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runExec,
@@ -458,7 +469,7 @@ describe("finalizeSetupWizard", () => {
     );
   });
 
-  it("advertises LAN Control UI links while probing the local gateway", async () => {
+  it("advertises LAN Control UI links but uses loopback for probes and terminal chat", async () => {
     probeGatewayReachable.mockResolvedValue({ ok: true });
     resolveAdvertisedControlUiLinks.mockResolvedValueOnce({
       httpUrl: "http://10.211.55.3:18789/",
@@ -472,7 +483,7 @@ describe("finalizeSetupWizard", () => {
     await finalize("advanced", {
       opts: { skipHealth: false, skipUi: false },
       nextConfig: { gateway: { bind: "lan" } },
-      settings: { bind: "lan" },
+      settings: { bind: "lan", gatewayToken: "test-token" },
       prompter,
     });
 
@@ -482,6 +493,7 @@ describe("finalizeSetupWizard", () => {
     expect(probeGatewayReachable).toHaveBeenCalledWith(
       expect.objectContaining({ url: "ws://127.0.0.1:18789" }),
     );
+    expect(runTui).toHaveBeenCalledWith(expect.objectContaining(sessionGatewayTuiTarget));
     expectNoteContains(prompter, "http://10.211.55.3:18789/", "Control UI");
     expectNoteContains(prompter, "ws://10.211.55.3:18789", "Control UI");
     expect(inspectWindowsGatewayFirewall).not.toHaveBeenCalled();
@@ -977,6 +989,57 @@ describe("finalizeSetupWizard", () => {
         );
       });
     });
+  });
+
+  describe("inside a distrobox that shares the host's user manager", () => {
+    beforeEach(() => {
+      setHostUserRuntime("shared");
+      for (const [key, value] of Object.entries(distroboxTestEnv)) {
+        vi.stubEnv(key, value);
+      }
+    });
+    afterEach(() => {
+      setHostUserRuntime("absent");
+    });
+
+    it.each([
+      [undefined, true],
+      [true, true],
+      [false, true],
+      [false, false],
+    ] as const)(
+      "points recovery at the foreground gateway (installDaemon=%s, systemd=%s)",
+      async (installDaemon, systemd) => {
+        await withMockedPlatform("linux", async () => {
+          isSystemdUserServiceAvailable.mockResolvedValueOnce(systemd);
+          const prompter = createLaterPrompter();
+          await finalize("quickstart", {
+            opts: { installDaemon, skipHealth: false, skipUi: !systemd },
+            prompter,
+          });
+
+          expect(gatewayServiceInstall).not.toHaveBeenCalled();
+          if (installDaemon === false) {
+            expectNoteNotContains(prompter, "Gateway install blocked");
+            expectNoCalls(
+              readSystemdUserLingerStatus,
+              gatewayServiceIsLoaded,
+              gatewayServiceReadCommand,
+              gatewayServiceRestart,
+              startGatewayService,
+            );
+          } else {
+            expectNoteContains(prompter, "Gateway install blocked", "Gateway service");
+          }
+          expectNoteContains(prompter, "Start now: openclaw gateway run", "Gateway");
+          expectNoteNotContains(prompter, "openclaw gateway install --force");
+          expectNoteNotContains(prompter, "openclaw onboard --install-daemon");
+          const outro = String(vi.mocked(prompter.outro).mock.calls.at(-1)?.[0]);
+          expect(outro).toContain("Start now: openclaw gateway run");
+          expect(outro).not.toMatch(/install --force|--install-daemon/);
+        });
+      },
+    );
   });
 
   it("installs a missing gateway service when onboarding resumes before installation", async () => {

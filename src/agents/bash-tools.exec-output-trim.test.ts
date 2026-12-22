@@ -140,6 +140,104 @@ describe("bash-tools exec output trim (0 ms condensation + head/tail + spill)", 
     expect(rendered).not.toMatch(/lines \d+-\d+ folded/);
   });
 
+  it("keeps distinct error lines from the folded middle with their raw line numbers", () => {
+    const lines = Array.from(
+      { length: 300 },
+      (_, i) => `step-${distinctTag(i)}: ${"x".repeat(50)}`,
+    );
+    lines[149] = "src/auth.ts(12,3): error TS2322: Type 'string' is not assignable";
+    lines[159] = "TypeError: session is undefined";
+    const raw = lines.join("\n");
+    const plan = planExecOutputTrim(raw, { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-errors.log" });
+    expect(rendered).toContain("[2 of 2 possible errors from the folded output:]");
+    expect(rendered).toContain(`  150: ${lines[149]}`);
+    expect(rendered).toContain(`  160: ${lines[159]}`);
+    expect(rendered).toMatch(/lines \d+-\d+ folded/);
+    expect(rendered.length).toBeLessThan(raw.length * 0.35);
+
+    const capped = planExecOutputTrim(raw, { command: "pnpm build", retentionCapDropped: true });
+    const cappedText = renderExecOutputTrim(capped!, { path: "/tmp/openclaw-exec-errors.log" });
+    expect(cappedText).toContain("TypeError: session is undefined");
+    expect(cappedText).not.toContain("160: TypeError");
+  });
+
+  it("bounds folded error lines when most of the output is errors", () => {
+    const raw = Array.from(
+      { length: 600 },
+      (_, i) => `ERROR ${distinctTag(i)}: ${"y".repeat(60)}`,
+    ).join("\n");
+    const plan = planExecOutputTrim(raw, { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-many.log" });
+    expect(rendered).toMatch(/\[\d+ of \d+ possible errors/);
+    expect(rendered.length).toBeLessThanOrEqual(12_500);
+  });
+
+  it("keeps an error buried inside a long folded line", () => {
+    const lines = Array.from(
+      { length: 10 },
+      (_, i) => `row-${distinctTag(i)}:${"x".repeat(1_000)}`,
+    );
+    lines[5] = `${"a".repeat(600)} fatal: disk full ${"b".repeat(600)}`;
+    const plan = planExecOutputTrim(lines.join("\n"), { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-long.log" });
+    expect(rendered).toMatch(/ {2}6: ….*fatal: disk full/);
+    expect(rendered).not.toContain(lines[5]);
+  });
+
+  it.each([1_394, 1_397])("keeps an error that crosses the character cut (at %i)", (lead) => {
+    const line = `${"x".repeat(lead)} fatal: disk full ${"y".repeat(5_000)}`;
+    const plan = planExecOutputTrim(line, { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-cut.log" });
+    expect(rendered).toContain("fatal: disk full");
+  });
+
+  // The second lead puts "0 failed" in the part hidden only after making room for errors.
+  it.each([1_000, 1_200])("keeps every hidden error on one long line (at %i)", (lead) => {
+    const line = `${"x".repeat(lead)} 0 failed ${"y".repeat(2_000)} fatal: disk full ${"z".repeat(3_000)}`;
+    const plan = planExecOutputTrim(line, { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-prefer.log" });
+    expect(rendered).toContain("fatal: disk full");
+  });
+
+  it("does not let repeated errors on one line crowd out a different one", () => {
+    const repeated = `progress ERROR ${"x".repeat(85)}`.repeat(30);
+    const line = `${repeated} fatal: disk full ${"z".repeat(3_000)}`;
+    const plan = planExecOutputTrim(line, { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-repeat.log" });
+    expect(rendered).toContain("fatal: disk full");
+  });
+
+  it("keeps errors that differ only in numbers or after a long shared prefix", () => {
+    const lines = Array.from(
+      { length: 300 },
+      (_, i) => `step-${distinctTag(i)}: ${"x".repeat(50)}`,
+    );
+    const prefix = `ERROR in ${"packages/shared/".repeat(6)}`;
+    const longPrefix = `ERROR in ${"packages/generated/".repeat(20)}`;
+    lines.splice(150, 0, "ERROR: HTTP 401", "ERROR: HTTP 503", `${prefix}a.ts`, `${prefix}b.ts`);
+    lines.splice(160, 0, "ERROR: HTTP 401", `${longPrefix}first.ts`, `${longPrefix}second.ts`);
+    const plan = planExecOutputTrim(lines.join("\n"), { command: "pnpm build" });
+    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-distinct.log" });
+    expect(rendered).toContain("[6 of 7 possible errors");
+    for (const error of ["ERROR: HTTP 401", "ERROR: HTTP 503", `${prefix}a.ts`, `${prefix}b.ts`]) {
+      expect(rendered.split(error)).toHaveLength(2);
+    }
+    expect(rendered).toContain("/first.ts");
+    expect(rendered).toContain("/second.ts");
+  });
+
+  it("keeps errors within the size limit when the first line is oversized", () => {
+    const lines = [
+      `start ${"z".repeat(11_500)}`,
+      ...Array.from({ length: 600 }, (_, i) => `ERROR ${distinctTag(i)}: ${"y".repeat(60)}`),
+      "done",
+    ];
+    const plan = planExecOutputTrim(lines.join("\n"), { command: "pnpm build" });
+    expect(plan!.templateText.length).toBeLessThanOrEqual(12_050);
+    expect(plan!.templateText).toMatch(/\[\d+ of \d+ possible errors/);
+  });
+
   it("never trims foreground output when no spill file exists or when the spill file hit its limit", () => {
     const raw = Array.from(
       { length: 300 },
@@ -196,6 +294,8 @@ describe("bash-tools exec output trim (0 ms condensation + head/tail + spill)", 
         "for (let i = 1; i <= 260; i++) {",
         "  if (i === 130) {",
         '    console.log("NEEDLE_IN_MIDDLE: token=abc123def456 failure_code=E_TIMEOUT");',
+        "  } else if (i === 140) {",
+        '    console.log("ERROR: upload returned HTTP 503");',
         "  } else {",
         '    console.log(`log-${tag(i)} worker-${tag(i * 3)} payload-${"q".repeat(65)}-${tag(i * 7)}`);',
         "  }",
@@ -241,6 +341,8 @@ describe("bash-tools exec output trim (0 ms condensation + head/tail + spill)", 
       expect(visibleText).toContain("FOOTER: suite finished with 1 failure");
       expect(visibleText).toContain("(Command exited with code 1)");
       expect(visibleText).toContain(`Full output: ${spillPath}`);
+
+      expect(visibleText).toContain("  141: ERROR: upload returned HTTP 503");
 
       const rangeMatch = /lines (\d+)-(\d+) folded/.exec(visibleText);
       expect(rangeMatch).not.toBeNull();

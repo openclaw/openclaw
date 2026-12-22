@@ -111,8 +111,6 @@ export type CreateUserTurnTranscriptRecorderParams = {
   trackInputCompletion?: boolean;
   pendingInputReplaySourceSessionKeys?: readonly string[];
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
-  /** Original source bytes remain represented in this collected input. */
-  pendingInputSourcesAreLossless?: true;
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   resolveInput?: UserTurnInputResolver;
@@ -124,7 +122,6 @@ export type CreateUserTurnTranscriptRecorderParams = {
   onPersistenceError?: (error: unknown) => void;
   onMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
   onInputSubmitted?: () => void | Promise<void>;
-  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
   onOriginalInputCommitted?: (commit: UserTurnOriginalInputCommit) => void;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
@@ -143,6 +140,11 @@ type UserTurnPersistenceOptions = {
 export type PreparedModelPromptProjection = {
   intent: { anchor: TranscriptEntryAnchor; text: string };
   onCommitted: (result: SessionMessageRewriteResult | null) => Promise<PersistedUserTurnMessage>;
+};
+
+export type VoiceTranscriptRedelivery = {
+  transcript: string;
+  restore: (original: string) => void;
 };
 
 export type UserTurnTranscriptRecorder = {
@@ -164,6 +166,7 @@ export type UserTurnTranscriptRecorder = {
   >;
   stageApproved?: (options: {
     runId: string;
+    voiceRedelivery?: VoiceTranscriptRedelivery;
     recoverySource?: import("../gateway/operator-run-recovery-source.codec.js").QueuedOperatorRecoverySource;
     scriptWakeOrigin?: import("../auto-reply/reply/session-event-contract.js").ScriptWakeOrigin;
     recoverQueuedInput?: Pick<

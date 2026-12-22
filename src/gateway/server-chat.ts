@@ -388,11 +388,11 @@ export function createAgentEventHandler({
     clearPendingTerminalLifecycleError(evt.runId, evt.lifecycleGeneration);
     const terminalPersistence =
       sessionKey && projectSessionLifecycle
-        ? persistGatewaySessionLifecycleEventForEvent({
+        ? sessionLifecyclePublisher.persist({
             sessionKey,
             agentId: sessionAgentId,
             event: evt,
-            ...(clientRunId !== evt.runId ? { clientRunId } : {}),
+            clientRunId,
           })
         : undefined;
     if (!replyDispatchOwnsCompletion) {

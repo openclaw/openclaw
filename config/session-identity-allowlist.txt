@@ -243,7 +243,7 @@ src/acp/session-new-ordering.ts	2
 src/acp/translator.agent-events.ts	6
 src/acp/translator.disconnects.ts	2
 src/acp/translator.prompt-stream.ts	5
-src/agents/admitted-run-context.ts	15
+src/agents/admitted-run-context.ts	10
 src/agents/agent-bundle-mcp-manager-catalog.ts	7
 src/agents/agent-bundle-mcp-manager-lifecycle.ts	6
 src/agents/agent-bundle-mcp-manager.ts	2
@@ -456,7 +456,7 @@ src/agents/subagents/registry/subagent-registry-queries.ts	4
 src/agents/subagents/registry/subagent-registry-read.ts	8
 src/agents/subagents/registry/subagent-registry-requester-claim.ts	2
 src/agents/subagents/registry/subagent-registry-requester-wake-mutation.ts	1
-src/agents/subagents/registry/subagent-registry-requester-yield.ts	6
+src/agents/subagents/registry/subagent-registry-requester-yield.ts	5
 src/agents/subagents/registry/subagent-registry-run-launch.ts	14
 src/agents/subagents/registry/subagent-registry-run-manager.ts	8
 src/agents/subagents/registry/subagent-registry-run-pause.ts	1
@@ -467,14 +467,14 @@ src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
 src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
-src/agents/subagents/registry/subagent-requester-settle-identity.ts	6
+src/agents/subagents/registry/subagent-requester-settle-identity.ts	5
 src/agents/subagents/registry/subagent-requester-turn-custody.ts	2
 src/agents/subagents/registry/subagent-run-generation.ts	7
 src/agents/subagents/registry/subagent-session-cleanup.ts	8
 src/agents/subagents/registry/subagent-session-read-scope.ts	8
 src/agents/subagents/requester-cron-authority-admission.ts	4
 src/agents/subagents/requester-cron-authority.ts	18
-src/agents/subagents/requester-final-attachment.ts	5
+src/agents/subagents/requester-final-attachment.ts	4
 src/agents/subagents/spawn/acp-spawn.ts	1
 src/agents/subagents/spawn/spawn-parent-lineage.ts	3
 src/agents/subagents/spawn/subagent-session-store.ts	2
@@ -1314,7 +1314,6 @@ src/node-host/node-worker-turn-store.kernel.ts	4
 src/node-host/node-worker-workspace-identity.ts	1
 src/node-host/node-worker-workspace-processes.ts	2
 src/node-host/node-worker-workspace-quiescence.ts	1
-src/node-host/runtime.ts	2
 src/node-host/worker-support.ts	4
 src/node-host/worker.ts	2
 src/plugin-sdk/codex-session-transcript-runtime.ts	4

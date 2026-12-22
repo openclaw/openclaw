@@ -24,7 +24,6 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -39,12 +38,12 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
-import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
+import { readChannelCommandSource } from "../command-source.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
@@ -70,6 +69,7 @@ import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import {
+  canOfferLogs,
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
@@ -224,18 +224,16 @@ export async function executePreparedReplyRun(
     ctx.CommandInterpretationSuppressed !== true &&
     !isRoomEvent &&
     !opts?.scheduledAutomation &&
-    (!inputProvenance || inputProvenance.kind === "external_user") &&
-    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+    (!inputProvenance || inputProvenance.kind === "external_user");
+  const canChangeModel =
+    sourceCanRecoverHere && preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
   const authority = opts?.operatorAuthority;
-  // Channel command permission is not Settings access. Require a linked Gateway
-  // admin in their own direct reply, and leave the Control UI's checks in place.
+  // Channel command permission alone does not establish access to the Control UI.
+  const canViewLogs = sourceCanRecoverHere && canOfferLogs(authority, replyRoute.chatType);
   const canOfferFallbackSetting =
-    sourceCanRecoverHere &&
-    replyRoute.chatType === "direct" &&
+    canChangeModel &&
+    canViewLogs &&
     authority?.grant.owner === true &&
-    authority.canonicalIdentity !== null &&
-    authority.channelRecoverySource !== undefined &&
-    !authority.participationCeiling &&
     !fallbackSelection.hasSessionModelOverride &&
     !opts?.modelOverride &&
     !isSubagentSessionKey(sessionKey) &&
@@ -244,13 +242,13 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
+        canViewLogs,
         askGatewayOwnerOnAuth:
-          !sourceCanRecoverHere &&
-          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+          !canChangeModel && (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
             ? true
             : undefined,
         allowedRecovery:
-          sourceCanRecoverHere &&
+          canChangeModel &&
           ctx.CommandAuthorized === true &&
           command.isAuthorizedSender &&
           shouldHandleTextCommands({ cfg, surface: noticeChannel })
@@ -421,40 +419,6 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-          onApprovedMessagePersisted:
-            opts?.onApprovedChannelInput && !isRoomEvent && sessionKey
-              ? (message) => {
-                  if (
-                    message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
-                    message.display === false ||
-                    message.excludeFromContext === true ||
-                    (message.provenance && message.provenance.kind !== "external_user")
-                  ) {
-                    return;
-                  }
-                  const approvedText = extractTextFromChatContent(message.content, {
-                    joinWith: "\n",
-                    normalizeText: (value) => value,
-                  })?.trim();
-                  const approvedMedia = approvedText
-                    ? []
-                    : (readPersistedMediaFacts(message) ?? []).filter(
-                        (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
-                      );
-                  const text =
-                    approvedText ||
-                    (approvedMedia.length > 0
-                      ? opts.formatApprovedChannelMedia?.(approvedMedia)
-                      : undefined);
-                  if (text) {
-                    opts.onApprovedChannelInput?.({
-                      sessionKey,
-                      sessionId: preparedSessionState.sessionId,
-                      text,
-                    });
-                  }
-                }
-              : undefined,
           onMessagePersisted: isRoomEvent
             ? async () =>
                 await updateRoomEventAmbientTranscriptWatermark({
@@ -528,6 +492,23 @@ export async function executePreparedReplyRun(
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
+    voiceTranscript:
+      sourceTurnId &&
+      !opts?.userTurnTranscriptRecorder &&
+      !opts?.internalEventExecution &&
+      ctx.SourceModality === "voice" &&
+      !readChannelCommandSource(sessionCtx)?.text.trim() &&
+      replyRoute.chatType === "direct" &&
+      !ctx.rawText?.trim() &&
+      !ctx.RawBody?.trim() &&
+      !ctx.CommandBody?.trim() &&
+      ctx.Transcript &&
+      userTurnMediaForPersistence.length === 1 &&
+      userTurnMediaForPersistence[0]?.source !== "quote" &&
+      queuedBody === prefixedCommandBody &&
+      transcriptBody === transcriptCommandBody
+        ? ctx.Transcript
+        : undefined,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,

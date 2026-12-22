@@ -1,5 +1,4 @@
 import type { MsgContext } from "../auto-reply/templating.js";
-import type { ExpectedInboundSessionTitle } from "../config/sessions/runtime-types.js";
 import type { GroupKeyResolution } from "../config/sessions/types.js";
 import type { ChannelRouteRef } from "../plugin-sdk/channel-route.js";
 
@@ -23,7 +22,6 @@ export type RecordInboundSession = (params: {
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
   createIfMissing?: boolean;
-  expectedTitle?: ExpectedInboundSessionTitle;
   updateLastRoute?: InboundLastRouteUpdate;
   onRecordError: (err: unknown) => void | Promise<void>;
   trackSessionMetaTask?: (task: Promise<unknown>) => void;

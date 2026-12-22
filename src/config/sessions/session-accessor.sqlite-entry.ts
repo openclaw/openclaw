@@ -628,7 +628,6 @@ export async function recordInboundSessionMeta(
     {
       kind: "inbound-metadata",
       sessionKey: input.sessionKey,
-      ...(input.expectedTitle ? { expectedTitle: input.expectedTitle } : {}),
       metadata,
       creation: buildInboundSessionCreationStamp(input.ctx),
     },

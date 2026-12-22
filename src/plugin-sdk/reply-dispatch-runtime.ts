@@ -11,10 +11,6 @@ import {
 import type { PublicReplyParams } from "./reply-options.js";
 export { resolveChunkMode } from "../auto-reply/chunk.js";
 export { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
-export {
-  resolveSessionTitleSource,
-  SESSION_TITLE_SOURCE_MAX_CHARS,
-} from "../sessions/session-title-source.js";
 /**
  * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
  * Third-party plugins should move to that host builder.
