@@ -117,25 +117,23 @@ export function normalizeAgentRuntimeTools<
   );
   // Projection owns this fresh array, so normalizers can mutate it without changing raw input.
   const normalizableTools = normalizableToolProjection.tools;
-  const planNormalized = params.runtimePlan?.tools.normalize(normalizableTools, planContext);
-  // Empty fallback input cannot gain provider-specific schema changes. Avoid loading a provider
-  // runtime just to return the same empty list; runtime plans still receive their normal callback.
+  if (!normalizableTools.length) {
+    return [];
+  }
   const normalized =
-    planNormalized ??
-    (normalizableTools.length === 0
-      ? normalizableTools
-      : normalizeProviderToolSchemas({
-          tools: normalizableTools,
-          provider: params.provider,
-          config: params.config,
-          workspaceDir: params.workspaceDir,
-          env: params.env ?? process.env,
-          modelId: params.modelId,
-          modelApi: params.modelApi,
-          model: params.model,
-          runtimeHandle: params.runtimeHandle,
-          allowRuntimePluginLoad: params.allowProviderRuntimePluginLoad,
-        }));
+    params.runtimePlan?.tools.normalize(normalizableTools, planContext) ??
+    normalizeProviderToolSchemas({
+      tools: normalizableTools,
+      provider: params.provider,
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+      env: params.env ?? process.env,
+      modelId: params.modelId,
+      modelApi: params.modelApi,
+      model: params.model,
+      runtimeHandle: params.runtimeHandle,
+      allowRuntimePluginLoad: params.allowProviderRuntimePluginLoad,
+    });
   // Provider collection views wrap the results of map, including host-owned tool wrappers.
   // Own the assembly array so later wrapping keeps its metadata; retain fenced tool elements.
   const normalizedTools = Array.from(normalized);

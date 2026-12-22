@@ -1,5 +1,6 @@
 // Shared fixtures for asserting payload mutations from extra-params wrappers.
-import type { Context, Model } from "../llm/types.js";
+import { expect } from "vitest";
+import type { Context, Model, SimpleStreamOptions } from "../llm/types.js";
 import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import type { StreamFn } from "./runtime/index.js";
 
@@ -39,4 +40,42 @@ export function runExtraParamsPayloadCase(params: {
   void agent.streamFn?.(model, context, {});
 
   return payloads[0] ?? {};
+}
+
+export function runResponsesPayloadMutationCase(params: {
+  model:
+    | Model<"openai-responses">
+    | Model<"azure-openai-responses">
+    | Model<"openai-chatgpt-responses">
+    | Model<"openai-completions">
+    | Model<"anthropic-messages">
+    | Model<"google-generative-ai">;
+  options?: SimpleStreamOptions;
+  cfg?: Record<string, unknown>;
+  extraParamsOverride?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+  thinkingLevel?: Parameters<typeof applyExtraParamsToAgent>[5];
+}) {
+  // Mutates a caller-owned payload through onPayload, matching how the runtime
+  // finalizes provider request bodies.
+  const payload = params.payload ?? { store: false };
+  let calls = 0;
+  const baseStreamFn: StreamFn = (model, _context, options) => {
+    calls += 1;
+    options?.onPayload?.(payload, model);
+    return {} as ReturnType<StreamFn>;
+  };
+  const agent = { streamFn: baseStreamFn };
+  applyExtraParamsToAgent(
+    agent,
+    params.cfg as Parameters<typeof applyExtraParamsToAgent>[1],
+    params.model.provider,
+    params.model.id,
+    params.extraParamsOverride,
+    params.thinkingLevel,
+  );
+  const context: Context = { messages: [] };
+  void agent.streamFn?.(params.model, context, params.options ?? {});
+  expect(calls).toBe(1);
+  return payload;
 }

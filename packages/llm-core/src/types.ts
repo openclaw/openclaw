@@ -674,6 +674,8 @@ export interface AssistantMessageEventStreamLike extends AsyncIterable<Assistant
  * Use this to override URL-based auto-detection for custom providers.
  */
 export interface OpenAICompletionsCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   /** Whether the provider supports the `store` field. Default: auto-detected from URL. */
   supportsStore?: boolean;
   /** Whether the provider supports the `developer` role (vs `system`). Default: auto-detected from URL. */

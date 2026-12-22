@@ -5,6 +5,7 @@ import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/ll
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runResponsesPayloadMutationCase } from "./embedded-agent-runner-extraparams.test-support.js";
 import {
   testing as extraParamsTesting,
   type WrapProviderStreamFnParams,
@@ -259,44 +260,6 @@ describe("applyExtraParamsToAgent", () => {
     expect(capturedContext?.nativeWebSearchAllowedByToolPolicy).toBe(false);
     expect("nativeWebSearchPolicyContext" in (capturedContext ?? {})).toBe(false);
   });
-
-  function runResponsesPayloadMutationCase(params: {
-    model:
-      | Model<"openai-responses">
-      | Model<"azure-openai-responses">
-      | Model<"openai-chatgpt-responses">
-      | Model<"openai-completions">
-      | Model<"anthropic-messages">
-      | Model<"google-generative-ai">;
-    options?: SimpleStreamOptions;
-    cfg?: Record<string, unknown>;
-    extraParamsOverride?: Record<string, unknown>;
-    payload?: Record<string, unknown>;
-    thinkingLevel?: Parameters<typeof applyExtraParamsToAgent>[5];
-  }) {
-    // Mutates a caller-owned payload through onPayload, matching how the runtime
-    // finalizes provider request bodies.
-    const payload = params.payload ?? { store: false };
-    let calls = 0;
-    const baseStreamFn: StreamFn = (model, _context, options) => {
-      calls += 1;
-      options?.onPayload?.(payload, model);
-      return {} as ReturnType<StreamFn>;
-    };
-    const agent = { streamFn: baseStreamFn };
-    applyExtraParamsToAgent(
-      agent,
-      params.cfg as Parameters<typeof applyExtraParamsToAgent>[1],
-      params.model.provider,
-      params.model.id,
-      params.extraParamsOverride,
-      params.thinkingLevel,
-    );
-    const context: Context = { messages: [] };
-    void agent.streamFn?.(params.model, context, params.options ?? {});
-    expect(calls).toBe(1);
-    return payload;
-  }
 
   function runParallelToolCallsPayloadMutationCase(
     params: Parameters<typeof runResponsesPayloadMutationCase>[0],
@@ -555,6 +518,35 @@ describe("applyExtraParamsToAgent", () => {
 
     expect(payload.store).toBe(false);
   });
+
+  it.each([false, true, undefined])(
+    "keeps configured tool fields consistent with supportsTools=%s",
+    (supportsTools) => {
+      const controls = {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+        tool_stream: true,
+        functions: [{ name: "read" }],
+        function_call: "auto",
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", {
+          extraBody: { ...controls, temperature: 0.2 },
+          parallelToolCalls: true,
+        }),
+        model: { ...createGoogleCompletionsModel(), compat: { supportsTools } },
+        payload: { messages: [] },
+      });
+      expect(payload.temperature).toBe(0.2);
+      if (supportsTools === false) {
+        for (const key of [...Object.keys(controls), "parallel_tool_calls"]) {
+          expect(payload).not.toHaveProperty(key);
+        }
+      } else {
+        expect(payload).toMatchObject({ ...controls, parallel_tool_calls: true });
+      }
+    },
+  );
 
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {
     const payload = runResponsesPayloadMutationCase({

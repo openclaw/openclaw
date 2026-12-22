@@ -38,5 +38,5 @@ export const streamSimpleOpenAICompletions: StreamFunction<
     openclawThinkingExplicit:
       completionsOptions?.openclawThinkingExplicit ?? options?.reasoning !== undefined,
   } satisfies OpenAIThinkingProvenanceOptions;
-  return streamOpenAICompletions(model, context, providerOptions);
+  return streamOpenAICompletionsRequest(model, context, providerOptions, "simple");
 };

@@ -402,11 +402,11 @@ export function wrapStreamFnWithProviderPromptState(params: {
       },
     };
     markModelPayloadObserver(observedOptions.onPayload!, originalOnPayload);
-    modelRequestBodyState(observedOptions).encode = async (payload) => {
+    modelRequestBodyState(observedOptions).encode = async (payload, finalize) => {
       const encoded = await recordProviderPrompt({
         state,
         model,
-        payload,
+        payload: finalize ? finalize(payload) : payload,
         signal: options?.signal,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,

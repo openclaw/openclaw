@@ -92,7 +92,10 @@ class ModelRequestJson {
 type ModelRequestBodyState = {
   enabled?: boolean;
   reportsBytes?: boolean;
-  encode?: (payload: unknown) => Promise<EncodedModelRequestBody>;
+  encode?: (
+    payload: unknown,
+    finalize?: (value: unknown) => unknown,
+  ) => Promise<EncodedModelRequestBody>;
   onBytes?: (bytes: number) => void;
 };
 
@@ -165,11 +168,30 @@ export function encodedModelRequestBodyStream(body: unknown): boolean | undefine
 }
 
 /** SDK RequestOptions.body overrides encoding while the original params retain stream metadata. */
-export function prepareModelRequestBody(options: object | undefined) {
+export function prepareModelRequestBody(
+  options: object | undefined,
+  finalizePayload?: (value: unknown) => unknown,
+) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
   return async (payload: unknown) => {
-    const encoded = state.encode ? await state.encode(payload) : serializeModelRequestBody(payload);
+    let finalized = false;
+    const finalize = finalizePayload
+      ? (value: unknown) => {
+          if (finalized) {
+            throw new Error("Model request finalizer must run exactly once before encoding");
+          }
+          const result = finalizePayload(value);
+          finalized = true;
+          return result;
+        }
+      : undefined;
+    const encoded = state.encode
+      ? await state.encode(payload, finalize)
+      : serializeModelRequestBody(finalize ? finalize(payload) : payload);
+    if (finalize && !finalized) {
+      throw new Error("Model request encoder did not apply its finalizer");
+    }
     // The encoder owns these bytes; Fetch snapshots them for each retry/redirect.
     const body = encoded.body;
     state.onBytes?.(body.byteLength);
