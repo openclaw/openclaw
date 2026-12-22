@@ -524,6 +524,20 @@ describe("upgrade recovery result assertions", () => {
     expect(result.status).not.toBe(0);
   });
 
+  it.each([0, 1])("checks package-swap exit code %s", (exitCode) => {
+    const result = runJsonAssertion(
+      "assert-recoverable-update-json",
+      {
+        ...RECOVERABLE_UPDATE,
+        steps: RECOVERABLE_UPDATE.steps.map((step) =>
+          step.name === "global install swap" ? { name: "package-swap", exitCode } : step,
+        ),
+      },
+      "2026.8.1",
+    );
+    expect(result.status === 0, result.stderr).toBe(exitCode === 0);
+  });
+
   it("accepts only a completed core swap stranded on capability consent", () => {
     expect(
       runPrefixedJsonAssertion("assert-recoverable-update-json", RECOVERABLE_UPDATE, "2026.8.1")

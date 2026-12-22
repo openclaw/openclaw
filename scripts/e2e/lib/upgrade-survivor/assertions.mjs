@@ -1782,9 +1782,12 @@ function assertRecoverableUpdateJson([file, expectedVersion, , baselineVersion])
   assertStrict.equal(result.after?.version, expectedVersion);
   assertStrict.ok(result.steps?.length > 0);
   assertStrict.ok(result.steps.every((step) => step.exitCode === 0));
-  for (const name of ["global update", "global install swap"]) {
-    assertStrict.ok(result.steps.some((step) => step.name === name));
-  }
+  assertStrict.ok(result.steps.some((step) => step.name === "global update"));
+  assertStrict.ok(
+    result.steps.some(
+      (step) => step.name === "global install swap" || step.name === "package-swap",
+    ),
+  );
   const plugins = result.postUpdate?.plugins;
   assertStrict.equal(plugins?.status, result.status === "error" ? "error" : "warning");
   assertStrict.deepEqual(plugins.integrityDrifts, []);
