@@ -374,6 +374,7 @@ export const REPETITIVE_OUTPUT_ERROR_CODE = "openclaw_repetitive_output";
 export const DEGENERATE_OUTPUT_ERROR_CODE = "degenerate_output";
 /** Pre-dispatch argument rejection; callers still enforce output and effect guards. */
 export const MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "malformed_tool_call_arguments";
+export const OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "oversized_tool_call_arguments";
 
 export const DEFAULT_MISSING_TOOL_RESULT_TEXT =
   "Tool call interrupted before a result was recorded; its outcome is unknown. Retry only if the operation is read-only or safe to repeat. If it may have had side effects, verify the current state first instead of repeating it.";

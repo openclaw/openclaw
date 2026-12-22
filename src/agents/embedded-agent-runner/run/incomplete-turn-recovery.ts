@@ -3,7 +3,10 @@ import {
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
-import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
+import {
+  MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
+  OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
+} from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
@@ -58,6 +61,8 @@ const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state: call the tool you need through the tool interface instead of writing the call as text, or produce the visible answer now. Do not restart from scratch.";
 const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because the provider returned incomplete or malformed tool-call arguments, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: re-issue the call you need through the tool interface with complete, valid JSON arguments, or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
+const OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION =
+  "The previous assistant turn's tool call was rejected before it ran because its arguments exceeded the 256,000-byte limit for one tool call, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: split the work into several smaller tool calls (for example, write a large file in parts), or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
   "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
@@ -111,6 +116,7 @@ export function shouldRetrySilentErrorAssistantTurn(params: {
   if (
     !assistant ||
     assistant.stopReason !== "error" ||
+    assistant.errorCode === OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
     isTerminalAssistantError(assistant) ||
     // Output-limit continuation has already consulted the shared recovery budget.
     isResponsesOutputLimitToolCallError(assistant)
@@ -463,10 +469,13 @@ export function resolveSettledToolTerminalContinuation(
 export function isRejectedBeforeDispatch(attempt: IncompleteTurnAttempt): boolean {
   const assistant = resolveCurrentAttemptAssistant(attempt);
   return (
-    attempt.itemLifecycle.completedCount > 0 &&
+    (attempt.itemLifecycle.completedCount > 0 ||
+      (!isTerminalAssistantError(assistant) &&
+        !shouldRetrySilentErrorAssistantTurn({ attempt, assistant }))) &&
     !attempt.hasToolMediaBlockReply &&
     assistant?.stopReason === "error" &&
     (assistant.errorCode === MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
+      assistant.errorCode === OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
       isPreDispatchToolCallRejectionMessage(assistant.errorMessage)) &&
     readSettledToolCalls(assistant).length === 0
   );
@@ -553,7 +562,9 @@ function resolveEmptyResponseRetryInstruction(
     isZeroUsageEmptyStopAssistantTurn(assistant)
   ) {
     if (rejectedBeforeDispatch) {
-      return REJECTED_TOOL_CALL_RETRY_INSTRUCTION;
+      return assistant?.errorCode === OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE
+        ? OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION
+        : REJECTED_TOOL_CALL_RETRY_INSTRUCTION;
     }
     return toolUseWithoutCall
       ? TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION
