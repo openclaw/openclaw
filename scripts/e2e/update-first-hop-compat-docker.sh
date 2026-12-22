@@ -97,6 +97,11 @@ docker_e2e_build_or_reuse \
   bare \
   "$SKIP_BUILD"
 
+checksum=(shasum -a 256)
+if command -v sha256sum >/dev/null 2>&1; then
+  checksum=(sha256sum)
+fi
+
 SOURCE_VERSIONS=("")
 if [ "$SCENARIO" != "missing-load-path" ] && [ -z "$SOURCE_PACKAGE" ]; then
   SOURCE_VERSIONS=()
@@ -141,9 +146,9 @@ for version in "${SOURCE_VERSIONS[@]}"; do
       printf 'original_candidate=%s\n' "$PACKAGE_TGZ"
       printf 'candidate=%s\n' "$FIRST_HOP_TGZ"
       printf 'expected_missing_chunk=%s\n' "$expected_missing_chunk"
-      shasum -a 256 "$source_package" "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" "$negative_tgz" "$FIXTURE_ROOT/future.tgz"
+      "${checksum[@]}" "$source_package" "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" "$negative_tgz" "$FIXTURE_ROOT/future.tgz"
       if [ "$ADMISSION_PROTOCOL" = "1" ]; then
-        shasum -a 256 "$FIXTURE_ROOT/unsupported-admission.tgz"
+        "${checksum[@]}" "$FIXTURE_ROOT/unsupported-admission.tgz"
       fi
       printf '\nsource_build_info=' && tar -xOf "$source_package" package/dist/build-info.json
       printf '\noriginal_candidate_build_info=' && cat "$original_package/dist/build-info.json"
