@@ -36,7 +36,7 @@ openclaw chat --message "Compare my config to the docs and tell me what to fix"
 
 You can also pass a session URL directly: `openclaw <url>`. That form accepts
 `--token`, `--password`, `--tls-fingerprint`, `--deliver`, `--thinking`,
-`--message`, `--timeout-ms`, and `--history-limit`.
+`--screen-reader`, `--message`, `--timeout-ms`, and `--history-limit`.
 
 ## Options
 
@@ -49,6 +49,7 @@ You can also pass a session URL directly: `openclaw <url>`. That form accepts
 | `--tls-fingerprint <sha256>` | `gateway.remote.tlsFingerprint`           | Expected TLS certificate fingerprint for a pinned `wss://` Gateway.                |
 | `--session <key>`            | `main` (or `global` when scope is global) | Session key. Inside an agent workspace it auto-selects that agent unless prefixed. |
 | `--deliver`                  | `false`                                   | Deliver assistant replies through configured channels.                             |
+| `--screen-reader`            | `ui.tui.screenReader`, otherwise off      | Enable [screen reader mode](/web/tui#screen-reader-mode).                          |
 | `--thinking <level>`         | (model default)                           | Thinking level override.                                                           |
 | `--message <text>`           | (none)                                    | Send an initial message after connecting.                                          |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`          | Agent timeout. Invalid values log a warning and are ignored.                       |
