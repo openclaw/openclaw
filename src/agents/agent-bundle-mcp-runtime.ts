@@ -22,6 +22,7 @@ import {
   type McpServerBackoffState,
   type ServerMcpRuntime,
 } from "./agent-bundle-mcp-runtime-shared.js";
+import { subscribeToMcpCatalog } from "./agent-bundle-mcp-subscription.js";
 import type { McpRequestOptions, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import {
   getCatalogListTimeoutMs,
@@ -42,7 +43,11 @@ import {
   toLegacyMcpListResourceTemplatesResult,
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
-import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
+import {
+  createMcpStartupBackoff,
+  McpStartupBackoffError,
+  runInDetachedMcpStartupContext,
+} from "./mcp-startup-backoff.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
   acquireNativeMcpServer,
@@ -451,19 +456,20 @@ function createServerMcpRuntime(
       try {
         failIfDisposed();
         if (!session.connected) {
-          const connect = async (connectingSession: BundleMcpSession) => {
-            if (!connectingSession.nativeBridge || !discoveryContext) {
-              return ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs);
-            }
-            const initializing = connectingSession.nativeBridge.bind(discoveryContext);
-            try {
-              await initializing.initialize(() =>
-                ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
-              );
-            } finally {
-              await initializing.detach();
-            }
-          };
+          const connect = (connectingSession: BundleMcpSession) =>
+            runInDetachedMcpStartupContext(async () => {
+              if (!connectingSession.nativeBridge || !discoveryContext) {
+                return ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs);
+              }
+              const initializing = connectingSession.nativeBridge.bind(discoveryContext);
+              try {
+                await initializing.initialize(() =>
+                  ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+                );
+              } finally {
+                await initializing.detach();
+              }
+            });
           const probe = nativeContext ? observeNativeMcpProbe(session.transport) : undefined;
           try {
             await startup.connect(async () => {
@@ -496,24 +502,7 @@ function createServerMcpRuntime(
             probe?.detach();
           }
         }
-        if (
-          session.nativeBridge &&
-          session.client.getProtocolEra() === "modern" &&
-          !session.nativeSubscription
-        ) {
-          const subscribedSession = session;
-          const subscription = await session.nativeBridge.listenForCatalogChanges(
-            session.requestTimeoutMs,
-          );
-          session.nativeSubscription = subscription;
-          void subscription?.closed.then(() => {
-            subscribedSession.nativeSubscription = undefined;
-            if (!subscribedSession.retiring && !retiredCatalog) {
-              invalidateCatalog();
-              subscribedSession.nativeBridge?.emit({ kind: "invalidated" });
-            }
-          });
-        }
+        await subscribeToMcpCatalog(session, () => Boolean(retiredCatalog), invalidateCatalog);
         startupRetryAfterMs = undefined;
         failIfDisposed();
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());

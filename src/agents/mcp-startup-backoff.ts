@@ -5,6 +5,7 @@ import {
   readErrorCauses,
 } from "@openclaw/normalization-core/error-coercion";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   monotonicDeadlineAfter,
@@ -27,6 +28,14 @@ const authorizationCapture = resolveGlobalSingleton(
   Symbol.for("openclaw.mcpStartupAuthorizationCapture"),
   () => new AsyncLocalStorage<(error: Error, observe: () => AuthorizationObservation) => void>(),
 );
+
+/** Session streams outlive the run; retain only fetch authority and startup denial capture. */
+export function runInDetachedMcpStartupContext<T>(run: () => T): T {
+  const capture = authorizationCapture.getStore();
+  return runInDetachedGuardedFetchContext(() =>
+    capture ? authorizationCapture.run(capture, run) : run(),
+  );
+}
 
 /** Capture denial at its credential owner, before asynchronous cleanup can yield. */
 export function recordMcpStartupAuthorizationRequired(
