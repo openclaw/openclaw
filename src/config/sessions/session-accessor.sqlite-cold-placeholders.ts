@@ -22,7 +22,7 @@ function planColdPlaceholderReclamation(
   database: OpenClawAgentReadOnlyDatabase,
   archiveDirectory: string,
 ): { entries: SessionEntryRemovalPlan[]; deletePlans: SessionStateDeletePlan[] } {
-  const rows = executeSqliteQuerySync(
+  const placeholders = executeSqliteQuerySync(
     database.db,
     getSessionKysely(database.db)
       .selectFrom("session_nodes as node")
@@ -32,6 +32,10 @@ function planColdPlaceholderReclamation(
       .where("node.entry_valid", "=", -1)
       .where("node.entry_json", "=", "{}"),
   ).rows.filter((row) => isSyntheticSessionMaintenanceKey(row.session_key));
+  const hotKeys = new Set(
+    placeholders.filter((row) => row.cold_session_id === null).map((row) => row.session_key),
+  );
+  const rows = placeholders.filter((row) => !hotKeys.has(row.session_key));
   const referenced = readReferencedSessionIds(
     database,
     new Set(rows.map((row) => row.session_key)),
@@ -43,17 +47,14 @@ function planColdPlaceholderReclamation(
     if (plans === null) {
       continue;
     }
-    const plan =
-      row.cold_session_id === null
-        ? null
-        : planSessionStateDeleteIfUnreferenced({
-            archiveTranscript: true,
-            reclaimCold: true,
-            archiveDirectory,
-            database,
-            referencedSessionIds: referenced,
-            sessionId: row.session_id,
-          });
+    const plan = planSessionStateDeleteIfUnreferenced({
+      archiveTranscript: true,
+      reclaimCold: true,
+      archiveDirectory,
+      database,
+      referencedSessionIds: referenced,
+      sessionId: row.session_id,
+    });
     plansByKey.set(row.session_key, plan ? [...(plans ?? []), plan] : null);
   }
   const entries: SessionEntryRemovalPlan[] = [];
