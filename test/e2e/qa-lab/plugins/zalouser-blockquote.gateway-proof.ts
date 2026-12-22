@@ -10,7 +10,9 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { buildAgentMainSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createQaGatewayChild,
@@ -740,6 +742,28 @@ async function sample(
           gateway.call(method, args, { deadlineMs: activeDeadline, timeoutMs: cap, expectFinal }),
         );
       };
+      // Use the child's explicit roster, then confirm the running Gateway agrees
+      // before requesting work under that agent's session namespace.
+      report.stage = "agent-roster";
+      report.stageStartedAt = performance.now();
+      const configuredAgentIds = listAgentIds(gateway.cfg);
+      assert.equal(configuredAgentIds.length, 1, "proof requires one configured agent");
+      const agentId = string(configuredAgentIds[0]);
+      assert(Object.hasOwn(gateway.cfg.agents?.entries ?? {}, agentId));
+      const roster = object(await call("agents.list", {}));
+      assert(Array.isArray(roster.agents));
+      assert.equal(roster.agents.length, 1, "live proof roster must have one agent");
+      const liveAgent = object(roster.agents[0]);
+      report.agentSelection = {
+        configuredId: diagnosticText(agentId, 96),
+        liveId: diagnosticText(string(liveAgent.id), 96),
+        defaultId: diagnosticText(string(roster.defaultId), 96),
+      };
+      assert.equal(liveAgent.id, agentId);
+      assert.equal(roster.defaultId, agentId);
+      assert.equal(roster.selectionRequired, false);
+      assert.notEqual(liveAgent.status, "degraded");
+      assert.equal(liveAgent.admissionRefusal, undefined);
       report.stage = "web.login.start";
       report.stageStartedAt = performance.now();
       const loginStart = await call("web.login.start", {
@@ -805,12 +829,16 @@ async function sample(
       async function deliver(text: string, label: string, observation: RpcResult) {
         const prompt = "Proof sample " + id + "-" + label + ". Reply exactly \x60" + text + "\x60.";
         observation.promptSha256 = hash(prompt);
-        observation.sessionKey = "agent:main:proof-" + id + "-" + label;
+        observation.sessionKey = buildAgentMainSessionKey({
+          agentId,
+          mainKey: "proof-" + id + "-" + label,
+        });
         fixture!.armModel(prompt, text);
         observation.accepted = object(
           await call(
             "agent",
             {
+              agentId,
               sessionKey: observation.sessionKey,
               message: prompt,
               deliver: true,
