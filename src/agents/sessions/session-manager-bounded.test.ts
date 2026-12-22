@@ -897,8 +897,8 @@ it("preserves a newer published branch while recovering a committed message", as
   using _ = vi
     .spyOn(reloads, "readCommittedSessionManagerReload")
     .mockImplementationOnce(async (...args) => {
-      manager.reloadPersistedTranscript();
-      manager.appendMessage(makeUserMessage("later", 3));
+      await manager.reloadPersistedTranscriptAsync();
+      await manager.appendMessageAsync(makeUserMessage("later", 3));
       return read(...args);
     });
   const result = await manager.appendMessageWithTranscriptAnchorAsync(

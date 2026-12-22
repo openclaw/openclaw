@@ -117,7 +117,7 @@ export function consumeSessionManagerReload(
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
-  recovery?: { signal: AbortSignal; fence?: SessionTranscriptWriterFence },
+  recovery?: { signal: AbortSignal; fence?: Partial<SessionTranscriptWriterFence> },
 ): Promise<PreparedSessionTranscriptReload> {
   const memory = captureSessionManagerIncognitoBinding(target);
   if (memory) {
@@ -136,7 +136,7 @@ export function readCommittedSessionManagerReload(
           ...(fence
             ? {
                 transcript: {
-                  sessionKey: target.sessionKey,
+                  sessionKey: resolved.sessionKey ?? target.sessionKey,
                   entryIds: [],
                   replayValidation: { ...fence, allowInitial: false },
                 },
