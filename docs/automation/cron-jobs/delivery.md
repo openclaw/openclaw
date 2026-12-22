@@ -169,8 +169,7 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 A job with a failure route alerts from its first failure. The route is a configured failure destination or the job's primary announce target. Jobs without one stay quiet unless a per-job or global `failureAlert` object turns alerts on.
 
-- The same unresolved failure repeats at most once a day. A different failure can alert again after the cooldown (default 1 hour). A successful run clears the failure silently.
-- A quiet trigger check clears a trigger-only failure and its cooldown. It does not clear a payload or required-delivery failure or count as a successful run.
+- An unresolved failure repeats at most daily. A different failure alerts after the cooldown (default 1 hour). A success clears it silently; quiet trigger checks clear only trigger failures.
 - A run whose reply says the task is blocked is a successful run. It follows normal delivery and sends no failure alert. Provider failures and execution timeouts do.
 - When delivery was requested, chat alerts say whether a message from the run reached its primary channel. A progress update counts as a message.
 - Chat alerts give a plain cause and the next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the raw error; read `runAtMs` for the start time.
