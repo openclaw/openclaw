@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
@@ -468,7 +468,20 @@ it.each<ReplyContext>([
     }
     const { container, rerender, transcript } = threadView(props);
     rerender(true);
-    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
+    flush();
+    if (!transcript.isPositionSettled) {
+      const settled = Promise.withResolvers<void>();
+      const unsubscribe = transcript.subscribe(() => {
+        if (transcript.isPositionSettled) {
+          unsubscribe();
+          settled.resolve();
+        }
+      });
+      onTestFinished(unsubscribe);
+      await settled.promise;
+      flush();
+    }
+    expect(transcript.isPositionSettled).toBe(true);
     await flushDeferredRowPrune();
     const names = [...container.querySelectorAll(".chat-reply-attribution--reply")].map((strip) =>
       strip.querySelector(replyName)?.textContent?.trim(),
