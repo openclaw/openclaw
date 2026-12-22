@@ -621,6 +621,12 @@ its tool row records **Outcome unknown** and explains that the process is still
 running. This is not command success or failure. Collect the retained handle
 with the native process-wait tool to obtain its output and exit code. The
 continuation records that result without rewriting the earlier turn's snapshot.
+When a configuration change requires a different thread, OpenClaw retries
+running turns for a limited time. A background command left by a finished
+turn blocks the change. Wait or send `/stop`, then resend. Nothing stops
+automatically. `/stop` ends authorized session work, including background
+services and child tasks.
+
 Confirmed background commands keep their native thread subscribed until their
 matching completion or source closure, including when the sandbox exec-server
 is disabled. Idle conversation eviction does not interrupt that work.
