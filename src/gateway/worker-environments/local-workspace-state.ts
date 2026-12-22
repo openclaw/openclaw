@@ -4,8 +4,10 @@ import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-works
 import type { LocalWorkspacePausePhase } from "../../agents/sandbox/types.js";
 import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit, runGit } from "../../agents/worktrees/git.js";
+import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { requireGitCommandOutput } from "../../infra/git-exec.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   assertLocalWorkspaceDirectory,
@@ -608,10 +610,9 @@ export function projectionOperations(
         ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
         { signal, beforeRun: assertCurrent },
       );
-      if (merge.code !== 1) {
-        throw new Error(
-          "Workspace integration is pending; finish the original github_publish prepare_pr or refresh_base action before archiving this worktree. Saved files and merge state were preserved.",
-        );
+      if (merge.termination !== "exit" || merge.code !== 1) {
+        requireGitCommandOutput("git rev-parse --verify --quiet MERGE_HEAD", merge);
+        throw new WorktreePendingMergeError();
       }
       return async (snapshotCommit: string) => {
         await assertLocalWorkspaceDirectory(sourcePath("canonical"));

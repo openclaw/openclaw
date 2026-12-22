@@ -6,6 +6,14 @@ export function isWorktreePermissionError(error: unknown): boolean {
   return hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM");
 }
 
+export class WorktreePendingMergeError extends Error {
+  constructor(
+    message = "Workspace integration is pending; finish the original github_publish prepare_pr or refresh_base action before archiving this worktree. Saved files and merge state were preserved.",
+  ) {
+    super(message);
+  }
+}
+
 export class WorktreeBranchMovedError extends Error {}
 
 export function isWorktreeRepositoryCorruptionError(error: unknown): boolean {

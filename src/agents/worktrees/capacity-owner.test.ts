@@ -4,6 +4,7 @@ import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import type { GitWorktreeOperation, WorktreeEvictionReason } from "./git-worktree-operations.js";
+import { WorktreePendingMergeError } from "./removal-errors.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { makeWorktreeRecord } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -64,6 +65,9 @@ vi.mock("./eviction.js", async (importOriginal) => ({
     reason,
   }: Parameters<typeof evictManagedWorktree>[0]) => {
     inventory.evictions.push(`${victim.id}:${reason}`);
+    if (victim.id === "merging" && inventory.failures.has(victim.id)) {
+      throw new WorktreePendingMergeError("Workspace integration is pending");
+    }
     if (inventory.failures.has(victim.id)) {
       throw new Error("synthetic removal failure");
     }
@@ -170,4 +174,17 @@ it("keeps unreadable idle repositories eligible instead of inventing mutual depe
     removed: ["unreadable-first", "unreadable-second"],
     limitsSatisfied: true,
   });
+});
+
+it("protects pending integration only until the merge completes", async () => {
+  inventory.records = [record("merging", 1)];
+  inventory.failures.add("merging");
+  expect(await cleanup(0)).toMatchObject({
+    removed: [],
+    failedCount: 0,
+    protectionReasons: { "pending-merge": 1 },
+    limitsSatisfied: false,
+  });
+  inventory.failures.clear();
+  expect((await cleanup(0)).removed).toEqual(["merging"]);
 });

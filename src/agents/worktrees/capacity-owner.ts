@@ -22,6 +22,7 @@ import {
   readWorktreeCleanupState,
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
+import { WorktreePendingMergeError } from "./removal-errors.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import type { CreateManagedWorktreeParams, ManagedWorktreeRecord } from "./types.js";
 
@@ -233,7 +234,11 @@ export function createWorktreeCapacityOwner({
           }
         } catch (error) {
           guard.commitGuard?.();
-          progress.error("limits", error, record.id);
+          if (error instanceof WorktreePendingMergeError) {
+            progress.protect("limits", record.id, "pending-merge", error.message);
+          } else {
+            progress.error("limits", error, record.id);
+          }
         }
       }
       state = await refresh();

@@ -28,6 +28,7 @@ import {
   isWorktreePermissionError,
   isWorktreeRepositoryCorruptionError,
   WorktreeBranchMovedError,
+  WorktreePendingMergeError,
   WorktreeRemovalLockError,
 } from "./removal-errors.js";
 import { requireManagedWorktreeHead } from "./removal-git.js";
@@ -297,6 +298,10 @@ export function createWorktreeGcRemoval(context: {
     withOwnerMutation: WorktreeCleanupMutation = (mutation) => mutation(),
   ) => {
     assertCurrent?.();
+    if (initialError instanceof WorktreePendingMergeError) {
+      progress.protect("idle", record.id, "pending-merge", initialError.message);
+      return;
+    }
     if (hasWorktreeUnknownOutcome(initialError)) {
       throw initialError;
     }
