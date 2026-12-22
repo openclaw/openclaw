@@ -93,6 +93,7 @@ it("keeps explicit model rows ahead of discovered rows", () => {
   const explicit = {
     id: "model",
     name: "Configured model",
+    compat: { toolSchemaProfile: "gemini" },
     reasoning: true,
     input: ["text"] as Array<"text" | "image">,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -112,5 +113,16 @@ it("keeps explicit model rows ahead of discovered rows", () => {
 
   expect(provider.models).toHaveLength(2);
   expect(provider.models[0]).toMatchObject(explicit);
-  expect(provider.models[1]?.id).toBe("other");
+  expect(provider.models[1]).toMatchObject({
+    id: "other",
+    compat: { toolSchemaProfile: "llamacpp" },
+  });
+  const differentRoute = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: provider.baseUrl,
+      models: [{ ...explicit, baseUrl: "http://localhost:9001/v1", compat: undefined }],
+    },
+    discoveredModels: [discovered],
+  });
+  expect(differentRoute.models[0]?.compat?.toolSchemaProfile).toBeUndefined();
 });
