@@ -413,7 +413,7 @@ it("evicts the least recently used settled actor and hydrates a new epoch after 
 it("adopts a run only under the exact lifecycle and current transaction and commit authority", () =>
   withActor(async (f) => {
     const initial = f.read();
-    const command: Mutation = {
+    const command = {
       type: "session.actor.adoptRun",
       input: {
         ...commandInput(initial, "adopt-first", "adoption"),
@@ -422,7 +422,7 @@ it("adopts a run only under the exact lifecycle and current transaction and comm
         runId: "current-run",
         lifecycle: { abortedLastRun: false, startedAt: 2 },
       },
-    };
+    } satisfies Mutation;
     await f.prepare(command);
     expect(f.mutate(command).kind).toBe("committed");
     const adopted = f.read();
@@ -431,7 +431,14 @@ it("adopts a run only under the exact lifecycle and current transaction and comm
       abortedLastRun: false,
     });
     expectRollback(
-      f.mutate({ ...command, input: { ...command.input, expected: adopted.version } }),
+      f.mutate({
+        ...command,
+        input: {
+          ...command.input,
+          expected: adopted.version,
+          expectedState: { ...command.input.expectedState, abortedLastRun: true },
+        },
+      }),
       "Session actor lifecycle changed before its durable phase",
     );
     const live = f.read();
