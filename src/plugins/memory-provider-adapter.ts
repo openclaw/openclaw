@@ -1,6 +1,11 @@
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
-import { assertMemoryCallerCurrent, prepareMemoryCallerRead } from "./memory-audience.js";
+import {
+  assertMemoryCallerCurrent,
+  isPrivateMemoryRun,
+  prepareMemoryCallerRead,
+  PRIVATE_SESSION_MEMORY_WRITE_REFUSAL,
+} from "./memory-audience.js";
 import type {
   MemoryCitation,
   MemoryProviderHandle,
@@ -195,6 +200,12 @@ export function bindMemoryProvider(
                 throw new Error("memory provider lease opened for status is read-only");
               }
               assertMemoryStoreRequest(request);
+              if (
+                context.authority.kind === "session" &&
+                isPrivateMemoryRun({ memoryAudience: context.authority.audience })
+              ) {
+                return { status: "rejected", reason: PRIVATE_SESSION_MEMORY_WRITE_REFUSAL };
+              }
               const result = await provider.store!(request);
               if (result.status === "stored") {
                 assertReference(result.reference);

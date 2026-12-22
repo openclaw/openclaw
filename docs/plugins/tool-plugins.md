@@ -215,7 +215,9 @@ The field is a fact, not enforcement. OpenClaw's bundled memory plugins
 (`memory-core`, `memory-lancedb`, `memory-wiki`, and `knowledge`) refuse
 durable writes when it is set and keep reading memory as usual. A plugin that
 saves cross-session state should do the same: refuse the write and return a
-visible message rather than dropping it silently. A plugin that ignores the field
+visible message rather than dropping it silently. A memory provider's `store()`
+needs no check of its own: for a private audience, OpenClaw returns
+`{ status: "rejected", reason }` without calling it. A plugin that ignores the field
 keeps its current behavior, which `/private` does not cover. For plugin callers,
 `resolveSessionTranscriptMemoryHitKeyToSessionKeys` from
 `openclaw/plugin-sdk/session-transcript-hit` returns no session keys for a private session's transcript,

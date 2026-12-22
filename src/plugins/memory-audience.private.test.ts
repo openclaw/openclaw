@@ -18,6 +18,8 @@ import {
   resolveMemoryAudienceFromEntry,
 } from "./memory-audience.js";
 import { fakeSessionOwner, type FakeSessionRow } from "./memory-audience.test-support.js";
+import { bindMemoryProvider } from "./memory-provider-adapter.js";
+import type { MemoryStoreRequest } from "./memory-provider-runtime-types.js";
 
 const AGENT_ID = "main";
 const ROOT_KEY = "agent:main:root";
@@ -109,5 +111,56 @@ it("marks a conversation audience private for a private group child", async () =
   fakeSessionOwner.rows.set(ROOT_KEY, group);
   const grant = await grantAt(CHILD_KEY, { ...childEntry(group), privateSession: true }, false);
   expect(grant.audience).toMatchObject({ kind: "conversation", privateSession: true });
+  grant.release();
+});
+
+it.each([
+  { label: "rejects", privateSession: true as const },
+  { label: "keeps", privateSession: undefined },
+])("$label provider stores when privateSession is $privateSession", async ({ privateSession }) => {
+  const root = rootEntry("direct", privateSession);
+  const grant = await grantAt(ROOT_KEY, root, true);
+  const store = vi.fn(async (request: MemoryStoreRequest) => ({
+    status: "stored" as const,
+    reference: { providerId: "notes", id: request.text },
+  }));
+  const provider = bindMemoryProvider(
+    {
+      capabilities: {
+        sources: ["memory"],
+        pagination: false,
+        candidates: [],
+        projectFilter: false,
+        store: true,
+      },
+      search: async () => ({ hits: [] }),
+      get: async () => ({ status: "not_found" }),
+      health: async () => ({ status: "ready" }),
+      close: async () => {},
+      store,
+    },
+    "notes",
+    {
+      authority: {
+        kind: "session",
+        sessionKey: ROOT_KEY,
+        sessionId: root.sessionId,
+        sandboxed: false,
+        audience: grant.audience,
+      },
+      assertCurrent() {},
+    },
+  );
+  await expect(provider.store!({ text: "remember" })).resolves.toEqual(
+    privateSession
+      ? {
+          status: "rejected",
+          reason: "Memory saving is off in this private session (/private off)",
+        }
+      : { status: "stored", reference: { providerId: "notes", id: "remember" } },
+  );
+  expect(store).toHaveBeenCalledTimes(privateSession ? 0 : 1);
+  await expect(provider.search({ query: "remember" })).resolves.toEqual({ hits: [] });
+  await provider.close();
   grant.release();
 });
