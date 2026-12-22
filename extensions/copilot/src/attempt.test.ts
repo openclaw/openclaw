@@ -36,6 +36,15 @@ import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
+import {
+  requireSession,
+  emitToolRequest,
+  emitToolResult,
+  requireCreateSessionConfig,
+  requireResumeSessionConfig,
+  requireSystemMessage,
+  requirePermissionHandler,
+} from "./attempt-session.test-support.js";
 import type { AttemptParamsLike, CopilotAttemptDeps } from "./attempt-types.js";
 import { registerCopilotWorkspaceTests } from "./attempt-workspace.test-support.js";
 import { runCopilotAttempt as runCopilotAttemptEntry } from "./attempt.js";
@@ -268,30 +277,6 @@ function requireActiveSteeringHandle() {
   );
 }
 
-function requireSession(sdk: FakeSdk): FakeSession {
-  return expectDefined(sdk.sessions[0], "first Copilot SDK session");
-}
-
-function requireCreateSessionConfig(sdk: FakeSdk): Record<string, unknown> {
-  return expectDefined(sdk.createSession.mock.calls[0]?.[0], "Copilot createSession config");
-}
-
-function requireResumeSessionConfig(sdk: FakeSdk): Record<string, unknown> {
-  return expectDefined(sdk.resumeSession.mock.calls[0]?.[1], "Copilot resumeSession config");
-}
-
-function requireSystemMessage(sdk: FakeSdk) {
-  const systemMessage = requireCreateSessionConfig(sdk).systemMessage as { content?: string };
-  return expectDefined(systemMessage?.content, "SDK developer instructions");
-}
-
-function requirePermissionHandler(config: Record<string, unknown>) {
-  return config.onPermissionRequest as (
-    request: { kind: string },
-    invocation: { sessionId: string },
-  ) => Promise<{ kind: string; feedback?: string }>;
-}
-
 function flushAsync() {
   // Drain the in-flight delta and timeout continuations after SDK startup.
   const tick = () => Promise.resolve();
@@ -302,20 +287,6 @@ function waitForEventLoopTurn(): Promise<void> {
   return new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
-}
-
-function emitToolResult(session: FakeSession, toolCallId: string, content: string) {
-  session.emit("tool.execution_complete", { result: { content }, success: true, toolCallId });
-}
-
-function emitToolRequest(
-  session: FakeSession,
-  toolCallId: string,
-  name: string,
-  message: Record<string, unknown>,
-) {
-  session.emit("assistant.message", { toolRequests: [{ name, toolCallId }], ...message });
-  session.emit("tool.execution_start", { toolCallId, toolName: name });
 }
 
 function getPromptErrorCode(result: AgentHarnessAttemptResult): string | undefined {
@@ -500,6 +471,23 @@ afterEach(() => {
 });
 
 describe("runCopilotAttempt", () => {
+  it.each([
+    ["high", undefined, "high"],
+    ["low", undefined, undefined],
+    ["high", "medium", "medium"],
+  ] as const)(
+    "applies host effort %s with explicit %s",
+    async (thinkLevel, reasoningEffort, expected) => {
+      const { sdk, run } = makeAttempt();
+      await run({
+        model: { ...makeParams().model, compat: { supportedReasoningEfforts: ["high", "medium"] } },
+        thinkLevel,
+        reasoningEffort,
+      });
+      expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe(expected);
+    },
+  );
+
   it.each(["provider headers", "prepared header auth", "token auth"] as const)(
     "preserves BYOK %s in the pool, session, and model request",
     async (mode) => {

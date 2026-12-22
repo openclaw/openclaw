@@ -15,14 +15,33 @@ import type {
   CopilotAttemptParams,
 } from "./attempt-types.js";
 import { assertCopilotAttemptHostCapabilities } from "./attempt-types.js";
+import { resolveCopilotReasoningEffort } from "./model-selection.js";
+
+function prepareOrdinaryAttempt(input: AttemptParamsLike) {
+  assertCopilotAttemptHostCapabilities(input);
+  const reasoningEffort = resolveCopilotReasoningEffort(input.thinkLevel);
+  if (
+    input.reasoningEffort !== undefined ||
+    !reasoningEffort ||
+    input.model?.thinkingLevelMap?.[reasoningEffort] === null
+  ) {
+    return input;
+  }
+  const compat = input.model?.compat;
+  const supports =
+    compat && "supportsReasoningEffort" in compat ? compat.supportsReasoningEffort : undefined;
+  const efforts =
+    compat && "supportedReasoningEfforts" in compat ? compat.supportedReasoningEfforts : undefined;
+  return supports !== false && (efforts?.includes(reasoningEffort) ?? supports)
+    ? { ...input, reasoningEffort }
+    : input;
+}
+
 export function prepareCopilotAttemptContext(
   params: CopilotAttemptParams,
   deps: CopilotAttemptDeps,
 ) {
   const settledToolFinalization = deps.operation === "settled-tool-finalization";
-  if (!settledToolFinalization) {
-    assertCopilotAttemptHostCapabilities(params);
-  }
   const { hostCapabilities: _hostCapabilities, ...capabilityFreeParams } = params;
   const input = (
     settledToolFinalization
@@ -45,7 +64,7 @@ export function prepareCopilotAttemptContext(
           onToolStreamBoundary: undefined,
           operation: "settled-tool-finalization",
         }
-      : params
+      : prepareOrdinaryAttempt(params)
   ) as AttemptParamsLike;
   const hostSystemAgentActive = isHostScopedAgentToolActive("openclaw");
   const ringZeroSystemAgentRun =
