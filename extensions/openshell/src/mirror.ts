@@ -454,6 +454,21 @@ async function reconcileMirrorPath(params: {
     const reconcileDirectoryEntry = async (): Promise<PreservedEntry> => {
       if (targetStats && !targetStats.isDirectory()) {
         await runLimitedFs(fs.rm, params.targetPath, { force: true });
+        if (sourceDir && merge) {
+          // A host save can land between the rm and the mkdir; keep it and save the sandbox copy.
+          try {
+            await runLimitedFs(() => fs.mkdir(params.targetPath));
+          } catch (error) {
+            await reportMirrorFailure(
+              merge.recoveryRoot,
+              params.relativePath,
+              undefined,
+              sourceDir,
+              params.excludeDirs,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          }
+        }
       }
       const preservedEntries = await reconcileMirrorDirectory({
         hostRoot: params.hostRoot,

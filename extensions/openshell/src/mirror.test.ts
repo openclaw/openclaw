@@ -175,6 +175,32 @@ describe("replaceDirectoryContents", () => {
     await expectFiles(target, { report: "host edit" });
   });
 
+  it("keeps a host save while a sandbox directory replaces the file and reports the sandbox copy", async () => {
+    const report = path.join(target, "report");
+    await writeFiles(target, { report: "original" });
+    const baseline = new Map<string, string>();
+    await captureMirrorBaseline(target, { entries: baseline }, target);
+    await writeFiles(source, { "report/new.txt": "sandbox dir" });
+    const rm = fs.rm;
+    using remove = vi.spyOn(fs, "rm");
+    remove.mockImplementation(async (...args) => {
+      await rm(...args);
+      if (args[0] === report) {
+        await fs.writeFile(report, "host edit");
+      }
+    });
+    const result = replaceDirectoryContents({
+      sourceDir: source,
+      targetDir: target,
+      merge: { baseline, recoveryRoot: outside },
+    });
+    await expect(result).rejects.toThrow(/OpenShell mirror could not publish "report"/);
+    const [recovery] = await fs.readdir(outside);
+    await expect(result).rejects.toThrow(path.join(outside, `${recovery}/sandbox-version`));
+    await expectFiles(outside, { [`${recovery}/sandbox-version/new.txt`]: "sandbox dir" });
+    await expectFiles(target, { report: "host edit" });
+  });
+
   it.runIf(process.platform !== "win32").each(["symlink", "fifo"] as const)(
     "recovers a sandbox edit when the host replaces its uploaded file with a %s",
     async (kind) => {
