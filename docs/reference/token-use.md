@@ -76,7 +76,7 @@ Quota is available for Claude (Anthropic), ClawRouter, Copilot (GitHub), DeepSee
 
 If a response is interrupted before the provider reports usage, its tokens and cost are unknown. `/status` clears the old numbers, and cost summaries are marked incomplete.
 
-In chat replies and `openclaw gateway usage-cost`, a cost too small for the usual rounding shows extra decimal places instead of `$0.00`. The `/usage full` footer, the Control UI, and the macOS menu bar still round it to zero.
+In chat replies and `openclaw gateway usage-cost`, a cost too small for the usual rounding shows extra decimal places instead of `$0.0000`. The `/usage full` footer, the Control UI, and the macOS menu bar still round it to zero.
 
 Context usage is the size of the latest request, not the total for the run. A run with many tool calls can use far more tokens than its context size.
 
