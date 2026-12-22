@@ -9,6 +9,7 @@ title: "Environment variables"
 
 OpenClaw pulls environment variables from multiple sources. The normal rule is **never override existing values**. For an OpenClaw-installed systemd service, the global `.env` may replace only service values that OpenClaw recorded as managed. Operator-owned service values still take precedence.
 Workspace `.env` files are a lower-trust source: OpenClaw ignores provider credentials and protected runtime controls from workspace `.env` before applying precedence.
+Set `NODE_COMPILE_CACHE`, `NODE_DISABLE_COMPILE_CACHE`, `TMPDIR`, `TMP`, and `TEMP` in your shell or trusted global `.env`. OpenClaw ignores these settings in workspace `.env` files.
 
 Systemd startup preserves managed process values referenced by config, including
 `${VAR}` and `$VAR` SecretRef shorthand in `$include` files. This also covers
