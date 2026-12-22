@@ -2446,6 +2446,8 @@
     "ui:parity": "node --import ./scripts/tsx.mjs scripts/control-ui-parity/index.mts",
     "providers:names:check": "node scripts/generate-provider-display-names.mts --check",
     "providers:names:gen": "node scripts/generate-provider-display-names.mts",
+    "providers:service-failures:check": "node scripts/generate-provider-service-failures.mts --check",
+    "providers:service-failures:gen": "node scripts/generate-provider-service-failures.mts",
     "ui:validators:gen": "node --import ./scripts/tsx.mjs scripts/generate-control-ui-validators.mts",
     "ui:validators:check": "node --import ./scripts/tsx.mjs scripts/generate-control-ui-validators.mts --check",
     "ui:check-interaction-budgets": "node --import ./scripts/tsx.mjs scripts/check-control-ui-interaction-budgets.mts",
