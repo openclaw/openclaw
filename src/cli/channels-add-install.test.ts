@@ -174,20 +174,22 @@ it.each([false, true])(
   },
 );
 
-it("keeps headless channel setup on the selected profile", async () => {
+it.each(["work", "default"])("keeps headless channel setup on profile %s", async (profile) => {
   await withTempHome("openclaw-channels-profile-", async () => {
     const tty = createCliTtyMock();
     try {
       tty.set(false);
       vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
       const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
       const argv = ["node", "openclaw", "channels", "add"];
       const program = new Command().name("openclaw").enablePositionalOptions().exitOverride();
       await registerChannelsCli(program, argv);
       await expect(program.parseAsync(argv)).rejects.toMatchObject({ code: 1 });
       expect(stderr).toHaveBeenCalledWith(
-        expect.stringContaining("openclaw --profile work channels add --channel <id> --use-env"),
+        expect.stringContaining(
+          `openclaw --profile ${profile} channels add --channel <id> --use-env`,
+        ),
       );
     } finally {
       tty.restore();
