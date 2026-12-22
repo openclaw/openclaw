@@ -236,6 +236,7 @@ vi.mock("./doctor/shared/startup-plugin-convergence-plan.js", () => ({
 }));
 
 vi.mock("../config/io.js", () => ({
+  createConfigIO: () => ({ readConfigShrinkNotice: async () => null }),
   readConfigFileSnapshot,
   readConfigFileSnapshotWithPluginMetadata,
   recoverConfigFromJsonRootSuffix: vi.fn(),
