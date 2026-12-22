@@ -357,14 +357,14 @@ may only shrink; after removing branches, run the checker with `--prune`.
 On pull requests to `main`, pushes to `main`, and scheduled runs on `main`,
 each selected check also reports differences from the saved per-file limits
 in the CI job summary.
-The checks for assertions, session identity, provider branches, UI calls, docs
-and timeouts still fail on violations. Findings for mock factories, SQLite
-inventory growth, config entry counts, environment names and updater size
-remain warnings on these runs.
-Local checks, including staged checks and pruning, keep their usual enforcement.
-The pre-commit check warns about an existing config count mismatch when both
-the config hash and the budget file match `HEAD`. Local `pnpm config:docs:check`
-and release verification still reject that mismatch.
+Violations of the per-file limits still fail the job. CI also rejects growth
+in main-thread SQLite calls or any SQLite dialect group, new mock factory
+violations, expanded mock baselines and unused mock allowances.
+Environment name counts and config entry counts must match their saved budgets
+exactly, including when counts drop. The pre-commit config check enforces
+the same rule even when the hash and budget files match `HEAD`.
+The updater size check fails whenever production lines exceed the saved
+budget, even if the base already exceeds it.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 

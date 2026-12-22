@@ -44,7 +44,7 @@ has authority, a person must resume the work before selecting a user.
 | `subagents`          | List or cancel background work in this session tree                         |
 | `session_status`     | Show a `/status`-style card and optionally set a per-session model override |
 
-The active tool profile and allow/deny policy still apply. `tools.profile: "coding"` includes the full session orchestration set. `tools.profile: "messaging"` includes session self-service, discovery, recall, cross-session messaging, external-conversation tools, and the spawn lifecycle (`sessions_spawn`, `sessions_yield`, `subagents`). The task-suggestion tools `suggest_task` and `dismiss_task` need a client that supports task suggestions, such as the Gateway-backed TUI, and are in the coding profile only.
+Profiles and allow/deny policy apply. `tools.profile: "coding"` includes all session orchestration. `tools.profile: "messaging"` includes self-service, discovery, recall, cross-session messaging, external conversations and spawn lifecycle (`sessions_spawn`, `sessions_yield`, `subagents`). Only coding includes `suggest_task` and `dismiss_task`. Both require a compatible client such as Gateway-backed TUI.
 
 Group, provider, sandbox, and per-agent policies can still remove tools. Run `/tools` in the affected session to see the effective tool list.
 
@@ -113,8 +113,8 @@ openclaw gateway run --dangerously-allow-worker-messages-as-user research
 The Gateway refuses to delete this agent while the option names it. To delete it,
 restart the Gateway without the option first.
 
-As an admin, use a top-level chat you created yourself with that agent.
-Run this command and open the chat identified by `key`.
+As an admin, start a top-level chat yourself with that agent. Run this
+command and open the chat identified by the returned `key`.
 
 ```sh
 openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
@@ -130,25 +130,28 @@ sends. Otherwise, use `sessions_send` with the returned `sessionKey`. A
 [narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session)
 limits those sends, including revisions.
 
-Top-level workers have no parent. With zero timeout, read replies later in
-the worker chat or with `sessions_history` if permitted. Positive timeouts
-wait inline. After restarting, resend any opening brief that never started.
+A top-level worker has no parent link. With a zero timeout, its answer stays in
+the worker chat; read it later with `sessions_history` if permitted, or use a
+positive timeout to wait inline. Resend an opening brief that never started
+after a restart.
 
-Stopping the coordinator cancels unaccepted opening messages. After acceptance,
-stop the worker in its own chat.
+Stopping the coordinator cancels an opening message the worker has not accepted
+yet. After the worker accepts it, stop the worker in its own chat.
 
 Existing workers see your dashboard corrections under your profile only with
 `--dangerously-allow-worker-messages-as-user <agent-id>`. OpenClaw must verify
-you started the turn and sent every correction.
+you started the turn and sent every correction. Otherwise, workers see a
+forwarded message.
 
-Sandboxed, steered, and relayed requests create children by default.
-Set `asUser: true` to require a top-level chat or `asUser: false` for a child.
+For new sessions, sandboxed, steered, and relayed requests default to child
+delegation. Set `asUser: true` to require a top-level chat or `asUser: false`
+for a child.
 Plugins relying on parent links should track `sessionKey` and `sessionId` before
 enabling this option. Restart without the flag to disable it.
 
 ## Listing and reading sessions
 
-`sessions_list` is a metadata inventory, not a transcript search. Rows include session key and ID, agent, kind, channel, title/label, sidebar group, current owner and original creator, stored project/workspace associations, visible parent/child links, archive/pin state, `stateVersion`, model/token counts, and run status. A stored worktree association does not prove the checkout still exists.
+`sessions_list` inventories metadata without searching transcripts. Rows include session key and ID, agent, kind, channel, title/label, sidebar group, owner, creator, project/workspace associations, visible parent/child links, archive/pin state, `stateVersion`, model/token counts and run status. Stored worktree associations can outlive checkouts.
 
 Check the row's `status` before replacing or steering existing work. `queued` and
 `running` mean current work. `done`, `failed`, `timeout`, and `killed` describe

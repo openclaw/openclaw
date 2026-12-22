@@ -53,6 +53,7 @@ import type {
   SessionControllerWatchdog,
 } from "./session-controller.watchdog.js";
 import type { SessionForkContextSnapshot } from "./session-fork-context.types.js";
+import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export type { ReplyMessageInjectionOutcome } from "../auto-reply/reply/message-injection-authority.js";
 
@@ -109,6 +110,7 @@ type ReplyMessageInjectionOwner = {
   }): ReplyMessageInjectionResolution;
   recordSteerSource?(orchestratorProfileId?: string): void;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
+  recordUserInput(recorder: UserTurnTranscriptRecorder): void;
   acceptUserReply(expectation: "required" | "result-required"): void;
   abort(): boolean;
 };

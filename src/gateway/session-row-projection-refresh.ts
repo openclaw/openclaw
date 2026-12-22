@@ -553,18 +553,29 @@ export function createSessionRowRefresh(
     ) {
       return;
     }
+    // Cold archived rows only need entry, board, ACP and ownership facts here;
+    // accept() discards their transcript facts, so skip the transcript reads.
     const selected = new Set<string>();
+    const cold = new Set<string>();
     const held = new Set<Promise<void>>();
     for (const id of owner.dirty) {
       const exact = exactReads.get(id);
-      if (exact && !owner.rows.get(id)?.pendingDatabaseFacts) {
+      const row = owner.rows.get(id);
+      if (exact && !row?.pendingDatabaseFacts) {
         held.add(exact.completion.promise);
-      } else if (selected.add(id).size === MAX_SESSION_ROW_FACTS_KEYS) {
+      } else if (
+        (row && isCold(row) ? cold : selected).add(id).size === MAX_SESSION_ROW_FACTS_KEYS
+      ) {
         break;
       }
     }
-    await readSelectionBatch(selected);
-    if (selected.size === 0) {
+    if (selected.size > 0 || cold.size === 0) {
+      await readSelectionBatch(selected);
+    }
+    if (cold.size > 0) {
+      await readSelectionBatch(cold, false);
+    }
+    if (selected.size === 0 && cold.size === 0) {
       await Promise.allSettled(held);
       await yieldSessionListWork();
     }

@@ -145,7 +145,6 @@ export function showRemoteSetupDialog(options: Options) {
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
-      const [exported, setExported] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
       const members = createMemo(() => distinguishMembers(upgrade()?.members ?? []));
@@ -291,7 +290,6 @@ export function showRemoteSetupDialog(options: Options) {
         setPrepared(undefined);
         setApproval(undefined);
         setSaved(false);
-        setExported(false);
         setMatched(false);
         setChecked(null);
       };
@@ -331,7 +329,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
         if (next.pendingSetup) {
           if (switching) {
-            setMessage(t("openclawId.remotePending"));
+            setMessage(t(refusal ?? "openclawId.remotePending"));
           }
           switching = false;
           attempt = false;
@@ -443,7 +441,7 @@ export function showRemoteSetupDialog(options: Options) {
       };
       const cancelAndClose = async () => {
         await cancel();
-        if (current() && (exported() || saved())) {
+        if (current() && (prepared() || saved())) {
           showToast({ severity: "info", message: t("openclawId.remoteCancelled") });
         }
         modal.finish(false);
@@ -942,7 +940,6 @@ export function showRemoteSetupDialog(options: Options) {
                           accountEmail={details().owner}
                           saved={saved()}
                           onSaved={setSaved}
-                          onExported={() => setExported(true)}
                         />
                       </RecoveryKitForm>
                     </>

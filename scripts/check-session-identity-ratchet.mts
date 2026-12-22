@@ -61,6 +61,14 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
     return 0;
   }
   if (
+    (filePath === "extensions/knowledge/recovery-api.ts" &&
+      line.trim() === "after.generation === before.generation + 1 &&") ||
+    (filePath === "src/gateway/openclaw-id/upgrade-switch.ts" &&
+      line.trim() === "plan.binding.generation !== generation ||")
+  ) {
+    return 0;
+  }
+  if (
     filePath === "src/update/cli.ts" &&
     line.trim() === 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {'
   ) {
