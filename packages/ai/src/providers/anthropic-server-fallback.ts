@@ -55,7 +55,7 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   if (resolveClaudeOpus55ModelIdentity(ref)) {
     return "claude-opus-5-5";
   }
-  if (normalized === "opus" || normalized === "opus-5" || resolveClaudeOpus5ModelIdentity(ref)) {
+  if (resolveClaudeOpus5ModelIdentity(ref)) {
     return "claude-opus-5";
   }
   if (resolveClaudeFable5ModelIdentity(ref)) {
