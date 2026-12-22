@@ -117,3 +117,24 @@ it("does not release WhatsApp linking before the Gateway applies its saved accou
   }
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
 });
+
+it("ends terminal setup with the profile's live connection check", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    const prompter = createWizardPrompter({ confirm: vi.fn(async () => true) });
+
+    await runChannelsAddWizardFlow({
+      writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
+      agentId: "main",
+      runtime,
+      prompter,
+      initialChannel: "whatsapp",
+    });
+
+    expect(prompter.outro).toHaveBeenCalledWith(
+      "Channel settings saved. To check that they connect, run openclaw --profile work channels status --probe.",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
