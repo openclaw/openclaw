@@ -1,13 +1,45 @@
-import { createTestWizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createPluginSetupWizardConfigure,
+  createTestWizardPrompter,
+  runSetupWizardConfigure,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
+import { telegramSetupPlugin } from "./channel.setup.js";
+import { probeTelegram } from "./probe.js";
 import { telegramSetupContract } from "./setup-core.js";
 import { telegramSetupDmPolicy } from "./setup-surface.helpers.js";
 import { telegramSetupWizard } from "./setup-surface.js";
 
+vi.mock("./probe.js", () => ({ probeTelegram: vi.fn() }));
+
+function setupWithFailedCheck(status: number | null) {
+  vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status, elapsedMs: 1 });
+  const prompter = createTestWizardPrompter({ text: async () => "bot-secret" });
+  return {
+    prompter,
+    setup: runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      prompter,
+      options: { secretInputMode: "plaintext" as const },
+    }),
+  };
+}
+
 describe("Telegram setup", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it("stops setup when Telegram rejects the bot", async () => {
+    await expect(setupWithFailedCheck(401).setup).rejects.toThrow(/Telegram rejected.*@BotFather/);
+  });
+  it("allows offline setup with a connection warning", async () => {
+    const { setup, prompter } = setupWithFailedCheck(null);
+    expect((await setup).cfg.channels?.telegram?.botToken).toBe("bot-secret");
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("offline"),
+      "Telegram connection",
+    );
+  });
   it("enables environment credentials without authoring an inline or file token", () => {
     const input = {
       cfg: {},

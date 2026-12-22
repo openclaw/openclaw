@@ -9,9 +9,14 @@ import {
   createSetupTranslator,
 } from "openclaw/plugin-sdk/setup";
 import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
+import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
-import { listTelegramAccountIds, resolveTelegramAccount } from "./accounts.js";
+import {
+  listTelegramAccountIds,
+  mergeTelegramAccountConfig,
+  resolveTelegramAccount,
+} from "./accounts.js";
 import {
   applyTelegramAllowFrom,
   getTelegramTokenHelpLines,
@@ -85,8 +90,30 @@ export const telegramSetupWizard: ChannelSetupWizard = {
     apply: async ({ cfg, accountId, allowFrom }) =>
       applyTelegramAllowFrom(cfg, accountId, allowFrom),
   }),
-  finalize: async ({ cfg, accountId, prompter }) => {
-    if (!shouldShowTelegramDmAccessWarning(cfg, accountId)) {
+  finalize: async ({ cfg, accountId, credentialValues, prompter }) => {
+    const account = mergeTelegramAccountConfig(cfg, accountId);
+    if (credentialValues.token) {
+      const { probeTelegram } = await import("./probe.js");
+      const probe = await probeTelegram(credentialValues.token, 5_000, {
+        accountId,
+        apiRoot: account.apiRoot,
+        proxyUrl: account.proxy,
+        network: account.network,
+        includeWebhookInfo: false,
+      });
+      if (probe.status === 401 || probe.status === 404) {
+        throw new Error(
+          "Telegram rejected the bot details. Copy the full value from @BotFather and try again.",
+        );
+      }
+      if (!probe.ok) {
+        await prompter.note(
+          `OpenClaw couldn’t check your bot. You can finish setup offline. ${formatDocsLink("/cli/channels#common-commands", "Learn more")}`,
+          "Telegram connection",
+        );
+      }
+    }
+    if (!shouldShowTelegramDmAccessWarning(account)) {
       return;
     }
     await prompter.note(
