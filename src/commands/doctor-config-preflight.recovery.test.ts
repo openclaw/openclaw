@@ -538,3 +538,63 @@ it.for([
     );
   },
 );
+
+const agentEntries = (...ids: string[]) => ({
+  entries: Object.fromEntries(ids.map((id) => [id, {}])),
+});
+const editedAgents = Array.from({ length: 30 }, (_, index) => `agent-${index}`);
+
+it.for(
+  [
+    { edit: "agents removed and one added", config: { agents: agentEntries("main", "hand") } },
+    { edit: "agents only removed", config: { agents: agentEntries("main") } },
+    { edit: "only a changed gateway left", config: { gateway: { mode: "local", port: 19203 } } },
+    { edit: "only an unchanged gateway left", config: {}, restored: true },
+    { edit: "gateway mode missing", config: { gateway: { port: 19202 } }, restored: true },
+  ].flatMap((row) =>
+    (["load", "loadAsync", "doctor"] as const).map((route) => ({ ...row, route })),
+  ),
+)(
+  "$route after an external edit: $edit",
+  async ({ config, restored = false, route }, { configPath }) => {
+    const warn = vi.fn();
+    const io = createConfigIO({ configPath, logger: { warn, error: vi.fn() } });
+    const full = {
+      gateway: { mode: "local" as const, port: 19202 },
+      agents: agentEntries("main", ...editedAgents),
+      plugins: { enabled: false },
+    };
+    await fs.writeFile(configPath, JSON.stringify(full));
+    await io.writeConfigFile(full, { baseSnapshot: await io.readConfigFileSnapshot() });
+    await io.writeConfigFile(
+      { ...full, update: { channel: "beta" } },
+      { baseSnapshot: await io.readConfigFileSnapshot() },
+    );
+    expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+      true,
+    );
+    const newest = await fs.readFile(configPath, "utf8");
+    expect(await fs.readFile(`${configPath}.bak`, "utf8")).not.toBe(newest);
+
+    const edited = `${JSON.stringify({ gateway: { mode: "local" }, ...config }, null, 2)}\n`;
+    await fs.writeFile(configPath, edited);
+    if (route === "load") {
+      io.loadConfig();
+    } else if (route === "loadAsync") {
+      await io.loadConfigAsync();
+    } else {
+      await runDoctorConfigPreflight(repairOptions);
+    }
+
+    await expectFiles({
+      [configPath]: restored ? newest : edited,
+      [`${configPath}.last-good`]: newest,
+    });
+    await expectClobbered(configPath, restored ? edited : undefined);
+    if (!restored) {
+      const snapshot = await io.readConfigFileSnapshot();
+      expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(false);
+      expect(warn.mock.calls.flat().join("\n")).toContain(`copy ${configPath}.last-good over it`);
+    }
+  },
+);
