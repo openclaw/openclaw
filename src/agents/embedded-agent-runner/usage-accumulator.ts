@@ -1,4 +1,9 @@
-import { hasBillableUsage, hasRecordedUsageCost, USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  hasBillableUsage,
+  hasRecordedUsageCost,
+  mergeCacheTelemetry,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta } from "./types.js";
 
@@ -7,6 +12,7 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"];
   cacheReadReported?: true;
   cacheWriteReported?: true;
   cacheWrite1h?: number;
@@ -52,6 +58,7 @@ export const mergeUsageIntoAccumulator = (
   if (!hasBillableUsage(usage)) {
     return;
   }
+  target.cacheTelemetry = mergeCacheTelemetry(target, usage);
   target.usageReport ??= usage.usageReport;
   const callTotal =
     usage.total ??
@@ -132,6 +139,7 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.usageReport ? { usageReport: usage.usageReport } : {}),
     input: usage.usageReport ? usage.input : usage.input || undefined,
     output: usage.usageReport ? usage.output : usage.output || undefined,
+    ...(usage.cacheTelemetry ? { cacheTelemetry: usage.cacheTelemetry } : {}),
     cacheRead: usage.cacheReadReported ? usage.cacheRead : usage.cacheRead || undefined,
     cacheWrite: usage.cacheWriteReported ? usage.cacheWrite : usage.cacheWrite || undefined,
     ...(usage.cacheWrite1h !== undefined ? { cacheWrite1h: usage.cacheWrite1h } : {}),
