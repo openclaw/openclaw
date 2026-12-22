@@ -66,8 +66,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
-import { announceReady } from "./gateway-trial.js";
-import { cleanUpReleases } from "./release-cleanup.js";
+import { announceReady, cleanUpReleases } from "./gateway-trial.js";
 import * as trialStore from "./store.js";
 import {
   allocateStaging,
