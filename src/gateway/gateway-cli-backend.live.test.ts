@@ -523,6 +523,7 @@ describeLive("gateway live (cli backend)", () => {
         },
         agents: {
           ...cfg.agents,
+          ownership: "explicit",
           defaults: {
             ...cfg.agents?.defaults,
             ...(bootstrapWorkspace ? { workspace: bootstrapWorkspace.workspaceRootDir } : {}),
