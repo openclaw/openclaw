@@ -65,6 +65,10 @@ type CommandArgv = {
   dynamicArguments: CommandArgument[];
 };
 
+type FunctionAction =
+  | { step: RecordedCommandStep; conditional: boolean }
+  | { body: FunctionAction[]; name?: string; conditional?: boolean; fresh?: boolean };
+
 type WalkState = {
   allowLiteralControlArguments: boolean;
   parse: BashCommandParser;
@@ -73,14 +77,15 @@ type WalkState = {
   shellArgv: readonly string[];
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
-  functionBody?: RecordedCommandStep[];
-  functions?: Map<string, RecordedCommandStep[]>;
+  actions: FunctionAction[];
+  inFunction?: boolean;
   assignmentContext?: RecordedCommandStep["assignmentContext"];
   unknownInheritedEnv?: boolean;
   parentCommandId?: string;
 };
 
 type WalkFrame = {
+  conditional: boolean;
   node: TreeSitterNode;
   context: CommandContext;
   state: WalkState;
@@ -644,6 +649,7 @@ function visitNode(
   output: MutableExplanation,
   context: CommandContext,
   state: WalkState,
+  conditional: boolean,
 ): CommandContext {
   recordShape(node, output);
 
@@ -722,8 +728,8 @@ function visitNode(
         step.parentCommandId = state.parentCommandId;
       }
       if (step.executable) {
-        if (state.functionBody) {
-          state.functionBody.push(step);
+        state.actions.push({ step, conditional });
+        if (state.inFunction) {
           step.functionInvoked = false;
         }
         output.commands.push(step);
@@ -749,9 +755,11 @@ function visitNode(
                 span: spanFromNode(wrapperTree.rootNode, wrapperSpanBase),
               });
             }
+            const actions: FunctionAction[] = [];
+            state.actions.push({ body: actions, fresh: true });
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
-              functions: undefined,
+              actions,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
@@ -790,6 +798,68 @@ function hasOnlyLiteralControlArguments(source: string, root: TreeSitterNode): b
   return !SHELL_CONTROL_CHARACTERS.test(source.slice(checkedThrough));
 }
 
+function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanation) {
+  type Frame = {
+    body: FunctionAction[];
+    index: number;
+    definitions: Map<string, Set<FunctionAction[]>>;
+    conditional: boolean;
+  };
+  const pending: Frame[] = [
+    { body: actions, index: 0, definitions: new Map(), conditional: false },
+  ];
+  const active = new Set<FunctionAction[]>();
+  const charge = (count: number) => {
+    output.remainingNodes -= count;
+    if (output.remainingNodes < 0) {
+      throw new CommandExplanationWorkLimitError("Too many shell function calls to inspect");
+    }
+  };
+  for (let frame = pending.at(-1); frame; frame = pending.at(-1)) {
+    const action = frame.body[frame.index++];
+    if (!action) {
+      active.delete(frame.body);
+      pending.pop();
+      continue;
+    }
+    const { definitions } = frame;
+    const conditional = frame.conditional || Boolean(action.conditional);
+    if ("step" in action) {
+      if (action.step.functionInvoked === false) {
+        action.step.functionInvoked = true;
+      }
+      const targets = definitions.get(action.step.executable);
+      if (targets) {
+        charge(targets.size);
+        for (const body of targets) {
+          if (!active.has(body)) {
+            charge(body.length);
+            active.add(body);
+            pending.push({
+              body,
+              index: 0,
+              definitions,
+              conditional: conditional || targets.size > 1,
+            });
+          }
+        }
+      }
+    } else if (action.name) {
+      const prior = conditional ? definitions.get(action.name) : undefined;
+      charge(prior?.size ?? 0);
+      definitions.set(action.name, new Set(prior).add(action.body));
+    } else {
+      charge(action.body.length + (action.fresh ? 0 : definitions.size));
+      pending.push({
+        body: action.body,
+        index: 0,
+        definitions: new Map(action.fresh ? undefined : definitions),
+        conditional: false,
+      });
+    }
+  }
+}
+
 function walk(
   source: string,
   root: TreeSitterNode,
@@ -805,61 +875,38 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
-  const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
+  const pending: WalkFrame[] = [
+    { node: root, context: rootContext, state: rootState, conditional: false },
+  ];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context } = frame;
-    const state =
+    let state = frame.state;
+    let conditional =
+      frame.conditional ||
+      node.type === "list" ||
+      node.type === "pipeline" ||
+      node.type === "if_statement" ||
+      node.type === "case_statement" ||
+      node.type === "while_statement" ||
+      node.type === "for_statement";
+    if (
+      node.type === "function_definition" ||
       node.type === "command_substitution" ||
       node.type === "process_substitution" ||
-      node.type === "subshell" ||
-      node.type === "function_definition"
-        ? {
-            ...frame.state,
-            functions:
-              node.type !== "function_definition" && frame.state.functions
-                ? new Map(frame.state.functions)
-                : undefined,
-          }
-        : frame.state;
-    if (node.type === "function_definition") {
-      const name = node.childForFieldName("name")?.text;
-      if (name) {
-        state.functionBody = [];
-        (frame.state.functions ??= new Map()).set(name, state.functionBody);
-      }
+      node.type === "subshell"
+    ) {
+      const name =
+        node.type === "function_definition" ? node.childForFieldName("name")?.text : undefined;
+      const actions: FunctionAction[] = [];
+      state.actions.push({ name, body: actions, conditional });
+      state = { ...state, actions, inFunction: state.inFunction || Boolean(name) };
+      conditional = false;
     }
-    const commandIndex = output.commands.length;
-    const childContext = visitNode(source, node, output, context, state);
-    const call = output.commands[commandIndex];
-    if (call && state.functions && state.functionBody === rootState.functionBody) {
-      const seen = new Set<string>();
-      const calls = [call];
-      for (const { executable } of calls) {
-        const body = state.functions.get(executable);
-        if (!body || seen.has(executable)) {
-          continue;
-        }
-        seen.add(executable);
-        output.remainingNodes -= body.length;
-        if (output.remainingNodes < 0) {
-          throw new CommandExplanationWorkLimitError("Too many shell function calls to inspect");
-        }
-        for (const step of body) {
-          if (state.functionBody) {
-            state.functionBody.push(step);
-          } else {
-            step.functionInvoked = true;
-          }
-          if (step.parentCommandId === state.parentCommandId) {
-            calls.push(step);
-          }
-        }
-      }
-    }
+    const childContext = visitNode(source, node, output, context, state, conditional);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
-        pending.push({ node: child, context: childContext, state });
+        pending.push({ node: child, context: childContext, state, conditional });
       }
     }
   }
@@ -903,7 +950,9 @@ export async function explainShellCommand(
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
       assignmentScopes: new Map(),
     };
+    const actions: FunctionAction[] = [];
     walk(source, tree.rootNode, output, "top-level", {
+      actions,
       allowLiteralControlArguments,
       parse,
       shellArgv,
@@ -912,6 +961,9 @@ export async function explainShellCommand(
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
+    if (output.risks.some((risk) => risk.kind === "function-definition")) {
+      markInvokedFunctions(actions, output);
+    }
     const topLevelCommands: RecordedCommandStep[] = [];
     const nestedCommands: RecordedCommandStep[] = [];
     for (const step of output.commands) {

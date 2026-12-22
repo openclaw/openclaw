@@ -151,11 +151,8 @@ function resolveOptionFilteredPositionalIndex(params: {
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
-    }
-    if (afterDoubleDash) {
+    const token = params.argv[i] ?? "";
+    if (afterDoubleDash || !token || token !== token.trim()) {
       return i;
     }
     if (token === "--") {
@@ -184,9 +181,9 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   let afterDoubleDash = false;
   const hits: number[] = [];
   for (let i = 1; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
+    const token = params.argv[i] ?? "";
+    if (!hits.length && (!token || token !== token.trim())) {
+      return i;
     }
     if (!afterDoubleDash && token === "--") {
       afterDoubleDash = true;
@@ -379,8 +376,8 @@ async function resolveMutableFileOperandIndex(
     return shellIndex === null ? null : unwrapped.baseIndex + shellIndex;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
-    const operand = readTrimmedArgToken(unwrapped.argv, 1);
-    if (operand && operand !== "-" && !operand.startsWith("-")) {
+    const operand = unwrapped.argv[1];
+    if (operand !== undefined && !operand.startsWith("-")) {
       return unwrapped.baseIndex + 1;
     }
   }

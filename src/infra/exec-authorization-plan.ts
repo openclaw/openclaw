@@ -1,3 +1,4 @@
+import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
@@ -143,23 +144,46 @@ export async function commandSegmentFromStep(
     dispatchChain: chain,
     shellWrapperExecutable,
   } = resolveExecWrapperTrustPlan(step.argv);
-  const ambiguous = ([token]: string[]) => !isExactShellPath(token) || token.startsWith("~");
-  if (chain ? chain.some(ambiguous) : ambiguous(step.argv) || ambiguous(argv)) {
+  const home = (context.env ?? process.env).HOME;
+  const executable = step.executable;
+  const resolved = segment.resolution?.execution.resolvedPath;
+  const homeExecutable =
+    executable.startsWith("~/") &&
+    step.text.startsWith(executable) &&
+    !hasUnquotedShellExpansionSource(executable.slice(2)) &&
+    !assignment?.home &&
+    home &&
+    path.isAbsolute(home) &&
+    resolved === path.join(home, executable.slice(2));
+  const ambiguous = ([token]: string[]) =>
+    !isExactShellPath(token) ||
+    (token.startsWith("~") && !(homeExecutable && token === executable));
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  const scriptIndex =
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || assignment?.zshEquals)
+      ? resolvePosixShellScriptOperandIndex(argv, shell)
+      : null;
+  const script = scriptIndex === null ? undefined : argv[scriptIndex];
+  const expandedScript =
+    assignment?.zshEquals &&
+    script?.startsWith("=") &&
+    hasUnquotedShellExpansionSource(step.text, true);
+  if (expandedScript || (chain ? chain.some(ambiguous) : ambiguous(step.argv) || ambiguous(argv))) {
     segment.shellBinding = "unverified";
     if (segment.resolution) {
       segment.resolution.policyBlocked = true;
     }
     return segment;
   }
-  const shell = normalizeExecutableToken(argv[0] ?? "");
-  if (!assignment && POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && step.text.includes("~")) {
-    const selected = resolvePosixShellScriptOperandIndex(argv, shell);
-    if (selected !== null && !isExactShellPath(argv[selected], step.text)) {
-      segment.shellBinding = "unverified";
-    }
+  if (!assignment && script !== undefined && !isExactShellPath(script, step.text)) {
+    segment.shellBinding = "unverified";
+  }
+  if (homeExecutable) {
+    segment.sourceArgv = step.argv;
+    segment.argv = [resolved, ...step.argv.slice(1)];
   }
   if (assignment) {
-    if (assignment.path && !chain?.every(([executable]) => executable?.startsWith("/"))) {
+    if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
       assignment.kind === "opaque" ||
@@ -170,7 +194,10 @@ export async function commandSegmentFromStep(
           : hasPosixLoginStartupBeforeScript(argv))) ||
       (!chain && !(assignment.kind === "inert" && isLoginShell(step.argv))) ||
       (step.pipeInput && shellWrapperExecutable) ||
-      hasUnquotedShellExpansionSource(step.text, assignment.zshEquals)
+      hasUnquotedShellExpansionSource(
+        homeExecutable ? step.text.slice(executable.length) : step.text,
+        assignment.zshEquals,
+      )
     ) {
       segment.shellBinding = "unverified";
     }

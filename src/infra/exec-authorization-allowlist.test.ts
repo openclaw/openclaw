@@ -112,6 +112,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
     ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
     ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
+    ["MANPAGER=fixture; true", { MANPAGER: "" }],
+    ["MANPAGER=cat; true", { MANPAGER: "prior" }],
+    ["bash -ac 'MANPAGER=fixture; true'", {}],
     ["bash -ac 'PAGER=fixture; true'", {}],
     ["bash -ac 'PHPRC=fixture; true'", {}],
     ["bash -ac 'PYTHONUSERBASE=profile; true'", {}],
@@ -123,6 +126,49 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       allowlist: [{ pattern: "/bin/sh" }],
     });
     expect(result.allowlistSatisfied).toBe(false);
+  });
+
+  it("keeps a local manual pager eligible", async () => {
+    for (const command of ["MANPAGER=fixture; true", "bash +a -c 'MANPAGER=fixture; true'"]) {
+      expect((await evaluate(command, { env: {} })).allowlistSatisfied).toBe(true);
+    }
+  });
+
+  it("checks the owning shell before matching or saving an equals script", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    makeExecutable(cwd, "sh");
+    makeExecutable(cwd, "task");
+    const script = makeExecutable(cwd, "=task");
+    for (const [shell, operand, literal] of [
+      [["zsh", "-f", "-o", "EQUALS"], "=task", false],
+      [["zsh", "-f", "-o", "EQUALS"], '"=task"', true],
+      [["bash"], "=task", true],
+    ] as const) {
+      const command = "x=local; sh " + operand;
+      const { allowlistSatisfied, segments } = await evaluate(command, {
+        cwd,
+        env,
+        allowlist: [{ pattern: script }],
+        shellArgv: [...shell, "-c", command],
+      });
+      expect(allowlistSatisfied).toBe(literal);
+      const entries = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
+      expect(entries.map((entry) => entry.pattern)).toEqual(literal ? [script] : []);
+    }
+  });
+
+  it("keeps a verified home executable distinct from quoted and changed lookups", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = { ...makePathEnv(cwd), HOME: cwd, OPENCLAW_HOME: cwd };
+    const report = makeExecutable(cwd, "report");
+    const options = { cwd, env, allowlist: [{ pattern: report }] };
+    for (const command of ["~/report", "x=local; ~/report", report]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(true);
+    }
+    for (const command of ['"~/report"', "\\~/report", "HOME=other; ~/report"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
+    }
   });
 
   it("uses the exact script operand for a grant and for persistence", async () => {

@@ -66,6 +66,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   isDirectShellPositionalCarrierCommand,
   isPowerShellInlineFileCommandFlag,
+  isShellScriptOptionTerminator,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -844,7 +845,7 @@ function resolveShellWrapperScriptArgv(params: {
       return undefined;
     }
     const token = normalizeOption(raw, idx);
-    if (token === "--") {
+    if (isShellScriptOptionTerminator(token, wrapperName)) {
       idx += 1;
       break;
     }

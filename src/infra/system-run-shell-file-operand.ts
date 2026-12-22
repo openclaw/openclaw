@@ -4,6 +4,7 @@ import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
   createPosixShellOptionNormalizer,
+  isShellScriptOptionTerminator,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -52,12 +53,12 @@ export function resolvePosixShellScriptOperandIndex(
     if (!token || token !== token.trim()) {
       return i;
     }
-    if (token === "-" || (!afterDoubleDash && isPosixShellStdinOption(token))) {
-      return null;
-    }
-    if (!afterDoubleDash && token === "--") {
+    if (!afterDoubleDash && isShellScriptOptionTerminator(token, executable)) {
       afterDoubleDash = true;
       continue;
+    }
+    if (!afterDoubleDash && (token === "-" || isPosixShellStdinOption(token))) {
+      return null;
     }
     if (!afterDoubleDash && isPosixShellOptionToken(token, supportsPlusOptions)) {
       const flag = normalizeOptionFlag(token);

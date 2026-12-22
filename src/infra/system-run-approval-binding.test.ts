@@ -356,6 +356,75 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "rechecks only the selected home executable after a local assignment",
+    async () => {
+      await withTempDir("approval-home-", async (cwd) => {
+        const home = path.join(cwd, "home");
+        const literal = path.join(cwd, "~");
+        await fsp.mkdir(home);
+        await fsp.mkdir(literal);
+        const file = path.join(home, "report");
+        const decoy = path.join(literal, "report");
+        await fsp.writeFile(file, "true\n", { mode: 0o755 });
+        await fsp.writeFile(decoy, "true\n", { mode: 0o755 });
+        const binding = await bind({ kind: "shell", text: "x=local; ~/report" }, cwd, {
+          HOME: home,
+          OPENCLAW_HOME: home,
+        });
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(decoy, "false\n");
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(file, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "distinguishes padded interpreter filenames from data in an assignment wrapper",
+    async () => {
+      await withTempDir("approval-python-", async (cwd) => {
+        const python = path.join(cwd, "python3");
+        await fsp.writeFile(python, "fixture", { mode: 0o755 });
+        const file = path.join(cwd, "task.py");
+        await fsp.writeFile(file, "pass\n");
+        await fsp.writeFile(path.join(cwd, " -B"), "pass\n");
+        const command = (args: string) => ({
+          kind: "shell" as const,
+          text: `bash -c 'RANDOM=2+1; ${python} ${args}'`,
+        });
+        for (const args of ['" -B" task.py', '-B " -B" task.py']) {
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command: command(args), cwd })).ok,
+          ).toBe(false);
+        }
+        const binding = await bind(command('-B task.py " data "'), cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(file, "changed\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks the Bash script selected after a lone dash",
+    async () => {
+      await withTempDir("approval-dash-", async (cwd) => {
+        const file = path.join(cwd, "task.sh");
+        for (const flags of ["-", "-e -", "--"]) {
+          await fsp.writeFile(file, "true\n");
+          const text = `bash -c 'RANDOM=2; /bin/bash ${flags} task.sh'`;
+          const binding = await bind({ kind: "shell", text }, cwd);
+          expect(scriptPaths(binding)).toEqual([file]);
+          await expectRevalidation(binding, cwd);
+          await fsp.writeFile(file, "false\n");
+          await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rechecks a grouped script writer and refuses a shell reading the pipe",
     async () => {
       await withTempDir("approval-pipe-", async (cwd) => {

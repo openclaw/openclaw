@@ -200,6 +200,10 @@ function isPosixShortOption(token: string, option: string): boolean {
   return token.startsWith("-") && !token.includes("-", 1) && token.includes(option, 1);
 }
 
+export function isShellScriptOptionTerminator(token: string, shell: string): boolean {
+  return token === "--" || (token === "-" && ["bash", "dash", "sh", "zsh"].includes(shell));
+}
+
 export function advancePosixInlineOptionScan(token: string, shell: string): number {
   const combinedValueCount = combinedSeparateValueOptionCount(token, shell);
   if (combinedValueCount > 0) {
