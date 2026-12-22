@@ -234,6 +234,7 @@ describe("web session", () => {
       "CB:message",
       "CB:call",
       "CB:receipt",
+      "CB:status",
       "CB:notification",
       "CB:ack,class:message",
       "CB:presence",
