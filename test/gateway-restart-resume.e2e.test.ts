@@ -2436,11 +2436,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
             );
             const resumes = calls.filter((call) => call.resumeInput);
             if (name === "background") {
-              expect(
-                calls.some((call) =>
-                  call.current.includes("was stopped when the Gateway shut down"),
-                ),
-              ).toBe(true);
+              expect(calls.some((call) => call.current.includes("so its outcome is unknown"))).toBe(
+                true,
+              );
             }
             if (name === "parent") {
               const completions = calls.filter((call) =>
