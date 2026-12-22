@@ -31,6 +31,15 @@ export async function setupCommand(
   opts?: SetupOptions,
   runtime: RuntimeEnv = defaultRuntime,
 ): Promise<void> {
+  if (opts?.workspace?.trim()) {
+    const { validateSetupWorkspacePath } = await import("../wizard/setup.workspace.js");
+    const error = validateSetupWorkspacePath(opts.workspace.trim());
+    if (error) {
+      const { rejectOnboardingOption } = await import("./onboard-options.js");
+      rejectOnboardingOption(opts, runtime, `Invalid --workspace: ${error}`);
+      return;
+    }
+  }
   return await runWithLocalStateOwner({
     method: "setup",
     params: {},
