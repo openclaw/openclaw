@@ -147,6 +147,26 @@ it("keeps ordinary child-load retries for folded children when expanded", async 
   expect(retry).toHaveBeenCalledWith(folded);
 });
 
+it("reports a collapsed failed child load only when it could hide a visible child", async () => {
+  const key = "agent:main:thread";
+  const { host, container } = createHost("chip");
+  host.sessionData.childSessionErrorsByParent = new Map([[key, "Could not load child chats"]]);
+  // Every child is a folded subagent, so the row has nothing to disclose.
+  const folded = {
+    ...projectSidebarSession({ key }),
+    children: [],
+    childSessionKeys: [],
+    childLoadParentKeys: [key],
+  };
+  const [current, setCurrent] = createSignal<ReturnType<typeof projectSidebarSession>>(folded);
+  mountSolid(() => <SessionTree host={host} session={current()} />, { container });
+  const error = () => container.querySelector(`[data-child-session-error="${key}"]`);
+  await waitForSolid(() => expect(container.querySelector(".sidebar-session-tree")).not.toBeNull());
+  expect(error()).toBeNull();
+  setCurrent({ ...folded, involvementParentKeys: [key] });
+  await waitForSolid(() => expect(error()).not.toBeNull());
+});
+
 it("paints the restored roster and workspace before live data arrives", async () => {
   const { host, dom } = await createCachedHost();
   host.sidebarAgentsMode = "roster";
@@ -449,7 +469,7 @@ it("keeps the rendered preview slot after caching without restoring live run aut
   }));
   host.sidebarSnapshot = parseSidebarSnapshot({ ...emptySnapshot, pinnedSessions: [cached] });
   expect(host.sidebarSnapshot).not.toBeNull();
-  const restored = restoreSnapshotSession(host.sidebarSnapshot!.pinnedSessions[0]!, session.key);
+  const restored = restoreSnapshotSession(host.sidebarSnapshot!.pinnedSessions[0]!);
   setCurrent(restored);
   update();
   expect(dom.text(".sidebar-recent-session__subtitle")).toBe("The report is ready for review.");
@@ -503,16 +523,13 @@ it.each([
     });
     const open = vi.fn();
     host.onOpenNewSession = open;
-    const row = restoreSnapshotSession(
-      {
-        key: "agent:main:cached",
-        label: "Cached session",
-        pinned: false,
-        isChild: false,
-        children: [],
-      },
-      "",
-    );
+    const row = restoreSnapshotSession({
+      key: "agent:main:cached",
+      label: "Cached session",
+      pinned: false,
+      isChild: false,
+      children: [],
+    });
     mountObservedHost(host, container, (observedHost) => (
       <>
         <SidebarNewSessionAction host={observedHost} class="sidebar-new-session" />
@@ -552,7 +569,7 @@ it("keeps a restored pin's badges after roster handoff until its own descriptor 
     },
   };
   host.restoreSidebarSnapshot({ ...emptySnapshot, pinnedSessions: [saved] });
-  const [current, setCurrent] = createSignal(restoreSnapshotSession(saved, saved.key));
+  const [current, setCurrent] = createSignal(restoreSnapshotSession(saved));
   const update = mountObservedHost(host, container, (observedHost) => (
     <SessionTree host={observedHost} session={current()} />
   ));

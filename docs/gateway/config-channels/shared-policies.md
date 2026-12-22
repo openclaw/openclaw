@@ -7,7 +7,7 @@ read_when:
 title: "Configuration — shared channel policies"
 ---
 
-Keys under `channels.defaults` and `channels.modelByChannel` that apply to every channel, plus the shared multi-account pattern.
+Settings that work the same way on every channel: who can message the agent, which model a chat uses, and how to run several accounts.
 
 ## DM and group access
 
@@ -26,17 +26,15 @@ All channels support DM policies and group policies:
 | `open`                | Bypass group allowlists (mention-gating still applies) |
 | `disabled`            | Block all group/room messages                          |
 
-<Note>
-`channels.defaults.groupPolicy` applies only when the resolved channel policy is unset. The channel schemas listed on the [per-channel pages](/gateway/config-channels) default the root to `allowlist`; set `channels.<channel>.groupPolicy` explicitly to choose another policy.
-Pairing codes expire after 1 hour. Pending pairing requests are capped at **3 per account** (scoped by channel and account id).
-If a provider block is missing entirely (`channels.<provider>` absent), runtime group policy falls back to `allowlist` (rejecting groups not on the list) with a startup warning.
-</Note>
+- `channels.defaults.groupPolicy` applies only when a channel leaves `groupPolicy` unset. The channels on the [per-channel pages](/gateway/config-channels) already default to `allowlist`, so set `channels.<channel>.groupPolicy` to change them.
+- If a channel has no config section at all, groups use `allowlist` and startup logs a warning.
+- Pairing codes expire after 1 hour. Each account can have 3 pending requests.
 
 ## Channel model overrides
 
-Use `channels.modelByChannel` to pin specific channel IDs or direct-message peers to a model. Values accept `provider/model` or configured model aliases. The channel mapping only applies when a session does not already have an active model override (for example, one set via `/model`). Discord applies mapping changes to new turns without reconnecting. Other channels that capture mappings at startup refresh their runtimes. The Gateway keeps running and manually stopped accounts stay stopped.
+`channels.modelByChannel` sets the model for a channel, topic, or DM. Values are `provider/model` or a configured alias. A model chosen in the session, for example with `/model`, wins. Changes apply without a Gateway restart.
 
-For group/thread conversations, keys are channel-specific group IDs, topic IDs, or channel names. For direct-message (DM) conversations, keys are peer identifiers derived from the channel's sender identity (`nativeDirectUserId`, `origin.from`, `origin.to`, `OriginatingTo`, `From`, or `SenderId`). The exact key form depends on the channel:
+For groups and threads, the key is the channel's group ID, topic ID, or channel name. For DMs, it is the sender:
 
 | Channel  | DM key form         | Example                                      |
 | -------- | ------------------- | -------------------------------------------- |
@@ -68,13 +66,11 @@ For group/thread conversations, keys are channel-specific group IDs, topic IDs, 
 }
 ```
 
-DM-specific keys only match in direct-message conversations; they do not affect group/thread routing.
-
 <a id="channel-defaults-and-heartbeat" />
 
 ## Channel defaults
 
-Use `channels.defaults` for shared group-policy and implicit-mention behavior across providers. Changes refresh loaded channel runtimes without restarting the Gateway; manually stopped accounts stay stopped:
+`channels.defaults` applies to every channel that does not set its own value. Changes apply without a Gateway restart:
 
 ```json5
 {
@@ -92,21 +88,27 @@ Use `channels.defaults` for shared group-policy and implicit-mention behavior ac
 }
 ```
 
-- `channels.defaults.groupPolicy`: fallback group policy when a provider-level `groupPolicy` is unset.
-- `channels.defaults.contextVisibility`: default supplemental context visibility mode for all channels. Values: `all` (default, include all quoted/thread/history context), `allowlist` (only include context from allowlisted senders), `allowlist_quote` (same as allowlist but keep explicit quote/reply context). Per-channel override: `channels.<channel>.contextVisibility`.
-- `channels.defaults.implicitMentions`: controls which supported inbound facts count as mentions. `replyToBot`, `quotedBot`, and `threadParticipation` each default to `true`, preserving current behavior. The names are positive: set a flag to `false` to stop that fact from bypassing mention gating. Among bundled channels, Mattermost, Slack, and Tlon read this policy; on those channels you can also override it per channel with `channels.<channel>.implicitMentions` or per account with `channels.<channel>.accounts.<id>.implicitMentions`, and each flag resolves account -> channel -> defaults independently. Other bundled channels that produce implicit mention facts do not currently read these settings, so on those channels the facts always count as mentions and the override has no effect. Native explicit mentions are always allowed, and a flag has no effect when the channel does not produce that fact. See [Mention gating](/channels/groups#mention-gating-default) for the current producer matrix. These settings do not change outbound reply/thread modes or authorized command handling.
+| Key                                    | Default     | Description                                                                                                                                                                                        |
+| -------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `groupPolicy`                          | `allowlist` | Fallback group policy.                                                                                                                                                                             |
+| `contextVisibility`                    | `all`       | Quoted, thread, and history context the agent sees. `allowlist` keeps only allowed senders. `allowlist_quote` also keeps the quoted message. Override with `channels.<channel>.contextVisibility`. |
+| `implicitMentions.replyToBot`          | `true`      | A reply to the bot counts as a mention.                                                                                                                                                            |
+| `implicitMentions.quotedBot`           | `true`      | Quoting the bot counts as a mention.                                                                                                                                                               |
+| `implicitMentions.threadParticipation` | `true`      | A message in a thread the bot joined counts as a mention.                                                                                                                                          |
 
-Legacy core `heartbeatVisibility` settings move to each migrated automation's
-delivery policy. Run `openclaw doctor --fix`; see [Heartbeat migration](/gateway/heartbeat).
-Channel-specific transport keepalives are separate and unchanged.
+Only these bundled channels read `implicitMentions`:
+
+- **Mattermost, Slack, Tlon**: also accept it under `channels.<channel>` and per account.
+- **LINE**: reads `channels.defaults` only.
+- **Signal**: reads `quotedBot` only, and it stays off until an account opts in. See [Signal](/channels/signal#access-control-dms-+-groups).
+
+On other channels, these always count as mentions. Native @-mentions always count. See [Mention gating](/channels/groups#mention-gating-default).
+
+`openclaw doctor --fix` moves old `heartbeatVisibility` settings to each automation. See [Heartbeat migration](/gateway/heartbeat).
 
 ## Multi-account (all channels)
 
-Run multiple accounts per channel (each with its own `accountId`):
-
-This pattern applies to channels that support `accounts`, including Microsoft
-Teams. Teams bot identity and webhook paths stay account-specific; shared
-policy and delivery settings can inherit from `channels.msteams`.
+Run several accounts on one channel, each with its own ID:
 
 ```json5
 {
@@ -127,12 +129,19 @@ policy and delivery settings can inherit from `channels.msteams`.
 }
 ```
 
-- `default` is used when `accountId` is omitted (CLI + routing).
-- Env tokens only apply to the **default** account.
-- Base channel settings apply to all accounts unless overridden per account.
-- For Discord, Google Chat, iMessage, Microsoft Teams, Signal, Slack, Telegram, and WhatsApp, an omitted account `groupPolicy` or `dmPolicy` inherits the channel policy. An explicit account value wins, including `allowlist` or `pairing`. With no applicable policy configured, group access stays `allowlist` and DMs use `pairing`.
-- WhatsApp also inherits shared settings from `accounts.default` before falling back to the channel root; Google Chat uses shared `accounts.default` settings below root settings. See the channel pages for these exceptions and collection-merging rules.
-- Use `bindings[].match.accountId` to route each account to a different agent.
-- If you add a non-default account via `openclaw channels add` (or channel onboarding) while still on a single-account top-level channel config, OpenClaw promotes account-scoped top-level single-account values into the channel account map first so the original account keeps working. Most channels move them into `channels.<channel>.accounts.default`; Matrix can preserve an existing matching named/default target instead. Microsoft Teams promotes the original bot identity while preserving shared root policies.
-- Existing channel-only bindings (no `accountId`) keep matching the default account; account-scoped bindings remain optional.
-- `openclaw doctor --fix` also repairs mixed shapes by moving account-scoped top-level single-account values into the promoted account chosen for that channel. Most channels use `accounts.default`; Matrix can preserve an existing matching named/default target instead.
+Every channel that supports accounts shares these keys:
+
+| Key                                        | Type    | Default   | Description                                                                                |
+| ------------------------------------------ | ------- | --------- | ------------------------------------------------------------------------------------------ |
+| `channels.<channel>.accounts`              | object  | unset     | Named accounts keyed by account ID. Each entry takes that channel's account keys.          |
+| `channels.<channel>.accounts.<id>.name`    | string  | unset     | Display label for the account.                                                             |
+| `channels.<channel>.accounts.<id>.enabled` | boolean | `true`    | Start or skip this account.                                                                |
+| `channels.<channel>.defaultAccount`        | string  | `default` | Account used when a command, route, or outbound send omits `accountId`. Channel root only. |
+
+- Set `defaultAccount` or name one account `default` when you have two or more. Otherwise the first account ID is used and `openclaw doctor` warns.
+- Token environment variables apply only to the default account.
+- Channel settings apply to every account unless the account overrides them. This includes `dmPolicy` and `groupPolicy` on Discord, Google Chat, iMessage, Microsoft Teams, Signal, Slack, Telegram, and WhatsApp.
+- WhatsApp accounts read `accounts.default` before the channel's own settings. Google Chat reads it after them.
+- Each Microsoft Teams account has its own bot identity and webhook path.
+- Use `bindings[].match.accountId` to route an account to an agent. Bindings without an `accountId` match the default account.
+- When you add a second account with `openclaw channels add`, OpenClaw first moves the existing one into `accounts.default` so it keeps working. Matrix can keep an existing named account instead. `openclaw doctor --fix` repairs configs that mix both forms.

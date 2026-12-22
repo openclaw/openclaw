@@ -136,6 +136,26 @@ it("gates inventory on current hello, propagates failures, and retires removed n
     },
     operator,
     root,
+    // Fake timers would stall the default review runtime; this test covers inventory only.
+    pluginRuntime: {
+      manifest: { caps: [], commands: [] },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: () => ({
+        invoke: async () => {},
+        handleInput: () => {},
+        cancel: () => {},
+        setLocalMcpAllowed: () => {},
+        cancelAll: async () => {},
+        tryPauseForUpdate: async () => true,
+        localAgentSessionConfig: () => undefined,
+        resumeAfterUpdate: () => {},
+        updateGatewayConnection: () => {},
+        close: async () => {},
+      }),
+    },
   });
   const client = transport.clients.at(-1)!;
   onTestFinished(() => host.stop());
@@ -234,6 +254,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
     setLocalMcpAllowed: vi.fn(),
     cancelAll: vi.fn(async () => {}),
     tryPauseForUpdate: vi.fn(async () => true),
+    localAgentSessionConfig: () => undefined,
     resumeAfterUpdate: vi.fn(),
     updateGatewayConnection: vi.fn(),
     close: vi.fn(async () => {}),

@@ -54,7 +54,7 @@ export async function readExactSessionDeliveryContext(params: {
 
 export async function extractDeliveryInfo(
   sessionKey: string | undefined,
-  options?: { cfg?: OpenClawConfig; agentId?: string },
+  options?: { cfg?: OpenClawConfig; agentId?: string; onReadError?: (error: unknown) => void },
 ): Promise<DeliveryInfo> {
   return (await extractDeliveryInfoBatch([{ sessionKey, agentId: options?.agentId }], options))[0]!;
 }
@@ -86,7 +86,7 @@ type DeliveryExactRead = {
 
 export async function extractDeliveryInfoBatch(
   requests: readonly { sessionKey?: string; agentId?: string }[],
-  options?: { cfg?: OpenClawConfig },
+  options?: { cfg?: OpenClawConfig; onReadError?: (error: unknown) => void },
 ): Promise<DeliveryInfo[]> {
   const parsed = requests.map(({ sessionKey, agentId }) => ({
     sessionKey,
@@ -101,15 +101,12 @@ export async function extractDeliveryInfoBatch(
     return results;
   }
   let cfg: OpenClawConfig;
-  try {
-    cfg = options?.cfg ?? getRuntimeConfig();
-  } catch {
-    return results;
-  }
   let storeTargets: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
   try {
+    cfg = options?.cfg ?? getRuntimeConfig();
     storeTargets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
-  } catch {
+  } catch (error) {
+    options?.onReadError?.(error);
     return results;
   }
   function prepareDeliveryLookup(
@@ -160,7 +157,8 @@ export async function extractDeliveryInfoBatch(
           lookup: prepareDeliveryLookup(sessionKey, baseSessionKey, agentId),
         },
       ];
-    } catch {
+    } catch (error) {
+      options?.onReadError?.(error);
       return [];
     }
   });
@@ -282,7 +280,9 @@ export async function extractDeliveryInfoBatch(
           threadId: context.threadId,
         };
       }
-    } catch {}
+    } catch (error) {
+      options?.onReadError?.(error);
+    }
   }
   return results;
 }

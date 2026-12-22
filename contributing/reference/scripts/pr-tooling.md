@@ -120,8 +120,19 @@ packages from the same tooling root when their checkout has no `node_modules`,
 with the same explicit-root identity checks and exact package versions. They
 never link an installation or resolve workspace packages from another checkout.
 On Linux and macOS, lockfile drift prepares and selects a new frozen main-ancestry
-installation before launch, leaving the old donor untouched. Environment overrides
-are replaced for that launch only; changed lockfiles still need an independent install.
+installation before launch, leaving the old donor untouched. Installations are keyed
+by checkout and dependency set (`shared-pr-tooling-<hash>` beside the canonical
+checkout), so switching back to a known set reuses its installation. Each one is a full
+dependency tree and is never removed automatically. A stale installation (lost
+`node_modules` or installed lockfile) is left in place and a verified replacement is published
+to the next free numbered slot (`<path>-1`, `<path>-2`, ...), which later launches reuse. The
+`.openclaw-shared-tooling` marker's modification time records when an installation was last
+selected, not whether a command still uses it: a running watcher keeps the installation it
+started with after the selection moves. Never remove the installation named by
+`openclaw.pr.toolingRoot` or `OPENCLAW_PR_TOOLING_ROOT`; retire others with
+`git worktree remove --force <path>` only after confirming no running consumer uses them, for
+example in a quiet maintenance window. Environment overrides are replaced for that launch
+only; changed lockfiles still need an independent install.
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private
@@ -633,6 +644,20 @@ The lifetime ledger binds the cache, database, and installations to their device
 numbers, inodes, owners, and modes. A device-number change can make ordinary
 commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
+
+If only the cache and database device numbers changed together, a new
+materialized wrapper can use matching installed dependencies without adopting
+the cache. The normal metadata lock and SQLite journal handling run before
+this decision. Run `scripts/pr` from an updated checkout. Fetching `origin/main`
+alone does not update an older launcher in a linked worktree. The launcher
+must support wrapper-local locks, and the bootstrap and supervisor must come
+from the same revision. If you cannot update the launcher or the workflow is
+pinned to an older revision, recover the cache first.
+
+A surviving child keeps the temporary wrapper in place. After interruption,
+the shared cache collector does not own that directory. If the
+installed versions differ, select a matching `OPENCLAW_PR_TOOLING_ROOT` or
+recover the cache before retrying.
 
 After independently inspecting the complete cache and accepting its current
 identity, an operator can adopt only its device numbers:

@@ -16,10 +16,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import {
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../test/helpers/fixture-receipts.js";
+import { useFixtureReceipts } from "../../test/helpers/fixture-receipts.js";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
@@ -116,13 +113,7 @@ vi.mock("./mcp-auth-profile.js", () => ({
 const tempDirs: string[] = [];
 const cleanupTasks: Array<() => Promise<void>> = [];
 const cleanupOwned = () => Promise.all(cleanupTasks.splice(0).map((dispose) => dispose()));
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
@@ -270,7 +261,10 @@ function fixtureFiles(prefix: string) {
     file,
     pidPath: file("server.pid"),
     write: (options: StdioOptions) =>
-      writeListToolsMcpServer({ filePath: serverPath, logPath, ...options }, receipts.endpoint),
+      writeListToolsMcpServer(
+        { filePath: serverPath, logPath, ...options },
+        getReceipts().endpoint,
+      ),
   };
 }
 
@@ -378,7 +372,7 @@ async function fixtureEventBeforeSettlement(
         );
       }
     });
-  await Promise.race([receipts.waitFor(logPath, text, count), settled]);
+  await Promise.race([getReceipts().waitFor(logPath, text, count), settled]);
 }
 
 function waitForInvalidation(runtime: SessionMcpRuntime, signal: AbortSignal) {
@@ -717,8 +711,8 @@ describe("session MCP runtime", () => {
     const listTools = mcpCatalogListing.listAllMcpTools;
     const listing = vi
       .spyOn(mcpCatalogListing, "listAllMcpTools")
-      .mockImplementation((client, _timeoutMs, requestSignal) =>
-        listTools(client, 50, requestSignal),
+      .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+        listTools(client, 50, requestSignal, runRequest),
       );
     onTestFinished(() => listing.mockRestore());
     const { runtime, logPath } = await stdioRuntime("hangingListTools", { hang: true });
@@ -729,7 +723,12 @@ describe("session MCP runtime", () => {
     try {
       await waitForFixture(signal, logPath, "recv tools/list", catalogResult);
       const result = await withinTest(catalogResult, signal);
-      expect(listing).toHaveBeenCalledWith(expect.anything(), 10_000, expect.any(AbortSignal));
+      expect(listing).toHaveBeenCalledWith(
+        expect.anything(),
+        10_000,
+        expect.any(AbortSignal),
+        expect.any(Function),
+      );
       expect(result.status).toBe("resolved");
       expect(result).toHaveProperty("catalog.tools", []);
       expect(result).toHaveProperty("catalog.servers", {});
@@ -906,7 +905,7 @@ describe("session MCP runtime", () => {
     }));
     await expectHealthyCall(runtime, "child");
     await fs.writeFile(file("notify.release"), "release", "utf8");
-    await withinTest(receipts.waitFor(logPath, "notify tools/list_changed"), signal);
+    await withinTest(getReceipts().waitFor(logPath, "notify tools/list_changed"), signal);
     await fs.rm(file("notify.release"));
     await waitForInvalidation(runtime, signal);
     const refreshedCatalog = await refreshMcpCatalog(runtime, signal);
@@ -1098,7 +1097,7 @@ describe("session MCP runtime", () => {
         controller.abort(new Error(`turn cancelled ${attempt}`));
         await expect(pending).rejects.toThrow(`turn cancelled ${attempt}`);
       }
-      await withinTest(receipts.waitFor(logPath, "recv notifications/cancelled", 3), signal);
+      await withinTest(getReceipts().waitFor(logPath, "recv notifications/cancelled", 3), signal);
       await fs.writeFile(releasePath, "release", "utf8");
       await expectHealthyCall(runtime, "healthy");
       await materialized.dispose();
@@ -2186,8 +2185,8 @@ describe("disposeSession timeout", () => {
       const listTools = mcpCatalogListing.listAllMcpTools;
       const listing = vi
         .spyOn(mcpCatalogListing, "listAllMcpTools")
-        .mockImplementation((client, _timeoutMs, requestSignal) =>
-          listTools(client, 4_000, requestSignal),
+        .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+          listTools(client, 4_000, requestSignal, runRequest),
         );
       onTestFinished(() => listing.mockRestore());
       const runtime = createConfiguredRuntime("session-catalog-single-flight", {
@@ -2295,7 +2294,7 @@ describe("disposeSession timeout", () => {
     async ({ signal }) => {
       const tempDir = makeTempDir(tempDirs, "bundle-mcp-inflight-connect-");
       const { invalidatingServer, slowConnectServer, invalidatingRuntime, runtime } =
-        await createConnectionInvalidationMcpFixture(tempDir, receipts.endpoint);
+        await createConnectionInvalidationMcpFixture(tempDir, getReceipts().endpoint);
       try {
         useMcpHandshakeClock();
         const firstCatalog = runtime.getCatalog();
@@ -2313,7 +2312,7 @@ describe("disposeSession timeout", () => {
           "invalidating server's initial catalog published",
           signal,
         );
-        receipts.release(invalidatingServer.logPath, "invalidate-while-connecting");
+        getReceipts().release(invalidatingServer.logPath, "invalidate-while-connecting");
         await waitForFixture(
           signal,
           invalidatingServer.logPath,
@@ -2322,7 +2321,7 @@ describe("disposeSession timeout", () => {
         );
         await waitForInvalidation(invalidatingRuntime, signal);
         const secondCatalogPromise = runtime.getCatalog();
-        receipts.release(slowConnectServer.logPath, "finish-connecting");
+        getReceipts().release(slowConnectServer.logPath, "finish-connecting");
         const secondCatalog = await secondCatalogPromise;
         await firstCatalog;
         expect(Object.keys(secondCatalog.servers).toSorted()).toEqual([
@@ -2331,8 +2330,8 @@ describe("disposeSession timeout", () => {
         ]);
         expect(secondCatalog.diagnostics ?? []).toEqual([]);
       } finally {
-        receipts.release(invalidatingServer.logPath, "invalidate-while-connecting");
-        receipts.release(slowConnectServer.logPath, "finish-connecting");
+        getReceipts().release(invalidatingServer.logPath, "invalidate-while-connecting");
+        getReceipts().release(slowConnectServer.logPath, "finish-connecting");
         await runtime.dispose();
       }
     },

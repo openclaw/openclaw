@@ -1,0 +1,20 @@
+{
+  "kit": "{\"accountId\":\"acct-a\",\"checksum\":\"Ph8sSwfgKrAC2NHpwZXMxi6NWuFJ2YcsJCERqPSPblc\",\"clawId\":\"claw-a\",\"generation\":\"g1\",\"kind\":\"client-recovery\",\"role\":\"owner\",\"rootPin\":\"I7FJcFoywAJ1zi0SdBD_cNMTiaSBbf4_rx010fwLi0I\",\"secret\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"v\":2}",
+  "gatewayKeyId": "-IN8JWuYUA6ezp86MSAsw8bQ2q-sHh0AMrBtVqxKpfc",
+  "recoveryKeyId": "9zpVa9tLpdQYOjOwCP_o3ZJGlNRox8XkwcqjacfT90w",
+  "nextOwnerKeyId": "FOnNeOACmm3b8wUSGZlYnh41B5KklsQDNhnlXMaFVgU",
+  "challenge": {
+    "accountId": "acct-a",
+    "clawId": "claw-a",
+    "generation": "g1",
+    "rootPin": "I7FJcFoywAJ1zi0SdBD_cNMTiaSBbf4_rx010fwLi0I",
+    "role": "owner",
+    "ownerKeyId": "buuwxjYI5tTMbY3-8nmDssF2gBGkop3qcQ9AHMxOW64",
+    "keyRevision": 0,
+    "intent": "unlink-lost-host",
+    "challenge": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+    "bindingDigest": "w2Ne1458V83EkiIiT3SCaJ8ZKAXvhLr0JWsgX1btQyY",
+    "audience": "discovery.example.test"
+  },
+  "transcriptSha256": "Zhdfjmpk5gM74R9VByU6US8VUBVdg0X67yNFCIviXr8"
+}

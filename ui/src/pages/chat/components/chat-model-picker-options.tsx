@@ -4,7 +4,6 @@ import { providerDisplayLabel as defaultProviderLabel } from "../../../component
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
-import { Tooltip } from "../../../components/solid/tooltip.tsx";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
 import { formatDurationHuman } from "../../../lib/format-duration.ts";
 import { formatContextTokenCapacity } from "../../../lib/format.ts";
@@ -168,6 +167,10 @@ function optionPresentation(options: ModelPresentationProps) {
         : "";
   return {
     selected,
+    audioLabel:
+      options.entry.supportsAudio && !options.entry.disabled
+        ? t("chat.modelControls.audioInput")
+        : "",
     context: contextOption ? context : undefined,
     modelLabel,
     runtimeLabel,
@@ -397,6 +400,7 @@ function ModelOptionButton(
         props.presentation.runtimeLabel,
         props.presentation.accessibleStatus,
         props.presentation.chatOnlyHelp,
+        props.presentation.audioLabel,
       ]
         .filter(Boolean)
         .join(". ")}
@@ -444,6 +448,11 @@ function ModelOptionButton(
               {defaultLabel()}
             </span>
           </Show>
+          <Show when={props.presentation.audioLabel}>
+            <span class="chat-controls__model-state-label chat-controls__model-state-label--audio">
+              {props.presentation.audioLabel}
+            </span>
+          </Show>
           <Show when={props.entry.supportsTools === false}>
             <span class="chat-controls__model-chat-only-info" aria-hidden="true">
               <Icon name="info" />
@@ -489,14 +498,14 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
         { "chat-controls__model-option-wrap--context": Boolean(presentation().context) },
       ]}
     >
-      <Tooltip
+      <openclaw-tooltip
         class="chat-controls__model-tooltip"
-        content={[presentation().modelLabel, presentation().detail].filter(Boolean).join(". ")}
-        delay={800}
-        describe={Boolean(presentation().detail)}
+        prop:content={[presentation().modelLabel, presentation().detail].filter(Boolean).join(". ")}
+        prop:delay={800}
+        prop:describe={Boolean(presentation().detail)}
       >
         <ModelOptionButton {...props} presentation={presentation()} />
-      </Tooltip>
+      </openclaw-tooltip>
       <Show when={presentation().context}>
         {(context) => (
           <ChatContextWindowControl contextWindow={context()} sessionKey={props.sessionKey!} />

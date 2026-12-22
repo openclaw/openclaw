@@ -16,6 +16,7 @@ import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ContributionsElement } from "../plugins/control-ui-contributions.solid.tsx";
+import type { SidebarRouteRowFlags, SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import type {
@@ -66,13 +67,16 @@ export interface SessionListHost {
     "resolveSubtitle" | "heldSubtitle" | "mountCatalogRow"
   >;
   readonly selectedSessionKeys: ReadonlySet<string>;
+  /** Reactive route flags by row key; see SidebarRouteSelection. */
+  readonly routeFlags: Readonly<Record<string, SidebarRouteRowFlags | undefined>>;
+  sidebarRouteSelection(): SidebarRouteSelection;
+  routeOpensDraft(row: Pick<SidebarRecentSession, "key" | "agentId">): boolean;
   readonly connected: boolean;
   readonly sessionData: Pick<
     SessionDataOwner,
     | "childSessionErrorsByParent"
     | "dismissSessionListError"
     | "loadMoreSessionCatalog"
-    | "loadMoreSidebarSessions"
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"
@@ -201,7 +205,7 @@ export type SidebarSessionListHost = SessionListHost & {
       | "loadingMoreSessionCatalogIds"
     >;
   projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
-  reconciledSidebarZone(): {
+  sidebarZone(): {
     entries: readonly SidebarZoneEntry[];
     sessionRows: ReadonlyMap<string, SidebarRecentSession>;
   };

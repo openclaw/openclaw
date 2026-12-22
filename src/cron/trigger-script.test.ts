@@ -716,6 +716,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
   const { executePayload, runHeadless } = createEvaluator(
     completed({
       notify: "queue changed",
+      checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       wake: "now",
       state: { revision: 2, dropped: undefined, nonFinite: Number.NaN },
       nextCheck: "5m",
@@ -733,6 +734,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     kind: "completed",
     sessionKey: "cron:test:trigger",
     notify: "queue changed",
+    checks: [{ id: "replies", requestRepair: "Reader stopped" }],
     wake: "now",
     stateChanged: true,
     state: { revision: 2, nonFinite: null },
@@ -753,6 +755,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 });
 
 it.each([
+  [{ checks: [{ id: "reader", verified: true, requestRepair: "Broken" }] }, "checks require"],
   [{ notify: 42 }, "notify must be a string"],
   [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],

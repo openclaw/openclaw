@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -10,6 +10,7 @@ const { values } = parseArgs({
   options: {
     codex: { type: "string" },
     git: { type: "boolean" },
+    "sqlite-snapshots": { type: "boolean" },
     "state-dir": { type: "string" },
     strace: { type: "string", default: "strace" },
     launches: { type: "string", default: "6" },
@@ -19,8 +20,8 @@ const { values } = parseArgs({
 });
 assert.equal(process.platform, "linux");
 assert(
-  values["state-dir"] && (values.codex || values.git),
-  "--state-dir and either --codex or --git are required",
+  values["state-dir"] && (values.codex || values.git || values["sqlite-snapshots"]),
+  "--state-dir and at least one of --codex, --git, or --sqlite-snapshots are required",
 );
 const command = values.codex ? path.resolve(values.codex) : undefined;
 const stateDir = path.resolve(values["state-dir"]);
@@ -33,11 +34,38 @@ const launches = parseStrictIntegerOption({
 const startMarker = "fork-proof-on";
 const stopMarker = "fork-proof-off";
 
+async function createSnapshotSweepWorkload() {
+  const { resolvePrivateSqliteSnapshotStagingRoot } =
+    await import("../../src/infra/sqlite-private-directory.ts");
+  const { createSqliteSnapshotStagingTokenSync } =
+    await import("../../src/infra/sqlite-snapshot-staging.ts");
+  const { reclaimAbandonedSqliteSnapshots } =
+    await import("../../src/infra/sqlite-readonly-worker.ts");
+  const root = resolvePrivateSqliteSnapshotStagingRoot();
+  return async () => {
+    const token = createSqliteSnapshotStagingTokenSync(root);
+    const payload = path.join(token.directory, "database.sqlite");
+    const contents = Buffer.from("abandoned snapshot");
+    writeFileSync(payload, contents);
+    token.release();
+    const old = new Date(Date.now() - 60 * 60_000);
+    utimesSync(payload, old, old);
+    utimesSync(token.directory, old, old);
+    assert.deepEqual(await reclaimAbandonedSqliteSnapshots(new AbortController().signal), {
+      removed: 1,
+      bytes: contents.length,
+      skipped: 0,
+    });
+    assert.equal(existsSync(token.directory), false);
+  };
+}
+
 if (values.measured) {
   const codexHome = path.join(stateDir, "codex-home");
   mkdirSync(codexHome, { recursive: true });
   process.env.OPENCLAW_STATE_DIR = path.join(stateDir, "openclaw");
   process.env.CODEX_HOME = codexHome;
+  process.env.XDG_CACHE_HOME = path.join(stateDir, "cache");
   delete process.env.OPENCLAW_GATEWAY_HOST_LIFELINE;
   const { createSpawnBrokerHost } = await import("../../src/process/spawn-broker/host.ts");
   const { runWithSpawnBroker } = await import("../../src/process/spawn-broker/context.ts");
@@ -54,9 +82,11 @@ if (values.measured) {
     const codex = command
       ? (await import("../../extensions/codex/src/app-server/client.ts")).CodexAppServerClient
       : undefined;
+    const sweep = values["sqlite-snapshots"] ? await createSnapshotSweepWorkload() : undefined;
     const launch = () =>
       runWithSpawnBroker(values.direct ? undefined : broker, async () => {
         await git?.reconcile();
+        await sweep?.();
         if (!codex || !command) {
           return;
         }

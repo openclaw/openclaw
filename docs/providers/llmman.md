@@ -27,9 +27,6 @@ hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
 | Auth             | none on loopback; off loopback a key is required, sent as the `apiKey` bearer |
 | Reference model  | `qwen3.8` (Qwen3.8 27B, vision-capable, 262,144-token native context)         |
 
-This page was verified against [llmman v0.1.334](https://github.com/llmmanorg/llmman/releases/tag/v0.1.334);
-authentication behavior reflects [v0.1.552](https://github.com/llmmanorg/llmman/releases/tag/v0.1.552).
-
 ## Auth rules
 
 - **Loopback, no keys configured:** llmman needs no key. OpenClaw still needs a
@@ -105,8 +102,7 @@ another host, use the manual config below.
   </Step>
 </Steps>
 
-`llmman launch openclaw --model qwen3.8` bootstraps a first-run install with
-non-interactive onboarding. It applies only when no `openclaw.json` exists.
+`llmman launch openclaw --model qwen3.8` onboards a new install non-interactively. It works only when no `openclaw.json` exists.
 
 ## Full config example
 
@@ -146,9 +142,8 @@ non-interactive onboarding. It applies only when no `openclaw.json` exists.
 ```
 
 `models.mode: "merge"` keeps hosted providers available as fallbacks.
-`timeoutSeconds` covers connection, headers, and body streaming for this
-provider's requests, giving cold model loads room. Prefer it over raising the
-agent runtime timeout.
+`timeoutSeconds` gives cold model loads room. Prefer it over raising the agent
+runtime timeout.
 
 ## Model discovery
 
@@ -158,9 +153,6 @@ models from `http://127.0.0.1:17434/v1/models`. Display names drop
 entry takes precedence: only its declared models are used, unless
 `agents.defaults.models` also has `"llmman/*": {}`. Declare models with a
 provider-local `id` (no `llmman/` prefix).
-
-If discovery fails, OpenClaw keeps the last successful list. A successful empty
-response clears it.
 
 | Behavior     | Detail                                                                                                                                      |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -188,17 +180,20 @@ it lands on that server's storage.
 2. Type a model ref, such as `qwen3.8`, `gemma4:e4b` or `hf.co/org/model`.
 3. Press **Pull**.
 
-The Gateway uses `models.providers.llmman.baseUrl` or
-`models.providers.ollama.baseUrl`, otherwise `http://127.0.0.1:17434` or
-`http://127.0.0.1:11434` (a trailing `/v1` is dropped). The pull sends no API
-key; if the server requires one, run `llmman pull` on the host. Leaving the
-Models page keeps the pull running; it does not resume after a disconnect.
+The Gateway uses the server's configured `baseUrl`, or its local default. The pull
+sends no API key; if the server requires one, run `llmman pull` on the host. You
+can leave the Models page during a pull.
 
 - **llmman:** **Stop watching** (or disconnecting) stops progress reporting, but
   llmman may keep downloading. Check `llmman list` for the result.
 - **Ollama:** **Cancel** (or disconnecting) stops the download.
 
 After a successful pull, the model appears in the pickers.
+
+With llmman selected, **Search llmman models** lists Docker Hub and Hugging Face
+results with their size and share of the server's model memory (green up to 60%,
+amber up to 90%, red above). Choosing a result fills the model field. Search also
+sends no API key; if the server requires one, use `llmman search` in a terminal.
 
 ### Smoke tests
 
@@ -880,10 +875,6 @@ default image-understanding model:
 
   <Accordion title="Hybrid requests never go hosted (or always do)">
     Check the daemon log for the side and reason. Lower `LLMMAN_HYBRID_LOCAL_BYTES` to overflow sooner or raise it to stay local, or [pin a side](#pinning-a-side).
-  </Accordion>
-
-  <Accordion title="Direct /v1/chat/completions calls pass but openclaw infer model run fails">
-    Both checks are tool-free, so `compat.supportsTools` does not matter. Compare base URL, model id, `LLMMAN_API_KEY`, and the request payloads.
   </Accordion>
 
   <Accordion title="Model run passes but a normal agent turn fails">
