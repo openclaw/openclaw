@@ -60,10 +60,13 @@ it.each([
   expect(host.chatRunId).toBe("run-main");
 });
 
-it("restores the draft and selected mention after sending a recalled /stop", async () => {
+it("restores the draft, mention and paste card after sending a recalled /stop", async () => {
   const draft = {
     chatMessage: "@Alex please review",
     chatMentions: [{ profileId: "alex", start: 0, end: 5 }],
+    chatAttachments: [
+      { id: "notes", origin: "paste" as const, mimeType: "text/plain", dataUrl: "data:,notes" },
+    ],
   };
   const host = makeChatHost({
     ...draft,

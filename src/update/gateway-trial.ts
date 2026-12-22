@@ -17,8 +17,8 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
+import { cleanUpReleases } from "./release-cleanup.js";
 import {
-  collectReleases,
   readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -172,9 +172,7 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 }
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
-  void collectReleases(prefix)
-    .then(({ warnings }) => warnings.forEach((warning) => log.warn(warning)))
-    .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
+  void cleanUpReleases(prefix, trial?.outcome ? trial.runId : undefined);
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
     trial?.outcome &&

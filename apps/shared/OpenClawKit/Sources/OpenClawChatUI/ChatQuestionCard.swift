@@ -36,6 +36,7 @@ public final class OpenClawQuestionCardModel: Identifiable {
         didSet { self.discardTerminalDrafts() }
     }
 
+    var awaitsDesktopConfirmation = false
     private var allowedHostsDraft: String?
 
     public init(record: QuestionRecord) {
@@ -53,9 +54,10 @@ public final class OpenClawQuestionCardModel: Identifiable {
 
     @discardableResult
     public func apply(record: QuestionRecord) -> Bool {
+        guard record.id == self.id else { return false }
+        self.awaitsDesktopConfirmation = false
         let nextRecord = self.preservingKnownAnswers(in: record)
-        guard record.id == self.id,
-              !((self.record.status != .pending || self.isRecoveryUnavailable) && record.status == .pending),
+        guard !((self.record.status != .pending || self.isRecoveryUnavailable) && record.status == .pending),
               !Self.recordsMatch(self.record, nextRecord)
         else { return false }
         self.record = nextRecord

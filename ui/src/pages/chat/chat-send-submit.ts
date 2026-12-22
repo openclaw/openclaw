@@ -148,9 +148,11 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
-  );
+  const draftAttachments = fromComposer ? host.chatAttachments : opts.attachmentsOverride;
+  const attachmentsToSend =
+    !intent && !widgetPrompt && isChatStopCommand(rawMessage)
+      ? []
+      : snapshotChatAttachments(draftAttachments ?? []);
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
