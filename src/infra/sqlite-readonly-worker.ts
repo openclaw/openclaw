@@ -29,10 +29,11 @@ import {
   captureRuntimeWorkerSource,
   resolveRuntimeWorkerGenerationUrl,
 } from "./runtime-worker-generation.js";
-import { resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "./runtime-worker-url.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import type { SqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.js";
+import { runSqliteReadOnlySyncBridge } from "./sqlite-readonly-sync-bridge.js";
 import {
   createSqliteReadOnlyWorkerScope,
   readOnlyWorkerScope,
@@ -47,6 +48,7 @@ import {
   type SqliteReadOnlyWorkerOutput,
   type SqliteReadOnlyWorkerValue,
   type SqliteAuthProfileReadOptions,
+  type SqliteBackupEngineReadOptions,
   type SqliteReadOnlyOperationOptions,
   type SqliteAuthProfileRows,
   type SqliteSnapshotReclamation,
@@ -216,6 +218,7 @@ function sqliteReadOnlyWorkerArgv(args: string[]) {
     ),
   );
   return {
+    moduleUrl,
     runtimeGeneration,
     argv: [
       ...resolveForwardedNodeCompilerArgs(),
@@ -318,6 +321,10 @@ export function runSqliteReadOnlyWorker(
 ): Promise<SqliteAuthProfileRows>;
 export function runSqliteReadOnlyWorker(
   pathname: string,
+  options: SqliteBackupEngineReadOptions,
+): Promise<BackupEngine>;
+export function runSqliteReadOnlyWorker(
+  pathname: string,
   options: {
     mode: "sync" | "async" | "file-generation";
     stagingRoot?: string;
@@ -351,8 +358,16 @@ export function runSqliteReadOnlyWorker(
     if (useScopedWorker) {
       scope.busy = true;
     }
-    if (scopedOptions.mode === "auth-profile-rows" || scopedOptions.mode === "operation") {
-      const launch = captureSqliteReadOnlyWorkerLaunch(scopedOptions.env, scopedOptions.source);
+    if (
+      scopedOptions.mode === "auth-profile-rows" ||
+      scopedOptions.mode === "operation" ||
+      scopedOptions.mode === "backup-engine" ||
+      scopedOptions.mode === "backup-engine-preserving"
+    ) {
+      const launch =
+        scopedOptions.mode === "auth-profile-rows" || scopedOptions.mode === "operation"
+          ? captureSqliteReadOnlyWorkerLaunch(scopedOptions.env, scopedOptions.source)
+          : captureSqliteReadOnlyWorkerLaunch(undefined, "canonical");
       return sqliteReadOnlyWorkerPool.run(pathname, scopedOptions, launch);
     }
     return (async () => {
@@ -411,12 +426,17 @@ export function runSqliteReadOnlyWorkerOnce(
     deadlineOwnedByCaller?: boolean;
   },
 ): Promise<SqliteReadOnlyWorkerValue> {
-  if (options.mode === "auth-profile-rows" || options.mode === "operation") {
-    return sqliteReadOnlyWorkerPool.run(
-      pathname,
-      options,
-      captureSqliteReadOnlyWorkerLaunch(options.env, options.source),
-    );
+  if (
+    options.mode === "auth-profile-rows" ||
+    options.mode === "operation" ||
+    options.mode === "backup-engine" ||
+    options.mode === "backup-engine-preserving"
+  ) {
+    const workerLaunch =
+      options.mode === "auth-profile-rows" || options.mode === "operation"
+        ? captureSqliteReadOnlyWorkerLaunch(options.env, options.source)
+        : captureSqliteReadOnlyWorkerLaunch(undefined, "canonical");
+    return sqliteReadOnlyWorkerPool.run(pathname, options, workerLaunch);
   }
   const { argv, runtimeGeneration } = sqliteReadOnlyWorkerArgv(
     sqliteReadOnlyWorkerRequestArgs(pathname, options),
@@ -641,6 +661,35 @@ export function runSqliteReadOnlyWorkerSync(
 ): string | BackupEngine | boolean {
   assertChildRuntimeAvailable();
   const { timeoutMs, size } = readSqliteInspectionBudget("read-only snapshot", pathname);
+  if (mode === "backup-engine" || mode === "backup-engine-preserving") {
+    const {
+      argv: sessionArgv,
+      moduleUrl,
+      runtimeGeneration,
+    } = sqliteReadOnlyWorkerArgv(["session"]);
+    const bridgeResult = runSqliteReadOnlySyncBridge({
+      pathname,
+      args: sqliteReadOnlyWorkerRequestArgs(pathname, { mode }),
+      sessionArgv,
+      env: resolveRuntimeWorkerEnv(
+        moduleUrl,
+        withSelectedSqliteLibraryEnv(resolveNodeCompileCacheEnv()),
+      ),
+      timeoutMs,
+      timeoutErrorMessage: sqliteInspectionTimeoutError(
+        "read-only snapshot",
+        pathname,
+        timeoutMs,
+        size,
+      ).message,
+      runtimeGeneration,
+    });
+    const runtimeFailure = classifyChildRuntimeFailure(bridgeResult.runtimeCheck);
+    if (runtimeFailure) {
+      throw runtimeFailure;
+    }
+    return readSqliteReadOnlyWorkerValue(bridgeResult.output, mode);
+  }
   const result = childProcess.spawnSync(
     process.execPath,
     sqliteReadOnlyWorkerArgv(
@@ -685,9 +734,6 @@ export function runSqliteReadOnlyWorkerSync(
             ? undefined
             : `exited with ${result.signal ? `signal ${result.signal}` : `code ${result.status}`}`,
       };
-  if (mode === "backup-engine" || mode === "backup-engine-preserving") {
-    return readSqliteReadOnlyWorkerValue(output, mode);
-  }
   if (mode === "state-sqlite-populated") {
     return readSqliteReadOnlyWorkerValue(output, mode);
   }
