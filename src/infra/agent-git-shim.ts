@@ -61,12 +61,17 @@ is_probe() {
   fetch_filter=
   fetch_depth=
   bundle_fetch=
+  bundle_cwd=.
   shallow_change=
   argument_count=$#
   while [ "$#" -gt 0 ]; do
     global_count=$((argument_count - $#))
     case $1 in
-      -C|-c|--git-dir|--work-tree|--namespace|--config-env) [ "$#" -ge 2 ] || return 1; shift 2 ;;
+      -C)
+        [ "$#" -ge 2 ] || return 1
+        case $2 in /*) bundle_cwd=$2 ;; ?*) bundle_cwd=$bundle_cwd/$2 ;; esac
+        shift 2 ;;
+      -c|--git-dir|--work-tree|--namespace|--config-env) [ "$#" -ge 2 ] || return 1; shift 2 ;;
       -C*|-c*) shift ;;
       --no-lazy-fetch) no_lazy_fetch=1; shift ;;
       --exec-path=*) custom_exec_path=1; shift ;;
@@ -142,17 +147,22 @@ is_probe() {
         if sorts_all_refs_by_date "$@"; then ref_walk=1; command=for-each-ref; fi
         return 1 ;;
       bundle)
-        [ "$#" -ge 3 ] && [ "$2" = verify ] || return 1
+        [ "$#" -ge 3 ] || return 1
+        case $2 in verify|unbundle) ;; *) return 1 ;; esac
         shift 2
-        bundle_separator=
-        for arg do
-          case $bundle_separator:$arg in
-            *:-|*:/dev/stdin|*:/dev/fd/*|*:/proc/self/fd/*) command=; return 1 ;;
-            :--) bundle_separator=1 ;;
-            :-*) ;;
-            *) command=bundle ;;
+        while [ "$#" -gt 0 ]; do
+          case $1 in
+            --|--end-of-options) shift; break ;;
+            -) break ;;
+            -*) shift ;;
+            *) break ;;
           esac
         done
+        case \${1-} in
+          ''|-|/dev/stdin|/dev/fd/*|/proc/self/fd/*) ;;
+          /*) if [ -f "$1" ]; then command=bundle; fi ;;
+          *) if [ -f "$bundle_cwd/$1" ]; then command=bundle; fi ;;
+        esac
         return 1 ;;
       commit) command=$1; return 1 ;;
       cat-file)

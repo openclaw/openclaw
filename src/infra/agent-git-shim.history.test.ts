@@ -172,7 +172,7 @@ const skipHistoryLock =
   (process.platform !== "linux" && process.platform !== "darwin") ||
   spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined;
 
-it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs per clone", () =>
+it.skipIf(skipHistoryLock)("paces bundle reads and expensive all-ref logs per clone", () =>
   withHistoryFixture(async ({ root, env, reader, shim, git, origin }) => {
     const { base, linked, invoke } = await reader();
     const bundle = path.join(base, "-incremental bundle");
@@ -191,10 +191,29 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
         await directory.close();
       }
     };
+    const name = path.basename(bundle);
+    const pipe = path.join(linked, name);
+    expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+    const pipeTrace = path.join(root, "bundle-pipe.json");
+    const contents = await fs.readFile(bundle);
+    const [streamed] = await Promise.all([
+      invoke(["-C", path.relative(base, linked), "bundle", "unbundle", "--", name], base, {
+        GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+        GIT_TRACE2_EVENT: pipeTrace,
+      }),
+      fs.writeFile(pipe, contents),
+    ]);
+    expect(streamed.code, streamed.stderr).toBe(0);
+    expect(await fs.readFile(pipeTrace, "utf8")).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
     const cases = [
       { args: ["--all"], locked: true, checkSibling: ["log", "--all", "--stat"] },
       { args: ["--all", "--stat"], locked: true, checkSibling: ["bundle", "verify", bundle] },
-      { args: ["--all"], locked: true, offline: true },
+      {
+        args: ["--all"],
+        locked: true,
+        offline: true,
+        checkSibling: ["bundle", "unbundle", "--", path.basename(bundle)],
+      },
       {
         args: ["--source", "--all"],
         locked: true,
@@ -301,7 +320,7 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
   }),
 );
 
-it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standard input", () =>
+it.skipIf(skipHistoryLock)("paces file bundle imports without waiting on standard input", () =>
   withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
     const bundle = "local update.bundle";
     git(origin, [
@@ -315,14 +334,24 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
       "bundle tip",
     ]);
     const tip = git(origin, ["rev-parse", "HEAD"]).trim();
+    const source = path.join(root, bundle);
+    git(origin, ["bundle", "create", source, "HEAD~1..HEAD"]);
+    const fetch = ["fetch", "--no-write-fetch-head"];
     const cases = [
-      { args: [bundle, "HEAD"], paced: true },
-      { args: ["--filter=blob:none", bundle, "HEAD"], paced: true },
-      { args: ["--stdin", bundle], paced: false },
+      { args: [...fetch, bundle, "HEAD"], paced: true },
+      { args: [...fetch, "--filter=blob:none", bundle, "HEAD"], paced: true },
+      { args: [...fetch, "--stdin", bundle], input: "HEAD\n", paced: false },
+      { args: ["bundle", "unbundle", bundle], paced: true },
+      { args: ["bundle", "unbundle", "--", bundle, "HEAD", "-"], paced: true },
+      { args: ["bundle", "unbundle", "release:-"], paced: true },
+      { args: ["bundle", "unbundle", "--end-of-options", "-update.bundle"], paced: true },
+      { args: ["bundle", "unbundle", "-"], input: await fs.readFile(source), paced: false },
     ];
-    for (const [index, { args, paced }] of cases.entries()) {
+    for (const [index, { args, input, paced }] of cases.entries()) {
       const { linked } = await reader();
-      git(origin, ["bundle", "create", path.join(linked, bundle), "HEAD~1..HEAD"]);
+      await fs.copyFile(source, path.join(linked, bundle));
+      await fs.copyFile(source, path.join(linked, "release:-"));
+      await fs.copyFile(source, path.join(linked, "-update.bundle"));
       const readTip = () =>
         spawnSync("git", ["-C", linked, "cat-file", "-t", tip], {
           env: { ...env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" },
@@ -330,8 +359,8 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
         });
       expect(readTip().status).not.toBe(0);
       const trace = path.join(root, `bundle-fetch-${index}.json`);
-      const result = spawnSync(shim, ["-C", linked, "fetch", "--no-write-fetch-head", ...args], {
-        input: args.includes("--stdin") ? "HEAD\n" : "",
+      const result = spawnSync(shim, ["-C", linked, ...args], {
+        input,
         env: {
           ...env,
           GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
@@ -345,6 +374,10 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
       expect(events.includes("core.packedGitLimit=256m")).toBe(paced);
       expect(events.includes("core.packedGitWindowSize=32m")).toBe(paced);
       expect(events.includes("--no-filter")).toBe(args.includes("--filter=blob:none"));
+      if (args[0] === "bundle") {
+        expect(result.stdout.trim()).toBe(`${tip} HEAD`);
+        expect(git(linked, ["rev-parse", "HEAD"])).toBe(git(origin, ["rev-parse", "HEAD~1"]));
+      }
       const imported = readTip();
       expect(imported.status, imported.stderr).toBe(0);
       expect(imported.stdout.trim()).toBe("commit");
