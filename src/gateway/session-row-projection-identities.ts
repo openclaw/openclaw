@@ -270,12 +270,13 @@ export function indexSessionRow(
   }
   function replaceIndex(map: Map<string, Set<string>>, key: string | undefined, oldKey?: string) {
     if (previous && key === oldKey) {
-      return;
+      return false;
     }
     if (oldKey) {
       updateIndex(map, oldKey, true);
     }
     updateIndex(map, key);
+    return true;
   }
   if (!previous) {
     updateIndex(byStore, row.storeTarget.storePath);
@@ -286,7 +287,7 @@ export function indexSessionRow(
       updateIndex(byKey, physical(row.storeTarget.storePath, row.key));
     }
   }
-  replaceIndex(
+  const sessionIndexChanged = replaceIndex(
     byKey,
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
@@ -295,9 +296,7 @@ export function indexSessionRow(
   const previousFamilyIds = previous?.entry?.usageFamilySessionIds;
   if (
     (familyIds?.length || previousFamilyIds?.length) &&
-    (deleting ||
-      familyIds !== previousFamilyIds ||
-      row.entry?.sessionId !== previous?.entry?.sessionId)
+    (deleting || familyIds !== previousFamilyIds || sessionIndexChanged)
   ) {
     const next = new Set(deleting ? undefined : familyIds);
     const before = new Set(deleting ? familyIds : previousFamilyIds);

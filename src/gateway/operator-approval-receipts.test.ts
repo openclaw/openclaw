@@ -9,6 +9,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import {
   forceDenyOperatorApproval,
   insertOperatorApproval,
@@ -132,20 +133,12 @@ describe("operator approval decision receipts", () => {
     ]) {
       await insertOperatorApproval({ approval: approval(id), databaseOptions: database });
     }
-    await resolveOperatorApproval({
-      id: "allowed",
-      decision: "allow-once",
-      resolver: { kind: "device", id: "reviewer-device-secret" },
-      nowMs: 2_000,
-      databaseOptions: database,
-    });
-    await resolveOperatorApproval({
-      id: "denied",
-      decision: "deny",
-      resolver: { kind: "device", id: "reviewer-device-secret" },
-      nowMs: 2_001,
-      databaseOptions: database,
-    });
+    await resolveOperatorApproval(
+      deviceDecision("allowed", "allow-once", "reviewer-device-secret", 2_000, database),
+    );
+    await resolveOperatorApproval(
+      deviceDecision("denied", "deny", "reviewer-device-secret", 2_001, database),
+    );
     await forceDenyOperatorApproval({
       id: "expired",
       status: "expired",
@@ -280,23 +273,15 @@ describe("operator approval decision receipts", () => {
     await insertOperatorApproval({ approval: approval("first-answer"), databaseOptions: database });
     expect(
       (
-        await resolveOperatorApproval({
-          id: "first-answer",
-          decision: "deny",
-          resolver: { kind: "device", id: "first" },
-          nowMs: 2_000,
-          databaseOptions: database,
-        })
+        await resolveOperatorApproval(
+          deviceDecision("first-answer", "deny", "first", 2_000, database),
+        )
       ).outcome,
     ).toBe("resolved");
     expect(
-      await resolveOperatorApproval({
-        id: "first-answer",
-        decision: "allow-once",
-        resolver: { kind: "device", id: "second" },
-        nowMs: 2_001,
-        databaseOptions: database,
-      }),
+      await resolveOperatorApproval(
+        deviceDecision("first-answer", "allow-once", "second", 2_001, database),
+      ),
     ).toMatchObject({ outcome: "already-resolved", retry: "conflict" });
     expect(
       pageOperatorApprovalReceiptsForRunInDatabase(openOpenClawStateDatabase(database).db, {
@@ -319,13 +304,9 @@ describe("operator approval decision receipts", () => {
     for (let index = 0; index < 130; index += 1) {
       const id = `bounded-${String(index).padStart(3, "0")}`;
       await insertOperatorApproval({ approval: approval(id), databaseOptions: database });
-      await resolveOperatorApproval({
-        id,
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device-secret" },
-        nowMs: 2_000 + index,
-        databaseOptions: database,
-      });
+      await resolveOperatorApproval(
+        deviceDecision(id, "deny", "reviewer-device-secret", 2_000 + index, database),
+      );
     }
 
     expect(
@@ -344,25 +325,13 @@ describe("operator approval decision receipts", () => {
     const database = databaseOptions();
     for (const id of ["page-a", "page-b", "page-c"]) {
       await insertOperatorApproval({ approval: approval(id), databaseOptions: database });
-      await resolveOperatorApproval({
-        id,
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer" },
-        nowMs: 2_000,
-        databaseOptions: database,
-      });
+      await resolveOperatorApproval(deviceDecision(id, "deny", "reviewer", 2_000, database));
     }
     const db = openOpenClawStateDatabase(database).db;
     db.exec("UPDATE operator_approvals SET rowid = 100 WHERE approval_id = 'page-a'");
     db.exec("DELETE FROM operator_approvals WHERE approval_id = 'page-c'");
     await insertOperatorApproval({ approval: approval("page-c"), databaseOptions: database });
-    await resolveOperatorApproval({
-      id: "page-c",
-      decision: "deny",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions: database,
-    });
+    await resolveOperatorApproval(deviceDecision("page-c", "deny", "reviewer", 2_000, database));
     expect(
       db.prepare("SELECT cursor_id FROM operator_approvals WHERE approval_id = 'page-c'").get(),
     ).toEqual({ cursor_id: 3 });
@@ -442,13 +411,9 @@ describe("operator approval decision receipts", () => {
           "UPDATE operator_approval_execution_identities SET source_context_id = 'context-other'",
         ).run();
       }
-      await resolveOperatorApproval({
-        id: `binding-${bindingState}`,
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer" },
-        nowMs: 3_000,
-        databaseOptions: database,
-      });
+      await resolveOperatorApproval(
+        deviceDecision(`binding-${bindingState}`, "deny", "reviewer", 3_000, database),
+      );
 
       expect(
         pageOperatorApprovalReceiptsForRunInDatabase(openOpenClawStateDatabase(database).db, {

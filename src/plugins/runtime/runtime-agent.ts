@@ -166,7 +166,10 @@ async function runWithSessionWorkAdmission<T>(
             owner.assertCurrent();
             const current = retained?.readCurrent();
             if (retained && !current) {
-              throw session.createSessionWorkStartChangedError(params.sessionKey);
+              throw session.createSessionWorkStartChangedError(
+                params.sessionKey,
+                "session state changed",
+              );
             }
             return current ? current.entry : initialEntry;
           });
@@ -215,11 +218,13 @@ async function runWithSessionWorkAdmission<T>(
           assertAllowed: () => {
             const currentEntry = readCurrentEntry();
             if (memory) {
-              const changed = initialEntry
-                ? !currentEntry || currentEntry.sessionId !== initialEntry.sessionId
-                : Boolean(currentEntry);
-              if (changed) {
-                throw session.createSessionWorkStartChangedError(params.sessionKey);
+              const change = initialEntry
+                ? !currentEntry
+                  ? "session removed"
+                  : currentEntry.sessionId !== initialEntry.sessionId && "session replaced"
+                : currentEntry && "session created";
+              if (change) {
+                throw session.createSessionWorkStartChangedError(params.sessionKey, change);
               }
             }
             const startError = session.resolveSessionWorkStartError(

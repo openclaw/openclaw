@@ -266,6 +266,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       }
       await scheduleStoredChatOutboxDrain(host, located.scope, chatOutboxDrainDependencies, id, {
         routingSessionKey: host.sessionKey,
+        userInitiated,
         canDispatch: current,
         retryAbortedAttempt: item.retryAbortedAttempt,
       });
