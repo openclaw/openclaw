@@ -94,11 +94,11 @@ export function isPosixScriptShell(executable: string): boolean {
   return shell !== "fish" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell);
 }
 
-function unresolvedHomeLauncher(
+function unresolvedLauncher(
   token: string,
   shellCommand: boolean,
 ): ExecutableResolution | undefined {
-  return shellCommand && /^~[\\/]/u.test(token)
+  return token !== token.trim() || (shellCommand && /^~[\\/]/u.test(token))
     ? { kind: "executable", rawExecutable: token, executableName: path.basename(token) }
     : undefined;
 }
@@ -112,12 +112,13 @@ export async function resolveCommandResolutionFromArgv(
 ): Promise<CommandResolution | null> {
   const plan = resolveExecWrapperTrustPlan(argv, undefined, platform);
   const effectiveArgv = plan.argv;
-  const rawExecutable = effectiveArgv[0]?.trim();
+  const token = effectiveArgv[0] ?? "";
+  const rawExecutable = token.trim();
   if (!rawExecutable) {
     return null;
   }
   const posixShell = isPosixScriptShell(rawExecutable);
-  const ambiguous = unresolvedHomeLauncher(rawExecutable, posixShell && !options?.literalArgv);
+  const ambiguous = posixShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
   const resolutionOptions = {
     cwd,
     env,
@@ -147,7 +148,7 @@ export async function resolveExternalLauncher(
 ): Promise<ShellLauncher> {
   const rawExecutable = argv[0] ?? "";
   const execution =
-    unresolvedHomeLauncher(rawExecutable, params.shellCommand) ??
+    unresolvedLauncher(rawExecutable, params.shellCommand) ??
     (await buildExecutableResolution(rawExecutable, {
       ...params,
       useCache: false,

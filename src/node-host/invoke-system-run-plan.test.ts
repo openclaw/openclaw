@@ -584,6 +584,18 @@ describe("hardenApprovedExecutionPaths", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "allows command lookups without binding the named program as a script",
+    async () => {
+      const cwd = createFixtureDir("openclaw-command-lookup-");
+      for (const flag of ["-v", "-V"]) {
+        const prepared = await shellPlan(`command ${flag} git`, cwd);
+        requireSuccess(prepared);
+        expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "rejects an unbound shell script behind a builtin or nested command",
     async () => {
       const cwd = createFixtureDir("openclaw-carried-script-");

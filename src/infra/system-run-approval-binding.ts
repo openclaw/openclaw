@@ -24,7 +24,7 @@ import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   isSystemRunCommandTextBoundInterpreterInvocation,
-  resolveMutablePosixShell,
+  resolveMutableShellStep,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
   unwrapSystemRunMutableFileOperandArgv,
@@ -353,10 +353,10 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinaryCommands: string[][] = [];
   for (const [index, segment] of params.segments.entries()) {
-    const shell =
-      params.shellCommand === false ? undefined : resolveMutablePosixShell(segment.argv);
+    const step = params.shellCommand === false ? undefined : resolveMutableShellStep(segment.argv);
+    const shell = step && isPosixScriptShell(step.executable) ? step : undefined;
     const effectiveArgv = shell?.argv ?? unwrapSystemRunMutableFileOperandArgv(segment.argv);
-    if (shell && !hasLiteralShellWords(segment, shell)) {
+    if (step?.unboundCommand || (shell && !hasLiteralShellWords(segment, shell))) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;

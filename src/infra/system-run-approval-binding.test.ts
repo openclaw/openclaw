@@ -557,6 +557,37 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "allows command lookup but refuses dispatch without a script binding",
+    async () => {
+      await withTempDir("openclaw-command-dispatch-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "-x"), "# selected");
+        const prepare = (command: string) => prepareSystemRunMutableFileApproval({ command, cwd });
+        expectOk(await prepare("command -v git"));
+        expectOk(await prepare("command -V git"));
+        expect((await prepare("command -p /bin/sh - -x report")).ok).toBe(false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not pin a trimmed shell neighbor for an env script",
+    async () => {
+      await withTempDir("openclaw-env-selected-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "-x"), "# selected");
+        fs.writeFileSync(path.join(cwd, "sh"), "# neighbor", { mode: 0o755 });
+        fs.writeFileSync(path.join(cwd, "sh "), "# literal", { mode: 0o755 });
+        const prepare = (command: string) => prepareSystemRunMutableFileApproval({ command, cwd });
+        expect((await prepare("env './sh ' - -x report")).ok).toBe(false);
+        const plain = expectOk(await prepare("env ./sh - -x report"));
+        fs.writeFileSync(path.join(cwd, "sh "), "# changed");
+        expect((await plain.revalidate()).ok).toBe(true);
+        fs.writeFileSync(path.join(cwd, "sh"), "# changed");
+        expect((await plain.revalidate()).ok).toBe(false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rechecks the shell behind a modified env invocation separately from its script",
     async () => {
       await withTempDir("openclaw-env-launcher-", async (cwd) => {
