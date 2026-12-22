@@ -10,6 +10,7 @@
     "../../src/state/openclaw-state-db.generated.ts",
     "../../src/types/agent-sessions.d.ts",
     "../../src/types/node-runtime-globals.d.ts",
+    "../../src/types/proxy-from-env.d.ts",
     "../../src/types/qrcode.d.ts",
     "../../ui/src/css.d.ts",
     "../../ui/src/i18n/virtual-locale.d.ts",
