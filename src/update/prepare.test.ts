@@ -154,22 +154,29 @@ describe("release preparation", () => {
   );
 
   it("keeps newer pins connected and older pins shallow", async () => {
-    const { source } = await repository();
+    const { source } = await repository(false, ">=1", true);
     const git = async (cwd: string, ...args: string[]) =>
       (await exec("git", ["-C", cwd, ...args])).stdout.trim();
     await git(source, "commit", "--allow-empty", "-m", "target");
     const sha = await git(source, "rev-parse", "HEAD");
     await git(source, "commit", "--allow-empty", "-m", "tip");
     const checkout = path.join(root, "shallow");
-    await git(root, "clone", "--no-local", "--depth=1", source, checkout);
+    await git(source, "config", "uploadpack.allowFilter", "true");
+    await git(root, "clone", "--no-local", "--depth=1", "--filter=blob:none", source, checkout);
 
     const pin = (ref: string) => resolveTarget({ kind: "git", channel: "dev", checkout, sha: ref });
     const base = await git(checkout, "rev-parse", "HEAD");
-    await git(source, "commit", "--allow-empty", "-m", "upstream");
+    await fs.appendFile(path.join(source, "package.json"), "\n");
+    await fs.appendFile(path.join(source, "src/update/check-release.ts"), "\n");
+    await git(source, "commit", "-am", "upstream");
     const upstream = await git(source, "rev-parse", "HEAD");
     const trace = path.join(root, "pin.trace");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=true'");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
     await expect(pin(upstream)).resolves.toMatchObject({ sha: upstream });
+    await expect(targets.gitTargetSupportsReleaseUpdates(checkout, upstream, 30_000)).resolves.toBe(
+      true,
+    );
     expect(await git(checkout, "merge-base", "main", upstream)).toBe(base);
 
     await expect(pin(sha)).resolves.toMatchObject({ sha });
@@ -190,7 +197,7 @@ describe("release preparation", () => {
     await git(checkout, "config", "column.tag", "always");
     const trace = path.join(root, "tags.trace");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
-    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always'");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always' 'maintenance.auto=true'");
     vi.stubEnv("COLUMNS", "80");
     try {
       await expect(
