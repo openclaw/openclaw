@@ -6,6 +6,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
 import {
@@ -181,7 +182,21 @@ export async function resolveProviderEntryApiKeyAuth(params: {
 }
 
 /** Resolves the credential that should be used for one provider request. */
-export async function resolveApiKeyForProviderCore(input: {
+export async function resolveApiKeyForProviderCore(
+  input: Parameters<typeof resolveApiKeyForProviderCoreInner>[0],
+): Promise<ResolvedProviderAuth> {
+  const resolved = await resolveApiKeyForProviderCoreInner(input);
+  if (
+    resolved.apiKey &&
+    !isNonSecretApiKeyMarker(resolved.apiKey) &&
+    !looksLikeSecretSentinel(resolved.apiKey)
+  ) {
+    registerSecretValueForRedaction(resolved.apiKey);
+  }
+  return resolved;
+}
+
+async function resolveApiKeyForProviderCoreInner(input: {
   provider: string;
   cfg?: OpenClawConfig;
   profileId?: string;
