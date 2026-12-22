@@ -59,7 +59,10 @@ import {
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
@@ -640,7 +643,9 @@ export async function cleanupSessionLifecycleArtifacts(
 ): Promise<SessionLifecycleArtifactsCleanupResult> {
   if (!("sessionKeySegmentPrefix" in params)) {
     const { agentId, sessionKey, env } = params;
-    const { deleted } = await runOutsidePluginRuntimeGenerationScope(() =>
+    const registry =
+      getPluginRuntimeGenerationRegistry() ?? getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+    const remove = () =>
       deleteAccessorSessionEntryLifecycle({
         agentId,
         env,
@@ -648,8 +653,10 @@ export async function cleanupSessionLifecycleArtifacts(
         target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
         archiveTranscript: false,
         deleteTranscriptWithoutArchive: true,
-      }),
-    );
+      });
+    const { deleted } = await (registry && isPluginRegistryRetired(registry)
+      ? runOutsidePluginRuntimeGenerationScope(remove)
+      : remove());
     return { removedEntries: deleted ? 1 : 0, archivedTranscriptArtifacts: 0 };
   }
   const storePath =

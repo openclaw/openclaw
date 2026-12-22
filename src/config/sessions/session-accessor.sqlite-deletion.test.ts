@@ -834,20 +834,26 @@ describe("session deletion and native owner state", () => {
     },
   );
 
-  it("removes temporary session history when the calling plugin retires before cleanup", async () => {
-    const owner = nativeOwner();
-    const target = { sessionKey, sessionId, storePath };
-    await seed(sessionKey, null);
-    replaceTranscriptEventsSync(target, [{ type: "session", id: sessionId }]);
+  it.each(["active", "retired"])(
+    "cleans temporary history when the caller registry is %s",
+    async (state) => {
+      const owner = nativeOwner();
+      const target = { sessionKey, sessionId, storePath };
+      await seed(sessionKey, null);
+      replaceTranscriptEventsSync(target, [{ type: "session", id: sessionId }]);
 
-    await owner.run(async () => {
-      markPluginRegistryRetired(owner.registry);
-      await cleanupSessionLifecycleArtifacts({ agentId: "main", sessionKey, storePath });
-    });
+      await owner.run(async () => {
+        if (state === "retired") {
+          markPluginRegistryRetired(owner.registry);
+        }
+        await cleanupSessionLifecycleArtifacts({ agentId: "main", sessionKey, storePath });
+      });
 
-    expect(read()).toBeUndefined();
-    expect(await loadTranscriptEvents(target)).toEqual([]);
-  });
+      expect(read()).toBeUndefined();
+      expect(await loadTranscriptEvents(target)).toEqual([]);
+      expect(bindings.has(sessionKey)).toBe(state === "retired");
+    },
+  );
 
   it("keeps the exact prepared owner through publication and expires it on return", async () => {
     await seed();
