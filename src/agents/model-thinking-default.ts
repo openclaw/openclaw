@@ -1,8 +1,13 @@
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveLegacyGoogleAdaptiveLevel } from "./google-adaptive-thinking.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
-import { buildThinkingCatalog, resolveThinkingDefaultCore } from "./model-thinking-default-core.js";
+import {
+  buildThinkingCatalog,
+  resolveThinkingDefaultCore,
+  resolveThinkingSelectionCore,
+} from "./model-thinking-default-core.js";
 export {
   resolveConfiguredThinkingDefaultCore as resolveConfiguredThinkingDefault,
   resolveThinkingDefaultCore as resolveThinkingDefault,
@@ -39,4 +44,18 @@ export async function resolveThinkingDefaultWithRuntimeCatalogCore(params: {
     catalog,
     agentRuntime: params.agentRuntime,
   });
+}
+
+/** Leave saved Google intent intact until the authenticated attempt selects its API. */
+export function resolveAttemptThinkingSelection(
+  params: Parameters<typeof resolveThinkingSelectionCore>[0],
+) {
+  const selection = resolveThinkingSelectionCore(params);
+  return resolveLegacyGoogleAdaptiveLevel({
+    level: selection.requestedLevel,
+    provider: params.provider,
+    modelId: params.model,
+  })
+    ? { ...selection, level: selection.requestedLevel }
+    : selection;
 }

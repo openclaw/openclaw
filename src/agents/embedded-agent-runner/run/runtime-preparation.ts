@@ -2,6 +2,7 @@ import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
+import { resolveLegacyGoogleAdaptiveLevel } from "../../google-adaptive-thinking.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
@@ -522,7 +523,14 @@ export async function prepareEmbeddedRunTransport(input: {
               selectedAuthFlow: authState.apiKeyInfo.authFlow,
             }
           : activePreparedAuthPlan,
-        thinkLevel: authState.thinkLevel,
+        thinkLevel:
+          resolveLegacyGoogleAdaptiveLevel({
+            level: authState.thinkLevel,
+            provider,
+            modelId,
+            api: activePreparedAuthPlan.modelRoute?.api ?? models.effective.api,
+            thinkingLevelMap: models.effective.thinkingLevelMap,
+          }) ?? authState.thinkLevel,
         apiKeyInfo: authState.apiKeyInfo,
         lastProfileId: authState.lastProfileId,
         runtimeAuthState: authState.runtimeAuthState,

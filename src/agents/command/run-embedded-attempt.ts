@@ -40,7 +40,7 @@ import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalo
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import {
   resolveConfiguredThinkingDefault,
-  resolveThinkingSelection,
+  resolveAttemptThinkingSelection,
 } from "../model-thinking-default.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { PreparedModelRuntimeInitialRunAdmissionError } from "../prepared-model-runtime.errors.js";
@@ -444,7 +444,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               }).catalog;
             }
           }
-          const { requestedLevel, level: candidateThinkLevel } = resolveThinkingSelection({
+          const { requestedLevel, level: candidateThinkLevel } = resolveAttemptThinkingSelection({
             cfg,
             agentId: sessionAgentId,
             provider: providerOverride,

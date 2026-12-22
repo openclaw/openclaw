@@ -8,6 +8,7 @@ import {
 /** Resolves the concrete harness runtime that owns the next agent turn. */
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveLegacyGoogleAdaptiveLevel } from "./google-adaptive-thinking.js";
 import { resolveAvailableAgentHarnessPolicy } from "./harness/availability.js";
 import { resolveAutoAgentHarnessId } from "./harness/support.js";
 import type { AgentRuntimePolicyScope } from "./model-runtime-policy.js";
@@ -133,6 +134,10 @@ export function resolveCandidateThinkingLevel(
 ): ThinkLevel | undefined {
   if (!params.level) {
     return undefined;
+  }
+  // Do not clamp a saved Google setting against a pre-auth catalog route.
+  if (resolveLegacyGoogleAdaptiveLevel(params)) {
+    return params.level;
   }
   return resolveSupportedThinkingLevel({
     provider: params.provider,
