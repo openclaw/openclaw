@@ -220,14 +220,18 @@ describe("sqlite WAL maintenance", () => {
     );
   });
 
-  it("uses rollback journaling for cross-VM mounts", () => {
-    const fsType = "fuse.virtiofs";
+  it.each([
+    ["fuse.virtiofs", "host0 rw"],
+    ["fakeowner", "/run/host_mark/Users rw,fakeowner"],
+    ["fuse.grpcfuse", "grpcfuse rw"],
+    ["fuse.osxfs", "osxfs rw"],
+  ])("uses rollback journaling for cross-VM %s mounts", (fsType, source) => {
     const tempDir = tempDirs.make("openclaw-sqlite-virtiofs-");
     const db = createMockDb();
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     vi.spyOn(fs, "statfsSync").mockReturnValue(statfsFixture(0));
     vi.spyOn(fs, "readFileSync").mockReturnValue(
-      `42 12 0:41 / ${tempDir} rw,relatime - ${fsType} host0 rw\n`,
+      `42 12 0:41 / ${tempDir} rw,nosuid,nodev,relatime - ${fsType} ${source}\n`,
     );
 
     configure(db, { databasePath: path.join(tempDir, "openclaw.sqlite") });
