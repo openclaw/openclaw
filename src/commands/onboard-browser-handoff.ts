@@ -120,6 +120,8 @@ export async function runBrowserHatchHandoff(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   sessionKey?: string;
+  // Set by callers that switch to the terminal UI when the dashboard does not connect.
+  announceTerminalFallback?: boolean;
 }): Promise<boolean> {
   const env = process.env;
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
@@ -279,12 +281,14 @@ export async function runBrowserHatchHandoff(params: {
 
   const baselineClientKeys = new Set(baseline);
   const deadline = monotonicNow() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
-  // The caller moves on to the terminal; say so instead of leaving the waiting note on screen.
+  // Say why the terminal takes over instead of leaving the waiting note on screen.
   const stopWaiting = async () => {
-    await params.prompter.note(
-      t("wizard.guided.browserHandoffTimedOut"),
-      t("wizard.guided.browserHandoffTitle"),
-    );
+    if (params.announceTerminalFallback === true) {
+      await params.prompter.note(
+        t("wizard.guided.browserHandoffTimedOut"),
+        t("wizard.guided.browserHandoffTitle"),
+      );
+    }
     return false;
   };
   while (true) {

@@ -202,7 +202,7 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   sharedMocks.openUrlPrivately.mockRejectedValue(new Error("browser command failed"));
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
   vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
-  expect(await runHandoff({}, 300_000)).toBe(false);
+  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
@@ -217,12 +217,19 @@ it("gives a local WSL session the localhost URL without SSH tunnel advice", asyn
   mockProcessPlatform("linux");
   sharedMocks.isWSL.mockResolvedValue(true);
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
-  expect(await runHandoff({}, 300_000)).toBe(false);
+  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
   const displayed = displayedNotes();
   expect(displayed).toContain("http://127.0.0.1:18789/#bootstrapToken=one-time-bootstrap");
   expect(displayed).not.toContain("ssh -N -L");
   expect(displayed).not.toContain("No GUI detected");
   expect(displayed).toContain("setup continues here in the terminal");
+});
+
+it("leaves the timeout message to callers that do not switch to the terminal UI", async () => {
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  expect(await runHandoff({}, 300_000)).toBe(false);
+  expect(displayedNotes()).toContain("Waiting for the dashboard to connect");
+  expect(displayedNotes()).not.toContain("setup continues here in the terminal");
 });
 
 it("keeps SSH tunnel advice for a WSL Gateway reached over SSH", async () => {

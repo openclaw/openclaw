@@ -679,6 +679,7 @@ async function runGuidedOnboardingFlow(
       ...(sessionKey ? { sessionKey } : {}),
       ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
       ...(opts.suppressGatewayTokenOutput ? { suppressTokenOutput: true } : {}),
+      announceTerminalFallback: true,
     });
     if (handoff) {
       await prompter.outro(t("wizard.guided.browserHandoffReady"));
