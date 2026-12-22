@@ -116,3 +116,15 @@ it("preserves a replaced marker when an interrupted clone loses ownership", asyn
   );
   expect(await fs.readFile(path.join(target, ".git"), "utf8")).toBe("gitdir: unrelated\n");
 });
+
+it.skipIf(process.platform === "win32")(
+  "leaves checkout to Git when a configured filter transforms a tracked file",
+  async () => {
+    await git(repo, "config", "filter.example.smudge", "tr a-z A-Z");
+    await fs.writeFile(path.join(repo, ".gitattributes"), "README.md filter=example\n");
+    await git(repo, "add", ".gitattributes");
+    await git(repo, "commit", "-m", "use checkout filter");
+    const created = await service.create({ repoRoot: repo, name: "filtered", baseRef: "HEAD" });
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("BASE\n");
+  },
+);
