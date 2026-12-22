@@ -41,11 +41,12 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   insertKeywordFixture(db, {
     id: "project",
     path: "MEMORY.md",
-    text: "İş: ✈️AI project for Ukraine users",
+    text: "İş: ✈️AI project for Ukraine users filing VAT",
   });
-  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US email" });
+  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US private email" });
 
   const options = { limit: 1, boostFallbackRanking: true };
+  expect((await search("VAT", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
