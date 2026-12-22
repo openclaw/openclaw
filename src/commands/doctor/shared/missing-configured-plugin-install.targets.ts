@@ -1,4 +1,3 @@
-import { formatCliCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { parseClawHubPluginSpec } from "../../../infra/clawhub-spec.js";
@@ -26,6 +25,7 @@ import {
   resolveOfficialExternalPluginInstall,
 } from "../../../plugins/official-external-plugin-catalog.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
+import { formatOfflinePluginUpdateHint } from "../../../plugins/plugin-update-hint.js";
 import {
   detectPluginVersionDrift,
   resolveOfficialPluginCohortNpmSpecs,
@@ -113,7 +113,7 @@ export function resolveConfiguredPluginRepairVersions(params: {
             resolveTrustedSourceLinkedOfficialNpmInstall({ pluginId, record })?.replacementPluginId
           ) {
             params.onWarning(
-              `Plugin "${pluginId}" needs a package-id migration. Run ${formatCliCommand(`openclaw plugins update ${cohortSpecs[pluginId]}`, env)}.`,
+              `Plugin "${pluginId}" needs a package-id migration. ${formatOfflinePluginUpdateHint([cohortSpecs[pluginId]], { env })}`,
               pluginId,
             );
             return [];

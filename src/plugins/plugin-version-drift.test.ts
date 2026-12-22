@@ -11,10 +11,13 @@ import { withEnvAsync } from "../test-utils/env.js";
 import {
   detectPluginVersionDrift as detectDrift,
   resolvePluginVersionDriftRegistryLag as registryLag,
-  resolvePluginVersionDriftUpdateCommand as repairCommand,
+  resolvePluginVersionDriftUpdateHint,
   resolvePluginVersionDriftTargets as resolveTargets,
 } from "./plugin-version-drift.js";
 import { resolveClawHubUpdateSpecs } from "./update-source.js";
+
+const repairHint = (entry: Parameters<typeof resolvePluginVersionDriftUpdateHint>[0]) =>
+  resolvePluginVersionDriftUpdateHint(entry)?.text;
 
 vi.mock("../infra/update-check-package-target.js", () => ({
   fetchNpmPackageTargetStatus: vi.fn(),
@@ -62,7 +65,7 @@ function hubTarget<T extends object>(fields: T) {
 
 function expectNoRepair(entry: ReturnType<typeof firstDrift>) {
   expect(entry.targetResolution?.status).toBe("unresolved");
-  expect(repairCommand(entry)).toBeUndefined();
+  expect(repairHint(entry)).toBeUndefined();
   expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
 }
 
@@ -108,7 +111,11 @@ describe("resolvePluginVersionDriftTargets", () => {
   }
 
   it.each([
-    { version: "2026.7.1", command: "openclaw plugins update @openclaw/brave-plugin@2026.7.1" },
+    {
+      version: "2026.7.1",
+      command:
+        "Run `openclaw plugins install npm:@openclaw/brave-plugin@2026.7.1 --force --no-enable`.",
+    },
     { version: null, error: "HTTP 404", command: undefined },
     { version: "2026.7.1-2", command: undefined },
   ])("repairs confirmed npm cohorts: $version", async ({ command, ...result }) => {
@@ -126,14 +133,16 @@ describe("resolvePluginVersionDriftTargets", () => {
         error: expect.stringContaining(result.error ?? JSON.stringify(result.version)),
       });
     }
-    expect(repairCommand(entry)).toBe(command);
+    expect(repairHint(entry)).toBe(command);
   });
 
   it("does not query npm for non-release cohorts or floating installs", async () => {
     const invalid = await resolveTargets(driftReport("unknown"));
-    expect(repairCommand(firstDrift(invalid))).toBeUndefined();
+    expect(repairHint(firstDrift(invalid))).toBeUndefined();
     const floating = await resolveTargets(driftReport("2026.7.1", "@openclaw/brave-plugin@latest"));
-    expect(repairCommand(firstDrift(floating))).toBe("openclaw plugins update brave");
+    expect(repairHint(firstDrift(floating))).toBe(
+      "Run `openclaw plugins install npm:@openclaw/brave-plugin@latest --force --no-enable`.",
+    );
     expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
   });
 });
@@ -184,7 +193,7 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
       installed: "2026.9.3+hotfix.1",
       latest: "2026.9.3+hotfix.2",
       resolution: expect.objectContaining({ status: "resolved", version: "2026.9.3+hotfix.2" }),
-      command: "openclaw plugins update whatsapp",
+      command: "Run `openclaw plugins install clawhub:@openclaw/whatsapp --force --no-enable`.",
     },
   ])("ClawHub $installed -> $latest", async ({ installed, latest, resolution, lag, command }) => {
     vi.mocked(resolveLatestVersionFromPackage).mockReturnValue(latest);
@@ -192,7 +201,7 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
     expect({
       resolution: entry.targetResolution,
       lag: registryLag(entry),
-      command: repairCommand(entry),
+      command: repairHint(entry),
     }).toEqual({ resolution, lag, command });
     expectRegistryLookup();
   });
@@ -262,12 +271,12 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
     expectRegistryLookup();
     const entry = firstDrift(report);
     expect(entry.targetResolution).toEqual(hubTarget({ status: "resolved", version: "2026.9.3" }));
-    const command = repairCommand(entry);
-    expect(command).toBe("openclaw plugins update whatsapp");
-    const rawId = expectDefined(command, "repair command").replace("openclaw plugins update ", "");
+    expect(repairHint(entry)).toBe(
+      "Run `openclaw plugins install clawhub:@openclaw/whatsapp@2026.9.3 --force --no-enable`.",
+    );
     const selectorInput = {
       installs: installRecords,
-      rawIds: [rawId, "whatsapp-alias"],
+      rawIds: ["whatsapp", "whatsapp-alias"],
       installOwnerByPluginId: new Map([["whatsapp-alias", "whatsapp"]]),
     };
     const selection = resolvePluginUpdateSelection(selectorInput);
@@ -321,7 +330,7 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
     expect(entry.targetResolution).toMatchObject({
       error: expect.stringContaining("@beta"),
     });
-    expect(repairCommand(entry)).toBeUndefined();
+    expect(repairHint(entry)).toBeUndefined();
   });
 
   it.each([{ pluginApiRange: ">=2026.10.1" }, { minGatewayVersion: "2026.10.1" }])(
@@ -344,7 +353,7 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
         status: "unresolved",
         error: expect.stringContaining("2026.10.1"),
       });
-      expect(repairCommand(entry)).toBeUndefined();
+      expect(repairHint(entry)).toBeUndefined();
     },
   );
 
@@ -370,7 +379,7 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
 
 it("prefers the parsed exact npm spec package over inconsistent drift metadata", () => {
   expect(
-    repairCommand({
+    repairHint({
       pluginId: "brave",
       installedVersion: "2026.6.9",
       gatewayVersion: "2026.6.10-beta.1",
@@ -384,5 +393,7 @@ it("prefers the parsed exact npm spec package over inconsistent drift metadata",
         version: "2026.6.10-beta.1",
       },
     }),
-  ).toBe("openclaw plugins update @openclaw/brave-plugin@2026.6.10-beta.1");
+  ).toBe(
+    "Run `openclaw plugins install npm:@openclaw/brave-plugin@2026.6.10-beta.1 --force --no-enable`.",
+  );
 });

@@ -266,20 +266,27 @@ describe("update conversation notices", () => {
   });
 
   it("uses whole fallback commands for unsafe and oversized plugin selectors", () => {
-    expect(createPluginMaintenanceRetry("update", ["--accept-capabilities"]).command).toBe(
-      "openclaw plugins update --all",
+    expect(createPluginMaintenanceRetry("update", ["--accept-capabilities"]).fact.message).toBe(
+      "Stop the Gateway, run `openclaw plugins update --all` to retry, then start the Gateway again, even if the update fails.",
     );
-    expect(createPluginMaintenanceRetry("reload", ["p".repeat(200)]).command).toBe(
-      "openclaw plugins reload --help",
+    expect(createPluginMaintenanceRetry("reload", ["p".repeat(200)]).fact.message).toBe(
+      "Run `openclaw plugins reload --help` for reload options.",
+    );
+  });
+
+  it("keeps a long retry limited to the failed plugins", () => {
+    const ids = ["@acme/calendar", "@acme/contacts", "@acme/messages"];
+    expect(createPluginMaintenanceRetry("update", ids).fact.message).toContain(
+      `run \`openclaw plugins update ${ids.join(" ")}\` to retry`,
     );
   });
 
   it("asks once for consent-blocked plugins with the reviewing command", () => {
     expect(createPluginMaintenanceRetry("update", ["enterpret", "linear"], true).fact.message).toBe(
-      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.",
+      "enterpret and linear want new permissions. Stop the Gateway, run `openclaw plugins update enterpret linear` to review and approve, then start the Gateway again, even if the update fails.",
     );
     expect(createPluginMaintenanceRetry("update", ["linear"], true).fact.message).toBe(
-      "linear wants new permissions: run `openclaw plugins update linear` to review and approve.",
+      "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
     );
   });
 

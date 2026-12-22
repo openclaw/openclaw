@@ -853,6 +853,7 @@ describe("printDaemonStatus", () => {
       installedVersion,
       gatewayVersion: "2026.9.4",
       source: "clawhub",
+      spec: "clawhub:@openclaw/whatsapp",
       targetResolution: {
         status,
         requestedTarget,
@@ -873,7 +874,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
+      `Fix: Run \`${formatCliCommand("openclaw plugins install clawhub:@openclaw/whatsapp --force --no-enable")}\`.`,
     );
   });
 
@@ -924,6 +925,7 @@ describe("printDaemonStatus", () => {
               installedVersion: "2026.9.2",
               gatewayVersion: "2026.9.4",
               source: "clawhub",
+              spec: "clawhub:@openclaw/whatsapp",
               targetResolution: {
                 status: "resolved",
                 requestedTarget: "latest",
@@ -952,7 +954,10 @@ describe("printDaemonStatus", () => {
     );
 
     expectMockLineContains(runtime.error, "Plugin repair target resolution failed");
-    expectMockLineContains(runtime.log, formatCliCommand("openclaw plugins update whatsapp"));
+    expectMockLineContains(
+      runtime.log,
+      formatCliCommand("openclaw plugins install clawhub:@openclaw/whatsapp --force --no-enable"),
+    );
     const combinedOutput = [output(), output(runtime.error)].join("\n");
     expect(combinedOutput).not.toContain("openclaw gateway stop");
     expect(combinedOutput).not.toContain("openclaw gateway start");

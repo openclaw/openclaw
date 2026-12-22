@@ -52,6 +52,7 @@ import {
   withPluginLifecycleLease,
   type PluginLifecycleLeaseContext,
 } from "../../plugins/plugin-lifecycle-lease.js";
+import { resolvePluginUpdateHint } from "../../plugins/plugin-update-hint.js";
 import { refreshPluginRegistryAfterConfigMutation } from "../../plugins/registry-refresh.js";
 import { createPluginCohortPublication } from "../../plugins/update-cohort-recovery.js";
 import { convergePluginReleaseCohort } from "../../plugins/update-cohort.js";
@@ -61,7 +62,6 @@ import {
 } from "../../plugins/update-source.js";
 import { isClawHubTrustSkippedOutcome, type PluginUpdateOutcome } from "../../plugins/update.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
-import { formatCliCommand } from "../command-format.js";
 import { resolvePluginCapabilityConsentCliOptions } from "../plugin-capability-consent.js";
 import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
 import {
@@ -450,6 +450,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
     ) {
       continue;
     }
+    const updateHint = resolvePluginUpdateHint({ pluginId: outcome.pluginId, record });
     const message = unavailable
       ? outcome.message
       : `Plugin update retained an official plugin pin: ${outcome.message}`;
@@ -458,7 +459,11 @@ async function updatePluginsAfterCoreUpdateWithLease(
       reason: unavailable ? "plugin-target-unavailable" : "retained-plugin-pin",
       message,
       guidance: unavailable
-        ? [formatCliCommand(`openclaw plugins update ${outcome.pluginId}`)]
+        ? [
+            updateHint.kind === "pinned"
+              ? "Retry after the target is published or registry access recovers."
+              : `After the target is published or registry access recovers: ${updateHint.text}`,
+          ]
         : ["Keep the pin if intentional; replacing it is an explicit operator choice."],
     });
     if (unavailable) {

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { describeRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -67,6 +68,7 @@ import {
   getPluginSetupModuleLoader,
   preparePluginSetupModuleLoader,
 } from "./plugin-setup-module.js";
+import { resolvePluginUpdateHint } from "./plugin-update-hint.js";
 import type { createPluginRegistry, PluginRecord } from "./registry.js";
 import {
   clearActiveDegradedPlugin,
@@ -178,6 +180,8 @@ export function* loadRuntimePluginCandidate(params: {
       error: message,
     });
   };
+  const installOwner = resolvePluginCandidateInstallOwner(candidate);
+  const installRecord = installOwner ? context.installRecords[installOwner] : undefined;
   const missingDependencyHint = resolveExternalPluginRuntimeDependencyRepairHint({
     origin: candidate.origin,
     pluginId,
@@ -247,7 +251,7 @@ export function* loadRuntimePluginCandidate(params: {
     pushPluginLoadError(
       `Official runtime plugin ${pluginId} ${packageVersion} is incompatible with OpenClaw ${hostVersion} ` +
         `(minimum compatible plugin version is ${minimumCompatibleVersion}); it is unavailable until repaired. ` +
-        `Run \`openclaw update repair\` or \`openclaw plugins update ${pluginId}\`, then restart the Gateway. ` +
+        `${resolvePluginUpdateHint({ pluginId, record: installRecord }).text} Or run \`${formatCliCommand("openclaw update repair")}\`. ` +
         "For a linked plugin, update the linked source or remove its load-path override before retrying.",
     );
     return;
@@ -698,6 +702,7 @@ export function* loadRuntimePluginCandidate(params: {
       logPrefix: `[plugins] ${record.id} failed during ${failurePhase} from ${record.source}: `,
       diagnosticMessagePrefix: `plugin failed during ${failurePhase}: `,
       missingDependencyHint,
+      installRecord,
       ...(error instanceof PluginDashboardDeclarationError
         ? { diagnosticCode: "dashboard-declaration-invalid" }
         : {}),

@@ -15,7 +15,7 @@ import {
   detectPluginVersionDrift,
   resolvePluginVersionDriftRegistryLag,
   resolvePluginVersionDriftTargets,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateHint,
 } from "../plugins/plugin-version-drift.js";
 import { VERSION } from "../version.js";
 
@@ -91,12 +91,11 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   );
   for (const entry of drift.drifts) {
     const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
+    const updateHint = resolvePluginVersionDriftUpdateHint(entry);
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
-      : updateCommand
-        ? `Stop the Gateway, run \`${updateCommand}\`, then start the Gateway.`
-        : "No confirmed repair target is available; check registry availability and rerun this command.";
+      : (updateHint?.text ??
+        "No confirmed repair target is available; check registry availability and rerun this command.");
     findings.push({
       level: "warn",
       code: "plugin.version_drift",

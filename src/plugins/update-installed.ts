@@ -1,5 +1,4 @@
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { formatCliCommand } from "../cli/command-format.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
@@ -45,6 +44,7 @@ import {
   auditDeclaredOpenClawHostDependency,
   repairInstalledOpenClawHostLinks,
 } from "./plugin-peer-link.js";
+import { resolvePluginUpdateHint } from "./plugin-update-hint.js";
 import {
   buildManagedPluginDependencyStatus,
   normalizePluginDependencySpecs,
@@ -76,6 +76,8 @@ import {
   isPluginInstallRecordUpdateSource,
   resolveClawHubNpmUpdateFallback,
   resolveClawHubUpdateSpecs,
+  resolveExactNpmSpecVersion,
+  resolveNpmSpecPackageName,
   resolveNpmUpdateTarget,
   shouldSkipUnchangedNpmInstall,
   type PluginUpdateOutcome,
@@ -400,10 +402,14 @@ async function runInstalledPluginUpdate(
         });
       }
       if (retainOnUnavailable && installedPayloadRunnable) {
+        const targetVersion =
+          resolveNpmSpecPackageName(effectiveSpec) === resolveNpmSpecPackageName(record.spec)
+            ? resolveExactNpmSpecVersion(effectiveSpec)
+            : undefined;
         const retainedMessage =
           `Retained "${pluginId}" at ${currentVersion}: target ${effectiveSpec}` +
           `${params.coreVersion ? ` for OpenClaw ${params.coreVersion}` : ""} is unavailable. ${message} ` +
-          `Retry "${formatCliCommand(`openclaw plugins update ${pluginId}`)}" after the target is published or registry access recovers.`;
+          `After the target is published or registry access recovers: ${resolvePluginUpdateHint({ pluginId, record, targetVersion }).text}`;
         logger.warn?.(retainedMessage);
         outcomes.push({
           pluginId,

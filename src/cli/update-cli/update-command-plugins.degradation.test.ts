@@ -285,7 +285,9 @@ describe("post-core plugin payload degradation", () => {
               expect.objectContaining({
                 pluginId: "fixture",
                 reason: "plugin-target-unavailable",
-                guidance: ["openclaw plugins update fixture"],
+                guidance: [
+                  "After the target is published or registry access recovers: Run `openclaw plugins install clawhub:fixture --force --no-enable`.",
+                ],
               }),
             ]);
           }

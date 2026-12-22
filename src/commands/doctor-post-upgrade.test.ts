@@ -325,7 +325,9 @@ describe("runPostUpgradeProbes — plugin.version_drift", () => {
       code: "plugin.version_drift",
       level: "warn",
       plugin: id,
-      message: expect.stringContaining(`openclaw plugins update ${id}`),
+      message: expect.stringContaining(
+        `openclaw plugins install npm:@openclaw/${id}@latest --force --no-enable`,
+      ),
     });
     expect(report.findings[0]?.message).toContain(version);
     expect(report.findings[0]?.message).toContain(VERSION);

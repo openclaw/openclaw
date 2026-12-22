@@ -16,6 +16,7 @@ import type { UpdateOwedStepId } from "../../infra/update-run-owed-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
+import { resolveInstalledPluginUpdateHint } from "../../plugins/plugin-update-hint.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { formatCliCommand } from "../command-format.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
@@ -112,21 +113,24 @@ export function createPluginUpdateWarning(params: {
   env?: NodeJS.ProcessEnv;
 }): PluginUpdateWarning {
   const command = formatCliCommand(
-    params.kind === "load"
-      ? "openclaw doctor --fix"
-      : params.pluginId
-        ? `openclaw plugins update ${params.pluginId}`
-        : "openclaw update repair",
+    params.kind === "load" ? "openclaw doctor --fix" : "openclaw update repair",
     params.env,
   );
-  const nextAction = `Run \`${command}\` to ${params.kind === "load" ? "check and repair the load problem" : "retry"}.`;
+  const updateHint =
+    params.pluginId && params.kind !== "load"
+      ? resolveInstalledPluginUpdateHint(params.pluginId, { purpose: "to retry", env: params.env })
+          .text
+      : undefined;
+  const nextAction =
+    updateHint ??
+    `Run \`${command}\` to ${params.kind === "load" ? "check and repair the load problem" : "retry"}.`;
   return {
     ...(params.pluginId ? { pluginId: params.pluginId } : {}),
     reason: params.reason,
     message: params.pluginId
       ? `Plugin "${params.pluginId}" could not be ${params.kind === "load" ? "loaded" : "updated"}. ${nextAction}`
       : `Plugin updates could not complete. ${nextAction}`,
-    guidance: [command],
+    guidance: [updateHint ?? command],
   };
 }
 

@@ -73,7 +73,9 @@ it.each([
     ]);
     if (retained) {
       expect(result.outcomes[0]?.message).toContain(coreVersion);
-      expect(result.outcomes[0]?.message).toContain("openclaw plugins update demo");
+      expect(result.outcomes[0]?.message).toContain(
+        "recovers: Run `openclaw plugins install npm:@acme/demo@2.0.0 --force --no-enable`",
+      );
       expect(warn).toHaveBeenCalledWith(result.outcomes[0]?.message);
     }
     expect(result.config).toBe(config);

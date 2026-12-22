@@ -23,6 +23,7 @@ import {
   resolveTrustedSourceLinkedOfficialNpmInstall,
 } from "./official-external-install-records.js";
 import { satisfiesPluginApiRange } from "./package-compat.js";
+import { resolvePluginUpdateHint, type PluginUpdateHint } from "./plugin-update-hint.js";
 import { resolveClawHubUpdateSpecs } from "./update-source.js";
 
 type PluginVersionDriftTargetResolution = {
@@ -76,33 +77,30 @@ function resolveExactNpmPinPackageName(entry: PluginVersionDriftEntry): string |
   return parsed.name;
 }
 
-export function resolvePluginVersionDriftUpdateCommand(
+export function resolvePluginVersionDriftUpdateHint(
   entry: PluginVersionDriftEntry,
-): string | undefined {
+): PluginUpdateHint | undefined {
+  const target = entry.targetResolution;
   if (
     entry.source === "clawhub" &&
-    (entry.targetResolution?.status === "unresolved" ||
-      entry.targetResolution?.status === "registry-current")
+    (target?.status === "unresolved" || target?.status === "registry-current")
   ) {
     return undefined;
   }
   const exactNpmPackageName = resolveExactNpmPinPackageName(entry);
-  if (exactNpmPackageName) {
-    if (
-      entry.targetResolution?.status !== "resolved" ||
-      entry.targetResolution.packageName !== exactNpmPackageName ||
-      entry.targetResolution.requestedTarget !==
-        resolveOpenClawReleaseCohortVersion(entry.gatewayVersion)
-    ) {
-      return undefined;
-    }
-    const exactNpmTarget = `${exactNpmPackageName}@${entry.targetResolution.version}`;
-    if (parseRegistryNpmSpec(exactNpmTarget)?.selectorKind === "exact-version") {
-      return `openclaw plugins update ${exactNpmTarget}`;
-    }
+  if (
+    exactNpmPackageName &&
+    (target?.status !== "resolved" ||
+      target.packageName !== exactNpmPackageName ||
+      target.requestedTarget !== resolveOpenClawReleaseCohortVersion(entry.gatewayVersion))
+  ) {
     return undefined;
   }
-  return `openclaw plugins update ${entry.pluginId}`;
+  return resolvePluginUpdateHint({
+    pluginId: entry.pluginId,
+    record: entry,
+    targetVersion: target?.status === "resolved" ? target.version : undefined,
+  });
 }
 
 export function resolvePluginVersionDriftRegistryLag(

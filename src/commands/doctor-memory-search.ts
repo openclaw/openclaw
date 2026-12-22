@@ -41,6 +41,7 @@ import {
 } from "../plugins/memory-runtime.js";
 import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
+import { resolveInstalledPluginUpdateHint } from "../plugins/plugin-update-hint.js";
 import {
   listProviderPolicyOwners,
   loadProviderPolicyArtifactsAsync,
@@ -500,7 +501,7 @@ async function inspectMemorySearchHealthForAgent(
     const setupFix = setup?.fixHint?.trim();
     const updateFix =
       !ownerPolicyBlock && !inspectSetup
-        ? `Fix: Update the installed plugin: ${formatCliCommand(`openclaw plugins update ${installedOwner.id}`)}`
+        ? `Fix: Update the installed plugin. ${resolveInstalledPluginUpdateHint(installedOwner.id, { env }).text}`
         : null;
     const policyBlock = ownerPolicyBlock
       ? resolveLocalProviderPolicyBlockGuidance(ownerPolicyBlock, installedOwner.id)

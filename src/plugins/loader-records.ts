@@ -1,3 +1,4 @@
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
   formatDeferredPluginMigration,
   type DeferredPluginMigration,
@@ -23,6 +24,7 @@ import type {
   PluginManifestMcpServer,
 } from "./manifest.js";
 import { isPluginLifecycleTraceEnabled } from "./plugin-lifecycle-trace.js";
+import { resolvePluginUpdateHint } from "./plugin-update-hint.js";
 import { groupPluginRecords } from "./record-groups.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
 import {
@@ -183,6 +185,7 @@ function resolvePluginImportHint(
   node: unknown,
   record: PluginRecord,
   missingDependencyHint?: string,
+  installRecord?: PluginInstallRecord,
 ): { hint: string; sdkCompatibility?: PluginDiagnostic["sdkCompatibility"] } | undefined {
   try {
     const text = String(node).replaceAll("\\", "/");
@@ -203,12 +206,12 @@ function resolvePluginImportHint(
         ),
       };
       const repair = sdkCompatibility.nestedSdk
-        ? "this plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
+        ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author."
         : /^[a-z0-9_][a-z0-9_.-]*$/i.test(record.id)
-          ? `run \`openclaw plugins update ${record.id}\``
-          : "update this plugin or contact its author";
+          ? resolvePluginUpdateHint({ pluginId: record.id, record: installRecord }).text
+          : "Update this plugin or contact its author.";
       return {
-        hint: `Plugin ${record.id} cannot import ${sdkCompatibility.seam} (built with OpenClaw ${record.builtWithOpenClawVersion ?? "unknown"}; running core ${VERSION}); ${repair}`,
+        hint: `Plugin ${record.id} cannot import ${sdkCompatibility.seam} (built with OpenClaw ${record.builtWithOpenClawVersion ?? "unknown"}; running core ${VERSION}). ${repair}`,
         sdkCompatibility,
       };
     }
@@ -232,6 +235,7 @@ export function recordPluginError(params: {
   diagnosticMessagePrefix?: string;
   diagnosticCode?: PluginDiagnosticCode;
   missingDependencyHint?: string;
+  installRecord?: PluginInstallRecord;
 }) {
   const errorText =
     isPluginLifecycleTraceEnabled() &&
@@ -249,7 +253,14 @@ export function recordPluginError(params: {
     params.phase === "validation"
       ? undefined
       : errorCandidates
-          .map((node) => resolvePluginImportHint(node, params.record, params.missingDependencyHint))
+          .map((node) =>
+            resolvePluginImportHint(
+              node,
+              params.record,
+              params.missingDependencyHint,
+              params.installRecord,
+            ),
+          )
           .find((hint) => hint !== undefined);
   const hint =
     errorCode === "ENOSPC"

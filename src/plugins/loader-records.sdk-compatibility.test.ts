@@ -54,6 +54,7 @@ it.each([
     seenIds: new Map(),
     phase: "load",
     diagnosticCode,
+    installRecord: { source: "npm", spec: "@openclaw/whatsapp" },
     error: wrapped ? new Error("native import failed", { cause: nativeError }) : nativeError,
   });
   expect(registry.diagnostics[0]).toMatchObject({
@@ -67,10 +68,10 @@ it.each([
     },
   });
   const action = nestedSdk
-    ? "this plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
+    ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
     : pluginId
-      ? "update this plugin or contact its author"
-      : "run `openclaw plugins update whatsapp`";
+      ? "Update this plugin or contact its author"
+      : "Run `openclaw plugins install npm:@openclaw/whatsapp --force --no-enable`";
   for (const part of [id, seam, VERSION, action]) {
     expect(record.error).toContain(part);
   }
