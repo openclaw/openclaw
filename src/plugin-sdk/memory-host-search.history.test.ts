@@ -87,7 +87,7 @@ it("reads selected raw history without embedding secrets while honoring source s
         agentId: "main",
         sessionKey: AUDIENCE_CHILD_KEY,
         operatorAuthority: createTestOperatorAuthority({
-          profileId: null,
+          profileId: "history-reader",
           scopes: ["operator.read", "operator.sessions.write"],
         }),
       },
