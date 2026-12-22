@@ -42,6 +42,7 @@ const { claimAgentRunContext, releaseAgentRunContext } =
   await import("../infra/agent-run-registry.js");
 const { resolveAdmittedRunActiveAssertion } = await import("../agents/admitted-run-context.js");
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
+const { resolveMcpLoopbackScopedTools } = await import("../gateway/mcp-http.runtime.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
 const { resolveScheduledSenderBit } = await import("./execution-context-registry.js");
@@ -328,16 +329,53 @@ describe("scheduled automations scope", () => {
     });
   });
 
-  it("a run whose tool cap excludes automations cannot call it on either runtime", async () => {
-    const run = await admitRun(job({ ...linked, createdActor: PROFILE }), RUN_KEY, [
-      "sessions_list",
-    ]);
-    for (const tools of [await embeddedTools(run), await cliTools(run)]) {
-      const automations = tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME);
-      if (automations) {
-        const result = await automations.execute("probe", { action: "status" });
-        expect((result.details as { gated?: boolean } | undefined)?.gated).toBe(true);
-      }
+  async function cliCatalog(run: Run) {
+    return resolveMcpLoopbackScopedTools({
+      cfg: CFG,
+      admittedRunContext: run.admitted,
+      context: {
+        sessionKey: run.runKey,
+        sessionId: run.runKey === PARENT_KEY ? "parent-session" : "run-session",
+        runId: "run-1",
+        senderIsOwner: false,
+        toolsAllow: run.toolsAllow,
+      },
+    });
+  }
+
+  const checkTools = ["web_search", "web_fetch", "read", "exec"];
+
+  it.each([
+    { cap: checkTools, expected: "read" },
+    { cap: ["exec"], expected: "exec" },
+  ])("omits automations from both isolated catalogs for $cap", async ({ cap, expected }) => {
+    const run = await admitRun(job({ ...linked, createdActor: PROFILE }), RUN_KEY, cap);
+    claimAutomationRun(run);
+    expect((await embeddedTools(run)).map((tool) => tool.name)).not.toContain(
+      AUTOMATIONS_TOOL_NAME,
+    );
+    const { toolSchema } = await cliCatalog(run);
+    const names = toolSchema.map((tool) => tool.name);
+    expect(names).toContain(expected);
+    expect(names).not.toContain(AUTOMATIONS_TOOL_NAME);
+    expect(dispatched()).toEqual([]);
+  });
+
+  it("keeps automations in a shared CLI catalog and refuses calls outside the cap", async () => {
+    const run = await admitRun(
+      job({ sessionTarget: `session:${PARENT_KEY}` }),
+      PARENT_KEY,
+      checkTools,
+    );
+    claimAutomationRun(run);
+    const { toolSchema, tools } = await cliCatalog(run);
+    expect(toolSchema.map((tool) => tool.name)).toContain(AUTOMATIONS_TOOL_NAME);
+    const automations = tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME);
+    expect(automations).toBeDefined();
+    for (const args of [{ action: "status" }, { action: "record_result", outcome: "no_change" }]) {
+      await expect(automations!.execute("probe", args)).resolves.toMatchObject({
+        details: { gated: true },
+      });
     }
     expect(dispatched()).toEqual([]);
   });
