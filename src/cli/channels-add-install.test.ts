@@ -9,6 +9,7 @@ import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import * as clackPrompter from "../wizard/clack-prompter.js";
 import { registerChannelsCli } from "./channels-cli.js";
+import { applyCliProfileEnv } from "./profile.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
 vi.mock("../version.js", async (importOriginal) => ({
@@ -174,22 +175,27 @@ it.each([false, true])(
   },
 );
 
-it.each(["work", "default"])("keeps headless channel setup on profile %s", async (profile) => {
+it.each([
+  { profile: "work", channel: undefined, retry: "<id> --use-env" },
+  { profile: "default", channel: undefined, retry: "<id> --use-env" },
+  { profile: "default", channel: "signal", retry: "signal --help" },
+])("keeps $profile in the $retry setup hint", async ({ profile, channel, retry }) => {
   await withTempHome("openclaw-channels-profile-", async () => {
     const tty = createCliTtyMock();
     try {
       tty.set(false);
       vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      applyCliProfileEnv({ profile: "work" });
+      applyCliProfileEnv({ profile });
       const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
-      const argv = ["node", "openclaw", "channels", "add"];
+      const argv = ["node", "openclaw", "channels", "add", ...(channel ? [channel] : [])];
       const program = new Command().name("openclaw").enablePositionalOptions().exitOverride();
       await registerChannelsCli(program, argv);
       await expect(program.parseAsync(argv)).rejects.toMatchObject({ code: 1 });
       expect(stderr).toHaveBeenCalledWith(
-        expect.stringContaining(
-          `openclaw --profile ${profile} channels add --channel <id> --use-env`,
-        ),
+        expect.stringContaining(`openclaw --profile ${profile} channels add --channel ${retry}`),
       );
     } finally {
       tty.restore();
