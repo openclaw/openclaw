@@ -31,6 +31,7 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasOrphanedGatewayStartupEntry } from "../daemon/schtasks-layout.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -311,7 +312,10 @@ export async function ensureGatewayServiceForOnboarding(params: {
           { value: "skip", label: t("common.skip") },
         ],
       }));
-    if (action === "restart") {
+    if (
+      action === "restart" &&
+      !(process.platform === "win32" && (await hasOrphanedGatewayStartupEntry(process.env)))
+    ) {
       let restartDoneMessage = t("wizard.finalize.gatewayService");
       const progress = prompter.progress(t("wizard.finalize.gatewayService"));
       try {
@@ -330,7 +334,7 @@ export async function ensureGatewayServiceForOnboarding(params: {
       } finally {
         progress.stop(restartDoneMessage);
       }
-    } else if (action === "reinstall") {
+    } else if (action !== "skip") {
       shouldInstall = true;
     }
   }

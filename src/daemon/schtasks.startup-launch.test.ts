@@ -9,7 +9,11 @@ import {
 } from "../infra/windows-install-roots.js";
 import "./test-helpers/schtasks-base-mocks.js";
 import { installScheduledTask } from "./schtasks-install.js";
-import { resolveStartupEntryPath, resolveTaskScriptPath } from "./schtasks-layout.js";
+import {
+  buildStartupLauncherScript,
+  resolveStartupEntryPath,
+  resolveTaskScriptPath,
+} from "./schtasks-layout.js";
 import {
   launchFallbackTaskScript,
   resolveFallbackRuntime,
@@ -224,8 +228,18 @@ describe("Windows Startup launcher", () => {
     },
   );
 
-  it.each(["stop", "restart", "reinstall", "takeover", "stopped", "rejected", "queued", "pending"])(
-    "%s stops only the old Startup supervisor tree",
+  it.each([
+    "stop",
+    "restart",
+    "reinstall",
+    "takeover",
+    "stopped",
+    "orphaned",
+    "rejected",
+    "queued",
+    "pending",
+  ])(
+    "%s preserves unrelated processes and retires Startup only after Task Scheduler takes over",
     async (action) => {
       await withWindowsEnv("openclaw-win-supervisor-stop-", async ({ env }) => {
         const command = '"C:\\node.exe" "C:\\openclaw\\dist\\index.js" gateway --port 18789';
@@ -286,7 +300,7 @@ describe("Windows Startup launcher", () => {
           pid: 4242,
         });
 
-        const stopped = action === "stopped";
+        const stopped = action === "stopped" || action === "orphaned";
         const rollback = action === "rejected" || action === "queued";
         const startReplacement = () => {
           processes.push({ ProcessId: 7272, CommandLine: command + " --task-supervisor" });
@@ -326,7 +340,15 @@ describe("Windows Startup launcher", () => {
           const port = action === "reinstall" || action === "takeover" ? "18790" : "18789";
           const startup = resolveStartupEntryPath(env);
           await fs.mkdir(path.dirname(startup), { recursive: true });
-          await fs.writeFile(startup, "@echo off\r\n");
+          if (action === "orphaned") {
+            await fs.unlink(scriptPath);
+            await fs.writeFile(
+              startup,
+              buildStartupLauncherScript({ description: "OpenClaw Gateway", scriptPath }),
+            );
+          } else {
+            await fs.writeFile(startup, "@echo off\r\n");
+          }
           schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
           if (action === "reinstall") {
             schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
