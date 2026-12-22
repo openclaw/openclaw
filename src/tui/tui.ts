@@ -737,7 +737,8 @@ async function runTuiUnlocked(
     }
     return draft;
   };
-  const pendingDraftWork = new WeakMap<CustomEditor, Promise<void>>();
+  type PendingDraftWork = { tail: Promise<void>; submissions: EditorDraft[] };
+  const pendingDraftWork = new WeakMap<CustomEditor, PendingDraftWork>();
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
@@ -751,19 +752,20 @@ async function runTuiUnlocked(
     work: (clearGeneration: number) => void | Promise<void>,
   ) => {
     const clearGeneration = getEditorClearGeneration(target);
-    const previous = pendingDraftWork.get(target) ?? Promise.resolve();
+    const pending = pendingDraftWork.get(target) ?? { tail: Promise.resolve(), submissions: [] };
     const run = () => {
       if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
         return;
       }
       return work(clearGeneration);
     };
-    const task = previous.then(run, run).finally(() => {
-      if (pendingDraftWork.get(target) === task) {
+    const task = pending.tail.then(run, run).finally(() => {
+      if (pendingDraftWork.get(target)?.tail === task) {
         pendingDraftWork.delete(target);
       }
     });
-    pendingDraftWork.set(target, task);
+    pending.tail = task;
+    pendingDraftWork.set(target, pending);
     return task;
   };
   const attachmentsBar = new Container();
@@ -2071,24 +2073,28 @@ async function runTuiUnlocked(
     }
     return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
   };
+  const restoreDraftText = (target: CustomEditor, text: string) => {
+    if (text) {
+      const newerDraft = target.getExpandedText();
+      target.setText(newerDraft ? `${text}\n${newerDraft}` : text);
+    }
+  };
   const submitAfterPendingIngestions = (value: string, snapshot?: TuiChatSubmitSnapshot) => {
     const target = editor;
+    const pending = pendingDraftWork.get(target);
     const draft = editorDrafts.get(target);
     editorDrafts.delete(target);
-    if (!shouldAwaitPendingDraftIngestion(value) || !pendingDraftWork.has(target)) {
+    if (!pending || !shouldAwaitPendingDraftIngestion(value)) {
       submitHandler(value, snapshot);
       return;
     }
-    if (draft) {
-      draft.submittedText = value;
-    }
+    const submitted: EditorDraft = draft ?? {};
+    submitted.submittedText = value;
+    pending.submissions.push(submitted);
     void enqueueDraftWork(target, () => {
-      const text = draft?.submittedText ?? value;
+      const text = pending.submissions.shift()?.submittedText ?? value;
       if (editor !== target) {
-        if (text) {
-          const newerDraft = target.getExpandedText();
-          target.setText(newerDraft ? `${text}\n${newerDraft}` : text);
-        }
+        restoreDraftText(target, text);
         return;
       }
       submitHandler(text, snapshot);
@@ -2174,8 +2180,14 @@ async function runTuiUnlocked(
         tui.requestRender();
         return;
       }
-      if (pendingDraftWork.has(boundEditor)) {
+      const pending = pendingDraftWork.get(boundEditor);
+      if (pending) {
         bumpEditorClearGeneration(boundEditor);
+        const text = pending.submissions
+          .map((draft) => draft.submittedText)
+          .filter(Boolean)
+          .join("\n");
+        restoreDraftText(boundEditor, text);
         chatLog.addSystem("canceled pending image attachment");
         tui.requestRender();
         return;

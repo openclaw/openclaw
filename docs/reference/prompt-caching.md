@@ -24,7 +24,7 @@ OpenClaw fixes the tool list and definitions at the first request of a session, 
 - Limits such as `toolsAllow`, group `tools`, and `toolsBySender` refuse calls instead of removing tools.
 - MCP servers and tools that appear later reach the model as an added prompt update.
 - An invited participant sees the owner's tool list. Calls outside the participant's limits are refused. Code Mode is the exception: under its default `node` executor, participants see a different list, so switching between people loses the cache.
-- An isolated cron run starts its own list with only the tools allowed for that run. `/btw` and Side chat reuse the session's list.
+- An isolated cron run, and a [phone notification](/platforms/android#notification-forwarding) under Tool Search or Code Mode, starts its own list with only the allowed tools. `/btw` and Side chat reuse the session's list.
 
 Changed tool definitions apply after compaction, `/new`, `/reset`, a model change, or a tool policy change.
 
