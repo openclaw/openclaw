@@ -44,6 +44,7 @@ export function createMcpClientElicitationHandler(params: {
   gatewayCall?:
     | import("./harness/gateway-question-dispatch.js").AgentHarnessQuestionGatewayCall
     | import("./harness/gateway-question-dispatch.js").AgentQuestionDispatcher;
+  delivery?: import("./harness/user-input-bridge.js").RunAgentHarnessGatewayQuestionParams["delivery"];
   prepareResourceContext?: (request: {
     requestId: string | number;
     snapshot: Record<string, unknown>;
@@ -115,7 +116,7 @@ export function createMcpClientElicitationHandler(params: {
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         timeoutMs: MCP_ELICITATION_TIMEOUT_MS,
-        delivery: {},
+        delivery: params.delivery ?? {},
         gatewayCall: params.gatewayCall,
         signal: request.signal,
         isActive: () => assertionSucceeds(() => params.assertCurrent()),

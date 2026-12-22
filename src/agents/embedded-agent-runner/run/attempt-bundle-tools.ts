@@ -1,5 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import { loadSessionMcpConfig } from "../../agent-bundle-mcp-runtime-config.js";
@@ -132,6 +133,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     },
   });
   phases.mark("attempt.bundle-tools.mcp-acquire");
+  const messageChannel = params.attempt.messageChannel ?? params.attempt.messageProvider;
   const bundleMcpAcquisition = bundleMcpEnabled
     ? await acquireSessionMcpRuntime({
         ...mcpConfig,
@@ -144,7 +146,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         // leave it unset, so requester-scoped MCP stays fail-closed for those paths.
         requesterSenderId: params.attempt.senderId,
         agentAccountId: params.attempt.agentAccountId,
-        messageChannel: params.attempt.messageChannel ?? params.attempt.messageProvider,
+        messageChannel,
       })
     : undefined;
   phases.mark("attempt.bundle-tools.mcp-materialize");
@@ -152,6 +154,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
         agentId: params.setup.sessionAgentId,
+        ...(isDeliverableMessageChannel(messageChannel ?? "")
+          ? {
+              questionDelivery: {
+                onBlockReply: params.attempt.onBlockReply,
+                onPartialReply: params.attempt.onPartialReply,
+              },
+            }
+          : {}),
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),
