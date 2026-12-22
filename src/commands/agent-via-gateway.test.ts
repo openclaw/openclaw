@@ -216,10 +216,6 @@ type GatewayAbortCall = {
   opts?: { timeoutMs?: number | null };
 };
 
-async function waitForAgentCommandCall(expectedCalls = 1) {
-  await vi.waitFor(() => expect(agentCommand).toHaveBeenCalledTimes(expectedCalls));
-}
-
 async function waitForGatewayCall(expectedCalls = 1) {
   await vi.waitFor(() => expect(callGateway).toHaveBeenCalledTimes(expectedCalls));
 }
@@ -741,6 +737,7 @@ it.each([
   "releases local state after $signal ($outcome)",
   async ({ signal, exitCode, outcome }) => {
     const signals = captureAgentCliSignals();
+    const started = createDeferredCore();
     agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
       expect(opts.abortSignal).toBeInstanceOf(AbortSignal);
       return await new Promise((resolve, reject) => {
@@ -762,11 +759,13 @@ it.each([
           },
           { once: true },
         );
+        started.resolve();
       });
     });
 
     const run = runTo({ local: true });
-    await waitForAgentCommandCall();
+    await Promise.race([run, started.promise]);
+    expect(agentCommand).toHaveBeenCalledTimes(1);
     signals.emit(signal);
 
     await expect(run).resolves.toBeUndefined();
