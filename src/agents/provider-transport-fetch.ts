@@ -45,7 +45,7 @@ import { withLocalServiceResponseDiagnostics } from "./provider-local-service-re
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import { ensureModelProviderLocalService } from "./provider-local-service.js";
 import {
-  resolveProviderTransportSsrFPolicy,
+  resolveProviderHttpNetworkOptions,
   withModelProviderNetworkRemediation,
 } from "./provider-network-policy.js";
 import {
@@ -321,7 +321,7 @@ export function buildGuardedModelFetch(
       headers: rawHeaders,
     });
     const url = swappedEgress.url;
-    const policy = resolveProviderTransportSsrFPolicy({
+    const network = resolveProviderHttpNetworkOptions({
       baseUrl: model.baseUrl,
       url,
       allowPrivateNetwork: requestConfig.allowPrivateNetwork,
@@ -368,7 +368,7 @@ export function buildGuardedModelFetch(
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
       },
-      ...(policy ? { policy } : {}),
+      ...network,
     };
     let result: Awaited<ReturnType<typeof fetchWithProviderHttpGuard>>;
     const fetchStartedAt = Date.now();
@@ -378,7 +378,7 @@ export function buildGuardedModelFetch(
       `[model-fetch] start provider=${model.provider} api=${model.api} model=${model.id} ` +
         `method=${baseInit?.method ?? "GET"} url=${formatModelTransportDebugUrl(rawUrl)} timeoutMs=${requestTimeoutMs} ` +
         `proxy=${dispatcherPolicy ? "configured" : useEnvProxy ? "env" : "none"} ` +
-        `policy=${policy ? "custom" : "default"}${diagnosticContext}`,
+        `policy=${network.policy ? "custom" : "default"}${diagnosticContext}`,
     );
     try {
       localServiceLease = await ensureModelProviderLocalService(

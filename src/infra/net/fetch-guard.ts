@@ -1,5 +1,8 @@
+import tls from "node:tls";
+import { isPrivateOrLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { Dispatcher } from "undici";
+import { parseNodeOptionsEnvVar } from "../../../node-runtime-env.mjs";
 import { logWarn } from "../../logger.js";
 import { captureEffectAuthority } from "../../shared/effect-authority.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
@@ -76,6 +79,7 @@ export type GuardedFetchOptions = {
   streamTimeoutMs?: number;
   signal?: AbortSignal;
   requireHttps?: boolean;
+  useSystemCaForPrivateOrigins?: boolean;
   policy?: SsrFPolicy;
   lookupFn?: LookupFn;
   dispatcherPolicy?: PinnedDispatcherPolicy;
@@ -131,6 +135,7 @@ type GuardedFetchPresetOptions = Omit<
 >;
 
 const DEFAULT_MAX_REDIRECTS = 3;
+const NODE_CA_FLAG = /^--(?:no-)?use-(?:system|bundled|openssl)-ca(?:=|$)/u;
 const OPENCLAW_DEBUG_PROXY_ENABLED = "OPENCLAW_DEBUG_PROXY_ENABLED";
 
 function getRedirectVisitKey(url: string, init: RequestInit | undefined): string {
@@ -220,6 +225,32 @@ async function assertExplicitProxyAllowed(
     policy: proxyPolicy,
     signal,
   });
+}
+
+function isNodeCaFlag(arg: string): boolean {
+  return NODE_CA_FLAG.test(arg.replaceAll("_", "-"));
+}
+
+function shouldUseSystemCa(
+  url: URL,
+  addresses: readonly string[],
+  policy: SsrFPolicy | undefined,
+): boolean {
+  return (
+    url.protocol === "https:" &&
+    policy?.allowedOrigins?.includes(url.origin) === true &&
+    addresses.every(isPrivateOrLoopbackIpAddress) &&
+    process.env.NODE_USE_SYSTEM_CA === undefined &&
+    !process.env.NODE_EXTRA_CA_CERTS?.trim() &&
+    typeof tls.getCACertificates === "function" &&
+    !process.execArgv.some(isNodeCaFlag) &&
+    parseNodeOptionsEnvVar(process.env.NODE_OPTIONS)?.some(isNodeCaFlag) === false
+  );
+}
+
+function systemCaDispatcherPolicy(): PinnedDispatcherPolicy {
+  const ca = new Set([...tls.getCACertificates("default"), ...tls.getCACertificates("system")]);
+  return { mode: "direct", connect: { ca: [...ca] } };
 }
 
 function isRedirectStatus(status: number): boolean {
@@ -554,6 +585,19 @@ async function fetchWithSsrFGuardInternal(
         );
       } else {
         const pinned = await resolvePinnedHostname();
+        const useSystemCa =
+          params.useSystemCaForPrivateOrigins === true &&
+          dispatcherPolicy === undefined &&
+          shouldUseSystemCa(parsedUrl, pinned.addresses, policyForUrl);
+        const createDispatcher = () =>
+          createPinnedDispatcher(
+            pinned,
+            useSystemCa ? systemCaDispatcherPolicy() : dispatcherPolicy,
+            policyForUrl,
+            timeoutMs,
+            streamTimeoutMs,
+            envProxyOptions,
+          );
         const body = currentInit?.body;
         const streamingUpload =
           typeof body === "object" && body !== null && Symbol.asyncIterator in body;
@@ -570,34 +614,14 @@ async function fetchWithSsrFGuardInternal(
             timeoutMs: timeoutMs ?? null,
             streamTimeoutMs: timeoutMs ?? streamTimeoutMs ?? globalUndiciStreamTimeoutMs ?? null,
             familyConnect: familyConnect ?? null,
+            useSystemCa,
             policy: policyForUrl ?? null,
             podmanGatewayLinkLocalExempt:
               hasTrustedHostPodmanGatewayLinkLocalExemption(policyForUrl),
           });
-          dispatcherLease = params.dispatcherPool.acquire({
-            key,
-            createDispatcher: () =>
-              createPinnedDispatcher(
-                pinned,
-                familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
-                policyForUrl,
-                timeoutMs,
-                streamTimeoutMs,
-              ),
-          });
-          dispatcher = dispatcherLease
-            ? dispatcherLease.dispatcher
-            : createPinnedDispatcher(pinned, undefined, policyForUrl, timeoutMs, streamTimeoutMs);
-        } else {
-          dispatcher = createPinnedDispatcher(
-            pinned,
-            dispatcherPolicy,
-            policyForUrl,
-            timeoutMs,
-            streamTimeoutMs,
-            envProxyOptions,
-          );
+          dispatcherLease = params.dispatcherPool.acquire({ key, createDispatcher });
         }
+        dispatcher = dispatcherLease?.dispatcher ?? createDispatcher();
       }
 
       const init: DispatcherAwareRequestInit = {

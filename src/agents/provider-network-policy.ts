@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import {
   isCloudMetadataIpAddress,
   isLinkLocalIpAddress,
@@ -76,6 +77,38 @@ export function resolveProviderTransportSsrFPolicy(params: {
     fakeIpPolicy,
     params.allowPrivateNetwork ? { allowPrivateNetwork: true } : undefined,
   );
+}
+
+export function resolveProviderHttpNetworkOptions(
+  params: Parameters<typeof resolveProviderTransportSsrFPolicy>[0],
+) {
+  const policy = resolveProviderTransportSsrFPolicy(params);
+  const origin = policy?.allowedOrigins?.[0];
+  if (!origin) {
+    return { policy };
+  }
+  const { hostname } = new URL(origin);
+  const defaults = { policy, useSystemCaForPrivateOrigins: true };
+  if (hostname === "localhost" || hostname.includes(".") || hostname.includes(":")) {
+    return defaults;
+  }
+  return {
+    ...defaults,
+    async lookupFn(host: string) {
+      const addresses = await dns.lookup(host, { all: true });
+      if (
+        host === hostname &&
+        addresses.length > 0 &&
+        addresses.every(
+          ({ address, family }) =>
+            family === 6 && !address.includes("%") && isLinkLocalIpAddress(address),
+        )
+      ) {
+        return dns.lookup(host, { all: true, family: 4 }).catch(() => addresses);
+      }
+      return addresses;
+    },
+  };
 }
 
 export function withModelProviderNetworkRemediation(
