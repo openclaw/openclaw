@@ -51,11 +51,11 @@ import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.j
 
 function readUnindexedLogicalParents(
   projection: CurrentTranscriptProjection,
-  contextSequences: number[],
+  candidateSequences: number[],
   payloads: Map<number, TranscriptEvent>,
 ): Map<string, string | null> {
   const parents = new Map<string, string | null>();
-  if (contextSequences.length === 0) {
+  if (candidateSequences.length === 0) {
     return parents;
   }
   const rows = executeSqliteQuerySync(
@@ -83,7 +83,7 @@ function readUnindexedLogicalParents(
           .as("parent_json"),
       ])
       .where("active.session_id", "=", projection.resolved.sessionId)
-      .where("active.event_seq", "in", transcriptPositionSet(projection, contextSequences)),
+      .where("active.event_seq", "in", transcriptPositionSet(projection, candidateSequences)),
   ).rows;
   for (const row of rows) {
     const entry = asOptionalRecord(payloads.get(row.event_seq));
@@ -99,7 +99,7 @@ function readUnindexedLogicalParents(
 
 function readIndexedLogicalParents(
   projection: CurrentTranscriptProjection,
-  contextSequences: number[],
+  candidateSequences: number[],
 ): Map<string, string | null> {
   const actor = readSessionActorTransactionState(projection.database, projection.resolved);
   if (actor?.transcript.complete) {
@@ -111,7 +111,7 @@ function readIndexedLogicalParents(
       }
     }
     const parents = new Map<string, string | null>();
-    for (const seq of contextSequences) {
+    for (const seq of candidateSequences) {
       const active = actor.transcript.active.get(seq);
       if (!active) {
         continue;
@@ -124,7 +124,7 @@ function readIndexedLogicalParents(
     return parents;
   }
   return new Map(
-    (contextSequences.length === 0
+    (candidateSequences.length === 0
       ? []
       : executeSqliteQuerySync(
           projection.database.db,
@@ -149,7 +149,7 @@ function readIndexedLogicalParents(
             )
             .select(["entry.event_id", "parent.event_id as parent_id"])
             .where("active.session_id", "=", projection.resolved.sessionId)
-            .where("active.event_seq", "in", transcriptPositionSet(projection, contextSequences)),
+            .where("active.event_seq", "in", transcriptPositionSet(projection, candidateSequences)),
         ).rows
     ).map((row) => [row.event_id, row.parent_id]),
   );
@@ -320,7 +320,7 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = undefined;
     }
     let { serializedBytes, truncated } = selection;
-    const contextSequences = selectedRows.map((row) => row.event_seq);
+    const candidateSequences = selectedRows.map((row) => row.event_seq);
     let boundary = covered
       ? undefined
       : executeSqliteQueryTakeFirstSync(
@@ -373,12 +373,12 @@ export function createSessionTranscriptActiveContextReader(
         }
       }
     }
-    contextSequences.sort((left, right) => left - right);
+    candidateSequences.sort((left, right) => left - right);
     let injectedBoundarySeq: number | undefined;
-    if (boundary && !contextSequences.includes(boundary.seq)) {
+    if (boundary && !candidateSequences.includes(boundary.seq)) {
       if (!limits || serializedBytes + boundary.serialized_bytes <= limits.maxBytes) {
         injectedBoundarySeq = boundary.seq;
-        contextSequences.unshift(boundary.seq);
+        candidateSequences.unshift(boundary.seq);
       } else {
         truncated = true;
       }
@@ -483,7 +483,7 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
     const fitted = fitBackgroundResultDependencies(
-      contextSequences.map((seq) => ({
+      candidateSequences.map((seq) => ({
         seq,
         serialized_bytes:
           seq === boundary?.seq
@@ -494,7 +494,7 @@ export function createSessionTranscriptActiveContextReader(
       headerBytes,
       limits?.maxBytes,
     );
-    contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
+    const contextSequences = fitted.rows.map((row) => row.seq);
     serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&
