@@ -54,7 +54,12 @@ export function createCodexTestBindingStateStore(
     asyncReads: {
       lookup: async (key) => values.get(key),
       lookupMany: async (keys) => keys.map((key) => ({ ok: true, value: values.get(key) })),
-      entries: async () => [...values].map(([key, value]) => ({ key, value, createdAt: 0 })),
+      entriesInKeyRange: async (range) =>
+        [...values]
+          .filter(([key]) => key >= range.keyStartInclusive && key < range.keyEndExclusive)
+          .toSorted(([a], [b]) => (a < b ? -1 : 1))
+          .slice(0, range.limit)
+          .map(([key, value]) => ({ key, value, createdAt: 0 })),
     },
     withCurrent({ assertCurrent }) {
       assertCurrent();

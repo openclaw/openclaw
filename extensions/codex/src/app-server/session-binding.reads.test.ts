@@ -107,6 +107,43 @@ function createReadFixture() {
   return { state, store, readValue, syncLookup, lookup, lookupMany };
 }
 
+it("bounds each ownership read and finds a later page", async () => {
+  const { state } = await createPersistedState("thread-owner", 64);
+  const own = { kind: "conversation" as const, bindingId: "current" };
+  const other = { kind: "session" as const, agentId: "main", sessionId: "zzz" };
+  const pages: number[] = [];
+  const store = createLazyCodexAppServerBindingStore({
+    ...state,
+    asyncReads: {
+      ...state.asyncReads,
+      entriesInKeyRange: async (range) => {
+        const page = await state.asyncReads.entriesInKeyRange(range);
+        pages.push(page.length);
+        return page;
+      },
+    },
+  });
+  for (let index = 0; index < 32; index++) {
+    state.register(
+      `session:main:unrelated-${index}`,
+      activeRow({
+        threadId: `unrelated-${index}`,
+        cwd: "/repo",
+        agentWorkspaceDeveloperInstructions: "x".repeat(26_000),
+      }),
+    );
+  }
+  const binding = { threadId: "target", cwd: "/repo" };
+  state.register(bindingStoreKey(own), activeRow(binding));
+  await expect(state.asyncReads.lookup(bindingStoreKey(own))).resolves.toEqual(activeRow(binding));
+  await expect(store.hasOtherThreadOwner("target", own)).resolves.toBe(false);
+  expect(pages.length).toBeGreaterThan(1);
+  state.register(bindingStoreKey(other), activeRow(binding));
+  await expect(store.hasOtherThreadOwner("target", own)).resolves.toBe(true);
+  await expect(store.hasOtherThreadOwner("missing", own)).resolves.toBe(false);
+  expect(Math.max(...pages)).toBeLessThanOrEqual(16);
+});
+
 it.each([
   ["thread", "thread-new", "client-old", "client-old"],
   ["physical client", "thread-old", "client-new", "client-old"],

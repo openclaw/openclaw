@@ -30,6 +30,7 @@ import {
   mutateNativeSubagentBinding,
   type CodexNativeSubagentBindingMutation,
 } from "./session-binding-native-mutations.js";
+import { readCodexThreadOwners } from "./session-binding-owner.js";
 import {
   readCurrentNativePendingAssignments,
   preserveNativePendingAssignments,
@@ -426,18 +427,16 @@ export function createCodexAppServerBindingStore(
 
     async hasOtherThreadOwner(threadId, currentIdentity) {
       const currentKey = currentIdentity ? bindingStoreKey(currentIdentity) : undefined;
-      return (await state.asyncReads.entries()).some(({ key, value }) => {
-        const stored = readStoredCodexAppServerBinding(value);
-        if (!stored) {
-          throw new Error(`Invalid Codex app-server binding row: ${key}`);
+      for await (const { key, stored } of readCodexThreadOwners(state, threadId)) {
+        if (
+          key !== currentKey ||
+          (currentIdentity?.kind === "session" &&
+            stored.sessionId !== currentIdentity.sessionId.trim())
+        ) {
+          return true;
         }
-        const isCurrentOwner =
-          currentIdentity !== undefined &&
-          key === currentKey &&
-          (currentIdentity.kind === "conversation" ||
-            stored.sessionId === currentIdentity.sessionId.trim());
-        return stored.state === "active" && stored.binding.threadId === threadId && !isCurrentOwner;
-      });
+      }
+      return false;
     },
 
     async prepareSessionGenerationReclaim(identity) {
