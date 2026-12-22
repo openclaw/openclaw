@@ -1,12 +1,13 @@
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, it } from "vitest";
 import { startProxy } from "../../infra/net/proxy/proxy-lifecycle.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { dockerSandboxIsStopped } from "./container-inspect.js";
 
+const test = it.skipIf(process.platform === "win32");
 const CONTAINER_ID = "a".repeat(64);
 
 async function withDockerSocket(
