@@ -45,6 +45,9 @@ function resolveExtraBodyRecord(
   return Object.keys(record).length > 0 ? record : undefined;
 }
 
+export const CHAT_TEMPLATE_KWARGS_KEYS = ["chat_template_kwargs", "chatTemplateKwargs"] as const;
+export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
+
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
 /** Apply configured payload fields before removing store from non-native completion routes. */
@@ -53,11 +56,11 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
 ): StreamFn {
   const configuredChatTemplateKwargs = resolveExtraBodyRecord(
-    resolveAliasedParamValue(sources, ["chat_template_kwargs", "chatTemplateKwargs"]),
+    resolveAliasedParamValue(sources, CHAT_TEMPLATE_KWARGS_KEYS),
     "chat_template_kwargs",
   );
   const extraBody = resolveExtraBodyRecord(
-    resolveAliasedParamValue(sources, ["extra_body", "extraBody"]),
+    resolveAliasedParamValue(sources, EXTRA_BODY_KEYS),
     "extra_body",
   );
   return (model, context, options) => {

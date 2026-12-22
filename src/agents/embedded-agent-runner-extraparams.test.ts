@@ -5,7 +5,12 @@ import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/ll
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runResponsesPayloadMutationCase } from "./embedded-agent-runner-extraparams.test-support.js";
+import {
+  runResponsesPayloadMutationCase,
+  registerRequestBodyAliasTests,
+  buildModelConfig,
+  createGoogleCompletionsModel,
+} from "./embedded-agent-runner-extraparams.test-support.js";
 import {
   testing as extraParamsTesting,
   type WrapProviderStreamFnParams,
@@ -154,18 +159,6 @@ describe("applyExtraParamsToAgent", () => {
     return {
       calls,
       agent: { streamFn: baseStreamFn },
-    };
-  }
-
-  function buildModelConfig(modelKey: string, params: Record<string, unknown>) {
-    return {
-      agents: {
-        defaults: {
-          models: {
-            [modelKey]: { params },
-          },
-        },
-      },
     };
   }
 
@@ -493,15 +486,6 @@ describe("applyExtraParamsToAgent", () => {
     ).toEqual([true, undefined]);
   });
 
-  function createGoogleCompletionsModel(): Model<"openai-completions"> {
-    return {
-      api: "openai-completions",
-      provider: "google",
-      id: "gemini-2.5-pro",
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    } as Model<"openai-completions">;
-  }
-
   it("keeps store untouched for native openai-completions payloads", () => {
     const payload = runResponsesPayloadMutationCase({
       model: {
@@ -547,6 +531,8 @@ describe("applyExtraParamsToAgent", () => {
       }
     },
   );
+
+  registerRequestBodyAliasTests();
 
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {
     const payload = runResponsesPayloadMutationCase({

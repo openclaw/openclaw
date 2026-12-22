@@ -43,7 +43,11 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
-import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
+import {
+  CHAT_TEMPLATE_KWARGS_KEYS,
+  EXTRA_BODY_KEYS,
+  createOpenAICompletionsPayloadPolicyWrapper,
+} from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { StreamFn } from "../runtime/index.js";
@@ -89,6 +93,7 @@ export function resolveExtraParams(params: {
   canonicalizeExtraParamAlias(merged, sources, ["serviceTier", "service_tier"]);
   canonicalizeExtraParamAlias(merged, sources, ["fastMode", "fast_mode"]);
   canonicalizeExtraParamAlias(merged, sources, ["parallel_tool_calls", "parallelToolCalls"]);
+  resolveRequestBodyConflicts(merged, sources);
   canonicalizeExtraParamAlias(
     merged,
     [modelParams, agentModelParams, agentParams],
@@ -151,24 +156,22 @@ export function resolvePreparedExtraParams(params: {
     ...sanitizeExtraParamsRecord(resolvedExtraParams),
     ...override,
   };
-  canonicalizeExtraParamAlias(
-    merged,
-    [resolvedExtraParams, override],
-    ["serviceTier", "service_tier"],
-  );
-  canonicalizeExtraParamAlias(merged, [resolvedExtraParams, override], ["fastMode", "fast_mode"]);
+  const sources = [resolvedExtraParams, override];
+  canonicalizeExtraParamAlias(merged, sources, ["serviceTier", "service_tier"]);
+  canonicalizeExtraParamAlias(merged, sources, ["fastMode", "fast_mode"]);
+  resolveRequestBodyConflicts(merged, sources);
   canonicalizeMaxTokensParam({
     merged,
-    sources: [resolvedExtraParams, override],
+    sources,
   });
   canonicalizeExtraParamAlias(
     merged,
-    [resolvedExtraParams, override],
+    sources,
     ["cached_content", "cachedContent"],
     "cachedContent",
   );
   if (params.provider === "openrouter") {
-    canonicalizeOpenRouterResponseCacheParams(merged, [resolvedExtraParams, override]);
+    canonicalizeOpenRouterResponseCacheParams(merged, sources);
   }
   // Runtime plans memoize their own defaults. Results must not outlive the
   // prepared provider or share mutable hook output with another attempt.
@@ -383,6 +386,19 @@ function createStreamFnWithExtraParams(
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
     });
   };
+}
+
+function resolveRequestBodyConflicts(
+  merged: Record<string, unknown>,
+  sources: Array<Record<string, unknown> | undefined>,
+): void {
+  // Keep a single spelling intact for provider hooks. If both survived the spread, resolve
+  // by source before the payload wrapper loses the distinction between layers.
+  for (const keys of [CHAT_TEMPLATE_KWARGS_KEYS, EXTRA_BODY_KEYS]) {
+    if (Object.hasOwn(merged, keys[0]) && Object.hasOwn(merged, keys[1])) {
+      canonicalizeExtraParamAlias(merged, sources, keys);
+    }
+  }
 }
 
 function canonicalizeExtraParamAlias(

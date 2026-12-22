@@ -1,7 +1,10 @@
 // Shared fixtures for asserting payload mutations from extra-params wrappers.
-import { expect } from "vitest";
+import { expect, it } from "vitest";
 import type { Context, Model, SimpleStreamOptions } from "../llm/types.js";
-import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
+import {
+  applyExtraParamsToAgent,
+  resolvePreparedExtraParams,
+} from "./embedded-agent-runner/extra-params.js";
 import type { StreamFn } from "./runtime/index.js";
 
 export function runExtraParamsPayloadCase(params: {
@@ -78,4 +81,82 @@ export function runResponsesPayloadMutationCase(params: {
   void agent.streamFn?.(params.model, context, params.options ?? {});
   expect(calls).toBe(1);
   return payload;
+}
+
+export function createGoogleCompletionsModel(): Model<"openai-completions"> {
+  return {
+    api: "openai-completions",
+    provider: "google",
+    id: "gemini-2.5-pro",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  } as Model<"openai-completions">;
+}
+
+export function buildModelConfig(modelKey: string, params: Record<string, unknown>) {
+  return {
+    agents: {
+      defaults: {
+        models: {
+          [modelKey]: { params },
+        },
+      },
+    },
+  };
+}
+
+export function registerRequestBodyAliasTests() {
+  it.each([
+    ["chat_template_kwargs", "chatTemplateKwargs", "extra_body", "extraBody"],
+    ["chatTemplateKwargs", "chat_template_kwargs", "extraBody", "extra_body"],
+  ] as const)(
+    "uses the narrower setting when %s precedes %s",
+    (outerTemplate, innerTemplate, outerBody, innerBody) => {
+      const model = createGoogleCompletionsModel();
+      const cfg = {
+        agents: {
+          defaults: {
+            params: { [outerTemplate]: { enable_thinking: true }, [outerBody]: { temperature: 1 } },
+            models: {
+              [`${model.provider}/${model.id}`]: {
+                params: {
+                  [innerTemplate]: { enable_thinking: false },
+                  [innerBody]: { temperature: 0 },
+                },
+              },
+            },
+          },
+        },
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg,
+        model,
+        payload: { chat_template_kwargs: { preserve_thinking: true } },
+      });
+      expect(payload.chat_template_kwargs).toEqual({
+        preserve_thinking: true,
+        enable_thinking: false,
+      });
+      expect(payload.temperature).toBe(0);
+    },
+  );
+
+  it("resolves request body aliases before provider preparation", () => {
+    const model = createGoogleCompletionsModel();
+    const prepared = resolvePreparedExtraParams({
+      cfg: buildModelConfig(`${model.provider}/${model.id}`, {
+        chat_template_kwargs: { enable_thinking: true },
+        extra_body: { temperature: 1 },
+      }),
+      provider: model.provider,
+      modelId: model.id,
+      extraParamsOverride: {
+        chatTemplateKwargs: { enable_thinking: false },
+        extraBody: { temperature: 0 },
+      },
+    });
+    expect(prepared.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(prepared.extra_body).toEqual({ temperature: 0 });
+    expect(prepared).not.toHaveProperty("extraBody");
+    expect(prepared).not.toHaveProperty("chatTemplateKwargs");
+  });
 }

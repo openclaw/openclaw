@@ -108,13 +108,14 @@ describe("applyExtraParamsToAgent OpenRouter reasoning", () => {
     expect(headers?.["X-OpenRouter-Cache-TTL"]).toBe("600");
   });
 
-  it("forwards Fusion plugin config through extraBody", () => {
+  it("uses the narrower Fusion extraBody over shared extra_body", () => {
     const payload = runExtraParamsPayloadCase({
       provider: "openrouter",
       modelId: "openrouter/fusion",
       cfg: {
         agents: {
           defaults: {
+            params: { extra_body: { plugins: [{ id: "fusion", enabled: false }] } },
             models: {
               "openrouter/openrouter/fusion": {
                 params: {

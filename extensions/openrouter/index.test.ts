@@ -590,13 +590,20 @@ describe("openrouter provider hooks", () => {
       },
       provider: "openrouter",
       modelId: "openai/gpt-5.4",
-      extraParams: { provider: { sort: "latency", require_parameters: true }, temperature: 0.2 },
+      extraParams: {
+        provider: { sort: "latency", require_parameters: true },
+        temperature: 0.2,
+        extraBody: { top_k: 3 },
+        chat_template_kwargs: { enable_thinking: false },
+      },
       model: {
         provider: "openrouter",
         api: "openai-completions",
         id: "openai/gpt-5.4",
         params: {
           responseCache: true,
+          extra_body: { top_k: 10 },
+          chatTemplateKwargs: { enable_thinking: true },
           provider: { order: ["openai"], constructor: "ignored" },
         },
       },
@@ -605,6 +612,8 @@ describe("openrouter provider hooks", () => {
 
     expect(patch?.responseCache).toBe(true);
     expect(patch?.temperature).toBe(0.2);
+    expect(patch?.extra_body).toEqual({ top_k: 3 });
+    expect(patch?.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(patch?.provider).toEqual({
       sort: "latency",
       data_collection: "deny",
@@ -1034,8 +1043,21 @@ describe("openrouter provider hooks", () => {
       },
     });
 
-    expect(contribution?.dynamicSuffix).toContain("Analysis models: analysis/a.");
-    expect(contribution?.dynamicSuffix).not.toContain("analysis/b");
+    expect(contribution?.dynamicSuffix).toContain("Analysis models: analysis/b.");
+    expect(contribution?.dynamicSuffix).not.toContain("analysis/a");
+  });
+
+  it("keeps same-layer extra_body precedence when disabling Fusion", () => {
+    expect(
+      resolveContribution({
+        defaults: {
+          params: {
+            extra_body: fusionBody({ enabled: false }),
+            extraBody: fusionBody({ model: "other/model" }),
+          },
+        },
+      }),
+    ).toBeUndefined();
   });
 
   it("reads per-agent Fusion config from the canonical agent roster", () => {

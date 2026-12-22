@@ -313,10 +313,7 @@ function sanitizePromptModelId(value: unknown): string | undefined {
 function resolveFusionExtraBody(
   ctx: OpenRouterFusionPromptContext,
 ): Record<string, unknown> | undefined {
-  const params = resolveOpenRouterConfiguredExtraParams(ctx);
-  return params
-    ? readRecord(Object.hasOwn(params, "extra_body") ? params.extra_body : params.extraBody)
-    : undefined;
+  return readRecord(resolveOpenRouterConfiguredExtraParams(ctx)?.extra_body);
 }
 
 function resolveOpenRouterFusionPromptContribution(
