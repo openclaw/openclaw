@@ -8,11 +8,6 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
-import {
-  admitNodeOnlyTrialRetirement,
-  retireNodeOnlyPendingTrial,
-} from "../../update/installation-identity.js";
-import type { Trial } from "../../update/store.js";
 import { assertReadableGitMetadata } from "./schema-preflight.js";
 import { normalizeTag, readPackageVersion, UpdatePreMutationError } from "./shared.js";
 import { assertWindowsPackageActivationBudget } from "./update-command-activation.js";
@@ -44,12 +39,12 @@ import {
   type OwnedManagedUpdateContext,
 } from "./update-command-managed-context.js";
 import { withMutableUpdateForwardScope } from "./update-command-mutable-signals.js";
-import { observeOriginalManagedServiceRuntime } from "./update-command-original-service.js";
-import { createPackageUpdateActivationOptions } from "./update-command-package-activation.js";
 import {
-  runPackageInstallUpdate,
-  type PackageInstallUpdateParams,
-} from "./update-command-package.js";
+  activateNodePackage,
+  type NodePackageUpdateParams,
+} from "./update-command-node-package.js";
+import { observeOriginalManagedServiceRuntime } from "./update-command-original-service.js";
+import type { PackageInstallUpdateParams } from "./update-command-package.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 import {
   resolveMutableUpdateFailure,
@@ -78,6 +73,75 @@ import { verifyPreviousManagedGatewayForUpdate } from "./update-command-verifica
 export async function executeMutableUpdate(
   params: MutableUpdateExecutionParams,
 ): Promise<MutableUpdateExecutionResult | null> {
+  if (params.updateInstallKind === "package") {
+    return executeNodePackageUpdate(params);
+  }
+  const activation = await createUpdateActivation(params);
+  const {
+    waitForCurrent,
+    recordPhase,
+    assertCurrent: assertExecutionCurrent,
+  } = params.executionGuards;
+  return activation.run(async (admission) => {
+    const gitUpdate: Parameters<typeof updateGitInstall>[0] = {
+      root: params.root,
+      installKind: params.installKind,
+      startedAt: params.startedAt,
+      progress: params.progress,
+      nodeRunner: params.packageUpdateNodeRunner,
+      assertCurrent: assertExecutionCurrent,
+      switchToGit: params.switchToGit,
+      deferReleaseActivation: !params.shouldRestart,
+      timeoutMs: params.timeoutMs,
+      channel: params.channel,
+      devTarget: params.devTarget,
+      inspectGitTarget: async (target, installTarget) => {
+        await waitForCurrent();
+        await assertUpdateDatabaseEngineContexts(
+          admission.contexts,
+          target.databaseEngines,
+          target.postgresFamilies,
+        );
+        activation.retainInstallTarget(installTarget);
+        await waitForCurrent();
+        await recordPhase("staging", {
+          target: { kind: "git", sha: target.sha, version: target.version },
+        });
+        await waitForCurrent();
+        assertReadableGitMetadata(target.metadataUnreadable);
+        assertExecutionCurrent();
+        activation.admitSchemas(target.schemaVersions);
+        await activation.prepareGitContext();
+      },
+      validateCandidate: async (candidateRoot) => {
+        const steps = await activation.validateCandidate(candidateRoot);
+        assertUpdateCandidateSteps(steps);
+        return steps;
+      },
+      beforeGitMutation: async (target) => {
+        await waitForCurrent();
+        assertReadableGitMetadata(target.metadataUnreadable);
+        await assertUpdateDatabaseEngineContexts(
+          admission.contexts,
+          target.databaseEngines,
+          target.postgresFamilies,
+        );
+        activation.admitSchemas(target.schemaVersions);
+        await activation.beforeActivate();
+      },
+    };
+    return await withMutableUpdateForwardScope(params.opts, () => updateGitInstall(gitUpdate));
+  });
+}
+
+export async function executeNodePackageUpdate(params: NodePackageUpdateParams) {
+  const activation = await createUpdateActivation(params);
+  return activation.run(() => activateNodePackage(params, activation));
+}
+
+export type UpdateActivation = Awaited<ReturnType<typeof createUpdateActivation>>;
+
+async function createUpdateActivation(params: MutableUpdateExecutionParams) {
   const { opts, updateStepTimeoutMs } = params;
   const candidateAdmissionChecks =
     params.updateInstallKind === "package" ? opts.run?.candidateAdmissionChecks : undefined;
@@ -156,15 +220,9 @@ export async function executeMutableUpdate(
   let recoveryEnv: NodeJS.ProcessEnv | undefined;
   let packageTransaction: PackageUpdateTransaction | undefined;
   let databaseCapture: Awaited<ReturnType<typeof rollbackCapture.capture>>;
-  let nodeOnlyTrial: Trial | undefined;
   const onTransaction = async (transaction: PackageUpdateTransaction) => {
     packageTransaction = transaction;
     databaseCapture = await rollbackCapture.capture(transaction, ownedManagedUpdateContext);
-    const trial = nodeOnlyTrial;
-    if (trial) {
-      const env = ownedManagedUpdateContext?.env ?? opts.run?.env ?? process.env;
-      transaction.afterVerifiedCommit = () => retireNodeOnlyPendingTrial(trial, env);
-    }
   };
   let schemaVersions: UpdateStateSchemaVersion[] | undefined;
   let candidateSchemaVersions: OpenClawSchemaVersions | undefined;
@@ -416,7 +474,8 @@ export async function executeMutableUpdate(
   };
   let servicePrepared = false;
   const activationSteps: UpdateStepResult[] = [];
-  const beforeActivate = async (roots: readonly string[] = [params.root]) => {
+  const beforeActivate = async (admit?: (env: NodeJS.ProcessEnv) => void) => {
+    const roots = [params.root];
     await waitForCurrent();
     familyAdmission.assertAdmitted();
     const gitServiceVerdict = preManagedServiceStop?.serviceUpdateVerdict;
@@ -492,9 +551,7 @@ export async function executeMutableUpdate(
         params.retainedRuntimeDurationMs,
       );
     }
-    if (params.updateInstallKind === "package") {
-      nodeOnlyTrial = admitNodeOnlyTrialRetirement(opts.run?.nodeOnlyTrial, env);
-    }
+    admit?.(env);
     await originalRun?.captureOriginal?.();
     assertExecutionCurrent();
     const activationTimeoutMs = params.opts.run?.deadline?.remainingMs() ?? params.timeoutMs;
@@ -562,151 +619,99 @@ export async function executeMutableUpdate(
     onConfigSnapshot,
     getDoctorContext,
   };
-  try {
-    admission = await inspectUpdateDatabaseContexts({
-      ...databaseContextOptions,
-      roots: [params.root],
-      expectedForeground: opts.run?.completionOwner === "gateway-restart" || undefined,
-    });
-    deferredFamilyPreparation = familyAdmission.selectContexts(
-      admission.contexts,
-      candidateAdmissionChecks,
-    );
-    if (params.updateInstallKind === "package") {
-      if (!stagedPluginAdmission && !deferredFamilyPreparation) {
-        await preflightPlugins(params.packageTargetVersion ?? null);
-      }
-      if (!deferredFamilyPreparation) {
-        await stopManagedServiceBeforeMutableUpdate(undefined, "inspect");
-      }
-      if (!stagedPluginAdmission && !deferredFamilyPreparation) {
-        await prepareMutableUpdate(admission?.managedEnv);
-      }
-      const packageUpdate: PackageInstallUpdateParams = {
-        ...installOptions,
-        requirePackageReplacement: params.managedServiceRoot !== undefined,
-        reapplyLocalOverrides: opts.reapplyLocalOverrides,
-        tag: params.tag,
-        installSpec: params.packageInstallSpec ?? undefined,
-        timeoutMs: updateStepTimeoutMs,
-        workTimeoutMs: params.timeoutMs ?? null,
-        installEnv: params.packageInstallEnv,
-        installTarget: params.packageInstallTarget,
-        validateCandidate,
-        beforeActivate,
-        ...createPackageUpdateActivationOptions({
-          run: opts.run,
-          runtime: params.packageActivationRuntime,
-          assertCurrent: assertExecutionCurrent,
-        }),
-        managedServiceEnv: preManagedServiceStop?.serviceEnv,
-        onTransaction,
-        onPackageRelease: (r) => recordPhase("activating", { origin: { packageRelease: r } }),
-      };
-      result = await withMutableUpdateForwardScope(opts, () =>
-        params.stagedPackage
-          ? params.stagedPackage.run(packageUpdate)
-          : runPackageInstallUpdate(packageUpdate),
+  const run = async (
+    install: (inspected: NonNullable<typeof admission>) => Promise<UpdateRunResult>,
+  ): Promise<MutableUpdateExecutionResult | null> => {
+    try {
+      admission = await inspectUpdateDatabaseContexts({
+        ...databaseContextOptions,
+        roots: [params.root],
+        expectedForeground: opts.run?.completionOwner === "gateway-restart" || undefined,
+      });
+      deferredFamilyPreparation = familyAdmission.selectContexts(
+        admission.contexts,
+        candidateAdmissionChecks,
       );
-    } else {
-      const gitUpdate: Parameters<typeof updateGitInstall>[0] = {
+      result = await install(admission);
+    } catch (err) {
+      params.stop();
+      if (err instanceof UpdateCommandAbort && !hasCommandProcessCleanupError(err)) {
+        return null;
+      }
+      ({ result, failure } = await resolveMutableUpdateFailure({
+        cause: err,
+        durationMs: Date.now() - params.startedAt,
+        mode,
         root: params.root,
-        installKind: params.installKind,
-        startedAt: params.startedAt,
-        progress: params.progress,
-        nodeRunner: params.packageUpdateNodeRunner,
-        assertCurrent: assertExecutionCurrent,
-        switchToGit: params.switchToGit,
-        deferReleaseActivation: !params.shouldRestart,
-        timeoutMs: params.timeoutMs,
-        channel: params.channel,
-        devTarget: params.devTarget,
-        inspectGitTarget: async (target, installTarget) => {
-          await waitForCurrent();
-          await assertUpdateDatabaseEngineContexts(
-            admission!.contexts,
-            target.databaseEngines,
-            target.postgresFamilies,
-          );
-          retentionInstallTarget = installTarget;
-          await waitForCurrent();
-          await recordPhase("staging", {
-            target: { kind: "git", sha: target.sha, version: target.version },
-          });
-          await waitForCurrent();
-          assertReadableGitMetadata(target.metadataUnreadable);
-          assertExecutionCurrent();
-          admittedTargetSchemaVersions = target.schemaVersions;
-          if (!gitContextPrepared && !deferredFamilyPreparation) {
-            await stopManagedServiceBeforeMutableUpdate(undefined, "inspect");
-            await prepareMutableUpdate(admission?.managedEnv);
-            gitContextPrepared = true;
-          }
-        },
-        validateCandidate: async (candidateRoot) => {
-          const steps = await validateCandidate(candidateRoot);
-          assertUpdateCandidateSteps(steps);
-          return steps;
-        },
-        beforeGitMutation: async (target) => {
-          await waitForCurrent();
-          assertReadableGitMetadata(target.metadataUnreadable);
-          await assertUpdateDatabaseEngineContexts(
-            admission!.contexts,
-            target.databaseEngines,
-            target.postgresFamilies,
-          );
-          admittedTargetSchemaVersions = target.schemaVersions;
-          await beforeActivate([params.root]);
-        },
-      };
-      result = await withMutableUpdateForwardScope(opts, () => updateGitInstall(gitUpdate));
+        originalRecovery,
+        run: mutationStarted ? undefined : params.opts.run,
+      }));
     }
-  } catch (err) {
-    params.stop();
-    if (err instanceof UpdateCommandAbort && !hasCommandProcessCleanupError(err)) {
-      return null;
-    }
-    ({ result, failure } = await resolveMutableUpdateFailure({
-      cause: err,
-      durationMs: Date.now() - params.startedAt,
-      mode,
-      root: params.root,
-      originalRecovery,
-      run: mutationStarted ? undefined : params.opts.run,
-    }));
-  }
 
-  result = await settleMutableUpdateResult(params, {
-    result,
-    failure,
-    candidateFailureReason,
-    databaseBackup: databaseCapture?.backup,
-    databaseCaptureStep: databaseCapture?.step,
-    activationSteps,
-    doctorEntered,
-    doctorDelegated: doctorConfigWrites,
-    packageTransaction,
-    originalRun,
-    env: ownedManagedUpdateContext?.env,
-    assertCurrent: () => assertExecutionCurrent("restore"),
-  });
+    result = await settleMutableUpdateResult(params, {
+      result,
+      failure,
+      candidateFailureReason,
+      databaseBackup: databaseCapture?.backup,
+      databaseCaptureStep: databaseCapture?.step,
+      activationSteps,
+      doctorEntered,
+      doctorDelegated: doctorConfigWrites,
+      packageTransaction,
+      originalRun,
+      env: ownedManagedUpdateContext?.env,
+      assertCurrent: () => assertExecutionCurrent("restore"),
+    });
+    return {
+      result,
+      failure,
+      mutationStarted,
+      candidateOpenedState:
+        params.updateInstallKind === "package" && (doctorEntered || !params.shouldRestart),
+      preManagedServiceStop,
+      ownedManagedUpdateContext,
+      recoveryEnv,
+      packageTransaction,
+      databaseBackup: databaseCapture?.backup,
+      schemaVersions,
+      candidateSchemaVersions,
+      previousSchemaVersions,
+      previousVerified,
+      originalManagedServiceRuntime,
+      activationConfig,
+    };
+  };
   return {
-    result,
-    failure,
-    mutationStarted,
-    candidateOpenedState:
-      params.updateInstallKind === "package" && (doctorEntered || !params.shouldRestart),
-    preManagedServiceStop,
-    ownedManagedUpdateContext,
-    recoveryEnv,
-    packageTransaction,
-    databaseBackup: databaseCapture?.backup,
-    schemaVersions,
-    candidateSchemaVersions,
-    previousSchemaVersions,
-    previousVerified,
-    originalManagedServiceRuntime,
-    activationConfig,
+    run,
+    installOptions,
+    onTransaction,
+    beforeActivate,
+    validateCandidate,
+    stagedPluginAdmission,
+    preflightPlugins,
+    inspectService: () => stopManagedServiceBeforeMutableUpdate(undefined, "inspect"),
+    prepare: () => prepareMutableUpdate(admission?.managedEnv),
+    get deferredFamilyPreparation() {
+      return deferredFamilyPreparation;
+    },
+    get serviceEnv() {
+      return preManagedServiceStop?.serviceEnv;
+    },
+    get env() {
+      return ownedManagedUpdateContext?.env ?? opts.run?.env ?? process.env;
+    },
+    retainInstallTarget(target: typeof retentionInstallTarget) {
+      retentionInstallTarget = target;
+    },
+    admitSchemas(versions: typeof admittedTargetSchemaVersions) {
+      admittedTargetSchemaVersions = versions;
+    },
+    async prepareGitContext() {
+      if (!gitContextPrepared && !deferredFamilyPreparation) {
+        await stopManagedServiceBeforeMutableUpdate(undefined, "inspect");
+        await prepareMutableUpdate(admission?.managedEnv);
+        gitContextPrepared = true;
+      }
+    },
   };
 }

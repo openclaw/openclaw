@@ -27,12 +27,14 @@ it("preserves a recovered inspection warning in a fresh preview", async () => {
     value: {},
   });
   const execute = vi.spyOn(execution, "executeMutableUpdate");
+  const activatePackage = vi.spyOn(execution, "executeNodePackageUpdate");
 
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
   await updateCommand({ yes: true, json: true, restart: false, dryRun: true });
 
   expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
   expect(execute).not.toHaveBeenCalled();
+  expect(activatePackage).not.toHaveBeenCalled();
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
   expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
     expect.objectContaining({
