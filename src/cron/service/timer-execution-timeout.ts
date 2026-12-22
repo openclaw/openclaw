@@ -83,6 +83,7 @@ export type ExecuteJobCoreOptions = {
   activeJobMarker?: CronActiveJobMarker;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
   /** The condition fired; resolves once the run holds a run slot or must stop without one. */
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;

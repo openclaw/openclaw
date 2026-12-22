@@ -52,6 +52,35 @@ async function executeAndApply(job: ReturnType<typeof makeJob>, deps: Partial<Cr
 }
 
 describe("resolveTransientCronRetryDecision", () => {
+  it.each(["at", "every"] as const)(
+    "keeps the overload cause and emits a plain warning after possible writes for %s jobs",
+    async (scheduleKind) => {
+      const job = makeJob(scheduleKind);
+      job.owner = { sessionKey: "agent:main:owner" };
+      job.failureAlert = { after: 1 };
+      job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
+      const notices = await executeAndApply(job, {
+        runIsolatedAgentJob: async () => ({
+          status: "error",
+          error: "Request failed",
+          errorClassification: { kind: "reason", reason: "overloaded" },
+          hadPotentialSideEffects: true,
+        }),
+      });
+      expect(job.state.lastErrorReason).toBe("overloaded");
+      expect(job.enabled).toBe(scheduleKind === "every");
+      expect(job.state.nextRunAtMs).toBe(
+        scheduleKind === "every" ? startedAt + 60 * 60_000 : undefined,
+      );
+      expect(notices).toMatchObject([
+        {
+          kind: "failure-alert",
+          payload: { text: expect.stringContaining("This run may have made changes") },
+        },
+      ]);
+    },
+  );
+
   it.each([false, true])(
     "ends an invalid-target one-shot, alerting only through a route (alert route: %s)",
     async (route) => {

@@ -156,6 +156,9 @@ export async function settleSessionEventTurn(params: {
   >
 > {
   const { automation, runId, deliveryEvidence } = params;
+  if (deliveryEvidence?.meta?.hadPotentialSideEffects) {
+    automation?.onPotentialSideEffects?.();
+  }
   const failed = params.outcome !== "completed";
   const failureCause = deliveryEvidence?.failureCause;
   const configurationRefusal = failed ? resolveCronConfigurationRefusal(failureCause) : undefined;
@@ -204,6 +207,7 @@ export async function settleSessionEventTurn(params: {
     sourceDeliveryOutcome,
     automationResult: {
       result,
+      hadPotentialSideEffects: deliveryEvidence?.meta?.hadPotentialSideEffects,
       provider: deliveryEvidence?.meta?.agentMeta?.provider ?? deliveryEvidence?.resolved?.provider,
       model: deliveryEvidence?.meta?.agentMeta?.model ?? deliveryEvidence?.resolved?.model,
       usage: projectCronRunUsage(deliveryEvidence?.meta?.agentMeta?.usage),

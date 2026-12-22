@@ -8,11 +8,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  readAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -56,12 +52,14 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import * as routedReplies from "./route-reply.js";
+import { attemptRealWrite } from "./session-event-config-write.test-support.js";
 import { prepareSessionEventDelivery } from "./session-event-delivery.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
 import { openEventToolHost, startEmbeddedTurn } from "./session-event.test-support.js";
+
 // mock-isolation: Synthetic model decisions; admission, queue and real tool writes stay real.
 vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: vi.fn(),
@@ -76,26 +74,6 @@ await Promise.all([
 ]);
 
 /** Uses the real managed write tool; the model decision alone is mocked. */
-async function attemptRealWrite(
-  params: RunEmbeddedAgentParams,
-  filePath: string,
-  operatorAuthority?: AdmittedRunOperatorAuthority,
-) {
-  const { admittedRunContext, tools, close } = await openEventToolHost(params, "reply admission");
-  try {
-    if (operatorAuthority) {
-      expect(readAdmittedRunOperatorAuthority(admittedRunContext)?.profileId).toBe(
-        "original-guest",
-      );
-    }
-    await tools
-      .find((tool) => tool.name === "write")
-      ?.execute("readmission-write", { path: filePath, content: "written\n" })
-      .catch(() => undefined);
-  } finally {
-    close();
-  }
-}
 
 it("continues a resumed turn after compaction and a runtime row notification", async ({
   signal,
@@ -367,6 +345,7 @@ it.for([
         const config = completionConfig(state.workspaceDir);
         const scheduled = scenario.startsWith("scheduled-");
         const failure = scenario.startsWith("scheduled-failure-");
+        const onPotentialSideEffects = vi.fn();
         const transport = scenario === "scheduled-failure-transport";
         const overflow = scenario === "scheduled-failure-context-overflow";
         using routePreparedReply = failure
@@ -495,6 +474,7 @@ it.for([
                 payloads: overflow ? [] : [{ text: "The report is complete." }],
                 meta: {
                   durationMs: 1,
+                  hadPotentialSideEffects: true,
                   error: overflow
                     ? {
                         kind: "context_overflow",
@@ -592,6 +572,7 @@ it.for([
             scheduledAutomation: scheduled
               ? {
                   ...TEST_SCHEDULED_TURN,
+                  onPotentialSideEffects,
                   job: {
                     ...makeCronJob({
                       id: "scheduled-readmission",
@@ -693,7 +674,9 @@ it.for([
               expect(completedOutcome.error).toContain("use /compact");
               expect(completedOutcome.error).toContain("use /new");
             } else {
+              expect(onPotentialSideEffects).toHaveBeenCalledOnce();
               expect(completedOutcome.automationResult).toMatchObject({
+                hadPotentialSideEffects: true,
                 provider: "openai",
                 model: "gpt-5.6-sol",
                 usage: {

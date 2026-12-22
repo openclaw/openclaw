@@ -158,6 +158,7 @@ export type EmbeddedAgentRunMeta = {
    */
   finalAssistantMessageRawText?: string;
   replayInvalid?: boolean;
+  hadPotentialSideEffects?: boolean;
   livenessState?: EmbeddedRunLivenessState;
   timeoutPhase?: AgentRunTimeoutPhase;
   providerStarted?: boolean;

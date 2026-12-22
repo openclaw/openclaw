@@ -223,6 +223,7 @@ export type CronRunOutcome = {
   error?: string;
   /** True once agent execution begins; retries after this point can replay side effects. */
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   /** Admission deferral preserves the unstarted occurrence's scheduled slot. */
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";

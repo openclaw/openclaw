@@ -429,6 +429,7 @@ function maybeEmitFailureAlert(
     runAtMs: number;
     consecutiveCount: number;
     terminalOneShot?: boolean;
+    hadPotentialSideEffects?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -496,6 +497,7 @@ function maybeEmitFailureAlert(
         route.accountId !== undefined),
   );
   if (
+    !params.hadPotentialSideEffects &&
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
@@ -517,6 +519,9 @@ function maybeEmitFailureAlert(
       }),
     });
     return;
+  }
+  if (params.hadPotentialSideEffects) {
+    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
   params.deferredNotifications.push(alert);
 }
@@ -546,6 +551,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      hadPotentialSideEffects?: boolean;
       startedAt: number;
     };
     completionStatus: CronCompletionStatus;
@@ -578,6 +584,7 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
+      hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       consecutiveCount:

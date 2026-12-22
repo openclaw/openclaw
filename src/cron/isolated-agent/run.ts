@@ -351,6 +351,7 @@ async function runCronIsolatedAgentTurnInTrace(
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
+            let hadPotentialSideEffects = false;
             let promptAdmission:
               | Parameters<CronRunExecutionParams["onPromptAdmission"]>[0]
               | undefined;
@@ -475,6 +476,13 @@ async function runCronIsolatedAgentTurnInTrace(
                 onLaneWait: params.onLaneWait,
                 onPromptCompleted: (runs) => {
                   completedPromptRuns = runs;
+                  if (
+                    !hadPotentialSideEffects &&
+                    runs.at(-1)?.runResult.meta?.hadPotentialSideEffects
+                  ) {
+                    hadPotentialSideEffects = true;
+                    params.onPotentialSideEffects?.();
+                  }
                 },
                 abortReason,
                 isAborted,
@@ -531,6 +539,7 @@ async function runCronIsolatedAgentTurnInTrace(
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
+                finalized.hadPotentialSideEffects = hadPotentialSideEffects;
                 const runError = execution.runResult.meta?.error;
                 finalized.errorClassification = resolveCronAgentErrorClassification(
                   terminalOutcome,
@@ -652,6 +661,7 @@ async function runCronIsolatedAgentTurnInTrace(
                           ),
                 executionStarted,
                 usage,
+                hadPotentialSideEffects,
                 ...(admissionDisposition ? { admissionDisposition } : {}),
                 // Carry the already-resolved run model into the error/timeout row so
                 // Task-run history keeps provider/model attribution instead of looking like

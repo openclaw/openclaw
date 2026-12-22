@@ -348,6 +348,7 @@ export async function runCronSessionTurn(
           });
         },
         onExecutionPhase: params.onExecutionPhase,
+        onPotentialSideEffects: params.onPotentialSideEffects,
       },
       deliver: delivery
         ? Boolean(requestedChat && !deliveryError && !deliverySuppressionReason)

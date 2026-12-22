@@ -290,7 +290,9 @@ To block this execution path, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST
 
 <AccordionGroup>
   <Accordion title="Retry behavior">
-    **One-shot retry**: transient errors (rate limit, overload, network, timeout, server error) retry up to three times after 30 seconds, 60 seconds, and 5 minutes. Watchdog stalls and caller aborts use the same bounded policy; rate-limited model fallback exhaustion retains its provider classification. Explicit user cancellation, revoked authentication, invalid configuration, and missing targets do not retry. After a permanent failure or the last retry, the job ends and its owner is notified. Gateway restart/drain interruptions retain the [restart recovery policy](/automation/cron-jobs/how-it-works#task-reconciliation).
+    **One-shot retry**: rate limits, overload, network errors, timeouts and server errors retry after 30 seconds, 60 seconds and 5 minutes. Provider resets delay retries across restarts without holding failure notices. Pause/resume preserves retry deadlines. Watchdog stalls and caller aborts share this policy. User cancellation, revoked authentication, invalid configuration and missing targets do not retry. Permanent or exhausted failures end the job and notify its owner. Restart interruptions follow [restart recovery](/automation/cron-jobs/how-it-works#task-reconciliation).
+
+    If an agent reports possible changes before failing, that occurrence is not retried. Check what changed before repeating it. Recurring jobs keep their next scheduled occurrence, subject to backoff. Failures before changes retain the retry policy above.
 
     **Recurring retry**: consecutive execution errors back off on an extended schedule (30s, 60s, 5m, 15m, 60m). Backoff resets after the next successful run. When a provider gives a rate-limit reset time, restarting the Gateway does not bring the scheduled retry forward, and the failure alert shows the next run time. A successful forced run, re-enabling the job, or a schedule edit returns the job to its normal schedule.
 

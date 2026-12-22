@@ -240,6 +240,8 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let hadPotentialSideEffects = false;
+
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
     runAbortController.signal.throwIfAborted();
@@ -407,6 +409,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onPotentialSideEffects: () => {
+        hadPotentialSideEffects = true;
+      },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
       assertRunCurrent,
@@ -460,14 +465,21 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
           )),
           executionSettlement: runPromise,
+          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         };
       }
-      return "status" in first
-        ? first
-        : {
-            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-            executionSettlement: runPromise,
-          };
+      const result =
+        "status" in first
+          ? first
+          : {
+              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+              executionSettlement: runPromise,
+            };
+      const outcome =
+        result.status === "error" && hadPotentialSideEffects
+          ? { ...result, hadPotentialSideEffects: true }
+          : result;
+      return outcome;
     } finally {
       watchdog?.dispose();
     }
