@@ -25,11 +25,11 @@ export async function searchMessages(
       () => runtime.client.call("messageCandidates", { ...access, signal }, { ...input, semantic }),
       { signal },
     );
-  const provider = (
+  const providerId = (
     resolveAgentConfig(config, access.agentId)?.memory?.search?.provider ??
     config.memory?.search?.provider
   )?.trim();
-  if (provider && !["none", "auto"].includes(provider.toLowerCase())) {
+  if (providerId && !["none", "auto"].includes(providerId.toLowerCase())) {
     const timeout = AbortSignal.timeout(1_500);
     const signal = access.signal ? AbortSignal.any([access.signal, timeout]) : timeout;
     try {
