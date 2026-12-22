@@ -2946,6 +2946,7 @@ src/boards/board-store.ts
 src/boards/board-website.ts
 src/boards/github-actions-capability.ts
 src/boards/session-actor-board-memory.ts
+src/chat/external-reply.ts
 src/chat/sender-identity.ts
 src/chat/sender-identity-normalization.ts
 src/chat/transcript-display-position.ts
