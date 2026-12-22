@@ -213,7 +213,7 @@ Set `talk.transcription.provider` to a streaming provider ID, or to
 `media-understanding` to use your configured audio models. With
 `media-understanding`, the media model settings apply, not the model in the session
 request, and Talk does not fall back to streaming if they are unavailable.
-A local [llmman](/providers/llmman#speech-to-text) speech model works this way.
+A local [llmman](/providers/llmman-speech) speech model works this way.
 
 When unset, Talk chooses a provider automatically and can use the Voice Call streaming
 provider. For Deepgram, ElevenLabs, Google, and Mistral, automatic selection counts

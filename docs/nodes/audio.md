@@ -233,7 +233,7 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
 - **Prompt:** use it for context or spelling, in the language of the audio. It is not an instruction to the agent.
 - **Echo:** `echoTranscript` is off by default. `echoFormat` needs the `{transcript}` placeholder, or nothing is echoed. Chat apps get the echo as a separate message. WebChat and the mobile apps add it to your own message.
 - **CLI file path:** use `{{AttachmentPath}}` in `args`. `{{MediaPath}}` is a deprecated alias. `openclaw doctor --fix` converts old `audio.transcription` settings and `{input}` placeholders.
-- **llmman:** runs speech models on your own server (`provider: "llmman"` with a `model`). See [llmman](/providers/llmman#speech-to-text).
+- **llmman:** runs speech models on your own server (`provider: "llmman"` with a `model`). See [llmman](/providers/llmman-speech).
 - **Cheaper OpenAI model:** set `model: "gpt-4o-mini-transcribe"`.
 
 ### Proxy environment support
