@@ -154,6 +154,17 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolsAllowWithForcedRuntimeTools = exact?.allow ?? toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
+  const toolsAllowGated = grant !== undefined && fixedListing;
+  const emptyFixedGrant =
+    fixedListing &&
+    toolsAllowWithForcedRuntimeTools?.length === 0 &&
+    !readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools)?.every(
+      (allow) => allow.length > 0,
+    );
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
       runtimePlan: attempt.runtimePlan,
@@ -179,7 +190,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
-      toolsAllow: exact?.allow ?? attempt.toolsAllow,
+      toolsAllow: emptyFixedGrant ? undefined : (exact?.allow ?? attempt.toolsAllow),
       exactToolGrant: exact,
       runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
       sessionId: attempt.sessionId,
@@ -196,21 +207,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  const restrictions =
-    toolsAllowWithForcedRuntimeTools &&
-    readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools);
-  const toolFree =
-    attempt.disableTools === true ||
-    (restrictions?.some((allow) => allow.length === 0) ??
-      toolsAllowWithForcedRuntimeTools?.length === 0);
-  const fixedListing =
-    !toolFree &&
-    attempt.trigger !== "memory" &&
-    !attempt.disableToolSearch &&
-    listsFixedToolSet(attempt.sessionKey);
-  const toolsAllowGated = grant !== undefined && fixedListing;
   const toolConstructionPlan = resolveHostToolConstructionPlan({
-    disableTools: toolFree,
+    disableTools: attempt.disableTools,
     isRawModelRun,
     toolsEnabled,
     toolsAllow: toolsAllowGated ? undefined : (exact ?? toolsAllowWithForcedRuntimeTools),
@@ -237,7 +235,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const effectiveToolsAllow =
     exact?.allow ??
     mergeForcedEmbeddedAttemptToolsAllow(toolsAllowWithForcedRuntimeTools, {
-      forceToolNames: toolSearchControlsEnabledForRun ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES] : [],
+      forceToolNames:
+        toolSearchControlsEnabledForRun && !emptyFixedGrant
+          ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
+          : [],
     });
   const shouldConstructTools =
     toolConstructionPlan.constructTools ||
@@ -662,7 +663,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSearchCatalogRef,
       toolSurfaceRuntime,
       fixedListing,
-      toolFree,
       toolSearchConfig,
       toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,

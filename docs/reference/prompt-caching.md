@@ -19,10 +19,9 @@ Choose the model and thinking level when you create a session and keep them. Sta
 
 ## Stable tools between turns
 
-OpenClaw saves the tool list and definitions on the first turn with tools so later turns can reuse the cache. A turn with tools disabled uses its own prompt without replacing the session's prompt or learned tool order.
+OpenClaw fixes the tool list and definitions at the first request of a session, so later turns can reuse the cache. A tool that the current turn does not allow stays listed, and the call is refused with a message. Listing a tool never grants access to it.
 
-- A scheduled summary with `toolsAllow: []` and no delivery tools sends no tool definitions.
-- A nonempty `toolsAllow`, group `tools`, and `toolsBySender` keep tools listed but refuse disallowed calls.
+- Limits such as `toolsAllow`, group `tools`, and `toolsBySender` refuse calls instead of removing tools.
 - MCP servers and tools that appear later reach the model as an added prompt update.
 - An invited participant sees the owner's tool list. Calls outside the participant's limits are refused. Code Mode is the exception: under its default `node` executor, participants see a different list, so switching between people loses the cache.
 - An isolated cron run starts its own list with only the tools allowed for that run. `/btw` and Side chat reuse the session's list.
