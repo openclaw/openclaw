@@ -70,7 +70,7 @@ function openHistoryReader({
 
 it("reads selected raw history without embedding secrets while honoring source settings", () =>
   withChildAudience(true, async ({ audience, root, write, storePath }) => {
-    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    using _profileCatalog = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     write(AUDIENCE_ROOT_KEY, { ...root, updatedAt: Date.now() });
     const sourcePath = sessionPathForSessionIdentity("main", root.sessionId);
     await persistSessionTranscriptTurn(
