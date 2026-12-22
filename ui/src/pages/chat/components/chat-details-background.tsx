@@ -40,14 +40,14 @@ type Props = {
     workingLabel: string;
   };
 };
-type State = "running" | "queued" | "failed" | "stopped" | "done";
+const ORDER = { running: 0, queued: 1, paused: 2, failed: 3, stopped: 4, done: 5 };
+type State = keyof typeof ORDER;
 type Tally = Record<State, number>;
 
-const SEGMENTS = ["done", "failed", "stopped", "running", "queued"] as const;
-const SUMMARY = ["running", "queued", "done", "failed", "stopped"] as const;
-const ORDER: Record<State, number> = { running: 0, queued: 1, failed: 2, stopped: 3, done: 4 };
+const SEGMENTS = ["done", "failed", "stopped", "running", "queued", "paused"] as const;
+const SUMMARY = ["running", "queued", "paused", "done", "failed", "stopped"] as const;
 
-const subagentState = (row: ChatSubagentActivityRow): State =>
+const subagentState = (row: Pick<ChatSubagentActivityRow, "status">): State =>
   row.status === "waiting" ? "running" : row.status;
 
 function BackgroundMore(props: {
@@ -243,15 +243,9 @@ export function ChatDetailsBackground(
     };
   });
   const subagentTally = createMemo(() => {
-    const counts = { running: 0, queued: 0, failed: 0, stopped: 0, done: 0 };
-    if (cachedActivity()) {
-      for (const entry of summary()?.counts ?? []) {
-        counts[entry.status === "waiting" ? "running" : entry.status] += entry.count;
-      }
-    } else {
-      for (const row of subagents()) {
-        counts[subagentState(row)] += 1;
-      }
+    const counts = { running: 0, queued: 0, paused: 0, failed: 0, stopped: 0, done: 0 };
+    for (const row of cachedActivity() ? (summary()?.counts ?? []) : subagents()) {
+      counts[subagentState(row)] += "count" in row ? row.count : 1;
     }
     return counts;
   });

@@ -5,6 +5,7 @@ const subagentStatus = json.enumeration([
   "queued",
   "running",
   "waiting",
+  "paused",
   "done",
   "failed",
   "stopped",

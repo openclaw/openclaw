@@ -14,6 +14,7 @@ import {
   parseAgentSessionKey,
   resolveUiSessionNavigationParentKey,
 } from "../../lib/sessions/session-key.ts";
+import { isDetailsSubagentWorking } from "./chat-details-snapshot.ts";
 import { pendingSessionsYield, readHandoffDisplay } from "./chat-sessions-yield.ts";
 import {
   endedWithoutFinishing,
@@ -177,7 +178,7 @@ export type ChatSubagentActivity = {
   session: GatewaySessionRow;
   key: string;
   label: string;
-  status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped";
+  status: "queued" | "running" | "waiting" | "paused" | "done" | "failed" | "stopped";
   activity?: string;
   progress?: { completed: number; total: number };
   listed: boolean;
@@ -210,7 +211,7 @@ function unfinishedChildren(input: SubagentSession) {
     return [];
   }
   return directChildren(session, input).filter(
-    (row) => (row.status === "queued" || isUnfinishedSubagent(row)) && !isYieldedChild(row),
+    (row) => (row.status === "queued" || isUnfinishedSubagent(row)) && !isPausedChild(row),
   );
 }
 
@@ -230,7 +231,10 @@ function byLaunch(a: GatewaySessionRow, b: GatewaySessionRow) {
 }
 
 function unfinishedStatus(row: GatewaySessionRow): ChatSubagentActivity["status"] {
-  return row.status === "queued" ? "queued" : isSessionRunStateActive(row) ? "running" : "waiting";
+  if (row.status === "queued") {
+    return "queued";
+  }
+  return isPausedChild(row) ? "paused" : isSessionRunStateActive(row) ? "running" : "waiting";
 }
 
 export function hasListedDetailsSubagents(
@@ -271,7 +275,8 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
             : undefined,
         listed: isSubagentsPanelSession(row),
       };
-    });
+    })
+    .filter((row) => session.hasActiveSubagentRun || !isDetailsSubagentWorking(row));
 }
 
 export function projectSubagentStatus(
@@ -314,10 +319,11 @@ export function projectSubagentStatus(
     yieldedAt <= waitStartedAt
       ? pending?.runId
       : undefined;
-  const unfinished = unfinishedChildren(input);
-  const children = unfinished.filter((row) => !isDashboardSessionKey(row.key));
-  const running = children.length;
+  const children = unfinishedChildren(input);
   const working = children.filter(isWorkingSubagent).length;
+  const unfinished =
+    waitStartedAt === null ? children : children.filter((row) => !isYieldedChild(row));
+  const running = unfinished.filter((row) => !isDashboardSessionKey(row.key)).length;
   const pausedOnly =
     hydrated && unfinished.length === 0 && yielded.length > 0 && yielded.every(isPausedChild);
   const pausedNote = pausedOnly && !handoffRunId;

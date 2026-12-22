@@ -3,7 +3,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
-import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
+import { captureChatDetailsSnapshot, isDetailsSubagentWorking } from "./chat-details-snapshot.ts";
 import {
   canLoadChatBranches,
   chatBranchesScopeKey,
@@ -110,9 +110,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     return {
       onOpenGoal: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
       onOpenSubagents: () => {
-        const working = listSubagents(chatProps).filter(
-          (agent) => agent.status === "running" || agent.status === "waiting",
-        );
+        const working = listSubagents(chatProps).filter(isDetailsSubagentWorking);
         this.showSubagents(working.length === 1 ? working[0]!.key : null);
       },
       onOpenProgress: (source) =>

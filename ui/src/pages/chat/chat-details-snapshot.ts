@@ -35,9 +35,9 @@ export function projectDetailsSubagents(rows: readonly DetailsSubagent[], mobile
   for (const row of collection) {
     const status = isDetailsSubagentWorking(row)
       ? "running"
-      : row.status !== "queued"
-        ? "done"
-        : row.status;
+      : row.status === "queued" || row.status === "paused"
+        ? row.status
+        : "done";
     const count = counts.find((entry) => entry.status === status);
     if (count) {
       count.count += 1;
@@ -59,7 +59,7 @@ export function projectDetailsSubagents(rows: readonly DetailsSubagent[], mobile
         session: session && { startedAt: session.startedAt, endedAt: session.endedAt },
       })),
     counts: counts.toSorted((a, b) => {
-      const order = ["running", "queued", "done", "failed", "stopped"];
+      const order = ["running", "queued", "paused", "done"];
       return order.indexOf(a.status) - order.indexOf(b.status);
     }),
   };

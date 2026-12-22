@@ -19,6 +19,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import { isDetailsSubagentWorking } from "../chat-details-snapshot.ts";
 import { formatGoalRunStateLabel } from "../chat-goals.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -527,10 +528,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
     };
   };
   const working = createMemo(
-    () =>
-      props.subagents?.activities.filter(
-        (agent) => agent.status === "running" || agent.status === "waiting",
-      ) ?? [],
+    () => props.subagents?.activities.filter(isDetailsSubagentWorking) ?? [],
   );
   const hasGoal = () => Boolean(props.goal);
   onSettled(() => {

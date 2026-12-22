@@ -3,13 +3,16 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { isDetailsSubagentWorking, projectDetailsSubagents } from "./chat-details-snapshot.ts";
 import { projectProgressCardRuntime } from "./chat-progress-card-runtime.ts";
 import {
+  countRunningSubagents,
   handoffSessionLinks,
   listResumedHandoffSessions,
   listSubagents,
   projectSubagentStatus,
 } from "./chat-subagent-wait.ts";
+import { visibleChatActivityPills } from "./components/chat-activity-pills-visibility.ts";
 import { ChatHandoffResume } from "./components/chat-handoff-sessions.tsx";
 import {
   SubagentActivity,
@@ -100,6 +103,75 @@ const messages = [
 ];
 
 describe("chat waiting on subagents", () => {
+  const pausedChild: GatewaySessionRow = {
+    ...child,
+    key: "agent:main:subagent:review",
+    hasActiveRun: false,
+    subagentRunState: "paused",
+  };
+  const finishedChild: GatewaySessionRow = {
+    ...child,
+    key: "agent:main:subagent:done",
+    hasActiveRun: false,
+    status: "done",
+  };
+  it.each([
+    ["active and paused", parent, [child, pausedChild], 1, ["running", "paused"]],
+    [
+      "background command",
+      parent,
+      [child, { ...pausedChild, backgroundProcessCount: 1 }],
+      2,
+      ["running", "waiting"],
+    ],
+    [
+      "delegating",
+      parent,
+      [child, { ...pausedChild, hasActiveSubagentRun: true }],
+      2,
+      ["running", "waiting"],
+    ],
+    ["paused only", parent, [pausedChild], 0, ["paused"]],
+    [
+      "settled with a retained active row",
+      { ...parent, hasActiveSubagentRun: false },
+      [child, finishedChild],
+      0,
+      ["done"],
+    ],
+  ] as const)(
+    "agrees on working subagents: %s",
+    (_, selectedSession, subagentSessions, working, statuses) => {
+      const input = { selectedSession, subagentSessions, subagentSessionsHydrated: true };
+      const activities = listSubagents(input);
+      const details = projectDetailsSubagents(activities);
+      expect(countRunningSubagents(input)).toBe(working);
+      expect(status({ ...input, runActive: true }).running).toBe(working);
+      expect(details.rows.map((row) => row.status)).toEqual(statuses);
+      expect(details.counts.find(isDetailsSubagentWorking)?.count ?? 0).toBe(working);
+      expect(
+        visibleChatActivityPills({
+          presented: true,
+          approvalPending: false,
+          subagents: { activities, onOpen: vi.fn() },
+        }) !== undefined,
+      ).toBe(working > 0);
+    },
+  );
+
+  it("keeps queued precedence and separates paused from finished history in Details", () => {
+    const rows = activity([
+      pausedChild,
+      { ...child, status: "queued", hasActiveRun: false, subagentRunState: "paused" },
+      finishedChild,
+    ]);
+    expect(projectDetailsSubagents(rows).counts).toEqual([
+      { status: "queued", count: 1 },
+      { status: "paused", count: 1 },
+      { status: "done", count: 1 },
+    ]);
+  });
+
   it("keeps Details activity scoped to current runs and independent of transcript search", () => {
     const active = {
       ...child,

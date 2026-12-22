@@ -26,6 +26,7 @@ const STATUS_KEYS = {
   queued: "common.queued",
   running: "common.running",
   waiting: "chat.waitingOnSubagents",
+  paused: "chat.handoffSessionStatus.paused",
   done: "common.completed",
   failed: "common.failed",
   stopped: "chat.sessionDetails.stopped",

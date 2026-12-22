@@ -50,6 +50,7 @@ const enChatDetails = {
         stopped: "{count} stopped",
         running: "{count} running",
         queued: "{count} queued",
+        paused: "{count} paused",
       },
       createdBy: "Created by",
       owner: "Owner",

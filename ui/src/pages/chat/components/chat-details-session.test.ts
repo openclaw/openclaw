@@ -544,6 +544,14 @@ it("groups every direct subagent with counts, live activity first, and a bounded
   );
   const completed = finished.querySelector(".chat-subagent-activity")!;
   expect(completed.querySelector(".chat-subagent-activity__status")?.textContent).toBe("Completed");
+  await updateDetails(element, {
+    selectedSession: { key: parent, kind: "direct", hasActiveSubagentRun: true },
+    subagentSessions: [child("paused", { status: "done", subagentRunState: "paused" })],
+  });
+  await waitForSolid(() => {
+    expect(lane.querySelector(".chat-details__tally-summary")?.textContent).toBe("1 paused");
+    expect(lane.querySelector(".chat-subagent-activity__status")?.textContent).toBe("Paused");
+  });
   await updateDetails(element, { subagentSessionsHydrated: false });
   expect(element.querySelector('[data-details-group="subagents"]')).toBeNull();
 });

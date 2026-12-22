@@ -31,6 +31,7 @@ export type ChatDetailsSubagentsProps = {
 const STATUS_KEYS = {
   queued: "common.queued",
   waiting: "chat.waitingOnSubagents",
+  paused: "chat.handoffSessionStatus.paused",
   done: "activity.status.done",
   failed: "common.failed",
   stopped: "chat.sessionDetails.stopped",
