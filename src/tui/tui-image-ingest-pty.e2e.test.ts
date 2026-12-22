@@ -579,3 +579,68 @@ it("includes pending OSC 5522 text in the submitted draft for both non-empty and
   );
   expect((second.payload as { message?: unknown }).message).toBe("fresh paste only");
 }, 30_000);
+
+it("keeps typing after a deferred Enter out of the first submission", async (context) => {
+  const fixture = await imageFixture(context);
+
+  await fixture.write("\u001b[?5522;2$y");
+  await fixture.write("Describe this\u0016");
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () => (fixture.run.output().includes("\u001b]5522;type=read:id=oc-1:") ? true : null),
+    onTimeout: () => new Error("timed out waiting for Ctrl+V OSC 5522 MIME list request"),
+  });
+
+  await fixture.write("\r");
+  await fixture.frame((rows) => !rows.some((row) => row.includes("Describe this")));
+  await fixture.write("SECOND DRAFT");
+  await fixture.row((row) => row.includes("SECOND DRAFT"));
+
+  await fixture.write("\u001b]5522;type=read:status=OK:id=oc-1\u001b\\");
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+  );
+  await fixture.write("\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\");
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () => (fixture.run.output().includes("\u001b]5522;type=read:id=oc-2:") ? true : null),
+    onTimeout: () => new Error("timed out waiting for Ctrl+V OSC 5522 image data request"),
+  });
+
+  await fixture.write("\u001b]5522;type=read:status=OK:id=oc-2\u001b\\");
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-2:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+  );
+  await fixture.write("\u001b]5522;type=read:status=DONE:id=oc-2\u001b\\");
+
+  const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const firstPayload = first.payload as {
+    message?: unknown;
+    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
+  };
+  expect(firstPayload.message).toBe("Describe this");
+  expect(firstPayload.attachments).toHaveLength(1);
+  expect(firstPayload.attachments?.[0]).toMatchObject({
+    fileName: "pasted-image-1.png",
+    content: TINY_PNG.toString("base64"),
+  });
+
+  await fixture.frame(
+    (rows) =>
+      rows.some((row) => row.includes("PTY_RESPONSE: Describe this")) &&
+      rows.some((row) => row.includes("SECOND DRAFT")),
+  );
+  await fixture.write("\r");
+
+  const second = await fixture.waitForLogEntry(
+    (item) =>
+      item.method === "sendChat" &&
+      (item.payload as { message?: unknown }).message === "SECOND DRAFT",
+    context.signal,
+  );
+  const secondPayload = second.payload as { message?: unknown; attachments?: unknown };
+  expect(secondPayload.message).toBe("SECOND DRAFT");
+  expect(secondPayload.attachments).toBeUndefined();
+}, 30_000);
