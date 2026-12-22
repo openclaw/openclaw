@@ -279,6 +279,8 @@ A reload validates metadata and config, waits for in-flight work, stops services
 
 Plugins can declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) when each generation owns its registration, services, state, and cleanup. Both generations must opt in. New work moves to the successor while admitted turns finish on the predecessor. Shared module globals and exclusive ports are unsafe.
 
+For version-shared resources, register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle` without `generationOverlap`. After replacement, the successor closes the previous version's resources. On disable, the outgoing plugin closes its own. Same-version reloads skip retirement. After a timeout, retry once cleanup finishes. Restart the Gateway if cleanup fails or the host or successor lacks support.
+
 ### Plugin value boundary
 
 Hook results, tool results, stream events, and SessionManager append payloads cross the plugin boundary by reference. Do not mutate a value, including nested objects and byte buffers, after handing it to the host. Tool arguments, tool results, and transcript text are not secret-masked.

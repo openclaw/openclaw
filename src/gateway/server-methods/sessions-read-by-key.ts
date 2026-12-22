@@ -12,6 +12,7 @@ import type { NativeSubagentsSnapshot } from "../../../packages/gateway-protocol
 import { NonEmptyString } from "../../../packages/gateway-protocol/src/schema/primitives.js";
 import { validateNativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/session-result-validators.js";
 import { captureAgentHarnessLifecycleHooks } from "../../agents/harness/registry-lifecycle.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -235,12 +236,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
           const session = presentation.present(current, presentationOptions);
           const counts = new Map<string, number>();
           const stored = records?.entries[0]?.entry;
-          if (
-            session &&
-            stored &&
-            stored.sessionId === entry.sessionId &&
-            stored.lifecycleRevision === entry.lifecycleRevision
-          ) {
+          if (session && stored && isSameSessionOccurrence(stored, entry)) {
             const visibleProfiles = new Set(
               [
                 session.owner?.actor,

@@ -689,8 +689,10 @@ export function createProcessTool(
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
             return runningSessionResult(scopedSession, text);
           }
-          let payload = inputAction === "submit" ? "\r" : (params.data ?? "");
-          if (inputAction === "paste") {
+          let payload = params.data ?? "";
+          if (inputAction === "submit") {
+            payload = stdin.terminalName === undefined ? "\n" : "\r";
+          } else if (inputAction === "paste") {
             const text = params.text ?? "";
             const bracketed =
               params.bracketed ??
@@ -711,7 +713,7 @@ export function createProcessTool(
             inputAction === "paste"
               ? `Pasted ${params.text?.length ?? 0} chars to session ${sessionId}.`
               : inputAction === "submit"
-                ? `Submitted session ${sessionId} (sent CR).`
+                ? `Submitted session ${sessionId} (sent ${payload === "\r" ? "CR" : "LF"}).`
                 : `Wrote ${Buffer.byteLength(params.data ?? "", "utf8")} bytes to session ${sessionId}${
                     params.eof ? " (stdin closed)" : ""
                   }.`;
