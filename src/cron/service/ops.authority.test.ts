@@ -34,6 +34,35 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 
 describe("scheduled tool policy provenance", () => {
   it.each(["update", "declarative"] as const)(
+    "retires an unsealed app grant when instructions change through %s",
+    async (mode) => {
+      const { storePath } = await makeStorePath();
+      const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+      const runtimeAuthority = {
+        version: 1 as const,
+        runtimeId: "fixture-runtime",
+        namespace: "fixture-calendar",
+        payload: { account: "original-account" },
+      };
+      const input = {
+        ...jobInput,
+        ...(mode === "declarative" ? { declarationKey: "fixture:unsealed-app-authority" } : {}),
+        payload: { ...jobInput.payload, toolsAllow: ["calendar_search"] },
+      };
+      const created = await add(state, input, { captureRuntimeAuthority: () => runtimeAuthority });
+      const payload = { ...input.payload, message: "Different instructions" };
+      if (mode === "update") {
+        await update(state, created.id, { payload });
+      } else {
+        await add(state, { ...input, payload });
+      }
+      const saved = (await loadCronStore(storePath)).jobs[0];
+      expect(saved?.runtimeAuthority).toBeUndefined();
+      expect(saved?.runtimeAuthorityRecoveryRequired).toBe(true);
+    },
+  );
+
+  it.each(["update", "declarative"] as const)(
     "requires the saved requester before replacing an app grant through %s",
     async (mode) => {
       const { storePath } = await makeStorePath();

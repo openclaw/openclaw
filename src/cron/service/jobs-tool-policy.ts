@@ -651,7 +651,8 @@ export function reconcileRuntimeAuthority(params: {
   if (
     params.explicitlyMutatesToolsAllow &&
     (!params.previousJob ||
-      !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow))
+      !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow) ||
+      resolveCronExecutionChanges(params.previousJob, params.job).executionChanged)
   ) {
     if (params.job.runtimeAuthority) {
       params.job.runtimeAuthorityRecoveryRequired = true;
