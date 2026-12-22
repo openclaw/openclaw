@@ -186,6 +186,21 @@ it("marks selecting the agent default as non-default when a channel primary over
   expect(channelSelected.selection).toMatchObject({
     provider: "google",
     model: "channel-model",
+    isDefault: false,
+  });
+
+  const matchingChannel = resolveModelDirectiveSelection({
+    ...base,
+    raw: "openai/safe",
+    primaryProvider: "openai",
+    primaryModel: "safe",
+    aliasIndex,
+    allowedModelKeys: policy.allowedKeys,
+    modelPolicy: policy,
+  });
+  expect(matchingChannel.selection).toMatchObject({
+    provider: "openai",
+    model: "safe",
     isDefault: true,
   });
 

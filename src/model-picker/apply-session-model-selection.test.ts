@@ -23,15 +23,16 @@ const persistedSession = useSelectionStore("openclaw-model-picker-profile-");
 const { lifecycleEvents, expectNoSelectionEffects } = useSelectionEffects();
 
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { applySessionModelSelection as applySdkModelSelection } from "../plugin-sdk/model-session-runtime.js";
 import {
   applySessionModelSelectionInternal as applySessionModelSelection,
-  type ApplySessionModelSelectionParams,
+  type InternalApplySessionModelSelectionParams,
 } from "./apply-session-model-selection.js";
 
 const { catalog, createEntry, createSelectedEntry, createParams, createFixtureParams } =
   createModelSelectionInputs();
 
-function select(overrides: Partial<ApplySessionModelSelectionParams>) {
+function select(overrides: Partial<InternalApplySessionModelSelectionParams>) {
   return applySessionModelSelection(createParams(overrides));
 }
 
@@ -491,6 +492,52 @@ it("persists an explicit agent-default selection over a differing channel wildca
     request: createRequest("anthropic", "claude-opus-4-6", { isDefault: false }),
   });
   expect(selected).toMatchObject({
+    status: "applied",
+    provider: "anthropic",
+    model: "claude-opus-4-6",
+  });
+  expect(loadSessionEntryReadOnly(target)).toMatchObject({
+    providerOverride: "anthropic",
+    modelOverride: "claude-opus-4-6",
+    modelOverrideSource: "user",
+  });
+
+  const channelSelected = await select({
+    ...target,
+    cfg,
+    sessionEntry: loadSessionEntryReadOnly(target) ?? target.sessionEntry,
+    defaultProvider: "anthropic",
+    defaultModel: "claude-opus-4-6",
+    primaryProvider: "openai",
+    primaryModel: "gpt-4o",
+    currentProvider: "anthropic",
+    currentModel: "claude-opus-4-6",
+    request: createRequest("openai", "gpt-4o", { isDefault: false }),
+  });
+  expect(channelSelected).toMatchObject({
+    status: "applied",
+    provider: "openai",
+    model: "gpt-4o",
+  });
+  expect(loadSessionEntryReadOnly(target)).toMatchObject({
+    providerOverride: "openai",
+    modelOverride: "gpt-4o",
+    modelOverrideSource: "user",
+  });
+
+  const sdkSelected = await applySdkModelSelection(
+    createParams({
+      ...target,
+      cfg,
+      sessionEntry: loadSessionEntryReadOnly(target) ?? target.sessionEntry,
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-6",
+      currentProvider: "openai",
+      currentModel: "gpt-4o",
+      request: createRequest("anthropic", "claude-opus-4-6", { isDefault: false }),
+    }),
+  );
+  expect(sdkSelected).toMatchObject({
     status: "applied",
     provider: "anthropic",
     model: "claude-opus-4-6",

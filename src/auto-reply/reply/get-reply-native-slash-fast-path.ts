@@ -374,9 +374,13 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   const sessionModelSelectionLocked = isModelSelectionLocked(targetSessionEntry);
   const hasResolvedTurnModelOverride =
     !sessionModelSelectionLocked && Boolean(normalizeOptionalString(params.opts?.modelOverride));
+  const isNativeModelCommand =
+    command.isAuthorizedSender &&
+    (command.commandBodyNormalized === "/model" ||
+      command.commandBodyNormalized.startsWith("/model "));
   let selectedChannelModel: ReturnType<typeof resolveModelRefFromString> = null;
   if (
-    needsToolsModelSelection &&
+    (needsToolsModelSelection || isNativeModelCommand) &&
     params.cfg.channels?.modelByChannel &&
     !hasResolvedTurnModelOverride &&
     !sessionModelSelectionLocked
@@ -421,7 +425,12 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
           primaryModel: selectedChannelModel?.ref.model ?? params.defaultModel,
           hasResolvedTurnModelOverride,
         }
-      : {}),
+      : selectedChannelModel
+        ? {
+            primaryProvider: selectedChannelModel.ref.provider,
+            primaryModel: selectedChannelModel.ref.model,
+          }
+        : {}),
   });
   if (directiveResult.kind === "reply") {
     return { handled: true, reply: markCommandReplyForDelivery(directiveResult.reply) };

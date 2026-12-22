@@ -350,7 +350,6 @@ it("keeps explicit agent-default selection across turns and reload under a chann
           [defaultLabel]: { alias: "primary-alias" },
           [wildcardLabel]: {},
         },
-        modelPolicy: { allow: ["*/*"] },
         workspace: state.workspaceDir,
       },
     },
@@ -380,10 +379,13 @@ it("keeps explicit agent-default selection across turns and reload under a chann
   };
 
   for (const directiveRaw of [defaultLabel, "primary-alias"]) {
-    const entry = turn.createTurnModelEntry({
+    const entry: SessionEntry = {
+      ...turn.createTurnModelEntry({
+        channel: "discord",
+        groupId: "wildcard-room",
+      }),
       chatType: "channel",
-      groupId: "wildcard-room",
-    });
+    };
     const resolved = await resolveModelSelectionFromDirective({
       directives: parseInlineSessionDirectives(`/model ${directiveRaw}`),
       cfg,

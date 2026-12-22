@@ -70,6 +70,11 @@ export function resolveModelDirectiveSelection(params: {
     params.primaryProvider !== undefined || params.primaryModel !== undefined
       ? params.primaryModel
       : defaultModel;
+  const hasDifferingChannelPrimary =
+    effectiveDefaultModel !== undefined &&
+    (defaultModel === undefined ||
+      modelKey(effectiveDefaultProvider, effectiveDefaultModel) !==
+        modelKey(defaultProvider, defaultModel));
   const rawTrimmed = raw.trim();
   const allows = (ref: ModelRef) =>
     policy.allows(ref) && (params.operatorModelPolicy?.allows(ref) ?? true);
@@ -80,7 +85,10 @@ export function resolveModelDirectiveSelection(params: {
   ): ModelDirectiveSelection => ({
     provider,
     model,
-    isDefault: provider === effectiveDefaultProvider && model === effectiveDefaultModel,
+    isDefault:
+      !hasDifferingChannelPrimary &&
+      defaultModel !== undefined &&
+      modelKey(provider, model) === modelKey(defaultProvider, defaultModel),
     ...(alias ? { alias } : undefined),
   });
 

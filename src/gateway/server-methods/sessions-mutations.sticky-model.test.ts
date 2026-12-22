@@ -433,6 +433,38 @@ describe("sessions.patch sticky model persistence", () => {
     },
   );
 
+  it.each(["agent", "global"] as const)(
+    "preserves concrete pin and persists the named channel model with %s scope under a differing channel wildcard",
+    async (scope) => {
+      cfg.agents!.defaults!.modelSelectionScope = scope;
+      cfg.channels = {
+        modelByChannel: {
+          discord: { "*": "openai/gpt-5.6-sol" },
+        },
+      };
+      const sessionKey = `agent:main:discord:channel:sticky-wildcard-${scope}`;
+      await seedSession(sessionKey, {
+        sessionId: `session-sticky-wildcard-${scope}`,
+        chatType: "channel",
+        groupId: `sticky-wildcard-${scope}`,
+      });
+
+      expect((await patchSession({ key: sessionKey, model: "openai/gpt-5.6-sol" }))[0]).toBe(true);
+      expect(readSession(sessionKey)).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-5.6-sol",
+        modelOverrideSource: "user",
+      });
+      await vi.waitFor(() => expect(persistedConfig).toBeDefined());
+      expect(persistedConfig?.agents?.defaults?.model).toBe(
+        scope === "global" ? "openai/gpt-5.6-sol" : defaultConfig.agents.defaults.model,
+      );
+      if (scope === "agent") {
+        expect(persistedConfig?.agents?.entries?.main?.model).toBe("openai/gpt-5.6-sol");
+      }
+    },
+  );
+
   it.each(["model", "agentRuntime"] as const)(
     "clears the %s pin and invalidates the catalog without changing other pins",
     async (field) => {

@@ -564,7 +564,7 @@ function* projectSessionPatchSteps(
         defaultProvider:
           (statusModelPatch && next.providerOverride?.trim()) || selectionDefault?.provider,
         defaultModel: selectionDefault?.model,
-        effectiveDefault: channelDefault,
+        channelDefault,
         subagentModelHint,
         preparedModelSelection: params.preparedModelSelection,
       });

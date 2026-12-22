@@ -23,6 +23,7 @@ import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
   getModelRefStatus,
+  modelKey,
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveAllowedModelRef,
   resolveDefaultModelForAgent,
@@ -47,9 +48,35 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolveSessionChannelModelRef } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
+
+function resolveSessionPatchEffectiveModelRef(params: {
+  cfg: OpenClawConfig;
+  entry: SessionEntry;
+  agentId: string;
+  sessionKey?: string;
+}): ModelRef | undefined {
+  const resolved = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  if (
+    !params.entry.modelOverride &&
+    !params.entry.providerOverride &&
+    params.cfg.channels?.modelByChannel
+  ) {
+    return (
+      resolveSessionChannelModelRef({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry: params.entry,
+        sessionKey: params.sessionKey,
+        defaultProvider: resolved?.provider ?? DEFAULT_PROVIDER,
+      }) ?? resolved
+    );
+  }
+  return resolved;
+}
 
 export function createSessionAccessProgramValidation(params: {
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
@@ -104,7 +131,12 @@ export function persistSessionPatchModelSelection(params: {
     sessionKey: params.sessionKey,
     agentId: params.targetAgentId,
   });
-  const resolved = resolveSessionModelRef(params.cfg, params.entry, agentId);
+  const resolved = resolveSessionPatchEffectiveModelRef({
+    cfg: params.cfg,
+    entry: params.entry,
+    agentId,
+    sessionKey: params.sessionKey,
+  });
   if (!resolved) {
     return;
   }
@@ -131,7 +163,12 @@ export function refreshSessionPatchQueuedSelection(params: {
   }
   const { cfg, entry, target, agentId } = params;
   const { sessionKey } = target;
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  const model = resolveSessionPatchEffectiveModelRef({
+    cfg,
+    entry,
+    agentId,
+    sessionKey,
+  });
   if (!model) {
     return;
   }
@@ -176,7 +213,7 @@ export function resolveSessionPatchModelSelection(params: {
   raw: string;
   defaultProvider?: string;
   defaultModel: string | undefined;
-  effectiveDefault?: ModelRef;
+  channelDefault?: ModelRef;
   subagentModelHint?: string;
   preparedModelSelection?: ModelRef;
 }):
@@ -186,9 +223,16 @@ export function resolveSessionPatchModelSelection(params: {
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
   const { model: modelWithoutProfile, profile } = splitTrailingAuthProfile(params.raw);
   const configuredDefault = resolveDefaultModelForAgent({ cfg, agentId });
-  const effectiveDefault = params.effectiveDefault ?? configuredDefault;
+  const hasDifferingChannelDefault =
+    params.channelDefault !== undefined &&
+    (configuredDefault === undefined ||
+      modelKey(params.channelDefault.provider, params.channelDefault.model) !==
+        modelKey(configuredDefault.provider, configuredDefault.model));
   const isDefault = (ref: ModelRef) =>
-    ref.provider === effectiveDefault?.provider && ref.model === effectiveDefault.model;
+    !hasDifferingChannelDefault &&
+    configuredDefault !== undefined &&
+    modelKey(ref.provider, ref.model) ===
+      modelKey(configuredDefault.provider, configuredDefault.model);
   const policy = {
     cfg,
     agentId,
@@ -365,7 +409,13 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   if (modelError) {
     return { ok: false, error: modelError };
   }
-  const model = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
+  const sessionKey = params.placement?.sessionKey ?? params.patch.key;
+  const model = resolveSessionPatchEffectiveModelRef({
+    cfg: params.cfg,
+    entry: params.entry,
+    agentId: params.agentId,
+    sessionKey,
+  });
   if (!model && preparesRuntimeSelection) {
     return invalid(NO_MODEL_CONFIGURED_MESSAGE);
   }
@@ -377,7 +427,12 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       params.validateInheritedRuntime)
   ) {
     const previousModel = params.expectedEntry
-      ? resolveSessionModelRef(params.cfg, params.expectedEntry, params.agentId)
+      ? resolveSessionPatchEffectiveModelRef({
+          cfg: params.cfg,
+          entry: params.expectedEntry,
+          agentId: params.agentId,
+          sessionKey,
+        })
       : undefined;
     const requestedProfile =
       typeof params.patch.model === "string"

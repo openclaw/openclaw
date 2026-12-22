@@ -78,8 +78,6 @@ export type ApplySessionModelSelectionParams = {
   allowCreate?: boolean;
   defaultProvider: string;
   defaultModel: string | undefined;
-  primaryProvider?: string;
-  primaryModel?: string | undefined;
   currentProvider?: string;
   currentModel?: string;
   modelPolicy?: Omit<ModelVisibilityPolicy, "catalog">;
@@ -94,6 +92,8 @@ export type ApplySessionModelSelectionParams = {
 };
 
 export type InternalApplySessionModelSelectionParams = ApplySessionModelSelectionParams & {
+  primaryProvider?: string;
+  primaryModel?: string | undefined;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   nativeCommitValidation?: true;
 };
@@ -198,17 +198,19 @@ export async function applySessionModelSelectionInternal(
           }
         : undefined
       : channelDefault;
-  const effectiveDefaultProvider = explicitChannelPrimary?.provider ?? params.defaultProvider;
-  const effectiveDefaultModel =
-    explicitChannelPrimary !== undefined ? explicitChannelPrimary.model : params.defaultModel;
+  const hasDifferingChannelPrimary =
+    explicitChannelPrimary !== undefined &&
+    (params.defaultModel === undefined ||
+      modelKey(explicitChannelPrimary.provider, explicitChannelPrimary.model) !==
+        modelKey(params.defaultProvider, params.defaultModel));
   const selectedRef = resetToDefault
     ? resolveOperatorModelDefault({
         cfg: params.cfg,
         agentId: params.agentId,
         policy: operatorAuthority?.modelPolicy,
-        model:
-          explicitChannelPrimary ??
-          resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId }),
+        model: hasDifferingChannelPrimary
+          ? explicitChannelPrimary
+          : resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId }),
         allows: policy.allows,
       })
     : params.request;
@@ -239,8 +241,9 @@ export async function applySessionModelSelectionInternal(
     model: selectedRef.model,
     isDefault:
       resetToDefault ||
-      (effectiveDefaultModel !== undefined &&
-        normalizedModelKey === modelKey(effectiveDefaultProvider, effectiveDefaultModel)),
+      (!hasDifferingChannelPrimary &&
+        params.defaultModel !== undefined &&
+        normalizedModelKey === modelKey(params.defaultProvider, params.defaultModel)),
   };
   if (!resetToDefault && !policy.allows(request)) {
     return rejectNotAllowed(request.provider, request.model);

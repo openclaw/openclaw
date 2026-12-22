@@ -760,4 +760,85 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
 
     expect(handleCommandsMock).toHaveBeenCalledTimes(1);
   });
+
+  it("persists native /model <agent-default> over a differing Discord channel wildcard and resets to the wildcard on /model default", async () => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-wildcard-"), "sessions.json");
+    const sessionKey = "agent:main:discord:channel:wildcard-native";
+    await replaceSessionEntry({ sessionKey, storePath }, {
+      sessionId: "native-wildcard-1",
+      updatedAt: 1,
+      chatType: "channel",
+      groupId: "wildcard-native",
+    } as SessionEntry);
+    handleCommandsMock.mockResolvedValue({ shouldContinue: true, reply: undefined });
+    const cfg = markCompleteReplyConfig({
+      session: { store: storePath },
+      agents: {
+        defaults: {
+          model: { primary: "openai/gpt-5.5" },
+          models: {
+            "openai/gpt-5.5": { alias: "default-alias" },
+            "anthropic/claude-fable-5": {},
+          },
+        },
+      },
+      channels: {
+        modelByChannel: {
+          discord: { "*": "anthropic/claude-fable-5" },
+        },
+      },
+    } as OpenClawConfig);
+    const aliasIndex = {
+      byAlias: new Map([
+        [
+          "default-alias",
+          { alias: "default-alias", ref: { provider: "openai", model: "gpt-5.5" } },
+        ],
+      ]),
+      byKey: new Map([["openai/gpt-5.5", ["default-alias"]]]),
+    };
+
+    const selectResult = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/model openai/gpt-5.5", {
+        Provider: "discord",
+        Surface: "discord",
+        ChatType: "channel",
+        CommandTargetSessionKey: sessionKey,
+      }),
+      cfg,
+      aliasIndex,
+    });
+    expect(selectResult).toEqual({
+      handled: true,
+      reply: expect.objectContaining({
+        text: expect.stringContaining("Model set to openai/gpt-5.5"),
+      }),
+    });
+    expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.5",
+      modelOverrideSource: "user",
+    });
+
+    const resetResult = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/model default", {
+        Provider: "discord",
+        Surface: "discord",
+        ChatType: "channel",
+        CommandTargetSessionKey: sessionKey,
+      }),
+      cfg,
+      aliasIndex,
+    });
+    expect(resetResult).toEqual({
+      handled: true,
+      reply: expect.objectContaining({
+        text: expect.stringContaining("anthropic/claude-fable-5"),
+      }),
+    });
+    const afterReset = loadSessionEntry({ sessionKey, storePath });
+    expect(afterReset?.providerOverride).toBeUndefined();
+    expect(afterReset?.modelOverride).toBeUndefined();
+    expect(afterReset?.modelOverrideSource).toBe("default");
+  });
 });
