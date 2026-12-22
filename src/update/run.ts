@@ -42,7 +42,6 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -58,6 +57,7 @@ import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
+import { cleanUpReleases } from "./release-cleanup.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
@@ -68,7 +68,6 @@ import {
 import {
   acquireUpdateLock,
   allocateStaging,
-  collectReleases,
   createTrialPending,
   hasReleaseUpdateOwner,
   publishStaging,
@@ -356,12 +355,7 @@ export async function prepareUpdate(params: {
       if (pinRefusal) {
         return await fail(pinRefusal.reason, pinRefusal.message);
       }
-      const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
-        (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
-      );
-      for (const warning of collected.warnings) {
-        createSubsystemLogger("update").warn(warning);
-      }
+      await cleanUpReleases(prefix, params.runId, { env, keep });
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
@@ -480,6 +474,7 @@ export async function prepareUpdate(params: {
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
+        params.signal?.throwIfAborted();
         return await fail(
           prepared.reason,
           firstSwitch

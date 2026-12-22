@@ -382,7 +382,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             progressCardError: this.detailsProgressCardError ?? undefined,
             showTaskProgress: this.showTaskProgress,
             desktopPresentation: {
-              peopleLabel: t("chat.mobileDetails.people"),
+              peopleLabel: t("chat.sessionHeader.participants"),
               outputsLabel: t("chat.mobileDetails.outputs"),
               subagentsWorkingLabel: t("chat.subagentsPanel.desktopWorking"),
             },

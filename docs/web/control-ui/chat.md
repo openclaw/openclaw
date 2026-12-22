@@ -142,16 +142,16 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Drop WAV or MP3 files into Chat or New Session to send sound, even with Labs off. If the destination can’t accept audio or uploads exceed 16 MiB combined, [ordinary file handling](/nodes/audio) applies to the whole batch.
+Look for **Audio input** in the model picker. Support varies by connection. Drop WAV or MP3 files in Chat or New Session, even with Labs off. Unsupported destinations or uploads totaling over 16 MiB use [ordinary file handling](/nodes/audio) for the whole batch.
 
-**Settings → Labs → Audio recordings** controls only the microphone. It’s off by default. When enabled:
+**Settings → Labs → Audio recordings** affects only the microphone (off by default). When enabled:
 
-- **Record audio** captures a clip. Press **Send** while recording, stop to review, or **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
-- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including in remote workspaces and device folders.
+- **Record audio** captures a clip. **Send** while recording, stop to review, or press **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
+- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including remote workspaces and device folders.
 
 The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
 
-Messages with recordings share a 16 MiB audio limit. Smaller attachment limits still apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
+Recordings share 16 MiB per message. Lower provider and attachment limits apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
 
 ### Voice dictation
 
@@ -419,6 +419,8 @@ The header's **Panels** control opens session tools such as Files, Terminal, Bro
 ### Session details
 
 **Details** groups environment, context, people, pull requests, subagents, automations, outputs, and task progress. On wide panes it docks automatically as a right column; on narrow ones select **Details** for an overlay, or on mobile tap the conversation title. Closing it explicitly keeps it closed for that conversation.
+
+On desktop, **Participants** keeps the people list and profile links together. When at least two signed-in people have sent messages, hover over or select the message bubble to see their recorded counts, highest first. The total includes your messages and excludes agent replies. Older sessions may have incomplete counts. The bubble stays hidden when the participant list is incomplete.
 
 Task progress cards show the current step. The options menu offers **Refresh task progress**, **Hide this card**, and **Don’t show task progress again**; toggle **Show task progress cards** in **Settings → Appearance → Chat**. Hiding a card does not stop work or delete saved progress. See [Task progress cards](/tools/progress-card#where-the-card-appears).
 

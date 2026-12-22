@@ -208,7 +208,7 @@ export function rememberStateSchemaVersionAdmission(
   facts: StateSchemaVersionFacts,
 ): void {
   const schema = getStateSchemaFacts(database);
-  if (!schema) {
+  if (!schema || ("userVersion" in schema && schema.userVersion !== facts.userVersion)) {
     return;
   }
   rememberConnectionVersion(database, { schema, facts });
