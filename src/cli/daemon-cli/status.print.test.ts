@@ -873,7 +873,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
+      `Fix: Stop the Gateway, run \`${formatCliCommand("openclaw plugins update whatsapp")}\`, then start the Gateway again, even if the update fails.`,
     );
   });
 
