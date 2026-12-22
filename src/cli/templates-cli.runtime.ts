@@ -556,6 +556,8 @@ async function runTemplatesAddFromSource(
       runtime.log(`Workspace: ${workspace}`);
     } else if (addResult.configCommitted) {
       runtime.error(sanitizeTerminalText(`Check agent ${finalId}: ${workspace}`));
+    } else if (addResult.workspaceCreated) {
+      runtime.error(sanitizeTerminalText(`Check workspace: ${workspace}`));
     }
     if (addResult.error) {
       runtime.error(addResult.error.message);
