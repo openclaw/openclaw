@@ -75,6 +75,7 @@ const CLICKCLACK_CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 const CLICKCLACK_CORRELATION_ID_HEADER = "X-Correlation-ID";
 const CLICKCLACK_INBOUND_JSON_LIMIT_BYTES = 16 * 1024 * 1024;
 const CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
+const CLICKCLACK_REQUEST_TIMEOUT_MS = 30_000;
 const CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS = 15_000;
 const CLICKCLACK_MESSAGE_PAGE_LIMIT = 200;
 const CLICKCLACK_DISCUSSION_ROOT_PAGE_LIMIT = 8;
@@ -125,12 +126,27 @@ export function normalizeClickClackCorrelationId(value: unknown): string | undef
   return normalized;
 }
 
+function combineRequestSignals(
+  ...signals: Array<AbortSignal | null | undefined>
+): AbortSignal | undefined {
+  const active = signals.filter((signal): signal is AbortSignal => signal != null);
+  if (active.length === 0) {
+    return undefined;
+  }
+  if (active.length === 1) {
+    return active[0];
+  }
+  return AbortSignal.any(active);
+}
+
 export function createClickClackClient(options: {
   baseUrl: string;
   token: string;
   correlationId?: string;
   fetch?: typeof fetch;
   beforeRequest?: () => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }) {
   const baseUrl = options.baseUrl.replace(/\/$/, "");
   const ssrfPolicy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl);
@@ -155,16 +171,22 @@ export function createClickClackClient(options: {
     if (init.body && !(init.body instanceof FormData)) {
       requestHeaders.set("Content-Type", "application/json");
     }
+    const timeoutMs =
+      requestOptions.timeoutMs ?? options.timeoutMs ?? CLICKCLACK_REQUEST_TIMEOUT_MS;
+    const signal = combineRequestSignals(
+      options.signal,
+      init.signal,
+      !init.signal ? AbortSignal.timeout(timeoutMs) : undefined,
+    );
     const { response, release } = await captureEffectAuthority().initiate(() => {
       return fetchWithSsrFGuard({
         url: `${baseUrl}${path}`,
         fetchImpl: options.fetch,
         beforeRequest: options.beforeRequest,
+        ...(signal ? { signal } : {}),
         init: {
           ...init,
-          ...(requestOptions.timeoutMs !== undefined && !init.signal
-            ? { signal: AbortSignal.timeout(requestOptions.timeoutMs) }
-            : {}),
+          ...(signal ? { signal } : {}),
           headers: requestHeaders,
         },
         policy: ssrfPolicy,

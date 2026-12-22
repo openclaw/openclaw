@@ -158,3 +158,35 @@ it.each([true, false])(
     }
   },
 );
+
+it("stops promptly on abort when the ClickClack server hangs without sending headers", async () => {
+  let receivedRequest!: () => void;
+  const requestSeen = new Promise<void>((resolve) => {
+    receivedRequest = resolve;
+  });
+  const server = createServer((_req, _res) => {
+    receivedRequest();
+  });
+  const port = await listenOnLoopback(server);
+  const abort = new AbortController();
+  const ctx = createGatewayContext(abort.signal, {
+    apiBaseUrl: `http://127.0.0.1:${port}`,
+    workspace: "wsp_1",
+    reconnectMs: 5,
+    commandMenu: false,
+  });
+  const run = startClickClackGatewayAccount(ctx);
+  try {
+    await requestSeen;
+    abort.abort();
+    await expect(run).resolves.toBeUndefined();
+    expect(ctx.setStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accountId: "default", running: false, connected: false }),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+});

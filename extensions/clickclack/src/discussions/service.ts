@@ -81,7 +81,11 @@ export class ClickClackDiscussionService {
     this.#runtime = runtime;
     this.#store = getClickClackDiscussionBindingStore(runtime);
     this.#clientFactory = (account) =>
-      createClickClackClient({ baseUrl: account.apiEndpoint, token: account.token });
+      createClickClackClient({
+        baseUrl: account.apiEndpoint,
+        token: account.token,
+        signal: this.#scheduler?.signal,
+      });
     this.#detachedBindings = new DetachedDiscussionBindingRetention({
       runtime,
       store: this.#store,

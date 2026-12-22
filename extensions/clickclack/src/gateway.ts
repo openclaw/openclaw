@@ -10,7 +10,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, truncateCodePoints } from "openclaw/plugin-sdk/text-utility-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import { startWebSocketKeepalive } from "openclaw/plugin-sdk/websocket-runtime";
+import { startWebSocketKeepalive, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { resolveClickClackInboundAccess } from "./access.js";
 import {
   ClickClackHttpError,
@@ -117,104 +117,111 @@ export async function startClickClackGatewayAccount(
   const client = createClickClackClient({
     baseUrl: configuredAccount.apiEndpoint,
     token: configuredAccount.token,
+    signal: ctx.abortSignal,
   });
-  const workspaceId = await resolveWorkspaceId(client, configuredAccount.workspace);
-  const me = await client.me();
-  const account = {
-    ...configuredAccount,
-    workspace: workspaceId,
-    botUserId: configuredAccount.botUserId ?? me.id,
-    botHandle: me.handle,
-  };
-  const processIncomingEvent = async (event: ClickClackEvent) => {
-    const { abortSignal, cfg: config, log } = ctx;
-    const botUserId = account.botUserId;
-    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext;
-    if (event.type !== "message.created" && event.type !== "thread.reply_created") {
-      return;
-    }
-    if (abortSignal.aborted || payloadString(event, "author_id") === botUserId) {
-      return;
-    }
-    const correlationId = normalizeClickClackCorrelationId(event.payload?.correlation_id);
-    const messageClient = correlationId
-      ? createClickClackClient({
-          baseUrl: account.apiEndpoint,
-          token: account.token,
-          correlationId,
-        })
-      : client;
-    const message = await resolveEventMessage({ client: messageClient, event });
-    if (!message) {
-      log?.warn?.(
-        `[${account.accountId}] skipped unreadable ClickClack message before agent dispatch: ` +
-          `type=${event.type} messageId=${payloadString(event, "message_id") || "unknown"}`,
-      );
-      return;
-    }
-    if (abortSignal.aborted || message.author_id === botUserId) {
-      return;
-    }
-    const access = await resolveClickClackInboundAccess({
-      account,
-      config,
-      message,
-    });
-    if (abortSignal.aborted) {
-      return;
-    }
-    if (!access.shouldDispatch) {
-      log?.info(
-        `[${account.accountId}] skipped ClickClack message before agent dispatch: ` +
-          `kind=${message.direct_conversation_id ? "dm" : "group"} ` +
-          `requireMention=${access.requireMention ?? "unknown"} ` +
-          `wasMentioned=${access.mentionFacts.wasMentioned} ` +
-          `hasAnyMention=${access.mentionFacts.hasAnyMention ?? "unknown"} ` +
-          `commandAuthorized=${access.commandAuthorized}`,
-      );
-      return;
-    }
-    await handleClickClackInbound({
-      account,
-      config,
-      message,
-      access,
-      buildContext,
-      ...(correlationId ? { correlationId } : {}),
-    });
-  };
-  if (account.commandMenu) {
-    try {
-      const specs = listNativeCommandSpecsForConfig(ctx.cfg, { provider: "clickclack" });
-      const commands = mapNativeCommandSpecsToClickClackMenu(specs, ctx.log);
-      await client.setBotCommands(commands);
-    } catch (error) {
-      const status = error instanceof ClickClackHttpError ? error.status : undefined;
-      const messagePrefix = `[${account.accountId}] ClickClack command menu sync`;
-      if (status === 403) {
-        ctx.log?.warn?.(
-          `${messagePrefix} skipped: ${formatErrorMessage(error)}; verify token/workspace command permissions or set commandMenu: false if menus are not needed`,
+  let statusStarted = false;
+  try {
+    const workspaceId = await resolveWorkspaceId(client, configuredAccount.workspace);
+    const me = await client.me();
+    const account = {
+      ...configuredAccount,
+      workspace: workspaceId,
+      botUserId: configuredAccount.botUserId ?? me.id,
+      botHandle: me.handle,
+    };
+    const processIncomingEvent = async (event: ClickClackEvent) => {
+      const { abortSignal, cfg: config, log } = ctx;
+      const botUserId = account.botUserId;
+      const buildContext = (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext;
+      if (event.type !== "message.created" && event.type !== "thread.reply_created") {
+        return;
+      }
+      if (abortSignal.aborted || payloadString(event, "author_id") === botUserId) {
+        return;
+      }
+      const correlationId = normalizeClickClackCorrelationId(event.payload?.correlation_id);
+      const messageClient = correlationId
+        ? createClickClackClient({
+            baseUrl: account.apiEndpoint,
+            token: account.token,
+            correlationId,
+            signal: ctx.abortSignal,
+          })
+        : client;
+      const message = await resolveEventMessage({ client: messageClient, event });
+      if (!message) {
+        log?.warn?.(
+          `[${account.accountId}] skipped unreadable ClickClack message before agent dispatch: ` +
+            `type=${event.type} messageId=${payloadString(event, "message_id") || "unknown"}`,
         );
-      } else if (status === 404) {
-        ctx.log?.debug?.(
-          `${messagePrefix} skipped: server does not support /api/bots/self/commands`,
+        return;
+      }
+      if (abortSignal.aborted || message.author_id === botUserId) {
+        return;
+      }
+      const access = await resolveClickClackInboundAccess({
+        account,
+        config,
+        message,
+      });
+      if (abortSignal.aborted) {
+        return;
+      }
+      if (!access.shouldDispatch) {
+        log?.info(
+          `[${account.accountId}] skipped ClickClack message before agent dispatch: ` +
+            `kind=${message.direct_conversation_id ? "dm" : "group"} ` +
+            `requireMention=${access.requireMention ?? "unknown"} ` +
+            `wasMentioned=${access.mentionFacts.wasMentioned} ` +
+            `hasAnyMention=${access.mentionFacts.hasAnyMention ?? "unknown"} ` +
+            `commandAuthorized=${access.commandAuthorized}`,
         );
-      } else {
-        ctx.log?.warn?.(`${messagePrefix} failed: ${formatErrorMessage(error)}`);
+        return;
+      }
+      await handleClickClackInbound({
+        account,
+        config,
+        message,
+        access,
+        buildContext,
+        ...(correlationId ? { correlationId } : {}),
+      });
+    };
+    if (account.commandMenu) {
+      try {
+        const specs = listNativeCommandSpecsForConfig(ctx.cfg, { provider: "clickclack" });
+        const commands = mapNativeCommandSpecsToClickClackMenu(specs, ctx.log);
+        await client.setBotCommands(commands);
+      } catch (error) {
+        if (ctx.abortSignal.aborted) {
+          return;
+        }
+        const status = error instanceof ClickClackHttpError ? error.status : undefined;
+        const messagePrefix = `[${account.accountId}] ClickClack command menu sync`;
+        if (status === 403) {
+          ctx.log?.warn?.(
+            `${messagePrefix} skipped: ${formatErrorMessage(error)}; verify token/workspace command permissions or set commandMenu: false if menus are not needed`,
+          );
+        } else if (status === 404) {
+          ctx.log?.debug?.(
+            `${messagePrefix} skipped: server does not support /api/bots/self/commands`,
+          );
+        } else {
+          ctx.log?.warn?.(`${messagePrefix} failed: ${formatErrorMessage(error)}`);
+        }
       }
     }
-  }
-  ctx.setStatus({
-    accountId: account.accountId,
-    running: true,
-    lifecycle: "starting",
-    configured: true,
-    enabled: account.enabled,
-    baseUrl: account.baseUrl,
-  });
-  let afterCursor = "";
-  let initialized = false;
-  try {
+    ctx.setStatus({
+      accountId: account.accountId,
+      running: true,
+      lifecycle: "starting",
+      configured: true,
+      enabled: account.enabled,
+      baseUrl: account.baseUrl,
+    });
+    statusStarted = true;
+    let afterCursor = "";
+    let initialized = false;
     while (!ctx.abortSignal.aborted) {
       if (!initialized) {
         const page = await client.eventPage(workspaceId, { includeTail: true });
@@ -292,7 +299,14 @@ export async function startClickClackGatewayAccount(
           }
         };
         const abort = () => {
-          socket.close();
+          if (
+            socket.readyState === WebSocket.CONNECTING &&
+            typeof socket.terminate === "function"
+          ) {
+            socket.terminate();
+          } else {
+            socket.close();
+          }
           finishSocketCycle();
         };
         ctx.abortSignal.addEventListener("abort", abort, { once: true });
@@ -361,16 +375,16 @@ export async function startClickClackGatewayAccount(
         });
       });
       if (!ctx.abortSignal.aborted) {
-        try {
-          await sleepWithAbort(account.reconnectMs, ctx.abortSignal);
-        } catch (error) {
-          if (!ctx.abortSignal.aborted) {
-            throw error;
-          }
-        }
+        await sleepWithAbort(account.reconnectMs, ctx.abortSignal);
       }
     }
+  } catch (error) {
+    if (!ctx.abortSignal.aborted) {
+      throw error;
+    }
   } finally {
-    ctx.setStatus(channelStoppedPatch({ accountId: account.accountId }));
+    if (statusStarted || ctx.abortSignal.aborted) {
+      ctx.setStatus(channelStoppedPatch({ accountId: configuredAccount.accountId }));
+    }
   }
 }
