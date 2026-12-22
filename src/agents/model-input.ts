@@ -246,6 +246,9 @@ export function selectedAccountAudioInput(
   if (!profileId || !acceptsAudioBlocks(route.api)) {
     return undefined;
   }
+  if (!decisions.isCurrent()) {
+    return false;
+  }
   const credential = decisions.authStore.profiles[profileId];
   return accountAudioInput(model.provider, model.id, route, {
     profileId,
