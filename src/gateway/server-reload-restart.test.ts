@@ -75,16 +75,12 @@ function createCoordinator(
     ...coordinator,
     logReload,
     requestRecoveryRestart,
-    request: (
-      prepareRuntimeConfig?: GatewayRestartRequestOptions["prepareRuntimeConfig"],
-      requestOptions?: Omit<GatewayRestartRequestOptions, "prepareRuntimeConfig">,
-    ) =>
+    request: (prepareRuntimeConfig?: GatewayRestartRequestOptions["prepareRuntimeConfig"]) =>
       coordinator.requestGatewayRestart(
         restartPlan,
         {},
         {
           prepareRuntimeConfig,
-          ...requestOptions,
         },
       ),
   };
