@@ -618,7 +618,7 @@ The [session-memory hook](/automation/hooks/bundled-hooks#session-memory) saves 
 | `store.vector.enabled`       | `boolean` | `true`  | Use sqlite-vec for vector queries |
 | `store.vector.extensionPath` | `string`  | bundled | Override sqlite-vec path          |
 
-Without sqlite-vec, OpenClaw compares vectors in process. For Bun on macOS, install Homebrew SQLite to enable extension loading; see [Bun SQLite setup](/install/bun-compatibility#sqlite-library-selection) and the `OPENCLAW_SQLITE_LIBRARY` override.
+Without sqlite-vec, OpenClaw compares vectors in process. For Bun on macOS, install Homebrew SQLite to enable extension loading; see [Bun SQLite setup](/install/bun#sqlite-library-selection) and the `OPENCLAW_SQLITE_LIBRARY` override.
 
 ## Index storage
 

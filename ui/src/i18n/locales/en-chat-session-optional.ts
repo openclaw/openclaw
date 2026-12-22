@@ -93,8 +93,6 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        pursuing: "Pursuing goal",
-        active: "Goal active",
         paused: "Goal paused",
         achieved: "Goal achieved",
         blocked: "Goal blocked",
