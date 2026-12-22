@@ -14,6 +14,7 @@ export async function setupInstalledWebSearch(
   invocation: GatewayRequestHandlerOptions,
   target: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
   pluginId: string,
+  loaded: boolean,
 ): Promise<string | undefined> {
   const { context, client } = invocation;
   const cfg = context.getRuntimeConfig();
@@ -33,6 +34,9 @@ export async function setupInstalledWebSearch(
   const provider = plan?.select;
   if (!provider) {
     return plan?.guidance;
+  }
+  if (!loaded) {
+    return `Web search has no provider. Offer to select ${provider} without claiming it is active.`;
   }
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,

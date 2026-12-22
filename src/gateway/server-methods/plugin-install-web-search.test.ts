@@ -48,6 +48,7 @@ it("saves the installed search provider only while the default is still unset", 
         },
         target,
         "example",
+        true,
       );
     const off = registerRuntimeConfigWriteListener((event) => {
       if (event.configPath === state.configPath) {

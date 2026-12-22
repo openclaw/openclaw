@@ -153,12 +153,17 @@ function lifecycleHandler<T>(
         target &&
         plugin?.enabled &&
         newlyInstalled?.includes(plugin.id) &&
-        captured.application?.selectedEntries?.[plugin.id] &&
+        plugin.state === "enabled" &&
         !restartRequired
       ) {
         try {
           const { continueChatAfterPluginInstall } = await import("./plugins-install-chat.js");
-          await continueChatAfterPluginInstall(invocation, target, plugin);
+          await continueChatAfterPluginInstall(
+            invocation,
+            target,
+            plugin,
+            Boolean(captured.application?.selectedEntries?.[plugin.id]),
+          );
         } catch (error) {
           context.logGateway.warn(
             `Could not start post-install chat: ${formatErrorMessage(error)}`,
