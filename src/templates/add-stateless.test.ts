@@ -343,9 +343,11 @@ describe("stateless Template Add", () => {
 
     const plan = await buildPlan();
     const failed = await apply(plan, {
-      getCurrentConfig: () => config,
-      commitConfig: async () => {
-        throw new Error("Config write refused");
+      commitConfig: undefined,
+      configWriteOptions: {
+        beforeCommit: async () => {
+          throw new Error("Config write refused");
+        },
       },
     });
     expect(failed.error).toMatchObject({ code: "add_failed", message: "Config write refused" });

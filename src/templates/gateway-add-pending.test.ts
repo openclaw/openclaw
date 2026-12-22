@@ -2,8 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { isAgentDeletionBlocked } from "../agents/agent-lifecycle-registry.js";
 import { readConfigFileSnapshot } from "../config/config.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  registerRuntimeConfigWriteListener,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   deleteSessionEntryLifecycle,
@@ -289,9 +293,11 @@ it.each([
             expect(committed.agents?.entries).toHaveProperty("fixture-first");
             expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
             setRuntimeConfigSnapshot(committed);
-            await reviveAgentDatabasesAfterConfigCommit(["fixture-first"], (message) => {
-              throw new Error(message);
-            });
+            if (outcome === "admitted-recreated") {
+              await reviveAgentDatabasesAfterConfigCommit(["fixture-first"], (message) => {
+                throw new Error(message);
+              });
+            }
           }
           const entry = loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey });
           expect(entry?.sessionId).toBeTruthy();
@@ -380,8 +386,21 @@ it.each([
           }),
           (facts) => facts.release(),
         );
+        let blockedAtPublication: boolean | undefined;
+        if (outcome === "applied") {
+          cleanup.defer(
+            registerRuntimeConfigWriteListener(({ sourceConfig }) => {
+              if (sourceConfig.agents?.entries?.["fixture-first"]) {
+                blockedAtPublication ??= isAgentDeletionBlocked("fixture-first");
+              }
+            }),
+          );
+        }
         applyInput.planIntegrity = (await reviewPlan()).planIntegrity;
         result = await applyTemplateAddForGateway(applyInput);
+        if (outcome === "applied") {
+          expect(blockedAtPublication).toBe(false);
+        }
         expect(turn.readCurrent(config).target.entry.sessionId).toBe(other.entry.sessionId);
         expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
       }

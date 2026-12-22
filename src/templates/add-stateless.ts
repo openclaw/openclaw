@@ -10,10 +10,12 @@ import { readConfigFileSnapshotForWrite, transformConfigFileWithRetry } from "..
 import { applyConfigOverrides } from "../config/runtime-overrides.js";
 import { copyRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
+import { reviveAgentDatabasesAfterConfigCommit } from "../gateway/server-reload-agent-databases.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { defaultRuntime } from "../runtime.js";
 import type { TemplateInstallOutcome } from "../shared/template-install-notice.js";
 import { runWithAgentCreationClaim } from "../state/agent-creation-claim.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
@@ -80,11 +82,28 @@ function assertWorkspacePathUnchanged(workspace: string): void {
 async function commitConfig(
   transform: Parameters<ConfigCommit>[0],
   options: StatelessTemplateAddOptions,
-  allowedAgentRosterRemovals?: readonly string[],
+  change: {
+    allowedAgentRosterRemovals?: readonly string[];
+    returningAgent?: { agentId: string; operationId: string };
+  } = {},
 ): Promise<void> {
-  if (options.commitConfig) {
+  let returning = change.returningAgent;
+  const beforeCommit = async () => {
+    await options.configWriteOptions?.beforeCommit?.();
     await options.prepareEffect?.();
     options.assertCurrent?.();
+    if (returning) {
+      if (!(await claimCompletedAgentDeletion(returning.agentId, returning.operationId))) {
+        throw new TemplateAddMutationError(
+          "agent_deletion_changed",
+          `Agent ${JSON.stringify(returning.agentId)} deletion changed during Add.`,
+        );
+      }
+      returning = undefined;
+    }
+  };
+  if (options.commitConfig) {
+    await beforeCommit();
     await options.commitConfig(transform);
     return;
   }
@@ -92,11 +111,8 @@ async function commitConfig(
     afterWrite: { mode: "auto" },
     writeOptions: copyRuntimeConfigWriteApplication(options.configWriteOptions, {
       assertCurrent: options.assertCurrent,
-      ...(allowedAgentRosterRemovals ? { allowedAgentRosterRemovals } : {}),
-      beforeCommit: async () => {
-        await options.configWriteOptions?.beforeCommit?.();
-        await options.prepareEffect?.();
-      },
+      allowedAgentRosterRemovals: change.allowedAgentRosterRemovals,
+      beforeCommit,
     }),
     transform: (config, context) => ({
       nextConfig: transform(config, context.snapshot.runtimeConfig),
@@ -273,7 +289,7 @@ export async function applyTemplateAddPlanStateless(
               return pruneAgentConfig(config, plan.agent.finalId).config;
             },
             options,
-            [plan.agent.finalId],
+            { allowedAgentRosterRemovals: [plan.agent.finalId] },
           );
         }
         configCommitted = false;
@@ -467,8 +483,7 @@ export async function applyTemplateAddPlanStateless(
         });
         assertForwardCurrent();
       }
-      configCommitAttempted = true;
-      await commitConfig((sourceConfig, runtimeConfig) => {
+      const transform: Parameters<ConfigCommit>[0] = (sourceConfig, runtimeConfig) => {
         let config = sourceConfig;
         options.assertCurrent?.();
         options.assertForwardCurrent?.();
@@ -493,17 +508,16 @@ export async function applyTemplateAddPlanStateless(
           );
         }
         return addTemplateAgentToConfig(config, plan, workspace);
-      }, options);
+      };
+      const returningAgent = options.admittedAgent ? undefined : deletion;
+      configCommitAttempted = true;
+      await commitConfig(transform, options, { returningAgent });
       configCommitted = true;
       workspaceExposed = true;
-      if (
-        deletion?.cleanupCompleted &&
-        !options.admittedAgent &&
-        !(await claimCompletedAgentDeletion(plan.agent.finalId, deletion.operationId))
-      ) {
-        throw new TemplateAddMutationError(
-          "agent_deletion_changed",
-          `Agent ${JSON.stringify(plan.agent.finalId)} deletion changed during Add.`,
+      if (returningAgent) {
+        await reviveAgentDatabasesAfterConfigCommit(
+          [plan.agent.finalId],
+          (options.runtime ?? defaultRuntime).error,
         );
       }
     }
