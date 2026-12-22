@@ -103,6 +103,7 @@ export type SidebarVisibleSections = {
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
     continuesOnScroll?: boolean;
+    hiddenIncognitoCount?: number;
     hiddenRunning?: boolean;
     hiddenAttention?: boolean;
   })[];
@@ -689,6 +690,7 @@ export class SidebarSessionProjection {
       let hiddenRunning =
         collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity);
       let hiddenAttention = false;
+      let hiddenIncognitoCount = 0;
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
         let optionalSlots = visibleLimit - requiredRowCount;
@@ -703,6 +705,9 @@ export class SidebarSessionProjection {
             row.pinned ||
             ordinarySlots-- > 0 ||
             (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
+          if (!shown && row.incognito) {
+            hiddenIncognitoCount++;
+          }
           if (!shown && section.id === "ungrouped") {
             hiddenRunning ||= showsSessionActivity(row);
             hiddenAttention ||= rowDemandsVisibility(row, RowVisibilityReason.Attention);
@@ -735,6 +740,7 @@ export class SidebarSessionProjection {
         collapsedVisibleRowCount: Math.max(initialCount, requiredRowCount),
         renderHeader,
         continuesOnScroll: flatOther,
+        hiddenIncognitoCount,
         hiddenRunning,
         hiddenAttention,
       });

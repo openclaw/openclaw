@@ -1124,6 +1124,18 @@ suite.define(() => {
         }
         expect(await boxes()).toEqual(before);
       }
+      await setActivity(true);
+      await more.locator(".sidebar-session-group-running").waitFor();
+      await gateway.setOnline(false);
+      await waitForControlUiGatewayReconnecting(page);
+      await expect.poll(() => more.getAttribute("aria-description")).toBeNull();
+      expect(await more.isVisible()).toBe(true);
+      expect(await more.locator(".sidebar-session-group-running").isVisible()).toBe(false);
+      expect(await more.locator(".sidebar-session-group-attention").isVisible()).toBe(false);
+      await gateway.setOnline(true);
+      await waitForControlUiGatewayReady(page);
+      await more.locator(".sidebar-session-group-running").waitFor();
+      await more.locator(".sidebar-session-group-attention").waitFor();
     } finally {
       await context.close();
     }

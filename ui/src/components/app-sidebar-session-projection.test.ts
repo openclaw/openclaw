@@ -5,6 +5,7 @@ import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts"
 import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
 type ProjectionInput = Parameters<SidebarSessionProjection["project"]>[0];
 
@@ -254,6 +255,17 @@ it("continues native Other on scroll only with grouping set to none", () => {
     ["category:Alpha", false],
     ["ungrouped", false],
   ]);
+});
+
+it("counts only public chats in a saved page with an off-page Incognito checkout", () => {
+  const rows = Array.from({ length: 15 }, (_, i) => sessionRow(`agent:main:public-${i}`));
+  const hidden = sessionRow("agent:main:private", { incognito: true, workSession: true });
+  const { sections } = project([...rows, hidden]);
+  expect(sections[0]?.totalRowCount).toBe(16);
+  const saved = snapshotSections(sections, new Set());
+  expect(saved.sections[0]?.totalRowCount).toBe(15);
+  expect(JSON.stringify(saved)).not.toContain("private");
+  expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");
 });
 
 it.each([false, true])("signals hidden work without changing page order (peer: %s)", (peer) => {

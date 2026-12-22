@@ -17,6 +17,8 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
+  const running = () => host().connected && section().hiddenRunning;
+  const attention = () => host().connected && section().hiddenAttention;
   let primaryButton: HTMLButtonElement | undefined;
   const primaryLabel = () =>
     t(canShowMore() ? "chat.selectors.loadMoreSessions" : "usage.details.collapse");
@@ -60,8 +62,8 @@ export default function SessionPagination(params: {
           aria-label={primaryLabel()}
           aria-description={
             [
-              section().hiddenRunning && t("sessionsView.activeRun"),
-              section().hiddenAttention && t("sessionsView.attentionRequired"),
+              running() && t("sessionsView.activeRun"),
+              attention() && t("sessionsView.attentionRequired"),
             ]
               .filter(Boolean)
               .join(", ") || undefined
@@ -75,14 +77,14 @@ export default function SessionPagination(params: {
                 aria-hidden="true"
                 class="session-run-spinner sidebar-session-group-running"
                 style={{
-                  visibility: section().hiddenRunning ? "visible" : "hidden",
-                  "animation-play-state": section().hiddenRunning ? "running" : "paused",
+                  visibility: running() ? "visible" : "hidden",
+                  "animation-play-state": running() ? "running" : "paused",
                 }}
               />
               <span
                 aria-hidden="true"
                 class="sidebar-session-group-attention"
-                style={{ visibility: section().hiddenAttention ? "visible" : "hidden" }}
+                style={{ visibility: attention() ? "visible" : "hidden" }}
               />
             </>
           ) : undefined}

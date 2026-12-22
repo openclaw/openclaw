@@ -274,6 +274,7 @@ export function childShowsParentWorking(
   return (
     (child.isRunVisuallyActive ?? child.hasActiveRun) ||
     child.yieldWaitReasons?.includes("background-command") ||
+    child.yieldWaitReasons?.includes("children") ||
     (child.subagentRunState === "paused" && (child.backgroundProcessCount ?? 0) > 0)
   );
 }
