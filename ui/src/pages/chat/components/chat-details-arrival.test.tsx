@@ -605,15 +605,16 @@ it("keeps undo scoped across sessions and retries only outstanding changes in bo
   await click(/Resume/);
   expect(writes.slice(6)).toEqual(["one:off", "two:off", "one:on", "two:on"]);
   await click(/Pause all/);
-  view.update({ sessionKey: "agent:main:other" });
+  view.update({ pullRequestsGateway: undefined });
   await advance();
   publishEvent({
     type: "event",
     event: "sessions.changed",
     payload: { reason: "reset", sessionKey: view.initial.sessionKey },
   });
-  view.update({ sessionKey: view.initial.sessionKey });
+  view.update({ pullRequestsGateway: gateway });
   await advance();
+  expect(view.getByRole("link", { name: /First/ })).toBeDefined();
   expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
 });
 

@@ -16,54 +16,10 @@ import { createGatewayRetryOwner } from "../../../lib/gateway-retry.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
+import { sessionPauses } from "./session-automation-pauses.ts";
 
 type BatchAction = "pause" | "resume";
-type PendingBatch = { action: BatchAction; interrupted?: "access" | "cleared" };
-type PauseReceipt = { configRevision: string; updatedAtMs: number };
-const pauseHistory = new WeakMap<
-  ReturnType<typeof gatewayPresentationScope>,
-  Map<string, Map<string, PauseReceipt>>
->();
-
-function sessionPauses(
-  source: ApplicationGateway,
-  identity: { sessionKey: string; agentId?: string },
-) {
-  const scope = gatewayPresentationScope(source);
-  const key = JSON.stringify([source.snapshot.selfUser?.id, identity.agentId, identity.sessionKey]);
-  const sessions = pauseHistory.get(scope) ?? new Map<string, Map<string, PauseReceipt>>();
-  pauseHistory.set(scope, sessions);
-  const jobs = () => sessions.get(key);
-  const forget = (id: string) => {
-    const group = jobs();
-    if (group?.delete(id) && group.size === 0) {
-      sessions.delete(key);
-    }
-  };
-  return {
-    jobs,
-    forget,
-    clear: () => sessions.delete(key),
-    remember(id: string, paused: PauseReceipt) {
-      const group = jobs() ?? new Map<string, PauseReceipt>();
-      group.set(id, paused);
-      sessions.set(key, group);
-    },
-    reconcile(rows: readonly CronCompactJob[]) {
-      const group = jobs();
-      if (!group) {
-        return;
-      }
-      for (const job of rows) {
-        const saved = group.get(job.id);
-        if (saved && (job.enabled || job.autoDisabled || saved.updatedAtMs !== job.updatedAtMs)) {
-          forget(job.id);
-        }
-      }
-    },
-  };
-}
-
+type PendingBatch = { action: BatchAction; interrupted?: boolean };
 export class AutomationReadError extends Error {
   constructor(
     message: string,
@@ -305,6 +261,7 @@ export function createSessionAutomationInventory(
     }
     const { hello, selfUser } = source.snapshot;
     const batch = pausedTogether;
+    const changes = batch.begin();
     const operation: PendingBatch = { action };
     const resume = action === "resume";
     const isCurrent = () =>
@@ -371,8 +328,8 @@ export function createSessionAutomationInventory(
             failed = true;
           } else if (resume) {
             batch.forget(job.id);
-          } else if (saved.configRevision && operation.interrupted !== "cleared") {
-            batch.remember(job.id, {
+          } else if (saved.configRevision) {
+            changes.remember(job.id, {
               configRevision: saved.configRevision,
               updatedAtMs: saved.updatedAtMs,
             });
@@ -388,6 +345,8 @@ export function createSessionAutomationInventory(
       }
     } catch {
       failed = true;
+    } finally {
+      changes.finish();
     }
     if (!active || current !== cron) {
       return;
@@ -447,7 +406,6 @@ export function createSessionAutomationInventory(
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
               if (event.event === "sessions.changed" && isRecord(event.payload)) {
                 const { sessionKey: changedKey, reason, agentId } = event.payload;
-                const cleared = reason === "archive" || reason === "delete" || reason === "reset";
                 if (reason !== "profile-identity" && typeof changedKey === "string" && changedKey) {
                   const changed = resolveUiConversationIdentity(
                     source.snapshot,
@@ -458,17 +416,11 @@ export function createSessionAutomationInventory(
                     changed.sessionKey !== cron.cronSessionFilter?.sessionKey ||
                     (changed.agentId && changed.agentId !== cron.cronSessionFilter.sessionAgentId)
                   ) {
-                    if (cleared) {
-                      sessionPauses(source, changed).clear();
-                    }
                     return;
                   }
                 }
-                if (pendingBatch && pendingBatch.interrupted !== "cleared") {
-                  pendingBatch.interrupted = cleared ? "cleared" : "access";
-                }
-                if (cleared) {
-                  pausedTogether?.clear();
+                if (pendingBatch) {
+                  pendingBatch.interrupted = true;
                 }
                 readOnlyJobs.clear();
               } else if (event.event === "config.changed") {
