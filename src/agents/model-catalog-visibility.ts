@@ -17,7 +17,6 @@ import type { ModelCatalogRouteProjection } from "./model-catalog-route.js";
 import { createModelCatalogView, retainedSessionModelKeys } from "./model-catalog-view.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { ModelRef } from "./model-ref-shared.js";
-import { withModelCatalogConfigCache } from "./model-runtime-policy.js";
 import { dedupeModelCatalogEntries } from "./model-selection-shared.js";
 import {
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
@@ -45,13 +44,9 @@ export function mapCatalogCooperatively<TInput, TOutput>(
   mapEntry: (entry: TInput) => TOutput,
   getEpoch?: () => number,
   onComplete?: (rows: TOutput[]) => void,
-  cfg?: OpenClawConfig,
 ): TOutput[] | Promise<TOutput[]> {
-  const cfgCache = {};
-  const runEntry = (entry: TInput) =>
-    cfg ? withModelCatalogConfigCache(cfg, cfgCache, () => mapEntry(entry)) : mapEntry(entry);
   if (!canYieldCurrentReadAuthority() || entries.length === 0 || fences.some((check) => !check())) {
-    const rows = entries.map(runEntry);
+    const rows = entries.map(mapEntry);
     onComplete?.(rows);
     return rows;
   }
@@ -62,7 +57,7 @@ export function mapCatalogCooperatively<TInput, TOutput>(
   ): TOutput[] | Promise<TOutput[]> => {
     const deadline = performance.now() + CATALOG_SCAN_YIELD_BUDGET_MS;
     for (const entry of iterator) {
-      rows.push(runEntry(entry));
+      rows.push(mapEntry(entry));
       if (performance.now() >= deadline || getEpoch?.() !== epoch) {
         return setImmediate().then(() => {
           assertCatalogCurrent(!fences.some((check) => !check()));

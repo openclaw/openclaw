@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ProviderModelRouteResolution } from "../plugin-sdk/provider-model-types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { ProviderPluginCatalog } from "../plugins/provider-catalog.types.js";
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
@@ -957,7 +958,12 @@ it("projects exact native IDs and effort levels without expanding a restricted m
   ).toEqual([donor, hostedOnly]);
 });
 
-function slicedDecisions(observe: () => void, isCurrent: () => boolean) {
+function slicedDecisions(
+  observe: () => void,
+  isCurrent: () => boolean,
+  overrides: Partial<DecisionParams> = {},
+  resolveRoutes: () => ProviderModelRouteResolution | null = () => null,
+) {
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const models = Array.from({ length: 20 }, (_, i) => model("openai", `cooperative-${i}`));
   const seen = new Set<string>();
@@ -969,9 +975,14 @@ function slicedDecisions(observe: () => void, isCurrent: () => boolean) {
         observe();
         Atomics.wait(pause, 0, 0, 2);
       }
-      return null;
+      return resolveRoutes();
     };
-  return decisions({ isCurrent, snapshot: catalogSnapshot(models), routeResolverFactory: factory });
+  return decisions({
+    isCurrent,
+    snapshot: catalogSnapshot(models),
+    routeResolverFactory: factory,
+    ...overrides,
+  });
 }
 
 describe("cooperative catalog projection regressions", () => {
@@ -993,6 +1004,39 @@ describe("cooperative catalog projection regressions", () => {
     expect(ticks).toBe(2);
     expect(rows).toBeLessThan(20);
   });
+
+  it("rescans every row when the selected account catalog is replaced mid-scan", async () => {
+    const profileId = "openai:fixture";
+    const credential = apiKey("openai");
+    const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+    await accountCatalog.acquire({
+      profileId,
+      credential,
+      allowDiscovery: true,
+      load: async () => [{ provider: "openai", profileId, status: "ready", listedModelIds: [] }],
+    });
+    let rows = 0;
+    let api: "openai-responses" | "openai-completions" = "openai-responses";
+    const owner = slicedDecisions(
+      () => rows++,
+      () => true,
+      {
+        accountCatalog,
+        preferredProfileId: profileId,
+        profileProvider: "openai",
+        preparedAuthStore: authStore({ [profileId]: credential }),
+      },
+      () => ({ ...dualRoutes, routes: [{ ...platformRoute, api }] }),
+    );
+    const pending = owner.projectCatalog();
+    expect(rows).toBeGreaterThan(0);
+    await owner.prepareSelectedAccountCatalog(() => {}, {});
+    api = "openai-completions";
+    expect(rows).toBeLessThan(20);
+    const projected = await pending;
+    expect(projected.map((row) => row.api)).toEqual(Array(20).fill("openai-completions"));
+    expect(await owner.projectCatalog()).toBe(projected);
+  });
 });
 
 describe("cooperative catalog projection compatibility invariants", () => {
@@ -1006,15 +1050,15 @@ describe("cooperative catalog projection compatibility invariants", () => {
     let rows = 0;
     const owner = slicedDecisions(
       () => rows++,
-      () => false,
+      () => true,
     );
-    const stale = await owner.projectCatalog({
+    const scoped = await owner.projectCatalog({
       withCurrent: async <T>(read: () => T): Promise<Awaited<T>> => {
         const result = read();
         expect(rows).toBe(20);
         return await result;
       },
     });
-    expect(await owner.projectCatalog()).not.toBe(stale);
+    expect(await owner.projectCatalog()).not.toBe(scoped);
   });
 });

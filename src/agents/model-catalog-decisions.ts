@@ -39,7 +39,6 @@ import { createUnlistedClaudeCliWildcardCheck } from "./model-catalog-cli-wildca
 import { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
 import { createCatalogPluginAuth } from "./model-catalog-decisions.plugin-auth.js";
 import type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
-import { createConfiguredModelCatalogOverridesResolver } from "./model-catalog-route.js";
 import {
   createModelCatalogSnapshotView,
   createModelCatalogView,
@@ -567,9 +566,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     }
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
-  const resolveRuntimeOverrides = createConfiguredModelCatalogOverridesResolver({
-    cfg: params.cfg,
-  });
   return {
     preparedPersonalCatalog: personalCatalog,
     projectCatalog: (authority?: CurrentReadAuthority) =>
@@ -600,8 +596,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             projectedCatalog = rows;
           }
         };
-        const entries = view.logicalEntries;
-        return mapCatalogCooperatively(entries, [isCurrent], map, () => epoch, save, params.cfg);
+        return mapCatalogCooperatively(view.logicalEntries, [isCurrent], map, () => epoch, save);
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,
@@ -628,7 +623,6 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         cfg: params.cfg,
         catalog: [runtimeEntry],
         routeVariants: runtimeVariants,
-        resolveOverrides: resolveRuntimeOverrides,
       });
       const runtimeHost = evaluateEntry(runtimeEntry, variants, runtimeId);
       return () => {

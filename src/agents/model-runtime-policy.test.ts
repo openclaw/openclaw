@@ -207,14 +207,9 @@ describe("resolveModelRuntimePolicy", () => {
         baseUrl: "https://custom.example/v1",
         models: reverse ? models.toReversed() : models,
       });
-      const runtime = (modelId: string, cfg = config) =>
-        resolveModelRuntimePolicyBase({ config: cfg, provider: "custom", modelId }).policy?.id;
+      const runtime = (modelId: string) =>
+        resolveModelRuntimePolicyBase({ config, provider: "custom", modelId }).policy?.id;
       expect([runtime("model"), runtime("custom/model")]).toEqual(["plain", "literal"]);
-      const indexed = freezeJsonSnapshot(structuredClone(config));
-      expect([runtime("model", indexed), runtime("custom/model", indexed)]).toEqual([
-        "plain",
-        "literal",
-      ]);
       config.agents = agentModels({
         "custom/model": "short",
         "custom/custom/model": "nested",

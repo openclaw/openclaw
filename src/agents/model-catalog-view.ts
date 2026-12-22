@@ -90,7 +90,6 @@ export function createModelCatalogView(params: {
   routeVariants?: readonly ModelCatalogEntry[];
   pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   keyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
-  resolveOverrides?: ReturnType<typeof createConfiguredModelCatalogOverridesResolver>;
 }) {
   const keyOf = params.keyOf ?? createModelCatalogIdentityKeyResolver();
   const variantsByKey = groupRecords(params.routeVariants ?? params.catalog, keyOf);
@@ -107,8 +106,9 @@ export function createModelCatalogView(params: {
       resolveAgentHarnessAutoSelectionHint({ harness: registration.harness, provider })
     );
   };
-  const resolveOverrides =
-    params.resolveOverrides ?? createConfiguredModelCatalogOverridesResolver({ cfg: params.cfg });
+  const resolveOverrides = createConfiguredModelCatalogOverridesResolver({
+    cfg: params.cfg,
+  });
   const projectRoute = (
     entry: ModelCatalogEntry,
     projection: ModelCatalogRouteProjection,
