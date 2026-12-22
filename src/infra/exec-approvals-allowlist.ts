@@ -8,9 +8,8 @@ import {
   isInterpreterLikeAllowlistPattern,
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
-import { hasArgumentShellExpansionSource } from "./command-explainer/shell-text.js";
 import type { CommandStep } from "./command-explainer/types.js";
 import {
   isDispatchWrapperExecutable,
@@ -79,6 +78,7 @@ import {
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
 } from "./shell-inline-command.js";
+import { extractShellWrapperInlineCommand } from "./shell-wrapper-resolution.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
   hasLiteralShellWords,
@@ -89,6 +89,46 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
+}
+
+async function commandStepToPolicySegment(
+  step: CommandStep,
+  params: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    platform?: string | null;
+  },
+): Promise<ExecCommandSegment> {
+  return {
+    raw: step.text,
+    argv: step.argv,
+    firstExpansion: step.firstExpansion,
+    resolution: await resolveCommandResolutionFromArgv(
+      step.argv,
+      params.cwd,
+      params.env,
+      (params.platform ?? undefined) as NodeJS.Platform | undefined,
+    ),
+  };
+}
+
+async function explainShellPolicySegments(params: {
+  command: string;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: string | null;
+}): Promise<ExecCommandSegment[]> {
+  try {
+    const explanation = await explainShellCommand(params.command);
+    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+    const segments: ExecCommandSegment[] = [];
+    for (const step of steps) {
+      segments.push(await commandStepToPolicySegment(step, params));
+    }
+    return segments;
+  } catch {
+    return [];
+  }
 }
 
 export function resolveSafeBins(entries?: readonly string[] | null): Set<string> {
@@ -624,6 +664,20 @@ async function evaluateSegments(
       segmentSatisfiedBy.push(null);
       return result;
     }
+    const startupPayload =
+      hasPosixShellStartupBeforeInlineCommand(segment.argv) &&
+      extractShellWrapperInlineCommand(segment.argv);
+    if (startupPayload) {
+      segment.nestedInlineEval =
+        detectInlineEvalInSegments(
+          await explainShellPolicySegments({
+            command: startupPayload,
+            cwd: params.cwd,
+            env: params.env,
+            platform: params.platform,
+          }),
+        ) ?? undefined;
+    }
     const { effectiveArgv, inlineCommand, match, matches } = await resolveSegmentAllowlistMatch({
       segment,
       context: params,
@@ -774,7 +828,7 @@ async function evaluateAuthorizationPlan(params: {
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };
       result.segments[index] = segment;
     }
-    if (context.allowlist.length && hasArgumentShellExpansionSource(candidate.sourceStep)) {
+    if (context.allowlist.length && segment.firstExpansion !== undefined) {
       context = { ...context, allowlist: context.allowlist.filter((entry) => !entry.argPattern) };
     }
     if (
@@ -1140,14 +1194,20 @@ type ShellWrapperPositionalArgvCandidate = {
   durable: boolean;
 };
 
-function isDurableShellPositionalCarrierCommand(command: string, tailArgv: string[]): boolean {
+function isDurableShellPositionalCarrierCommand(
+  command: string,
+  executable: string,
+  tailArgv: string[],
+): boolean {
   const trimmed = command.trim();
   if (trimmed.length === 0) {
     return false;
   }
 
   const shellWhitespace = String.raw`[^\S\r\n]+`;
-  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
+  const positionalZero = /[\s*?[]/u.test(executable)
+    ? String.raw`"\$(?:0|\{0\})"`
+    : String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
   if (tailArgv.length === 0) {
     return new RegExp(
       `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}$`,
@@ -1155,7 +1215,7 @@ function isDurableShellPositionalCarrierCommand(command: string, tailArgv: strin
     ).test(trimmed);
   }
 
-  const positionalAll = String.raw`(?:\$(?:@|\{@\})|"\$(?:@|\{@\})")`;
+  const positionalAll = String.raw`"\$(?:@|\{@\})"`;
   return new RegExp(
     `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}${shellWhitespace}${positionalAll}$`,
     "u",
@@ -1207,7 +1267,11 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
   const carriedTailArgv = argv.slice(carriedIndex + 1);
-  const durable = isDurableShellPositionalCarrierCommand(inlineMatch.command, carriedTailArgv);
+  const durable = isDurableShellPositionalCarrierCommand(
+    inlineMatch.command,
+    carriedExecutable,
+    carriedTailArgv,
+  );
 
   const carriedName = normalizeExecutableToken(carriedExecutable);
   if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {
@@ -1253,7 +1317,7 @@ async function collectAllowAlwaysPatterns(
   depth: number,
   out: AllowAlwaysPattern[],
 ) {
-  if (depth >= 3 || inputSegment.resolution?.policyBlocked) {
+  if (depth >= 3 || inputSegment.resolution?.policyBlocked || inputSegment.firstExpansion !== undefined) {
     return;
   }
 

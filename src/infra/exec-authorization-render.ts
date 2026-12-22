@@ -1,5 +1,4 @@
 import { shellEscape as shellEscapeSingleArg } from "../shared/shell-quote.js";
-import { hasArgumentShellExpansionSource } from "./command-explainer/shell-text.js";
 import type { SourceSpan } from "./command-explainer/types.js";
 import type { ExecSegmentSatisfiedBy } from "./exec-approvals-allowlist.js";
 import { resolvePlannedSegmentArgv } from "./exec-approvals-analysis.js";
@@ -105,7 +104,7 @@ function replacementForCandidate(params: {
     segment.sourceArgv?.findIndex(
       (word, index) => index > 0 && word.startsWith("~/") && word !== segment.argv[index],
     ) ?? -1;
-  if (params.mode === "enforced" && hasEnforcedShellExpansionSource(params.candidate, homeIndex)) {
+  if (params.mode === "enforced" && (segment.firstExpansion !== undefined || hasEnforcedShellExpansionSource(params.candidate, homeIndex))) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
   const shouldRewrite =
@@ -123,7 +122,7 @@ function replacementForCandidate(params: {
   }
   if (
     params.satisfiedBy === "safeBins" &&
-    hasArgumentShellExpansionSource(params.candidate.sourceStep)
+    params.candidate.sourceSegment.firstExpansion !== undefined
   ) {
     return { ok: false, reason: "shell expansion in safe-bin arguments" };
   }

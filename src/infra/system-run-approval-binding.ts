@@ -222,6 +222,7 @@ export function toSystemRunApprovalMismatchError(params: {
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {
+  firstExpansion?: number;
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;

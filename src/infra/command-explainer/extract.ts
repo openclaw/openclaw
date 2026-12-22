@@ -74,6 +74,7 @@ type CommandArgv = {
   argv: string[];
   arguments: CommandArgument[];
   dynamicArguments: CommandArgument[];
+  firstExpansion?: number;
   uncertain: boolean;
 };
 
@@ -260,7 +261,10 @@ function appendCommandArgument(node: TreeSitterNode, parsed: CommandArgv, state:
     node,
   };
   parsed.arguments.push(argument);
-  if (value.kind === "dynamic") {
+  if (value.kind === "pattern") {
+    parsed.firstExpansion ??= parsed.argv.length;
+  }
+  if (value.kind !== "literal") {
     parsed.dynamicArguments.push(argument);
   }
   parsed.argv.push(value.value);
@@ -1254,6 +1258,9 @@ function visitNode(
       };
       if (node.parent?.type === "pipeline" && node.previousNamedSibling) {
         step.pipeInput = true;
+      }
+      if (parsed.firstExpansion !== undefined) {
+        step.firstExpansion = parsed.firstExpansion;
       }
       if (nameNode) {
         step.argvSource = [nameNode.text, ...parsed.arguments.map((argument) => argument.text)];

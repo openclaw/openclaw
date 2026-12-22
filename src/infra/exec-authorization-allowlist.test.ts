@@ -105,6 +105,72 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(allowed);
   });
 
+  it("never attaches a leading redirect or outer expansion to a payload grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "sh");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [
+        { pattern, argPattern: "^-c true [$]$" },
+        { pattern, argPattern: '^-c eval : && true "[$]0" [$]FILE [$]$' },
+      ],
+    };
+    const prefix = "true && sh -c 'eval : && true \"$0\"' ";
+    for (const [command, allowed] of [
+      ["sh -c true $", true],
+      [">sink sh -c true $", false],
+      [prefix + "'$FILE' $", true],
+      [prefix + '"$FILE" $', false],
+    ] as const) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(allowed);
+    }
+  });
+
+  it("checks expansion before reducing a wrapper and in its decoded payload", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const env = makePathEnv(cwd);
+    const allowlist = [
+      { pattern, argPattern: "^[$]$" },
+      { pattern, argPattern: "^[*][.]txt [$]$" },
+    ];
+    for (const [command, allowed] of [
+      ["bash -o * -c 'tool $'", false],
+      ["bash -o errexit -c 'tool $'", true],
+      ["sh -c $'\\x74ool *.txt $'", false],
+      ["sh -c $'\\x74ool \"*.txt\" $'", true],
+      ["sh -c '$0 $@' " + pattern + " '*.txt' $", false],
+      ["sh -c '$0 \"$@\"' " + pattern + " '*.txt' $", true],
+    ] as const) {
+      expect(
+        (await evaluate(command, { cwd, env, allowlist, shellArgv: ["bash", "-c", command] }))
+          .allowlistSatisfied,
+        command,
+      ).toBe(allowed);
+    }
+  });
+
+  it("distinguishes Bash assignment-position expansion from literal tildes", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    for (const [shell, word, allowed] of [
+      ["bash", "dest=~/out", false],
+      ["dash", "dest=~/out", true],
+      ["bash", "'dest=~/out'", true],
+      ["bash", "dest=\\~/out", true],
+    ] as const) {
+      const command = "tool " + word + " $";
+      const result = await evaluate(command, {
+        cwd,
+        env: makePathEnv(cwd),
+        shellArgv: [shell, "-c", command],
+        allowlist: [{ pattern, argPattern: "^dest=~/out [$]$" }],
+      });
+      expect(result.allowlistSatisfied, command).toBe(allowed);
+    }
+  });
+
   it("matches a positional literal without trusting an outer substitution", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");

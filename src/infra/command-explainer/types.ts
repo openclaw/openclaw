@@ -49,6 +49,7 @@ export type CommandStep = {
   dynamicShellPayload?: boolean;
   unresolvedHandler?: boolean;
   assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean };
+  firstExpansion?: number;
 };
 
 export type CommandOperatorKind =

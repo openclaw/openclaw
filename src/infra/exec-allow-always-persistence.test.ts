@@ -182,11 +182,40 @@ describe("resolveAllowAlwaysPersistenceDecision", () => {
 
   it.each([
     { command: 'eval "$CMD"', reason: "prompt-only" },
-    { command: 'sh -c "$SCRIPT"', reason: "runtime-payload" },
+    { command: 'sh -c "$SCRIPT"', reason: "unplanned" },
+    { command: "sh -c '$SCRIPT'", reason: "runtime-payload" },
     { command: "sh -c '$0 \"$@\"' xargs echo SAFE", reason: "runtime-payload" },
   ] as const)("keeps $command allow-always approvals one-shot", async ({ command, reason }) => {
     expectOneShotApproval(await decideCommand(command), reason);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "offers durable approval only for the literal pattern and replays it without expansion",
+    async () => {
+      const { dir, decide } = createPersistenceFixture(["tool"]);
+      expectOneShotApproval(await decide("tool *.txt"));
+      const decision = await decide("tool '*.txt'");
+      expect(decision.kind).toBe("patterns");
+      if (decision.kind === "one-shot") {
+        throw new Error("expected a literal grant");
+      }
+      const file = applyAllowAlwaysDecision({
+        file: { version: 1, agents: {} },
+        agentId: "main",
+        decision,
+      });
+      const allowlist = file?.agents?.main?.allowlist ?? [];
+      const options = { cwd: dir, env: makePathEnv(dir), allowlist, safeBins: new Set<string>() };
+      expect(
+        (await evaluateShellAllowlistWithAuthorization({ ...options, command: "tool '*.txt'" }))
+          .allowlistSatisfied,
+      ).toBe(true);
+      expect(
+        (await evaluateShellAllowlistWithAuthorization({ ...options, command: "tool *.txt" }))
+          .allowlistSatisfied,
+      ).toBe(false);
+    },
+  );
 
   it("keeps failed authorization plans one-shot even when fallback segments have patterns", async () => {
     const dir = makeExecApprovalsTempDir();

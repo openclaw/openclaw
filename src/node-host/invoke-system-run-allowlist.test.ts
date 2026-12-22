@@ -249,6 +249,40 @@ describe("resolveSystemRunExecArgv", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "inspects direct login argv without granting its payload",
+    async () => {
+      const argv = ["/bin/bash", "-lc", "python3 -c pass"];
+      const result = await evaluateSystemRunAllowlist({
+        argv,
+        shellCommand: null,
+        approvals: resolveExecApprovalsFromFile({
+          agentId: "main",
+          file: {
+            version: 1,
+            agents: {
+              main: { allowlist: [{ pattern: "/bin/bash", argPattern: "^-lc python3 -c pass$" }] },
+            },
+          },
+        }),
+        security: "allowlist",
+        safeBins: new Set(),
+        safeBinProfiles: {},
+        trustedSafeBinDirs: new Set(),
+        cwd: undefined,
+        env: { PATH: "/usr/bin:/bin" },
+        skillBins: [],
+        autoAllowSkills: false,
+      });
+      expect(result.allowlistAuthorizationSatisfied).toBe(true);
+      expect(result.segments.map((segment) => segment.argv)).toEqual([argv]);
+      expect(result.segments[0]?.nestedInlineEval).toMatchObject({
+        normalizedExecutable: "python3",
+        flag: "-c",
+      });
+    },
+  );
+
   it.skipIf(process.platform === "win32").each([
     ["/bin/bash", true],
     ["/bin/dash", false],

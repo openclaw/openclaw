@@ -1439,6 +1439,27 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "refuses a script glob while binding a quoted script before an expanding tail",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (raw) => {
+        const cwd = fs.realpathSync(raw);
+        const script = path.join(cwd, "item?");
+        fs.writeFileSync(script, "true\n");
+        fs.writeFileSync(path.join(cwd, "item1"), "true\n");
+        const command = { kind: "shell" as const, text: 'sh ./"item"?' };
+        await expect(prepareSystemRunMutableFileBinding({ command, cwd })).resolves.toMatchObject({
+          ok: false,
+          message: expect.stringContaining("stable script operand"),
+        });
+        const binding = await bind({ kind: "shell", text: "sh './item?' *.txt" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        fs.writeFileSync(script, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "requires literal words through the script operand",
     async () => {

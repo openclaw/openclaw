@@ -133,13 +133,18 @@ function isShellExpansionDynamicArgument(risk: CommandRisk): boolean {
 
 function riskInsidePromptOnlyStep(risk: CommandRisk, explanation: CommandExplanation): boolean {
   return [...explanation.topLevelCommands, ...explanation.nestedCommands].some(
-    (step) => riskInsideStep(risk, step) && stepReasons(step, explanation.risks).length > 0,
+    (step) =>
+      step.argvSpans?.includes(risk.span) &&
+      explanation.risks.some(
+        (entry) => entry.span === step.span && PROMPT_ONLY_RISKS.has(entry.kind),
+      ),
   );
 }
 
 export function wrapperCoversBlockingSyntax(
   explanation: CommandExplanation,
   step: CommandStep,
+  promptOnlyPrelude: boolean,
 ): boolean {
   return (
     !(explanation.outerShapes ?? explanation.shapes).some((shape) =>
@@ -151,7 +156,7 @@ export function wrapperCoversBlockingSyntax(
       }
       return risk.inWrapperPayload
         ? riskInsideStep(risk, step)
-        : riskBeforeStepExecutable(risk, step);
+        : promptOnlyPrelude && riskBeforeStepExecutable(risk, step);
     })
   );
 }

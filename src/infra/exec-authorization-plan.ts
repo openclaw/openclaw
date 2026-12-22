@@ -315,6 +315,8 @@ async function commandSegmentFromStep(
     } else if (expansion > 0) {
       segment.firstExpansion = expansion;
     }
+  } else if (step.firstExpansion !== undefined) {
+    segment.firstExpansion = step.firstExpansion;
   }
   return segment;
 }
@@ -393,6 +395,9 @@ function canUseWrapperShellInvocation(
   segment: ExecCommandSegment,
   inspectAbsolute = false,
 ): boolean {
+  if (segment.firstExpansion !== undefined) {
+    return false;
+  }
   const argv = segment.argv;
   const token = argv[0]?.trim() ?? "";
   if (
@@ -532,6 +537,7 @@ function createCandidate(params: {
     transport: params.transport,
     trustMode,
     allowAlways:
+      params.segment.firstExpansion === undefined &&
       stepNonReusableReasons.length === 0 &&
       trustMode === "executable" &&
       !(params.relationship === "pipeline" && isShellExecutable(params.segment.argv)),
@@ -725,15 +731,16 @@ async function planFromExplanation(params: {
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
   const blockingRisk = hasBlockingRisk(params.explanation);
-  const [topLevelStep] = params.explanation.topLevelCommands;
+  const { topLevelCommands } = params.explanation;
+  const [topLevelStep] = topLevelCommands;
   const canFallBackToExactWrapper =
-    params.explanation.topLevelCommands.length === 1 &&
-    !params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator") &&
-    Boolean(
-      topLevelStep &&
-      shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
-      !params.explanation.shapes.includes("top-level-special-assignment") &&
-      wrapperCoversBlockingSyntax(params.explanation, topLevelStep),
+    blockingRisk &&
+    !params.explanation.shapes.includes("top-level-special-assignment") &&
+    (topLevelCommands.length === 1 || blockingRisk === "dynamic-argument") &&
+    topLevelCommands.some(
+      (step) =>
+        shellWrapperRiskForStep(step, params.explanation.risks) &&
+        wrapperCoversBlockingSyntax(params.explanation, step, hasCommandPrelude(step)),
     );
   if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {
     const inspection: ExecCommandSegment[] = [];
