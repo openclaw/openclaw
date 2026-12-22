@@ -148,7 +148,7 @@ export function registerParticipantSpawnCases(
               provenance: {
                 kind: "inter_session",
                 sourceSessionKey: parentSessionKey,
-                sourceTool: "sessions_spawn",
+                sourceTool: independent ? "sessions_create" : "sessions_spawn",
               },
             });
           }
