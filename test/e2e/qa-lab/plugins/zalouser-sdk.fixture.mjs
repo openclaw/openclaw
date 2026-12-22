@@ -151,8 +151,11 @@ export async function startZalouserFixture(options) {
           const event = object(JSON.parse(data));
           assert(event.type !== "response.failed" && event.type !== "error", "model failure");
           if (event.type === "response.output_text.delta") {
-            assert(typeof event.delta === "string");
-            text += event.delta;
+            const delta = event.delta;
+            if (typeof delta !== "string") {
+              throw new TypeError("model output delta must be a string");
+            }
+            text += delta;
           }
           if (event.type === "response.completed") {
             completed++;
@@ -231,9 +234,15 @@ export async function startZalouserFixture(options) {
   const server = createServer((req, res) => {
     const operation = handle(req, res).catch(
       /** @param {unknown} error */ (error) => {
-        firstFailure ??= error instanceof Error ? error : new Error(String(error));
+        const failure =
+          error instanceof Error
+            ? error
+            : new Error(typeof error === "string" ? error : "fixture request failed", {
+                cause: error,
+              });
+        firstFailure ??= failure;
         if (records.length < 256) {
-          record("error", { message: String(error) });
+          record("error", { message: failure.message });
         } else {
           changes.emit("change");
         }
@@ -281,7 +290,13 @@ export async function startZalouserFixture(options) {
           changes.off("change", changed);
           signal.removeEventListener("abort", aborted);
           if (error) {
-            reject(error instanceof Error ? error : new Error(String(error), { cause: error }));
+            const failure =
+              error instanceof Error
+                ? error
+                : new Error(typeof error === "string" ? error : "fixture observation failed", {
+                    cause: error,
+                  });
+            reject(failure);
           } else {
             assert(value);
             resolve(value);
@@ -335,7 +350,13 @@ export async function startZalouserFixture(options) {
       await new Promise((resolve, reject) => {
         server.close((error) => {
           if (error) {
-            reject(error);
+            const failure =
+              error instanceof Error
+                ? error
+                : new Error(typeof error === "string" ? error : "fixture server close failed", {
+                    cause: error,
+                  });
+            reject(failure);
           } else {
             resolve();
           }
