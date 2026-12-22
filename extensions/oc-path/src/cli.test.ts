@@ -664,6 +664,11 @@ describe("openclaw path CLI", () => {
         ["title:\n  # Keep this note\n  old", "title:\n  # Keep this note\n  new"],
         ["title: # Keep this note\n  old", "title: # Keep this note\n  new"],
         [
+          "title: # Keep this note\n  &shared\ncopy: *shared",
+          "title: # Keep this note\n  &shared new\ncopy: *shared",
+        ],
+        ["title: # Keep this note\n  !!str", "title: # Keep this note\n  new"],
+        [
           "title: &shared\n  # Keep this note\n  old\ncopy: *shared",
           "title: &shared\n  # Keep this note\n  new\ncopy: *shared",
         ],

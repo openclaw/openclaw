@@ -45,9 +45,10 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const separator =
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
     let leading = prefix.endsWith(":") ? " " : "";
-    if (value.commentBefore != null) {
+    const sep = pair.srcToken?.sep;
+    if (sep?.some((token) => token.type === "comment" && token.offset < start)) {
       leading = source.slice(prefix.length, start);
-      const tag = pair.srcToken?.sep?.find((token) => token.type === "tag");
+      const tag = sep.find((token) => token.type === "tag");
       if (tag && "source" in tag) {
         leading =
           source.slice(prefix.length, tag.offset) +
@@ -55,6 +56,8 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
       }
       if (/[\r\n]$/.test(leading)) {
         leading += "  ";
+      } else if (start === end && !/[ \t]$/.test(leading)) {
+        leading += " ";
       }
     } else if (!isAlias(value) && value.anchor) {
       leading += `&${value.anchor} `;
