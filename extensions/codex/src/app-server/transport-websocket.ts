@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import net from "node:net";
+import { Agent as HttpAgent } from "node:http";
 import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -52,10 +52,11 @@ export function createWebSocketTransport(
       : {}),
   };
   const unixSocketPath = resolveCodexAppServerUnixSocketPath(options);
+  const unixAgentOptions = { socketPath: unixSocketPath, keepAlive: false };
   const socket = unixSocketPath
     ? new WebSocket("ws://localhost/", {
         ...websocketOptions,
-        createConnection: () => connectCodexAppServerUnixSocket(unixSocketPath),
+        agent: new HttpAgent(unixAgentOptions),
       })
     : new WebSocket(options.url, websocketOptions);
   const pendingFrames: string[] = [];
@@ -247,11 +248,6 @@ export function createWebSocketTransport(
     once: (event, listener) => events.once(event, listener),
     off: (event, listener) => events.off(event, listener),
   };
-}
-
-/** Named local-only socket boundary for the egress classifier. */
-function connectCodexAppServerUnixSocket(socketPath: string): net.Socket {
-  return net.createConnection(socketPath);
 }
 
 export function resolveCodexAppServerUnixSocketPath(
