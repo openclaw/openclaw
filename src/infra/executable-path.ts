@@ -7,9 +7,13 @@ import { expandHomePrefix } from "./home-dir.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 
-export function resolveExecFilePath(file: string, cwd?: string): string {
+export function resolveExecFilePath(
+  file: string,
+  cwd?: string,
+  traversal: "physical" | "lexical" = "physical",
+): string {
   const base = cwd?.trim() ? cwd : process.cwd();
-  if (process.platform !== "win32" && file.split("/").includes("..")) {
+  if (traversal === "physical" && process.platform !== "win32" && file.split("/").includes("..")) {
     return path.isAbsolute(file) ? file : `${base}/${file}`;
   }
   return path.resolve(base, file);

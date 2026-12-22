@@ -1258,6 +1258,7 @@ describe("mutable file operand binding", () => {
       "node --no-warnings ./link/../job",
       "node24 ./link/../job",
       "node24 --no-warnings ./link/../job",
+      "pwsh -NoProfile -File ./link/../job",
       "sh ./link/../job",
       "sh -c '\"$0\"' ./link/../job",
       "sh -c '\"$0\"' job",
@@ -1268,12 +1269,13 @@ describe("mutable file operand binding", () => {
       fs.symlinkSync("dir/child", path.join(cwd, "link"));
       const local = path.join(cwd, "job");
       const physical = path.join(cwd, "dir", "job");
-      const [script, neighbor] = text.startsWith("node") ? [local, physical] : [physical, local];
+      const shell = text.startsWith("sh ");
+      const [script, neighbor] = shell ? [physical, local] : [local, physical];
       fs.writeFileSync(script, "true\n", { mode: 0o755 });
       fs.writeFileSync(neighbor, "true\n");
-      const binding = text.startsWith("node")
-        ? await bind({ kind: "argv", argv: text.split(" ") }, cwd)
-        : await bind({ kind: "shell", text }, cwd, { PATH: path.dirname(script) + ":/bin" });
+      const binding = shell
+        ? await bind({ kind: "shell", text }, cwd, { PATH: path.dirname(script) + ":/bin" })
+        : await bind({ kind: "argv", argv: text.split(" ") }, cwd);
       expect(scriptPaths(binding)).toEqual([script]);
       fs.writeFileSync(neighbor, "false\n");
       await expectRevalidation(binding, cwd);
@@ -1308,6 +1310,28 @@ describe("mutable file operand binding", () => {
       });
     },
   );
+
+  it("distinguishes a Node option value from a script before a loader flag", async () => {
+    await withTempDir("openclaw-node-entry-", async (raw) => {
+      const cwd = fs.realpathSync(raw);
+      for (const file of ["0", "preload.mjs", "main.mjs"]) {
+        fs.writeFileSync(path.join(cwd, file), "");
+      }
+      const loader = "--import=./preload.mjs";
+      for (const flag of ["-e", "--eval", "--print"]) {
+        const argv = ["node", flag, "0", loader];
+        await expect(
+          prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
+        ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
+      }
+      for (const options of [[], ["--no-warnings"], ["--"]]) {
+        const argv = ["node", ...options, "./main.mjs", loader];
+        expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([
+          path.join(cwd, "main.mjs"),
+        ]);
+      }
+    });
+  });
 
   it.skipIf(process.platform === "win32")(
     "pins a literal dollar script before later shell flags",

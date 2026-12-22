@@ -1,5 +1,4 @@
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
@@ -16,6 +15,7 @@ import { isInterpreterLikeSafeBin, isNodeInterpreter } from "./exec-safe-bin-run
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
+  POWERSHELL_WRAPPERS,
   normalizeExecutableToken,
   unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
@@ -231,14 +231,16 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
-async function resolveGenericInterpreterScriptOperandIndex(params: {
+async function resolveGenericInterpreterScriptOperand(params: {
   argv: string[];
   cwd: string | undefined;
   optionsWithValue?: ReadonlySet<string>;
-  node: boolean;
-}): Promise<number | null> {
+  executable: string;
+}): Promise<{ argvIndex: number; filePath: string } | null> {
+  const node = isNodeInterpreter(params.executable);
+  const lexical = node || POWERSHELL_WRAPPERS.has(params.executable);
   let afterDoubleDash = false;
-  const hits: number[] = [];
+  let script: { argvIndex: number; filePath: string } | null = null;
   for (let i = 1; i < params.argv.length; i += 1) {
     const token = params.argv[i] ?? "";
     if (!hits.length && (!token || token !== token.trim())) {
@@ -263,17 +265,23 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
         i += 1;
         continue;
       }
-      if (params.node && hits.length === 0 && isNodeFileLoadingOption(token)) {
-        return null;
+      if (node && isNodeFileLoadingOption(token)) {
+        return script &&
+          params.argv.slice(1, script.argvIndex).every((flag) => flag === "--no-warnings")
+          ? script
+          : null;
       }
       continue;
     }
-    const file = params.node ? path.resolve(params.cwd ?? ".", token) : token;
-    if (await resolvesToExistingFile(file, params.cwd)) {
-      hits.push(i);
+    const filePath = resolveExecFilePath(token, params.cwd, lexical ? "lexical" : "physical");
+    if (await resolvesToExistingFile(filePath, params.cwd)) {
+      if (script) {
+        return null;
+      }
+      script = { argvIndex: i, filePath };
     }
   }
-  return hits.length === 1 ? expectDefined(hits[0], "hits entry at 0") : null;
+  return script;
 }
 
 async function resolveBunScriptOperandIndex(params: {
@@ -474,13 +482,14 @@ async function resolveMutableFileOperand(
       ? "unsupported-forwarding"
       : { argvIndex: argvIndex + script.argvIndex, filePath: script.filePath };
   }
-  if (
-    isNodeInterpreter(executable) ||
-    MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))
-  ) {
+  const node = isNodeInterpreter(executable);
+  if (node || MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
-      return { argvIndex: unwrapped.baseIndex + 1 };
+      const argvIndex = unwrapped.baseIndex + 1;
+      return node
+        ? { argvIndex, filePath: resolveExecFilePath(operand, cwd, "lexical") }
+        : { argvIndex };
     }
   }
   if (executable === "bun") {
@@ -511,13 +520,13 @@ async function resolveMutableFileOperand(
     const argvIndex = await resolveDirectScriptExecutableIndex(unwrapped, cwd);
     return argvIndex === null ? null : { argvIndex };
   }
-  const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
+  const script = await resolveGenericInterpreterScriptOperand({
     argv: unwrapped.argv,
     cwd,
     optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
-    node: isNodeInterpreter(executable),
+    executable,
   });
-  return genericIndex === null ? null : { argvIndex: unwrapped.baseIndex + genericIndex };
+  return script && { ...script, argvIndex: unwrapped.baseIndex + script.argvIndex };
 }
 
 async function hasUnboundShellScript(command: string, cwd: string | undefined): Promise<boolean> {
@@ -882,10 +891,6 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
-  }
-  if (isNodeInterpreter(executable)) {
-    const filePath = path.resolve(params.cwd ?? ".", rawOperand);
-    return { ok: true, argvIndex, filePath };
   }
   return { ok: true, ...operand };
 }

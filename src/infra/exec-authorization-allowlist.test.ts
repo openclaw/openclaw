@@ -176,6 +176,33 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  it("accepts a canonical remote grant only for the prepared single command", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const directory = path.join(cwd, "usr-bin");
+    fs.mkdirSync(directory);
+    const file = makeExecutable(directory, "tool");
+    const alias = path.join(cwd, "bin", "tool");
+    fs.symlinkSync(directory, path.dirname(alias), "dir");
+    const command = `'${alias}' hello`;
+    const grant = {
+      pattern: file,
+      argPattern: buildCwdBoundHashedArgPattern([file, "hello"], cwd, process.platform),
+    };
+    const options = { cwd, remotePaths: "caller" as const, allowlist: [{ pattern: file }] };
+    expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+    const prepared = { ...options, preparedPatterns: [grant] };
+    expect((await evaluate(command, prepared)).allowlistSatisfied).toBe(true);
+    expect((await evaluate(command + " tail", prepared)).allowlistSatisfied).toBe(false);
+    expect(
+      (await evaluate(command, { ...prepared, cwd: path.dirname(cwd) })).allowlistSatisfied,
+    ).toBe(false);
+    expect((await evaluate("true && " + command, prepared)).allowlistSatisfied).toBe(false);
+    expect(
+      (await evaluate(command, { ...options, preparedPatterns: [{ ...grant, pattern: alias }] }))
+        .allowlistSatisfied,
+    ).toBe(false);
+  });
+
   it("needs node evidence for a forwarded path in a remote chain", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const file = makeExecutable(cwd, "tool");

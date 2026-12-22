@@ -396,9 +396,7 @@ function scriptArgvAt(
     isPowerShell && (params.segment.sourceArgv || isWindowsPlatform(params.platform))
       ? expandHomePrefix(token)
       : token;
-  const script = isPowerShell
-    ? path.resolve(params.cwd ?? ".", file)
-    : resolveExecFilePath(file, params.cwd);
+  const script = resolveExecFilePath(file, params.cwd, isPowerShell ? "lexical" : "physical");
   return [script, ...argv.slice(index + 1)];
 }
 
@@ -459,15 +457,19 @@ function remoteTrustPath(
   local: string | undefined,
   context: ExecAllowlistContext,
   argv?: string[],
+  singleExecutable = false,
 ) {
   if (!path.posix.isAbsolute(raw) || raw.split("/").includes("..")) {
     return undefined;
   }
-  const target = path.posix.normalize(raw);
-  if (local && local !== target) {
-    return undefined;
-  }
   const { preparedPatterns, cwd, platform } = context;
+  let target = path.posix.normalize(raw);
+  if (local && local !== target) {
+    if (!singleExecutable || !argv || preparedPatterns?.length !== 1) {
+      return undefined;
+    }
+    target = local;
+  }
   if (argv && preparedPatterns?.length) {
     const argPattern = cwd && buildCwdBoundHashedArgPattern(argv, cwd, platform);
     if (
@@ -528,6 +530,7 @@ async function resolveSegmentAllowlistMatch(params: {
           nodeOnly ? undefined : executableResolution?.resolvedRealPath,
           params.context,
           nodeOnly || isShellWrapperInvocation ? undefined : effectiveArgv,
+          params.multipleCommands === false && params.segment.argv[0] === rawExecutable,
         )
       : applet ? candidatePath : await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
   const candidateResolution =

@@ -254,7 +254,8 @@ describe("resolveSystemRunExecArgv", () => {
     .each([["-lc"], ["-lc", "--"], ["-lc", "-x"], ["-lc", "-o", "errexit", "--"]])(
     "inspects direct login argv without granting its payload",
     async (...flags) => {
-      const argv = ["/bin/bash", ...flags, "python3 -c pass"];
+      const shell = "/bin/bash";
+      const argv = [shell, ...flags, "python3 -c pass"];
       const result = await evaluateSystemRunAllowlist({
         argv,
         shellCommand: null,
@@ -265,7 +266,10 @@ describe("resolveSystemRunExecArgv", () => {
             agents: {
               main: {
                 allowlist: [
-                  { pattern: "/bin/bash", argPattern: "^" + argv.slice(1).join(" ") + "$" },
+                  {
+                    pattern: fs.realpathSync(shell),
+                    argPattern: "^" + argv.slice(1).join(" ") + "$",
+                  },
                 ],
               },
             },
