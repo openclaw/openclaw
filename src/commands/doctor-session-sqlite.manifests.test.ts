@@ -71,7 +71,7 @@ function archiveFile(sessionsDir: string, name: string) {
 
 for (const changedIndex of [false, true]) {
   it.runIf(process.platform === "linux")(
-    `retries unfinished directory plans without replacing changed originals (${changedIndex})`,
+    `restores a retried unpublished directory plan with an edited index: ${changedIndex}`,
     async (context) => {
       const store = createLegacyStore({ transcriptLines: RECOVERY_TRANSCRIPT_LINES });
       const source = fs.realpathSync(store.sessionDir);
@@ -150,9 +150,6 @@ for (const changedIndex of [false, true]) {
       }
       const snapshot = expectDefined(snapshots[0], "captured unpublished migration plan");
       fs.writeFileSync(snapshot.file, snapshot.json);
-      const oldIndex = readManifest(snapshot.file).targets[0]?.plannedMoves.find(
-        (move) => move.kind === "legacy-store",
-      );
       if (changedIndex) {
         fs.appendFileSync(store.storePath, "\n");
         originals.set("sessions.json", fs.readFileSync(store.storePath));
@@ -163,6 +160,7 @@ for (const changedIndex of [false, true]) {
       const retried = await runImport();
       const manifestPath = requireMigrationManifestPath(retried.migrationRun?.manifestPath);
       const manifest = readManifest(manifestPath);
+      expect(readManifest(snapshot.file).targets[0]?.plannedMoves).toEqual([]);
       const moves = expectDefined(manifest.targets[0], "retried migration target").completedMoves;
       expect(moves).toHaveLength(originals.size);
       for (const move of moves) {
@@ -175,24 +173,10 @@ for (const changedIndex of [false, true]) {
         trustedTargets: [trustedMigrationTarget(store)],
       });
       expect(restored.manifestPaths).toEqual(expect.arrayContaining([snapshot.file, manifestPath]));
-      if (changedIndex) {
-        expect(restored.conflicts.length).toBeGreaterThan(0);
-        for (const move of moves) {
-          if (move.kind === "legacy-store" && oldIndex) {
-            expect(move.archivePath).not.toBe(oldIndex.archivePath);
-          }
-          const restoredPath = restored.restoredFiles.includes(move.sourcePath)
-            ? move.sourcePath
-            : move.archivePath;
-          expect(fs.readFileSync(restoredPath)).toEqual(
-            originals.get(path.basename(move.sourcePath)),
-          );
-        }
-      } else {
-        expect(restored.conflicts).toEqual([]);
-        for (const [name, bytes] of originals) {
-          expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
-        }
+      expect(restored.conflicts).toEqual([]);
+      expect(restored.restoredFiles).toHaveLength(originals.size);
+      for (const [name, bytes] of originals) {
+        expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
       }
     },
   );

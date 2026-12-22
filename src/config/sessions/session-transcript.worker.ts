@@ -355,9 +355,19 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ),
         };
       }
-      if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
+      if (
+        request.kind === "cold-metadata" ||
+        request.kind === "cold-storage-inventory" ||
+        request.kind === "cold-session-ids"
+      ) {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
+        if (request.kind === "cold-session-ids") {
+          return {
+            kind: request.kind,
+            sessionIds: cold.readSessionColdSessionIdsInWorker(options, request.sessionIds),
+          };
+        }
         return request.kind === "cold-metadata"
           ? cold.readSessionColdMetadataInWorker(options, request.sessionId, request.readCustody)
           : {

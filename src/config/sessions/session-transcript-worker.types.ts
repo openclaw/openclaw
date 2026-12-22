@@ -150,6 +150,7 @@ import type {
 import type {
   SessionColdMetadataWorkerInput,
   SessionColdMetadataWorkerResult,
+  SessionColdSessionIdsWorkerInput,
   SessionColdStorageInventoryWorkerInput,
   SessionTranscriptInventoryWorkerInput,
   SessionTranscriptInventoryWorkerValues,
@@ -356,6 +357,7 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptReportReadInput
   | SessionTranscriptInventoryWorkerInput
   | SessionColdMetadataWorkerInput
+  | SessionColdSessionIdsWorkerInput
   | SessionColdStorageInventoryWorkerInput
   | {
       kind: "cold-store-idle";
@@ -519,6 +521,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       result: { event: TranscriptEvent } | undefined;
     };
     "cold-metadata": SessionColdMetadataWorkerResult;
+    "cold-session-ids": { kind: "cold-session-ids"; sessionIds: string[] };
     "cold-store-idle": { kind: "cold-store-idle"; idle: boolean };
     "cold-storage-inventory": {
       kind: "cold-storage-inventory";
@@ -684,6 +687,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     ) => Promise<ArchivedSessionEvictionBatch>;
     readArchivePruning: CancellableSessionHistoryReader<"session-archive-pruning", "result">;
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
+    readColdSessionIds: SessionHistoryReader<"cold-session-ids", "sessionIds">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
     isColdStoreIdle: CancellableSessionHistoryReader<"cold-store-idle", "idle">;

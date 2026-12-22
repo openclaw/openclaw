@@ -33,7 +33,6 @@ import { isPathInside } from "../infra/path-guards.js";
 import {
   readMigrationArtifactIdentity,
   moveMigrationArtifact,
-  sameMigrationArtifact,
   type MigrationArtifactIdentity,
 } from "../infra/session-sqlite-migration-artifact.js";
 import type { DoctorSessionSqliteIssue } from "../infra/session-sqlite-migration-issues.js";
@@ -1425,47 +1424,6 @@ async function archiveLegacyArtifacts(
   ) {
     const priorDirectories = new Set<string>();
     for (const [archive, refs] of directoryArchive.inventory.references) {
-      if (
-        refs.length > 0 &&
-        refs.every(({ run, target, move, trusted, consumedByRestore }) => {
-          if (
-            !trusted ||
-            consumedByRestore ||
-            run.manifest.completedAt !== undefined ||
-            target.completedMoves.length > 0 ||
-            move.artifact?.disposal.state !== "retained"
-          ) {
-            return false;
-          }
-          const current = planned.get(move.sourcePath);
-          const owner =
-            move.kind === "legacy-store"
-              ? owners.find(({ target: ownerTarget }) => ownerTarget.storePath === move.sourcePath)
-              : current?.owners.keys().next().value;
-          const identity =
-            move.kind === "legacy-store"
-              ? coverage.indexIdentities.get(move.sourcePath)
-              : current?.move.kind === move.kind
-                ? current.move.artifact?.identity
-                : undefined;
-          return Boolean(
-            owner &&
-            target.agentId === owner.target.agentId &&
-            target.storePath === owner.target.storePath &&
-            target.sqlitePath === owner.report.sqlitePath &&
-            archive ===
-              path.join(
-                path.dirname(path.dirname(move.sourcePath)),
-                "session-sqlite-import-archive",
-                path.basename(move.sourcePath),
-              ) &&
-            identity &&
-            sameMigrationArtifact(identity, move.artifact.identity),
-          );
-        })
-      ) {
-        continue;
-      }
       priorDirectories.add(path.dirname(archive));
       for (const { move } of refs) {
         priorDirectories.add(path.dirname(move.sourcePath));

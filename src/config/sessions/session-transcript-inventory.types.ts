@@ -85,6 +85,13 @@ export type SessionColdMetadataWorkerInput = {
   env: NodeJS.ProcessEnv;
 };
 
+export type SessionColdSessionIdsWorkerInput = {
+  kind: "cold-session-ids";
+  database: { agentId: string; path: string };
+  sessionIds: string[];
+  env: NodeJS.ProcessEnv;
+};
+
 export type SessionColdMetadataWorkerResult = { kind: "cold-metadata" } & (
   | { archive: undefined }
   | { archive: Omit<SessionColdArchive, "archive_blob">; source: SessionColdSource }

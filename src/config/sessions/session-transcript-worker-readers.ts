@@ -295,6 +295,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readColdSessionIds: reader(
+    (input) => ({ kind: "cold-session-ids", ...input }),
+    (value) => value.sessionIds,
+  ),
   readMaintenanceUsage: reader(
     (input) => ({ kind: "session-maintenance-usage", ...input }),
     (value) => value,
