@@ -82,6 +82,9 @@ export function resolveClaudeModelIdentity(ref: ClaudeModelRef): string {
     : modelId;
   const normalized = unprefixed.replace(/[._\s]+/g, "-");
   const match = /(?:^|[-/])(claude-[^/]+)$/.exec(normalized);
+  if (normalized === "opus" || normalized === "sonnet") {
+    return `claude-${normalized}-5-6`;
+  }
   if (normalized === "opus-5-6" || normalized === "sonnet-5-6") {
     return `claude-${normalized}`;
   }
@@ -235,7 +238,7 @@ export function resolveClaudeOpus5ModelIdentity(ref: ClaudeModelRef): string | u
   if (opus55Identity) {
     return opus55Identity;
   }
-  if (normalized === "opus" || normalized === "opus-5") {
+  if (normalized === "opus-5") {
     return "claude-opus-5";
   }
   return matchClaudeModelIdentity(normalized, /(?:^|-)claude-opus-5(?=$|[^a-z0-9])/);

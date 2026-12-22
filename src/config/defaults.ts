@@ -55,8 +55,8 @@ type ProviderPolicyDefaultsOptions = {
 let warnedAboutMainKey = false;
 
 export const DEFAULT_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  opus: "anthropic/claude-opus-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
+  opus: "anthropic/claude-opus-5-6",
+  sonnet: "anthropic/claude-sonnet-5-6",
 
   gpt: "openai/gpt-5.4",
   "gpt-mini": "openai/gpt-5.4-mini",
