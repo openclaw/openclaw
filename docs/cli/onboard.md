@@ -77,6 +77,8 @@ afterward and can be retried. For dry runs, overwrites, and backups, use
 | `--remote-url <url>`                                     | Remote Gateway WebSocket URL.                                                                                                                                                   |
 | `--remote-token <token>`, `--remote-password <password>` | Credential for the remote Gateway. Pass one, not both.                                                                                                                          |
 
+In interactive setup, if the service install or restart you requested with `--install-daemon` fails, setup leaves the recovery steps on screen and exits with code 1. Terminal chat stays closed even if an older Gateway still responds.
+
 ### Skip steps and control output
 
 | Flag                              | Effect                                                                                                                                                             |
@@ -389,8 +391,6 @@ Onboarding waits for a reachable local Gateway before it succeeds. Use one of th
 - A Gateway that is already running, for example `openclaw gateway run`.
 - `--skip-daemon` to check once. Setup succeeds if no Gateway is listening, but fails if one is listening and unhealthy.
 - `--skip-health` to skip the check.
-
-With `--install-daemon`, a failed service install or restart ends setup with exit code 1. Terminal chat does not open, even if an older Gateway is still running.
 
 ## Common follow-up commands
 

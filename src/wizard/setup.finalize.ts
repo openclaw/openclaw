@@ -656,7 +656,10 @@ export async function finalizeSetupWizard(
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
     let dashboardReady = controlUiEnabled && opts.skipUi === true;
-    if (!opts.skipUi && controlUiEnabled && gatewayProbe.ok) {
+    // A failed reinstall can leave the old Gateway reachable. Waiting for its
+    // dashboard delays recovery and cancellation can discard the failure.
+    const shouldLaunchTui = !opts.skipUi && !requestedServiceFailed;
+    if (shouldLaunchTui && controlUiEnabled && gatewayProbe.ok) {
       let progress: ReturnType<WizardPrompter["progress"]> | undefined;
       try {
         const target = await resolveControlUiHandoffTarget({
@@ -761,7 +764,6 @@ export async function finalizeSetupWizard(
     );
 
     let launchedTui = false;
-    const shouldLaunchTui = !opts.skipUi && !requestedServiceFailed;
     const requestWelcome = gatewayProbe.ok ? options.requestWelcome : undefined;
 
     if (shouldLaunchTui) {

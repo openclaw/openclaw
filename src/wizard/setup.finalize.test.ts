@@ -814,16 +814,18 @@ describe("finalizeSetupWizard", () => {
       buildGatewayInstallPlan.mockRejectedValueOnce(new Error("replacement plan failed"));
       probeGatewayReachable.mockResolvedValue({ ok: true });
       const prompter = buildWizardPrompter({
-        select: vi.fn().mockResolvedValueOnce("reinstall").mockResolvedValueOnce("tui"),
+        select: vi.fn().mockResolvedValueOnce("reinstall"),
       });
 
-      await finalizeSetupWizard(
+      const result = await finalizeSetupWizard(
         createFinalizeArgs("quickstart", {
-          opts: { installDaemon: true, skipHealth },
+          opts: { installDaemon: true, skipHealth, skipUi: false },
           prompter,
         }),
       );
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expectNoCalls(resolveControlUiHandoffTarget, waitForControlUiDocument);
       expectNoCalls(gatewayServiceUninstall, gatewayServiceInstall, waitForGatewayReachable);
       expect(probeGatewayReachable).toHaveBeenCalledOnce();
       expect(healthCommand).toHaveBeenCalledTimes(skipHealth ? 0 : 1);
@@ -851,7 +853,7 @@ describe("finalizeSetupWizard", () => {
       );
       const runtime = createRuntime();
       const result = await finalize("advanced", {
-        opts: { installDaemon: true, skipHealth: false },
+        opts: { installDaemon: true, skipHealth: false, skipUi: false },
         prompter,
         runtime,
       });

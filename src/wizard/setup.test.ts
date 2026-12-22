@@ -834,6 +834,26 @@ describe("runSetupWizard", () => {
     expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  it("acknowledges a promoted import before exiting on a requested service failure", async () => {
+    const acknowledgePromotion = vi.fn(async () => {});
+    runSetupMigrationImport.mockResolvedValueOnce({
+      kind: "no-imported-inference",
+      acknowledgePromotion,
+    });
+    finalizeSetupWizard.mockResolvedValueOnce({
+      launchedTui: false,
+      requestedServiceFailed: true,
+    });
+    const runtime = createRuntime({ throwsOnExit: true });
+
+    await expect(
+      runWizard({ importSource: "~/.hermes", flow: undefined, installDaemon: true }, runtime),
+    ).rejects.toThrow("exit:1");
+
+    expect(acknowledgePromotion).toHaveBeenCalledOnce();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
       ...config,
