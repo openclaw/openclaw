@@ -39,6 +39,7 @@ import {
   appendSessionTranscriptMessagesByIdentity,
   publishSessionTranscriptUpdateByIdentity,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
 import { museTurnUsage } from "./src/usage.js";
@@ -373,14 +374,28 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           params.hostCapabilities.assertActive();
           const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
           const answer = await params.hostCapabilities.requestApproval({
-            title: `Muse: ${request.toolName}`.slice(0, 80),
-            description: (
+            title: truncateWithMarker(`Muse: ${request.toolName}`, 80, {
+              marker: "...",
+              reserve: 3,
+              trimEnd: false,
+            }),
+            description: truncateWithMarker(
               request.subject.command ??
-              request.subject.path ??
-              request.subject.host ??
-              request.toolName
-            ).slice(0, 512),
-            ...(request.rawArgs ? { detail: request.rawArgs.slice(0, 16_384) } : {}),
+                request.subject.path ??
+                request.subject.host ??
+                request.toolName,
+              512,
+              { marker: "...", reserve: 3, trimEnd: false },
+            ),
+            ...(request.rawArgs
+              ? {
+                  detail: truncateWithMarker(request.rawArgs, 16_384, {
+                    marker: "...",
+                    reserve: 3,
+                    trimEnd: false,
+                  }),
+                }
+              : {}),
             toolName: request.toolName,
             toolCallId: request.toolCallId,
             severity: "warning",
@@ -485,9 +500,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               update: {
                 message: committed.message,
                 messageId: committed.messageId,
-                ...(committed.anchor
-                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
-                  : {}),
+                ...(committed.anchor ? { anchor: committed.anchor } : {}),
                 runId: params.runId,
                 ...(committed.message.role === "assistant" ? { assistantItemIds: [itemId] } : {}),
               },

@@ -10,6 +10,8 @@ if (fixture) {
   let pausedTransaction;
   const exec = DatabaseSync.prototype.exec;
   const prepare = DatabaseSync.prototype.prepare;
+  const close = DatabaseSync.prototype.close;
+  const truncated = new WeakSet();
   const run = StatementSync.prototype.run;
   const writeFile = fs.writeFileSync;
   const wait = new Int32Array(new SharedArrayBuffer(4));
@@ -31,6 +33,9 @@ if (fixture) {
   };
   DatabaseSync.prototype.prepare = function (sql) {
     const statement = prepare.call(this, sql);
+    if (/^PRAGMA wal_checkpoint\(TRUNCATE\)/i.test(sql)) {
+      truncated.add(this);
+    }
     if (
       process.env.GATEWAY_COLD_STORAGE_FIXTURE_SELECTION === "1" &&
       /^select "window"\."session_id", "window"\."session_key" from "session_windows" as "window" /i.test(
@@ -72,14 +77,11 @@ if (fixture) {
     }
     return result;
   };
-  fs.writeFileSync = function (file, ...args) {
-    const result = writeFile.call(this, file, ...args);
-    if (
-      typeof file === "string" &&
-      file.endsWith(".sqlite.seal") &&
-      fs.existsSync(flag("release"))
-    ) {
-      writeFile(flag(path.basename(file)), "");
+  DatabaseSync.prototype.close = function () {
+    const location = truncated.has(this) ? this.location() : undefined;
+    const result = close.call(this);
+    if (location && fs.existsSync(flag("release"))) {
+      writeFile(flag(`${path.basename(location)}.closed`), "");
     }
     return result;
   };

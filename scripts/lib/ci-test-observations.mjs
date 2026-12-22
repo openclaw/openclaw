@@ -237,6 +237,7 @@ export function collectTestObservations(
     }
   }
   let remainingEdges = Math.max(0, maxDependencyEdges - nativeEdges);
+  let sortedInputs;
   return {
     version: 1,
     context: identity,
@@ -266,17 +267,17 @@ export function collectTestObservations(
         const prepared = preparedDependencies.get(file);
         let dependency = prepared;
         if (prepared.projected) {
-          const edges =
-            projection.inputs.size +
-            prepared.dependencies.filter((entry) => !projection.inputs.has(entry)).length;
+          const native = prepared.dependencies.filter((entry) => !projection.inputs.has(entry));
+          const edges = projection.inputs.size + native.length;
           if (edges > remainingEdges) {
             dependency = { dependencies: null, dependencyReason: "export-limit" };
           } else {
             remainingEdges -= edges;
             dependency = {
-              dependencies: [...new Set([...prepared.dependencies, ...projection.inputs])].toSorted(
-                (a, b) => a.localeCompare(b),
-              ),
+              dependencies: [
+                ...native.toSorted((a, b) => a.localeCompare(b)),
+                ...(sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
+              ],
               dependencyReason: undefined,
             };
           }
@@ -298,6 +299,13 @@ export function collectTestObservations(
               ? outcome.diagnostic.duration
               : null,
           ...dependency,
+          ...(dependency.dependencies === null
+            ? {}
+            : {
+                dependencySource: prepared.projected
+                  ? "vitest-with-compiler-build-inputs"
+                  : "vitest-module-graph",
+              }),
           dependencyReason: end ? dependency.dependencyReason : undefined,
         };
       });
@@ -329,11 +337,13 @@ export function compactTestObservations(observations) {
         ...file,
         dependencies:
           file.dependencies?.map((dependency) => {
-            if (!indexes.has(dependency)) {
-              indexes.set(dependency, dependencyPaths.length);
+            let index = indexes.get(dependency);
+            if (index === undefined) {
+              index = dependencyPaths.length;
+              indexes.set(dependency, index);
               dependencyPaths.push(dependency);
             }
-            return indexes.get(dependency);
+            return index;
           }) ?? null,
       })),
     })),
@@ -344,17 +354,25 @@ export function compactTestObservations(observations) {
   if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
     return compact;
   }
-  const unique = [...new Map(lists.map((list) => [JSON.stringify(list), list])).values()].toSorted(
-    (left, right) => {
-      for (let index = 0; index < Math.min(left.length, right.length); index++) {
-        if (left[index] !== right[index]) {
-          return left[index] - right[index];
-        }
+  const uniqueByContent = new Map();
+  let serializedListLength = 0;
+  const canonicalLists = new Map();
+  for (const list of lists) {
+    const key = JSON.stringify(list);
+    serializedListLength += key.length;
+    const canonical = uniqueByContent.get(key) ?? list;
+    uniqueByContent.set(key, canonical);
+    canonicalLists.set(list, canonical);
+  }
+  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (left[index] !== right[index]) {
+        return left[index] - right[index];
       }
-      return left.length - right.length;
-    },
-  );
-  const references = new Map(unique.map((list, index) => [JSON.stringify(list), index]));
+    }
+    return left.length - right.length;
+  });
+  const references = new Map(unique.map((list, index) => [list, index]));
   let previous = [];
   const dependencySets = unique.map((list) => {
     let prefix = 0;
@@ -371,23 +389,29 @@ export function compactTestObservations(observations) {
     previous = list;
     return [prefix, suffix].concat(list.slice(prefix, list.length - suffix));
   });
+  let sharedLengthDelta =
+    JSON.stringify({ version: 2, dependencySets }).length -
+    JSON.stringify({ version: 2, dependencySets: compact.dependencySets }).length +
+    lists.length * 4 -
+    serializedListLength;
   const shared = {
     ...compact,
     dependencySets,
     invocations: compact.invocations.map((invocation) => ({
       ...invocation,
-      files: invocation.files.map((file) =>
-        file.dependencies === null
-          ? file
-          : {
-              ...file,
-              dependencies: null,
-              dependencySet: references.get(JSON.stringify(file.dependencies)),
-            },
-      ),
+      files: invocation.files.map((file) => {
+        if (file.dependencies === null) {
+          return file;
+        }
+        const dependencySet = references.get(canonicalLists.get(file.dependencies));
+        sharedLengthDelta +=
+          JSON.stringify({ dependencies: null, dependencySet }).length -
+          JSON.stringify({ dependencies: null, dependencySet: file.dependencySet }).length;
+        return { ...file, dependencies: null, dependencySet };
+      }),
     })),
   };
-  return JSON.stringify(shared).length < JSON.stringify(compact).length ? shared : compact;
+  return sharedLengthDelta < 0 ? shared : compact;
 }
 
 /** @returns {ReturnType<typeof collectTestObservations>} */
@@ -417,12 +441,15 @@ export function decodeTestObservations(observations) {
           encoded[0] >= 0 &&
           Number.isSafeInteger(encoded[1]) &&
           encoded[1] >= 0 &&
-          encoded[0] + encoded[1] <= previous.length &&
-          encoded
-            .slice(2)
-            .every((index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length),
+          encoded[0] + encoded[1] <= previous.length,
         "Invalid dependency set",
       );
+      for (const index of encoded.slice(2)) {
+        assert(
+          Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+          "Invalid dependency set",
+        );
+      }
       setEdges += encoded[0] + encoded[1] + encoded.length - 2;
       assert(setEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
       sets.push([
@@ -452,15 +479,16 @@ export function decodeTestObservations(observations) {
               "Invalid dependency set reference",
             );
             indexes = sets[dependencySet];
+          } else {
+            assert(
+              indexes === null ||
+                (Array.isArray(indexes) &&
+                  indexes.every(
+                    (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+                  )),
+              "Invalid dependency path index",
+            );
           }
-          assert(
-            indexes === null ||
-              (Array.isArray(indexes) &&
-                indexes.every(
-                  (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
-                )),
-            "Invalid dependency path index",
-          );
           fileEdges += indexes?.length ?? 0;
           assert(fileEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
           return { ...rest, dependencies: indexes?.map((index) => paths[index]) ?? null };

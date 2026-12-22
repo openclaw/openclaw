@@ -51,6 +51,7 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -71,7 +72,7 @@ import {
 import { supportsModelTools } from "./transport-utils.js";
 
 const OPENAI_COMPLETIONS_INPUT_TOKEN_SAFETY_MARGIN = 1.25;
-const OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE = 8_000;
+const OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE = 8_000;
 const OPENAI_COMPLETIONS_VIDEO_CHAR_ESTIMATE = 96_000;
 const MIN_USEFUL_OUTPUT_TOKENS = 16;
 
@@ -131,8 +132,12 @@ function estimateOpenAICompletionsContentChars(value: unknown): number {
       continue;
     }
     const record = block as Record<string, unknown>;
-    if (record.type === "image_url" || record.type === "input_image") {
-      adjustedChars += OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE;
+    if (
+      record.type === "image_url" ||
+      record.type === "input_image" ||
+      record.type === "input_audio"
+    ) {
+      adjustedChars += OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE;
       continue;
     }
     if (record.type === "video_url" || record.type === "input_video") {
@@ -401,6 +406,8 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
+    replayMistralThinking: endpointClass === "mistral-public",
+    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount
@@ -414,7 +421,7 @@ export function buildOpenAICompletionsRequest(
       !managedCompat?.requiresStringContent &&
       !compat.cacheControlSystemOnly,
   });
-  applyCompletionsReplay(convertedMessages, context, model, compat);
+  applyCompletionsReplay(convertedMessages, model, compat);
   if (options?.cachePrewarm) {
     // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
     // after it are already opted out). It is never cached: the checkpoint stays where the
@@ -655,6 +662,16 @@ export function buildOpenAICompletionsRequest(
     ) {
       params.reasoning_effort = nativeEffort;
     }
+  }
+  // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+  // Keep the model's max capability for requests routed to Responses.
+  // https://github.com/QwenLM/qwen-code/issues/18200
+  if (
+    params.reasoning_effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+  ) {
+    params.reasoning_effort = "xhigh";
   }
   if (direct) {
     if (compat.openRouterRouting) {

@@ -345,6 +345,16 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           : undefined;
         return { kind: request.kind, unarchived: count.value, diskBytes };
       }
+      if (request.kind === "cold-store-idle") {
+        const { isColdStoreIdle } = await import("./session-cold-storage-selection.js");
+        return {
+          kind: request.kind,
+          idle: isColdStoreIdle(
+            { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
+            request,
+          ),
+        };
+      }
       if (request.kind === "cold-metadata" || request.kind === "cold-storage-inventory") {
         const cold = await import("./session-cold-storage-read.worker.js");
         const options = { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) };
@@ -496,7 +506,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const result = withOpenClawAgentDatabaseReadOnly(
           (database) =>
             readWithCanonicalSessionReaderContinuation(database, request.continuation, () =>
-              readSessionMembershipFactsInDatabase(database, request.sessionKeys),
+              readSessionMembershipFactsInDatabase(database, request.sessionKeys, request.seed),
             ),
           { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
         );

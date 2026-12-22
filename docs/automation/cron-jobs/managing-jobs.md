@@ -11,12 +11,15 @@ sidebarTitle: "Manage jobs"
 
 Day-to-day operation of stored jobs: copy-ready CLI examples, the management commands, run history semantics, and the `cron.*` configuration keys. Part of the [Automations](/automation/cron-jobs) guide.
 
-In the Control UI, **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
+<a id="control-ui-automations-page" />
+
+In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**; **Not delivered** marks a finished run whose result failed to send. **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
 
 - **Owner left.** A deleted owner stops the job's next run or watcher launch. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The job keeps running for its current owner until the recipient selects **Accept and use my account**; the handoff keeps the job ID and next run, and stops an in-flight run from using the former owner's access. Paused jobs transfer paused. A personal model pin does not transfer. Verify with `openclaw automations run <jobId> --wait`.
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs; Doctor backs up the store and keeps existing transfers and tool restrictions.
 - **Chat cards.** When an agent or Template creates an automation in chat, a card appears once the save is confirmed. It shows **Created** until settings load, then a link and on/off switch you can use if you may edit the job. If the job is removed or you lose access, the card keeps its name with no actions.
 - **Deleted conversations.** Deleting a conversation does not remove its automations; command automations keep running. Disable or remove them separately.
+- **Copied chat text.** When an agent creates a reminder with `contextMessages`, it can copy recent chat excerpts into the reminder text. Deleting the conversation or running `memory forget` does not remove those excerpts. Disabling the reminder stops future runs but keeps its text. In **Automations**, edit the reminder to remove the excerpts or delete the reminder. Neither action erases earlier deliveries.
 - **Run links.** Links in automation messages open the exact recorded run. **Show all activity** returns to the full history.
 
 ## CLI examples
@@ -252,7 +255,7 @@ To block this, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST_EXECUTION=1`. 
   <Accordion title="Retry behavior">
     **One-shot retry**: rate limits, overload, network errors, timeouts and server errors retry after 30 seconds, 60 seconds and 5 minutes. Provider resets delay retries across restarts without holding failure notices. Pause/resume preserves retry deadlines. Watchdog stalls and caller aborts share this policy. User cancellation, revoked authentication, invalid configuration and missing targets do not retry. Permanent or exhausted failures end the job and notify its owner. Restart interruptions follow [restart recovery](/automation/cron-jobs/how-it-works#task-reconciliation).
 
-    If an agent reports possible changes before failing, that occurrence is not retried. Check what changed before repeating it. Recurring jobs keep their next scheduled occurrence, subject to backoff. Failures before changes retain the retry policy above.
+    If an execution is still stopping after timeout or cancellation cleanup, retry scheduling waits up to one more minute. If the execution still has not stopped, the run ends as possibly having made changes so the job does not stay stuck running. A run that reports possible changes or reaches this limit is not retried; check what changed before **Run now**. Recurring jobs keep their next scheduled occurrence with error backoff. Failures before changes retain the retry policy above.
 
     **Recurring retry**: consecutive execution errors back off on an extended schedule (30s, 60s, 5m, 15m, 60m), resetting after the next success. A provider rate-limit reset time survives restarts and appears in the failure alert. A successful forced run, re-enabling, or a schedule edit restores the normal schedule.
 

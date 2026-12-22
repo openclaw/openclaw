@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import {
   planStandaloneRuntime,
   pruneStandaloneRuntime,
 } from "../../../scripts/lib/bun-standalone-sidecar.mjs";
+import { preparePackagedWorkerBundle } from "../../../scripts/package-worker-bundle.mts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as processExec from "../../process/exec.js";
 import {
@@ -249,6 +253,51 @@ describe("worker bundle producer", () => {
       });
     },
   );
+
+  it("restores npm Zstd storage to portable gzip and verifies the package even on cache hits", async () => {
+    await withTestDir({ prefix: "openclaw-worker-zstd-" }, async (root) => {
+      const packageRoot = path.join(root, "package");
+      const cacheDir = path.join(root, "cache");
+      await writeFixture(packageRoot);
+      const source = await producer(packageRoot, path.join(root, "source-cache")).prepare();
+      const archive = await preparePackagedWorkerBundle(packageRoot, "zstd");
+      expect(path.basename(archive)).toBe(`${source.bundleHash}.tar.zst`);
+      await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
+      const prepare = () => producer(packageRoot, cacheDir).prepare();
+      const reads = vi.spyOn(fsSync, "createReadStream");
+      syncBuiltinESMExports();
+      const counts: number[] = [];
+      async function prepareAndCount() {
+        reads.mockClear();
+        const result = await prepare();
+        counts.push(reads.mock.calls.filter(([file]) => file === archive).length);
+        return result;
+      }
+      try {
+        const restored = await prepareAndCount();
+        expect(restored).toEqual({
+          ...source,
+          tarballPath: path.join(cacheDir, `${source.bundleHash}.tgz`),
+        });
+        expect(await prepareAndCount()).toEqual(restored);
+        await fs.copyFile(archive, restored.tarballPath);
+        expect(await prepareAndCount()).toEqual(restored);
+        expect(counts).toEqual([1, 1, 1]);
+      } finally {
+        reads.mockRestore();
+        syncBuiltinESMExports();
+      }
+      const wrongName = path.join(path.dirname(archive), `${"0".repeat(64)}.tar.zst`);
+      await fs.rename(archive, wrongName);
+      await expect(prepare()).rejects.toThrow(/manifest hash/);
+      await fs.writeFile(wrongName, zstdCompressSync(Buffer.alloc(1024 * 1024)));
+      await expect(prepare()).rejects.toThrow(/decompression ratio limit/);
+      await fs.rename(wrongName, archive);
+      await fs.truncate(archive, 16);
+      await expect(prepare()).rejects.toThrow();
+      expect(await fs.readdir(cacheDir)).toEqual([`${source.bundleHash}.tgz`]);
+    });
+  });
 
   it("hashes and archives only the dedicated deploy artifacts", async () => {
     await withTestDir({ prefix: "openclaw-worker-bundle-" }, async (root) => {

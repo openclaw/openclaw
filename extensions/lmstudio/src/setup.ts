@@ -800,6 +800,7 @@ export async function prepareLmstudioDynamicModel(
     providerHeaders: ctx.providerConfig?.headers,
   });
   const discoveredModels = await discoverLmstudioModels({
+    modelKey: ctx.modelId,
     baseUrl,
     apiKey: apiKey ?? "",
     headers,

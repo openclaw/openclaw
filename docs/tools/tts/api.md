@@ -23,6 +23,19 @@ per-call provider request timeout in milliseconds. Per-call values override
 `tts.timeoutMs`; configured TTS timeouts override any plugin-authored
 provider default.
 
+Stopping an agent turn ends its wait for speech immediately, even when a provider
+ignores cancellation. Core rejects late results before fallback, conversion, or
+audio publication. Providers can honor the optional speech-request signal to
+stop their own work sooner, but the turn/output guarantee does not depend on it.
+Microsoft may finish its active request internally; its cancelled output is
+discarded. Provider timeouts still apply independently.
+
+A Gateway process admits at most eight unfinished generations from the `tts`
+tool, including cancelled jobs whose work or cleanup has not settled. There is no waiting queue:
+when all slots are occupied, a new speech call fails as busy rather than starting
+more work. A slot returns only after its producer and tracked cleanup settle.
+A provider that never settles keeps its slot; Stop does not forcibly terminate it.
+
 A conversion keeps its prepared provider selection while trying fallbacks.
 When fallback is enabled, configured `agents.defaults.voiceModel.fallbacks`
 remain available after a provider or persona model fails, including when

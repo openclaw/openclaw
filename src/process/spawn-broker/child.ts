@@ -85,6 +85,8 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
     return this.processNotStarted;
   }
 
+  ownedPid?: number;
+
   ready(): Promise<void> {
     return this.opened.promise;
   }

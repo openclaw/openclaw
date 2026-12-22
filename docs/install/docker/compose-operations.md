@@ -211,11 +211,10 @@ database close complete. Increasing this grace does not override another
 supervisor's shorter deadline. See
 [systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines).
 
-For SQLite-backed agent databases, interrupted cleanup can prevent a clean-close
-seal. Without a reusable seal, an otherwise current-schema database can use
-bounded admission; Gateway startup never runs a full integrity scan. Doctor
+For SQLite-backed agent databases, an otherwise current-schema database uses
+bounded admission after a restart, including after interrupted cleanup; Gateway startup never runs a full integrity scan. Doctor
 migrations, repairs, and explicit verification keep their checks. A forced stop does not necessarily trigger a full
-foreground session scan, and this SQLite file-seal policy does not describe
+foreground session scan, and this SQLite admission policy does not describe
 PostgreSQL-backed agent data. See
 [integrity and recovery](/reference/database-schemas/integrity-and-recovery).
 

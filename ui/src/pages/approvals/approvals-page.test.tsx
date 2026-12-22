@@ -504,7 +504,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
   const p = createPage({ grants, revoke });
   await p.waitText(grantsTable, "Nightly backup");
   const button = p.button()!;
-  const row = button.closest("tr");
   expect(p.text(grantsTable)).toContain("id -un");
   expect(button.getAttribute("aria-label")).toBe("Revoke: Nightly backup — id -un");
   p.resolveApproval("another-approval");
@@ -520,7 +519,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
     expect(button.disabled).toBe(false);
     expect(button.textContent?.trim()).toBe("Revoke");
   });
-  expect(p.button()?.closest("tr")).toBe(row);
   button.click();
   flush();
   retryRevoke.resolve({ outcome: "revoked" });

@@ -43,79 +43,57 @@ declare function store(key: string, value: unknown): Promise<void>;
 declare function load(key: string): Promise<unknown>;
 ```
 
-`API.read(path)` returns a file record, not a string. The declaration text is
-`(await API.read(path)).content`; for example,
+`API.read(path)` returns a file record; the declaration text is
+`(await API.read(path)).content`, for example
 `(await API.read("mcp/lab.d.ts")).content.match(/function\s+\w+/g)`.
 
-`TextEncoder` and `TextDecoder` are available for local text and byte transforms.
-Encoder and decoder instances survive `wait` under either executor. These APIs
-provide local byte conversion, not filesystem, module, or network access.
-Returned values still use the JSON-only bridge; emit decoded text or an array of
-byte values rather than a binary attachment.
+`TextEncoder` and `TextDecoder` are available for local text and byte
+transforms, and survive `wait`. Results still cross a JSON-only bridge: return
+decoded text or an array of byte values, not a binary attachment.
 
-Module loading is unavailable. Direct `import()` and `require()` calls are
-rejected before execution. In the Node executor, dynamic imports constructed
-through `eval` or `Function` reject with the same module-access guidance and
-can be caught inside the cell. Uncaught rejections fail the owning cell.
+Module loading is unavailable. `import()` and `require()` are rejected before
+execution. In the Node executor, dynamic imports built through `eval` or
+`Function` reject with the same guidance and can be caught. Cells cannot set
+`Error.prepareStackTrace`; `error.stack` keeps the engine default.
 
-Cells cannot set `Error.prepareStackTrace` under either executor; `error.stack`
-keeps the engine's default text.
+`console.log`, `info`, `warn`, `error`, and `debug` write diagnostic text to
+the same ordered output channel as `text` and `json`, not host logs. They
+return `undefined`. Non-log methods prefix the level, such as `[warn]`.
+Arguments are joined by spaces; printf tokens like `%s` stay literal. Other
+Console methods are not provided.
 
-`console.log`, `console.info`, `console.warn`, `console.error`, and
-`console.debug` emit diagnostic text through the same ordered output channel as
-`text` and `json`, not through host logs. They return `undefined`;
-`console.error` does not throw. Non-log methods prefix their message with the
-level, such as `[warn]`. Arguments are separated by spaces; printf-style tokens
-like `%s` stay literal. Other Console API methods are not provided.
+Console inspection is bounded. Strings are unquoted; objects and arrays render
+as compact JSON of enumerable own properties, plus an Error's message. Getters
+and `toJSON` are not invoked; cycles, accessors, unawaited promises, and
+failures get placeholders. Each call visits at most 100 values, 50 properties
+per object, and four levels. Strings and keys keep up to 512 UTF-16 code units;
+a message keeps up to 4096 plus a truncation suffix. Across all resumes, console
+entries are capped at 16,384 serialized JSON UTF-16 code units; after that one
+`[console output truncated]` entry appears and later calls are ignored.
+`maxOutputBytes` and model-result caps also apply.
 
-Console inspection is intentionally bounded rather than a Node/browser console
-emulation. Strings are unquoted; objects and arrays use compact JSON-shaped
-inspection of enumerable own properties, with an Error's own message included.
-It does not invoke getters or custom `toJSON` methods. Cycles, accessors,
-unawaited promises, and inspection failures get diagnostic placeholders. Each
-call visits at most 100 values, 50 properties per object, and four object levels.
-String values and keys retain up to 512 UTF-16 code units; a message retains up
-to 4096, plus a truncation suffix, without splitting surrogate pairs.
+Guest timers run through the host, so they survive `wait` and stay within Code
+Mode limits. `clearTimeout` also cancels a timer created before an earlier
+suspension, in interactive and headless scripts.
 
-Across all resumes, console entries have an additional conservative limit of
-16,384 serialized JSON UTF-16 code units (less than 49,152 UTF-8 bytes). Once
-full, a single `[console output truncated]` entry replaces the next message and
-further console calls are ignored. The existing cumulative `maxOutputBytes`
-and model-result caps still apply to console output together with `text`,
-`json`, and the final value or error. Use explicit `text`/`json` with narrower
-inputs when diagnostic inspection is insufficient.
+Every effective non-MCP tool is installed as an async global function. The
+prompt lists a small set of callable names with compact input hints and
+trusted output hints. Descriptions stay deferred so catalog prose cannot steer
+the model. When the index omits a tool, call `catalog.search(...)`; its results
+are callable.
 
-Guest timers are bridged through the host, so they survive `wait` under either
-executor and remain bounded by the Code Mode execution and continuation limits.
-`clearTimeout` also cancels a timer created before an earlier suspension; this
-applies to interactive Code Mode and headless automation scripts.
+The arrow in each quick-index line describes the function's value.
+`-> Array<{ id: string }>` is a declared output hint; `-> ?` is unknown. For
+unknown outputs, return the value unchanged or return
+`await results.save(value)` for a bounded preview, then filter or map it in a
+later `exec`. This also applies when a declared-output read feeds a final `-> ?`
+call.
 
-Every effective non-MCP tool is also installed as an async global function.
-The run's Code Mode prompt includes a small set of final callable names
-selected by fixed rules, along with compact input hints and trusted declared output hints.
-Descriptions remain deferred so adversarial catalog prose cannot steer the
-model. When that index omits a tool, call `catalog.search(...)`; its results are
-callable functions.
-
-The arrow in each quick-index line describes the callable function's value.
-`-> Array<{ id: string }>` is a declared output hint; `-> ?` is output unknown.
-For unknown outputs, return the value unchanged or return
-`await results.save(value)` for a bounded preview. Observe the raw value or
-preview before filtering or mapping in a later `exec`; do not feed guessed
-fields into dependent logic in the same program. This also applies when a
-declared-output read feeds a final `-> ?` call: return or save that final raw
-value without wrapping it in a guessed answer shape.
-
-`results.load(id)` returns a detached JSON copy for later cells in the current
-reply, and `results.delete(id)` frees capacity. References expire when that
-reply ends; never reuse ids from earlier turns. Use `store` for small values
-needed later. Read `results.d.ts` through
-`API.read` for types, limits, and lifetime, or see
-[Reuse data across cells](/tools/code-mode/quickstart#reuse-data-across-cells).
-Oversized final objects and arrays may return an automatic `value.reference`
-instead of an unrecoverable display prefix; use its `id` with `results.load`.
-Larger previews show explicitly sampled paths, counts, and observed shapes.
-These samples are not schemas; load the original value before processing full data.
+`results.load(id)` returns a detached JSON copy within the current reply, and
+`results.delete(id)` frees capacity. Oversized final objects and arrays may
+return an automatic `value.reference`; use its `id` with `results.load`. See
+[Reuse data across cells](/tools/code-mode/quickstart#reuse-data-across-cells)
+or `API.read("results.d.ts")`.
 
 ```typescript
 type ToolCatalogMetadata = {
@@ -138,53 +116,43 @@ type ToolCatalogHandle = ((input?: unknown) => Promise<unknown>) &
   };
 ```
 
-Returning `await catalog.search(...)` or `catalog.all()` serializes each
-callable handle to this bounded metadata. Serialization does not call
-`describe()` or start another bridge request; inside the same program, the
-handle remains callable.
+Returning `await catalog.search(...)` or `catalog.all()` serializes each handle
+to this metadata without calling `describe()`. Inside the program, handles stay
+callable.
 
-`input` is a bounded TypeScript-style signature for the common case. Use
-the handle's `describe()` when the exact full schema is still needed. Client
-entries use `input: "unknown"` so their untrusted schemas stay deferred until
-`describe()`. `output` is
-present only for a complete compact hint derived from a trusted OpenClaw core
-or plugin `outputSchema`. MCP and client output-schema claims are not promoted
-into this trusted catalog hint.
+`input` is a bounded TypeScript-style signature; call `describe()` for the full
+schema. Client entries use `input: "unknown"` until `describe()`. `output` is
+present only for a complete hint from a trusted OpenClaw core or plugin
+`outputSchema`; MCP and client output schemas are never promoted.
 
-Plugin tools use `source: "openclaw"`; there is no separate `"plugin"` source
-value. Search includes visible MCP tools using the same ranking and total result
-limit as native tools. An MCP handle has `source: "mcp"`, a fully qualified
-`callableName` such as `MCP.accounting.listInvoices`, the original MCP
-`toolName`, and an `apiPath` such as `mcp/accounting.d.ts`. Its remote description
-is limited to 512 UTF-16 code units without splitting surrogate pairs; input and
-output hints remain absent.
+Plugin tools use `source: "openclaw"`. Search ranks visible MCP tools with
+native tools under the same result limit. An MCP handle has `source: "mcp"`, a
+fully qualified `callableName` such as `MCP.accounting.listInvoices`, the
+original `toolName`, and an `apiPath` such as `mcp/accounting.d.ts`. Its
+description is limited to 512 UTF-16 code units; input and output hints are
+absent.
 
-Reading external metadata marks the cell even if the program returns only a
-number. Returning or emitting a handle also exposes its metadata. An unused
-search result leaves the cell unmarked.
+Reading external metadata marks the cell as containing external content, even
+if the program returns only a number. Returning or emitting a handle also
+exposes its metadata. An unused search result does not mark the cell. A local
+stdio MCP tool with `openWorldHint: false` is closed-world: reading its
+declaration leaves the cell unmarked when every tool in that declaration is
+closed-world and it has no shared server instructions. Marking the cell taints
+the current turn.
 
-Code Mode treats a local stdio tool with `openWorldHint: false` as closed-world.
-Reading its description or discovering its declaration leaves the cell unmarked
-when every tool in that declaration is closed-world and it contains no shared
-server instructions. Client metadata, other MCP tools, and shared instructions
-mark the cell as external. This marking taints the current turn.
+MCP handles call the namespace path with one object argument, including input
+defaults, policy, approvals, and native MCP results. Their `describe()` returns
+the tool's `$api(method, { schema: true })` header and schemas; a normalized
+method name wins over a colliding original name. Use
+`(await API.read(handle.apiPath)).content` for the whole server declaration.
+Search also accepts the fully qualified `callableName`. Searching does not add
+remote tools to `catalog.all()` or the quick index.
 
-MCP handles invoke the existing namespace path with one object argument, including
-its input defaults, policy checks, approvals, and native MCP result projection.
-Their `describe()` returns the exact tool's `$api(method, { schema: true })`
-header and schemas. A normalized method name takes precedence over a colliding
-original tool name when selecting a `$api` declaration. Use
-`(await API.read(handle.apiPath)).content` for the entire server's TypeScript
-declaration. Search also accepts the fully qualified `callableName`.
-`catalog.all()` continues to list only native and client handles; searching does
-not add remote tools to that list or to the trusted quick index.
-
-Full schema is loaded only on demand. Native and client `describe()` omits
-`outputSchema` by default: `API.read("tools/<callableName>.d.ts")` already
-renders the trusted output as a TypeScript declaration, and the raw schema can
-cost tens of thousands of characters when returned. Pass
-`{ includeRarelyNeededOutputSchema: true }` only when the original JSON Schema
-is required, for example when declaration bounds leave the output `unknown`.
+Native and client `describe()` omits `outputSchema` by default, because
+`API.read("tools/<callableName>.d.ts")` already renders it and the raw schema can
+be very large. Pass `{ includeRarelyNeededOutputSchema: true }` only when you
+need the original JSON Schema, for example when the declaration leaves the
+output `unknown`.
 
 ```typescript
 type ToolCatalogDescription = Omit<ToolCatalogMetadata, "toolName"> & {
@@ -218,14 +186,9 @@ type ToolCatalog = {
 ```
 
 `catalog.search(...)` returns a frozen array of callable handles, or an empty
-array when no tools match. If the matching callable names exceed the available program-data
-inbox capacity, search rejects with guidance to narrow the request.
-It never silently substitutes an empty or partial match list. A narrower search
-remains available after the error.
-
-Exact callable spelling takes precedence over case-insensitive matching. Use a
-handle's `callableName` to find that same tool when enabled names differ only in
-capitalization.
+array. If the matches exceed the program-data inbox capacity, search rejects
+with guidance to narrow the query; it never returns a partial list. Exact
+callable spelling wins over case-insensitive matching.
 
 Paired Gateway nodes are available through the `nodes` global:
 
@@ -236,17 +199,14 @@ const status = await node.invoke("device.status");
 ```
 
 `nodes.list()` returns paired node ids, names, platforms, connection state, and
-advertised commands. The API declarations describe these fields and the node
-handle methods. Command parameters and results remain `unknown` because each node
-command defines its own payload; check the result before composing it. `nodes.get(idOrName)` resolves an exact id before a display
-name and returns a handle with `id`, `name`, and `invoke(command, params?)`.
-Invocation uses the normal `nodes` tool path, so pairing, command policy, scopes,
-approvals, timeouts, hooks, and telemetry are unchanged. A handle includes
-`listDir(path)` only when the node advertises `fs.listDir`, and that listing
-omits files: use the normal shell `exec` tool with a node host for complete
-directory contents. It does not include
-`exec`: the generic nodes surface reserves `system.run` for the normal shell
-`exec` tool with a node host.
+advertised commands. Command parameters and results are `unknown`, so check them
+before use. `nodes.get(idOrName)` matches an exact id before a display name and
+returns a handle with `id`, `name`, and `invoke(command, params?)`. Calls use
+the normal `nodes` tool path, so pairing, command policy, scopes, approvals,
+timeouts, and hooks apply. A handle has `listDir(path)` only when the node
+advertises `fs.listDir`, and that listing omits files; use the shell `exec` tool
+with a node host for full directory contents. Handles do not include `exec`;
+`system.run` stays with the shell `exec` tool.
 
 Call quick-index globals directly, or use callable catalog handles when lookup
 is needed:
@@ -262,27 +222,20 @@ const schema = await search.describe();
 const hits = await search({ query: "OpenClaw code mode" });
 ```
 
-Calling a native global or native catalog handle returns the normal tool's JSON `details`
-value directly. When a tool marks its result `isError: true` and its details carry no
-non-empty `message` or `error` string, the value includes the tool's text content
-as `message`, so guest code and the model can see why the call failed. MCP handles
-retain the native MCP result (`content`, optional `structuredContent`, and
-optional `isError`). Exact catalog ids and raw `{ tool, result }` envelopes are
-not guest-visible.
+Calling a native global or handle returns the tool's JSON `details` value. When
+a tool returns `isError: true` and its details lack a `message` or `error`
+string, the value includes the tool's text as `message`. MCP handles return the
+native MCP result (`content`, optional `structuredContent`, optional `isError`).
 
-Native Gateway and sandbox exec workdir errors and foreground process failures
-include their concise diagnostic in `message`, with command output in `aggregated`. Returned failures
-remain values; thrown tool errors remain catchable.
+Gateway and sandbox exec workdir errors and foreground process failures put
+their diagnostic in `message` and command output in `aggregated`. A successful
+foreground `exec` returns exactly the command output in `aggregated`, so it is
+safe to parse; notes such as a still-running process and its session ID go in
+`warningText`, which is absent when empty.
 
-A successful foreground `exec` returns exactly what the command wrote in
-`aggregated`, so it is safe to parse. What OpenClaw has to say about the call is
-in `warningText`: for example, that the command left a process running, with the
-session ID to pass to `process`. The field is absent when there is nothing to report.
-
-The `ls`, `find`, and `grep` tools include their bounded listing or search text
-in `content`, including empty-result messages and truncation notices. Directory
-pages retain `nextAfter`; search results retain their existing limit and
-truncation metadata.
+`ls`, `find`, and `grep` return their listing or search text in `content`,
+including empty-result and truncation notices. Directory pages keep
+`nextAfter`.
 
 ## File edits and multiline commands
 
@@ -299,12 +252,11 @@ return await exec({
 });
 ```
 
-This passes two command lines to the shell. The single-quoted shell arguments
-keep `$HOME`, backticks, `${value}`, and the final `\n` literal; the format
-argument `\n` is interpreted by `printf`. The JavaScript source goes in the
-outer tool's JSON `code` string, with normal JSON escaping. Code Mode does not
-unescape or repair JavaScript or change shell failure semantics. Check an edit
-or command result before running dependent validation.
+This passes two command lines to the shell. The single-quoted arguments keep
+`$HOME`, backticks, `${value}`, and the final `\n` literal; `printf` interprets
+the format `\n`. The JavaScript goes in the outer tool's JSON `code` string
+with normal JSON escaping. Check an edit or command result before running
+dependent validation.
 
 ## Reading skill companions
 
@@ -330,56 +282,54 @@ const summary = await load("shipmentSummary");
 return summary;
 ```
 
-Keys must be non-empty strings of at most 256 characters; invalid keys reject
-with `TypeError`. Values use the normal bridge JSON normalization. Each
-serialized value may use at most 256 KiB of encoded JSON, and all stored values
-together may use at most 1 MiB. Exceeding either limit rejects with `RangeError`
-and leaves the store unchanged. `await store(key, undefined)` deletes a key.
-Catch a capacity error by `error instanceof RangeError` or
-`error.code === "store_range"`, then store a summary or smaller value. If the
-total is full, delete unneeded keys before retrying the write. For larger data
-needed only in this reply, use `results.save(value)` instead. An uncaught
-capacity error reports `invalid_input`; it does not automatically replay the
-cell or commit that cell's pending writes.
-`await load(key)` returns `undefined` when missing and otherwise returns a
-detached copy; editing that copy does not change the saved value.
+| Rule         | Value                                                           |
+| ------------ | --------------------------------------------------------------- |
+| Key          | Non-empty string, at most 256 characters; otherwise `TypeError` |
+| Value size   | At most 256 KiB of encoded JSON per value                       |
+| Total size   | At most 1 MiB across all keys                                   |
+| Over a limit | `RangeError` (`error.code === "store_range"`); store unchanged  |
+| Delete       | `await store(key, undefined)`                                   |
+| Missing key  | `await load(key)` returns `undefined`                           |
+| Loaded value | Detached copy                                                   |
 
-Writes are buffered per cell. Later loads in that cell see its pending writes,
-including after `wait`. Writes become available to other cells only when the
-cell settles `completed`. Failed, timed-out, aborted, expired, or disposed cells
-discard their pending writes. If persistence fails, the cell remains completed
-with a warning, and the run's projection stays unchanged. Verify the transcript
-before relying on the write: an append error can occur after a durable commit.
+On a capacity error, store a smaller value or delete unneeded keys first. When
+the total is full, the error lists up to 10 keys and their sizes, largest
+first. The list includes earlier writes in this cell and skips keys you
+deleted. If a listed entry came from the network, Code Mode treats the
+output as external content, just as it does for `load()`. Use
+`await store(key, undefined)` to delete a key, then retry the write.
+For larger data needed only in this reply, use `results.save(value)`. An
+uncaught capacity error reports `invalid_input`.
 
-The session transcript owns committed values. Forks and branches inherit only
-the values on their own transcript path; compaction preserves them. Custom
-store entries do not enter model context. Loading network-derived data carries
-its provenance into the receiving cell's normal untrusted-content wrapper.
+Writes are buffered per cell; later loads in the same cell see them, including
+after `wait`. Other cells see them only after the cell settles `completed`.
+Failed, timed-out, aborted, expired, or disposed cells discard their writes. If
+persistence fails, the cell stays completed with a warning; check the transcript
+before relying on the write.
 
-Both executors support these helpers in interactive cells with a bound session.
-Headless cells reject store operations, as do cells without
-an available session manager. Read `API.read("results.d.ts")` for the contract.
+Values live in the session transcript. Forks and branches see only writes on
+their own path, and compaction keeps them. Stored values do not enter model
+context. Network-derived values keep their untrusted-content wrapper when
+loaded.
+
+Both executors support the store in interactive cells with a bound session.
+Headless cells and cells without a session reject store operations. See
+`API.read("results.d.ts")`.
 
 ## Reading paginated file data
 
-For text file pages, `read(...)` returns file text in `content`; filename-resolution
-and pagination notices stay in the human-readable tool display, not the structured
-file data. File text, including `.env` content, is not secret-masked. Check `kind` before parsing:
-`"truncated"` means more data is available at `continuation`. Read that next page
-with the same path and the returned `offset`, optional `cursor`, and optional
-`limit`. Join line continuations with `"\n"`; append cursor continuations directly.
-Do not strip display-notice patterns from file data: those strings may be actual
-file contents. Each call still honors its explicit `limit`; if more file data
-remains, the result is `"truncated"` and its continuation describes the next page.
+For text file pages, `read(...)` returns file text in `content`; display
+notices stay out of the structured data, so do not strip notice-like strings
+from it. File text, including `.env` content, is not secret-masked. Check `kind`:
+`"truncated"` means more data is at `continuation`. Request the next page with
+the same path and the returned `offset`, optional `cursor`, and optional
+`limit`. Join line continuations with `"\n"`; append cursor continuations
+directly. Each call honors its explicit `limit`.
 
-Large local text reads stop after capturing a page. In a truncated result,
-`truncation.totalLines` and `truncation.totalBytes` are absent until the reader
-reaches EOF and can count the complete source and selection exactly. Use `continuation`, not a total
-or a display notice, to request more data. Reads that reach EOF retain exact totals.
+In a truncated result, `truncation.totalLines` and `truncation.totalBytes` are
+absent until the reader reaches EOF. Use `continuation`, not totals, to request
+more data.
 
-On Windows, files without a UTF-16 BOM choose UTF-8 or the system encoding from
-the first 1 MiB. Every offset and page uses that same leading window. Invalid
-bytes beyond the window no longer change the encoding of earlier text; they
-use the selected decoder’s replacement behavior. BOM-marked UTF-16 and
-non-Windows UTF-8 decoding are unchanged. Later offsets still require scanning
-the preceding text, but a page never requires scanning the remainder of the file.
+On Windows, files without a UTF-16 BOM use UTF-8 or the system encoding,
+chosen from the first 1 MiB. Every page uses that choice; invalid bytes later
+in the file use the decoder's replacement behavior.

@@ -550,9 +550,13 @@ it("shows the first task after a failed title without promoting transcript text 
       "Compare the release checklist",
     );
     expect(loadSessionEntry(target)?.displayName).toBeUndefined();
+    expect(projection.readPreview(query)?.derivedTitle).toBe("Compare the release checklist");
     expect(
       projection.snapshot(query, { includeDerivedTitles: false }).row?.derivedTitle,
     ).toBeUndefined();
+    await upsertSessionEntryCore(target, { displayName: "Saved name" });
+    await projection.ensureMaterialized();
+    expect(projection.readPreview(query)?.derivedTitle).toBe("Saved name");
   });
 });
 

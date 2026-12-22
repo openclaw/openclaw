@@ -170,6 +170,36 @@ describe("unit-fast vitest lane", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
+  it("keeps CLI launch tooling out of the native configuration dependency graph", () => {
+    const result = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import path from "node:path";
+        import { loadConfigFromFile } from "vite";
+        const loaded = await loadConfigFromFile(
+          { command: "serve", mode: "test" },
+          "test/vitest/vitest.unit-fast.config.ts",
+          process.cwd(),
+          "silent",
+        );
+        assert.equal(loaded?.config.test?.name, "unit-fast");
+        const dependencies = loaded.dependencies.map(file => path.relative(process.cwd(), file).replaceAll("\\\\", "/"));
+        assert.ok(dependencies.includes("scripts/lib/local-check-runtime.mts"));
+        assert.ok(!dependencies.includes("scripts/lib/tsx-cli-shim.mjs"), "CLI launch changes must not invalidate test configuration");
+        assert.ok(!dependencies.includes("scripts/lib/tooling-dependencies.mjs"), "tooling provisioning changes must not invalidate test configuration");
+      `,
+      {
+        imports: ["tsx"],
+        env: {
+          ...process.env,
+          OPENCLAW_VITEST_INCLUDE_FILE: undefined,
+          OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: undefined,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it("batches planned test membership while keeping single-file discovery narrow", () => {
     const cwd = fs.realpathSync(tempDirs.make("openclaw-planned-inventory-"));
     const plannerUrl = pathToFileURL(path.resolve("scripts/test-projects.test-support.mts")).href;
@@ -509,6 +539,17 @@ describe("unit-fast vitest lane", () => {
     const contractsInclude = createContractsPluginVitestConfig({}, cli("src/plugins")).test!
       .include;
     expect(contractsInclude).toEqual(pluginContractPatterns);
+  });
+
+  it("keeps PostgreSQL conformance tests out of the unit-fast lanes", () => {
+    const file = "src/commands/doctor-worker-placement-execution-mode.postgres.test.ts";
+    expect(paths.isUnitFastTestFile(file)).toBe(false);
+    expect(paths.isUnitFastIsolatedTestFile(file)).toBe(false);
+    expect(
+      [...unitFastTestFiles, ...unitFastIsolatedTestFiles, ...unitFastTimerTestFiles].filter(
+        (candidate) => candidate.endsWith(".postgres.test.ts"),
+      ),
+    ).toEqual([]);
   });
 
   it("routes light siblings but not stateful owner suites", () => {

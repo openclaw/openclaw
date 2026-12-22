@@ -137,7 +137,7 @@ fi
     .replaceAll("/opt/crabbox/toolchain-archives", image);
   script = script
     .replace(productionSpec, spec)
-    .replaceAll("6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6", hashes.node)
+    .replaceAll("e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17", hashes.node)
     .replaceAll(
       "c9cf9095947ef7e9ebdbd2787d1ce13286a98314c10e776affea5eca8ab55d4b9f9d01677db5d4305b9d0c82b31e2e78e658a71aa98e9977e7d0da2e7cd81c3a",
       hashes.native,

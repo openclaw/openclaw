@@ -52,7 +52,7 @@ exports[`printDaemonStatus > keeps rendered bytes for diagnostic-only 1`] = `
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -128,7 +128,7 @@ exports[`printDaemonStatus > keeps rendered bytes for macos-gui-session-missing 
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -201,7 +201,7 @@ exports[`printDaemonStatus > keeps rendered bytes for multiple-plugin-updates 1`
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -250,7 +250,7 @@ exports[`printDaemonStatus > keeps rendered bytes for one-plugin-update 1`] = `
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -295,7 +295,7 @@ exports[`printDaemonStatus > keeps rendered bytes for plugin-summary 1`] = `
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -352,7 +352,7 @@ exports[`printDaemonStatus > keeps rendered bytes for ready 1`] = `
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -441,7 +441,7 @@ exports[`printDaemonStatus > keeps rendered bytes for running-but-not-ready 1`] 
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -526,7 +526,7 @@ exports[`printDaemonStatus > keeps rendered bytes for unresolved-plugin-update 1
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",
@@ -575,7 +575,7 @@ exports[`printDaemonStatus > keeps rendered bytes for windows-disabled-task 1`] 
   ],
   [
     "stdout",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
   ],
   [
     "stdout",

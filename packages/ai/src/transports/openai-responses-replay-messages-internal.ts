@@ -11,18 +11,26 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ResponseFunctionCallOutputItemList,
   ResponseInput,
+  ResponseInputAudio,
+  ResponseInputContent,
   ResponseInputItem,
   ResponseInputMessageContentList,
 } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, type AiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { preparedRequestSuffix } from "../provider-options.js";
-import { transformProviderMessages } from "../provider-transcript-transform.js";
+import {
+  AUDIO_OMISSION,
+  projectProviderMessages,
+  supportsResponsesAudioInput,
+} from "../provider-transcript-transform.js";
+import type { ModelInputContent, ProviderContext, ProviderModel } from "../provider-types.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
+import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
@@ -200,6 +208,44 @@ export function bindResponsesInputMessage(
     Reflect.get(input, responsesInputSource) === identity;
 }
 
+function isMediaBlock(block: { type: string }) {
+  return block.type === "image" || block.type === "audio";
+}
+
+function appendResponsesUserContent(
+  content: (ResponseInputContent | ResponseInputAudio)[],
+  blocks: ModelInputContent[],
+  images: boolean,
+  audio: boolean,
+) {
+  const hasAudio = audio && blocks.some((part) => part.type === "audio");
+  for (const block of blocks) {
+    if (block.type === "text") {
+      if (block.text || !hasAudio) {
+        content.push({ type: "input_text", text: sanitizeTransportPayloadText(block.text) });
+      }
+    } else if (block.type === "audio") {
+      if (!audio) {
+        content.push({ type: "input_text", text: AUDIO_OMISSION });
+        continue;
+      }
+      const format =
+        block.mimeType === "audio/wav"
+          ? "wav"
+          : block.mimeType === "audio/mpeg"
+            ? "mp3"
+            : undefined;
+      if (!format || !block.data.trim()) {
+        content.push({ type: "input_text", text: "(audio omitted: expected WAV or MP3 audio)" });
+      } else {
+        content.push({ type: "input_audio", input_audio: { data: block.data, format } });
+      }
+    } else if (block.type === "image" && images) {
+      content.push(buildResponsesInputImage(block));
+    }
+  }
+}
+
 export function buildResponsesInputMessage(
   role: "user" | "system" | "developer",
   content: ResponseInputMessageContentList,
@@ -217,6 +263,7 @@ export function buildResponsesInputMessage(
 export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from "./assistant-output.js";
 
 export type ConvertResponsesMessagesOptions = {
+  providerInput?: ProviderModel["input"];
   includeSystemPrompt?: boolean;
   replayResponsesItemIds?: boolean;
   sessionId?: string;
@@ -324,7 +371,7 @@ function convertResponsesMessagesWithStyle(
   const immutable = host.immutableData;
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
+      ? transformTranscriptMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
       : host.transformTransportMessages(source, model, normalizeToolCallId, {
           toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
@@ -334,6 +381,7 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
+  const supportsAudio = supportsResponsesAudioInput(model.api, options?.providerInput);
   const instructionRole = resolveResponsesInstructionRole(model);
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
     const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
@@ -384,19 +432,17 @@ function convertResponsesMessagesWithStyle(
         (typeof msg.content === "string" || msg.content.every((block) => block.type === "text"))
           ? resolveResponsesInstructionRole(model)
           : "user";
-      const content: ResponseInputMessageContentList =
-        typeof msg.content === "string"
-          ? [{ type: "input_text", text: sanitizeTransportPayloadText(msg.content) }]
-          : (
-              msg.content.map((item) =>
-                item.type === "text"
-                  ? { type: "input_text", text: sanitizeTransportPayloadText(item.text) }
-                  : buildResponsesInputImage(item),
-              ) as ResponseInputMessageContentList
-            ).filter(
-              (item) =>
-                providerStyle || model.input.includes("image") || item.type !== "input_image",
-            );
+      const content: ResponseInputMessageContentList = [];
+      if (typeof msg.content === "string") {
+        content.push({ type: "input_text", text: sanitizeTransportPayloadText(msg.content) });
+      } else {
+        appendResponsesUserContent(
+          content,
+          msg.content,
+          providerStyle || model.input.includes("image"),
+          supportsAudio,
+        );
+      }
       if (content.length > 0) {
         converted.push(buildResponsesInputMessage(role, content, msg));
       }
@@ -616,8 +662,7 @@ function convertResponsesMessagesWithStyle(
       !preparedRequestSuffix.has(context) &&
       (projections ||
         (immutable.isDeeplyFrozenPlainData(msg) &&
-          (typeof msg.content === "string" ||
-            !msg.content.some((block) => block.type === "image"))));
+          (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
     const key = recoveryAnchor
       ? `${projectionKey}:${msgIndex}:${recoveryAnchor}`
       : `${projectionKey}:${msgIndex}`;
@@ -678,13 +723,19 @@ export function convertResponsesMessages(
 
 export function convertProviderResponsesMessages<TApi extends Api>(
   model: Model<TApi>,
-  context: Context,
+  context: ProviderContext,
   allowedToolCallProviders: ReadonlySet<string>,
   options?: ConvertResponsesMessagesOptions,
 ): ResponseInput {
   return convertResponsesMessagesWithStyle(
     model,
-    context,
+    {
+      ...context,
+      messages: projectProviderMessages(context.messages, {
+        ...model,
+        input: options?.providerInput ?? model.input,
+      }),
+    },
     allowedToolCallProviders,
     options,
     "provider",

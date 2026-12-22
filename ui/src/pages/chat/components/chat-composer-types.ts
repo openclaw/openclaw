@@ -178,6 +178,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runActive?: boolean;
   assistantName: string;
   sendShortcut?: ChatSendShortcut;
+  canSteerNow?: boolean;
   followUpMode?: ControlUiFollowUpMode;
   pendingAttachmentReads?: number;
   attachmentReadRevision?: number;

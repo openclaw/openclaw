@@ -1,10 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
@@ -79,8 +76,8 @@ describe("idle-only execution admission", () => {
       );
       return { operation, job, marker };
     });
-    const bothWaiting = createDeferred();
-    const firstStarted = createDeferred<string>();
+    const bothWaiting = createTestCheckpoint();
+    const firstStarted = createTestCheckpoint<string>();
     const releaseFirst = createDeferred();
     const order: string[] = [];
     const unsubscribe = onGatewayWorkMetricsChanged(() => {
@@ -118,14 +115,7 @@ describe("idle-only execution admission", () => {
       }),
     );
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          bothWaiting.promise,
-          pending,
-          "Both on-exit owners must remain pending",
-        ),
-        signal,
-      );
+      await bothWaiting.waitBefore(pending, "Both on-exit owners must remain pending", signal);
       expect(order).toEqual([]);
       expect(owners.every(({ marker }) => marker.idleAdmissionWait)).toBe(true);
       expect(hasActiveCronJobsForAgent("main")).toBe(true);
@@ -133,10 +123,7 @@ describe("idle-only execution admission", () => {
         [foreground.key, ...owners.map(({ operation }) => operation.key)].toSorted(),
       );
       foreground.complete();
-      const first = await withinTest(
-        awaitGateBeforeSettlement(firstStarted.promise, pending, "Idle reply owners deadlocked"),
-        signal,
-      );
+      const first = await firstStarted.waitBefore(pending, "Idle reply owners deadlocked", signal);
       expect(order).toEqual([`start:${first}`]);
       expect(hasActiveCronJobsForAgent("main")).toBe(true);
       releaseFirst.resolve();

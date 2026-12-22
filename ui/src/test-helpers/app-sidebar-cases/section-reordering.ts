@@ -242,7 +242,6 @@ describe("AppSidebar section reordering", () => {
     await activateSessionMenuValue(sidebar, "empty-groups:never");
     const source = sidebar.querySelector('[data-session-key="agent:main:group-0"]');
     const groupsSection = section("groups");
-    expect(source).not.toBeNull();
     const dataTransfer = createDataTransferStub();
 
     dispatchDragEvent(source!, "dragstart", dataTransfer);

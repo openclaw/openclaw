@@ -1,6 +1,5 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
 import { merge } from "solid-js";
-import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
 import "./components/chat-details.tsx";
@@ -10,7 +9,7 @@ import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -63,7 +62,6 @@ type ChatPaneLayoutRenderParams = {
     Pick<ChatProps, "onScrollPortRef">;
   chatProps: ChatProps;
   detailsActions: PaneDetailsActions;
-  observerDigest: SessionObserverDigest | null;
   observerRunId: string | null;
   catalog: boolean;
   agentWorkspace: string | undefined;
@@ -118,7 +116,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       sessionWorkspace,
       chatProps,
       detailsActions,
-      observerDigest,
       observerRunId,
       catalog,
       agentWorkspace,
@@ -170,7 +167,9 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
               state.connected && state.client?.recoveryScopeReady
                 ? state.client.recoveryScope
                 : null,
-              storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+              storedChatOutboxScopeKey(
+                resolveStoredUiConversationIdentity(state, state.sessionKey),
+              ),
               state.currentSessionId,
             ]),
             onRestored: () => {
@@ -296,12 +295,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const discussion = this.sessionDiscussionSource(state, state.sessionKey.trim());
     const discussionState = this.sessionDiscussion.snapshot.states.get(state.sessionKey.trim());
     const desktopAvailable = isDesktopPanelAvailable(this.context.gateway.snapshot);
-    const companionSessionKey = state.sessionKey;
-    const companionThread = {
-      ...this.sessionCompanionThreads.view(companionSessionKey, currentAgentId),
-    };
-    const companionPresented = slotPresentation("companion");
-    this.syncSessionCompanionPresentation(companionPresented.isPresented() && !mobileHost?.exiting);
     const desktopPresented = slotPresentation("desktop");
     const desktopAgentId = scopedAgentParamsForSession(state, state.sessionKey).agentId;
     const discoveredDesktopSource = this.activeSessionResources.desktopSource(
@@ -467,25 +460,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           ? () => this.navigateMobileHost({ area: "panels", slot: "workspace" })
           : undefined,
       },
-      digest: observerDigest,
-      activeRunId: observerRunId,
-      pullRequests: this.sessionPullRequests,
-      companion: companionThread,
-      onCompanionModelSelect: (patch) =>
-        this.sessionCompanionThreads.setModelSelection(currentAgentId, patch),
-      companionFocusRequest: this.companionIntents.focusRequest,
-      companionPresented,
-      onCompanionSubmit: (question) => void this.submitSessionCompanionQuestion(question),
-      onCompanionDraftChange: (draft) =>
-        this.sessionCompanionThreads.setDraft(state.sessionKey, draft, currentAgentId),
-      onCompanionAttachmentsChange: (attachments) =>
-        this.sessionCompanionThreads.setAttachments(
-          companionSessionKey,
-          attachments,
-          currentAgentId,
-        ),
-      connected: state.connected,
-      onClearCompanion: this.clearSessionCompanion,
       discussion,
       discussionAvailable: discussionState === "available" || discussionState === "open",
       discussionOpenUrl: discussion?.openUrl ?? null,
@@ -499,7 +473,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         close: () => state.updateSidebarLayout(closeSidebarNewTab(state.sidebarLayout)),
         openPanel: (slot) => {
           openPanelSlot(slot);
-          state.updateSidebarLayout(replaceSidebarNewTab(savedLayout, state.sidebarLayout, slot));
+          state.updateSidebarLayout(
+            slot === "companion"
+              ? closeSidebarNewTab(state.sidebarLayout)
+              : replaceSidebarNewTab(savedLayout, state.sidebarLayout, slot),
+          );
         },
         finishCloseAll: () => {
           const next = finishSidebarCloseAll(state.sidebarLayout);
@@ -549,7 +527,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
-      resizePanel: (columnId, size) => this.commitSidebarPanelResize(savedLayout, columnId, size),
+      resizePanel: (columnId, size, options) =>
+        this.commitSidebarPanelResize(savedLayout, columnId, size, options),
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {
@@ -676,8 +655,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       callbacks,
       layout: sidebarLayout,
       sideFocusLocked: !mobileHost && sidebarLayout !== savedLayout,
-      sideFocusManaged:
-        companionPresented.isPresented() && Boolean(this.companionIntents.focusRequest),
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,
       get narrow() {

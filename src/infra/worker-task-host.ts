@@ -20,7 +20,7 @@ import {
   createSqliteDatabaseAdmissionRelay,
   type SqliteWorkerOperationAdmission,
 } from "./sqlite-worker-operation-admission.js";
-import { classifyWorkerRequest } from "./sqlite-worker-request-class.js";
+import { classifyWorkerTask, workerTaskKinds } from "./sqlite-worker-request-class.js";
 import {
   attributeWorkerToPool,
   createCpuTrackedWorker,
@@ -42,35 +42,6 @@ import { getWorkerComputeCapacity } from "./worker-task-capacity.js";
 import { liveWorkerTaskPools } from "./worker-task-pool-registry.js";
 import type { WorkerTaskPoolOwnerOptions } from "./worker-task-pool.types.js";
 import type { WorkerTaskContext } from "./worker-task-transport.js";
-
-const diagnosticTaskKinds = new Set([
-  "prepare",
-  "prepare-session",
-  "transcript-stats",
-  "session-entries",
-  "session-cleanup",
-  "session-memory-capture",
-  "history-page",
-  "transcript-hydration",
-  "transcript-maintenance",
-  "compaction-preparation",
-  "historical-eviction-candidates",
-  "usage-cost",
-  "model-context",
-  "context-messages",
-  "transcript-search",
-  "session-target-prepare",
-  "session-store-target",
-  "session-store-projection",
-  "session-membership-facts",
-  "session-target-inventory",
-  "combined-store-topology",
-  "pluginState.lookup",
-  "pluginState.lookupMany",
-  "pluginState.entries",
-  "pluginState.entriesInKeyRange",
-  "pluginState.count",
-]);
 
 const diagnosticUsageOperations = new Set([
   "inventory",
@@ -216,18 +187,12 @@ export function createWorkerTaskHost(
     createTaskObserver(url) {
       const kind = workerRequestKind(url);
       return (operation) =>
-        trackWorkerRequest(
-          kind,
-          operation === undefined ? "task" : classifyWorkerRequest(operation),
-        );
+        trackWorkerRequest(kind, operation === undefined ? "task" : classifyWorkerTask(operation));
     },
     describeTask(url, input, diagnosticOperation) {
       const worker = workerRequestKind(url);
       if (diagnosticOperation !== undefined) {
-        const operation = diagnosticTaskKinds.has(diagnosticOperation)
-          ? diagnosticOperation
-          : classifyWorkerRequest(diagnosticOperation);
-        return `${worker}.${operation}`;
+        return `${worker}.${classifyWorkerTask(diagnosticOperation)}`;
       }
       const kind = taskField(input, "kind");
       if (worker === "sessionTranscript" && kind === "usage-cost") {
@@ -236,7 +201,7 @@ export function createWorkerTaskHost(
           return `${worker}.${kind}.${usage}`;
         }
       }
-      const operation = typeof kind === "string" && diagnosticTaskKinds.has(kind) ? kind : "task";
+      const operation = typeof kind === "string" && workerTaskKinds.has(kind) ? kind : "task";
       return `${worker}.${operation}`;
     },
     receiveMessage: receiveWorkerMemoryPort,

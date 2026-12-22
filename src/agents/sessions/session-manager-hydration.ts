@@ -10,6 +10,7 @@ import { captureSessionModelContextView } from "../../config/sessions/session-mo
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
 import {
   captureSessionTranscriptTargetBinding,
   sameSessionTranscriptTargetBinding,
@@ -197,6 +198,10 @@ export class SessionManagerHydration extends SessionManagerCore {
       ) {
         throw recovery;
       }
+      if (mode === "compaction" && prepared.kind === "bounded") {
+        // This private read now belongs to the manager. Unsealed, the next reload copies it whole.
+        freezeTranscriptSnapshot(prepared.snapshot);
+      }
       this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
       installSessionManagerIncognitoBinding(this, hydration.incognitoBinding);
       this.transcriptViewFailure = undefined;
@@ -217,7 +222,17 @@ export class SessionManagerHydration extends SessionManagerCore {
       );
     };
     if (cohort && hydration.readCohort) {
-      await hydration.readCohort(cohort.selection, publish);
+      const reuse =
+        cohort.reuse &&
+        sameSessionTranscriptContextVersion(cohort.reuse.snapshot.version, this.transcriptVersion)
+          ? cohort.reuse
+          : undefined;
+      await hydration.readCohort(
+        cohort.selection,
+        publish,
+        cohort.readBeforeWriteSettlement,
+        reuse,
+      );
     } else {
       publish(
         await hydration.read().catch((error: unknown) => {
@@ -233,9 +248,15 @@ export class SessionManagerHydration extends SessionManagerCore {
     selection: NonNullable<SessionEntryCohortRequest["transcript"]>,
     consume: (prepared: PreparedSessionTranscriptReload, assertView: () => void) => void,
     signal?: AbortSignal,
+    readBeforeWriteSettlement?: boolean,
+    reuse?: SessionManagerTranscriptCohort["reuse"],
   ): Promise<boolean> {
     return this.persistenceTarget && this.boundedContextLimits
-      ? this.hydrateSessionTarget(this.persistenceTarget, { selection, consume }, signal)
+      ? this.hydrateSessionTarget(
+          this.persistenceTarget,
+          { selection, consume, readBeforeWriteSettlement, reuse },
+          signal,
+        )
       : Promise.resolve(false);
   }
 

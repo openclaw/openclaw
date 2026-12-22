@@ -26,7 +26,7 @@ function resolveMatrixMediaKind(
   return Object.hasOwn(MATRIX_MEDIA_KINDS, key) ? MATRIX_MEDIA_KINDS[key] : undefined;
 }
 
-export function isLikelyBareFilename(text: string): boolean {
+function isLikelyBareFilename(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.includes("\n") || /\s/.test(trimmed)) {
     return false;

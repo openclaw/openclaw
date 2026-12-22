@@ -694,6 +694,13 @@ it.each([
   expect(mocks.cleanup).toHaveBeenCalledTimes(1);
 });
 
+it("labels the artifact download with the surface that started the install", async () => {
+  expectSuccessfulClawHubInstall(await installDemo({ clawhubInstallSource: "openclaw-chat" }));
+  expect(mocks.download).toHaveBeenCalledWith(
+    expect.objectContaining({ installSource: "openclaw-chat" }),
+  );
+});
+
 it("validates _meta.json against canonical package and resolved version metadata", async () => {
   mocks.parseSpec.mockReturnValueOnce({ name: "DemoAlias", version: "latest" });
   mockPackage({ tags: { latest: "2026.3.22" } });

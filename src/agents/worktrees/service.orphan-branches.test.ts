@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as commands from "../../process/exec-runner.js";
 import {
@@ -9,6 +8,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { withWorktreeAllocationLease } from "./allocation.js";
 import { collectOrphanWorktreeBranches } from "./orphan-branches.js";
 import { reservePendingWorktree } from "./pending-slots.js";
@@ -176,13 +176,11 @@ describe("managed orphan branch cleanup", () => {
 
   it("revalidates caller authority after awaited Git admission", async () => {
     await git(repo, "branch", "openclaw/late");
-    const reached = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (...args) => {
       if (args[1][0] === "branch" && args[1][1] === "-D") {
-        reached.resolve();
-        await resume.promise;
+        await gate.hold();
       }
       return execute(...args);
     });
@@ -197,9 +195,9 @@ describe("managed orphan branch cleanup", () => {
         }
       },
     });
-    await reached.promise;
+    await gate.entered;
     current = false;
-    resume.resolve();
+    gate.release();
     await expect(cleanup).rejects.toThrow();
     expect(native.mock.calls.some(([args]) => args.includes("branch") && args.includes("-D"))).toBe(
       false,

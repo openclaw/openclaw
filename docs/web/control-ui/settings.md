@@ -10,14 +10,14 @@ sidebarTitle: "Settings"
 
 Everything under Settings, plus the settings-owned pages the sidebar links to.
 
-**Back to app**, beside the **Settings** title, returns to the workspace page you used before opening Settings, with its session and URL filters. Escape does the same when no editor or dialog uses that key; in **Search settings**, Escape first clears the search. On macOS, the title bar **Back** button handles navigation.
+**Back to app**, beside the **Settings** title, or Escape returns to your previous workspace page and filters; in **Search settings**, Escape first clears the search.
 
 ## Search settings
 
 **Search settings** finds pages and configuration fields. For example, search **Typography**, **font**, or **Chat prose** to jump to the Appearance font controls.
 
 - Filter by authored schema tags with `tag:<name>`, for example `Log tag:storage File`. Multiple tags must all match. Tags are not shown as field badges.
-- Matching ignores case and treats composed and decomposed Unicode as equal. The same matching applies to people search in **Session access**, the **New Session → Where** picker, provider search, **Add account**, and command-palette session-settings search. Filtering never changes permissions or selections.
+- Matching ignores case and Unicode composition, as in other OpenClaw pickers. Filtering never changes permissions or selections.
 - Page names are searchable at once. **Loading…** means field search is still loading; if it fails, choose **Retry**.
 
 ## Saving changes
@@ -126,7 +126,7 @@ Without an authenticated profile, theme, mode, and accent sync through Gateway c
 
 Open pages for the same Gateway share display preferences live, including sidebar width, rail shortcuts, and pinned agents. Collapsing the sidebar stays per tab.
 
-Text size applies to chat, composer, tool cards, and chat sidebars, and keeps inputs at least 16px so mobile Safari does not zoom. Modal dialogs honor reduced motion. Lobster toggles and the Lobsterdex are described in [The Lobster](/web/lobster).
+Text size applies to chat text and keeps inputs at least 16px so mobile Safari does not zoom. Modal dialogs honor reduced motion. Lobster toggles and the Lobsterdex are described in [The Lobster](/web/lobster).
 
 ## Browser tab icon
 
@@ -142,7 +142,7 @@ The choice is saved to your profile, or to the browser without one, and affects 
 
 ## Community invitation
 
-The **Community** card at the bottom of the sidebar links to Discord, Reddit, and X. It stays hidden during setup and the first visit. **Dismiss and don't show again** hides it in that browser.
+The **Community** card at the bottom of the sidebar links to Discord. It stays hidden during setup and the first visit. If you dismissed an earlier invitation, you may see this one. **Dismiss and don't show again** hides this invitation in that browser.
 
 To hide it for everyone using a Control UI deployment, run on the Gateway serving the UI:
 
@@ -211,8 +211,6 @@ The Control UI picks a language from your browser locale. Override it in **Setti
 - The choice is saved in the browser. New agents use the selected language for their greeting; existing messages are not translated.
 - Missing translations fall back to English.
 
-Docs translations cover the same locales except Catalan.
-
 ## Appearance themes
 
 Built-in themes:
@@ -233,7 +231,7 @@ Built-in themes:
 
 Plugin themes, personal themes, and one browser-local tweakcn import appear alongside them. You can also ask the agent to list, choose, or design a theme with the [`theme` tool](/tools/theme#create-and-apply-a-personal-theme). Personal themes save to your profile; tweakcn imports stay in the browser.
 
-To import from tweakcn, open the [tweakcn editor](https://tweakcn.com/editor/theme), choose **Share**, and paste the link into Appearance. The importer also accepts `https://tweakcn.com/r/themes/<id>`, `https://tweakcn.com/editor/theme?theme=amethyst-haze`, `/themes/<id>`, raw IDs, and default names such as `amethyst-haze`. Clearing an active import switches back to Claw.
+To import from tweakcn, open the [tweakcn editor](https://tweakcn.com/editor/theme), choose **Share**, and paste the link into Appearance. Theme URLs, raw IDs, and names such as `amethyst-haze` also work. Clearing an active import switches back to Claw.
 
 Selecting a different theme resets font and accent overrides to that theme's defaults. Reloading, syncing, or switching light/dark mode keeps your customizations. A theme with one color mode uses it even when the preference is System.
 
@@ -285,7 +283,7 @@ Only sources with an installed plugin appear; the plugin must be enabled for dis
 | `/skills`                       | Per-agent skills (**Skills** tab)       |
 | `/skills/workshop`              | [Skill Workshop](/tools/skill-workshop) |
 
-Routes are relative to the Control UI base path (for example `/openclaw/settings/plugins`). The page is always available.
+Routes are relative to the Control UI base path (for example `/openclaw/settings/plugins`).
 
 A plugin overview shows its description, publisher, skills, tools, MCP servers, README, and release metadata. Select a skill to read its `SKILL.md`, or an MCP server to see its endpoint, transport, authentication, and permissions. Security audits link to ClawHub.
 
@@ -319,6 +317,7 @@ Use [`openclaw plugins`](/cli/plugins) for npm, git, or local-path sources, upda
 - Notices in **Notifications** appear for the `stable` and `beta` channels. The `dev` channel can still update manually.
 - For `dev` git updates, the view shows installed → target short SHAs and **Compare on GitHub** when upstream is GitHub.
 - The run view lists phases, step output, elapsed time, and verification of service, version, plugins, channels, and inference. It shows **Restart scheduled · the Gateway is still running**, then **Gateway restarting…**, and resumes the same run after reconnecting.
+- If an update fails, the report shows where it stopped and what OpenClaw could verify about recovery. Warnings appear separately. Open **Step details** for diagnostic output, or select **Show details** in the update history.
 - Every run keeps a report. Failed runs offer **Check status**, **Retry update**, and Triage actions. **Notifications → System → View update details** reopens a report.
 
 In the Mac app, **This Mac → Check for Updates…** updates the app; the signed app with a local Gateway uses **Update Mac app + Gateway**. See [Updating](/install/updating) and [Run history and reports](/cli/update#run-history-and-reports).
@@ -398,6 +397,24 @@ In the [macOS app](/platforms/macos), Settings adds a **This Mac** group:
 
 On iOS the group is **This iPhone** or **This iPad**, with appearance, notifications, camera, keep awake, health summaries, Diagnostics, Licenses, About, and Apple Watch. Permissions include limited contacts or photos access; precise location is read-only (**Open Settings**). Talk shows Voice Wake, Talk mode, Talk button, background Talk, and speakerphone.
 
+<a id="feature-and-rpc-reference" />
+
+## Settings pages and RPCs
+
+| Page            | Gateway RPCs                                                         |
+| --------------- | -------------------------------------------------------------------- |
+| Channels        | `channels.status`, `web.login.*`, `config.patch`                     |
+| Devices         | `device.pair.*`, `node.list`, `node.pair.*`, `system-presence`       |
+| Agents          | `agents.update`                                                      |
+| Models          | `models.authStatus`, `models.list`, `usage.status`, `sessions.usage` |
+| Import memory   | `migrations.memory.plan`, `migrations.memory.apply`                  |
+| Plugins, Skills | `plugins.*`, `skills.*`                                              |
+| Secrets         | `secrets.store.*`                                                    |
+| Exec approvals  | `exec.approvals.*`                                                   |
+| Logs            | `logs.tail`                                                          |
+| Updates         | `update.run`, `update.status`                                        |
+| Advanced        | `config.get`, `config.set`, `config.apply`                           |
+
 <a id="templates-labs" />
 
 ## Templates
@@ -451,7 +468,7 @@ Credential-bearing URLs are redacted. See [MCP](/cli/mcp).
 
 ## Activity tab
 
-**Activity** (`/activity`) lists chat sessions, people, and a run inspector. Old `?view=live` links open the session list.
+**Activity** (`/activity`) lists chat sessions, people, and a run inspector.
 
 - **Sessions**: **Running** (up to 100) and **Recent**, filtered by person and **Last 7 / 15 / 30 / 90 days** (default 7). Newest input first. Automations, subagents, and system sessions are excluded; use **Sessions** for the full list.
 - **People**: presence, local time, **Manage access** for admins, and a **Usage** token curve (default 30 days) for sessions they started.
@@ -483,7 +500,7 @@ Receipts load 50 at a time (**Load more receipts**); links add opaque `receipt=`
 
 ## Meetings page
 
-**Pages → Meetings** (`/meetings`) reads saved meeting notes, separate from chat search. Pin it to the rail if you want a shortcut.
+**Pages → Meetings** (`/meetings`) reads saved meeting notes, separate from chat search.
 
 - The library lists up to 50 meetings per page, newest first, with **In progress** and **No speech captured** states. Search by title or session/source ID. **Filters** offers provider, account, agent, and UTC date range.
 - The reader opens **Summary**; **Transcript** shows timestamped speech with **Search within this transcript**. `/meetings?selector=...` links open Summary.

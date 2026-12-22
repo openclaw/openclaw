@@ -22,6 +22,7 @@ import type {
   FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
+  FsSafeSessionMemoryCommand,
   FsSafeWorkspaceObservationCommand,
   ProvisionCopyDetails,
 } from "./fs-safe-copy-worker-contract.js";
@@ -133,6 +134,7 @@ if (parentPort) {
     | FsSafeStoreCommand
     | FsSafeBundledIdentityCommand
     | FsSafeExecCommand
+    | FsSafeSessionMemoryCommand
     | FsSafeCanonicalPathsCommand
     | FsSafeWorkspaceObservationCommand
     | ScratchTreeRequest
@@ -186,6 +188,13 @@ if (parentPort) {
             );
             return { type: "exec-scratch", directory };
           });
+        case "publish-session-memory-note": {
+          const { writeSessionMemoryNote } = await import("./session-memory-note-filesystem.js");
+          return await withWorkerFsSafeNativeMode(command.nativeMode, async () => ({
+            type: "publish-session-memory-note",
+            path: await writeSessionMemoryNote(command, control.throwIfCancelled),
+          }));
+        }
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");

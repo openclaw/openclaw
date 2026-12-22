@@ -161,8 +161,10 @@ bound is reached, the view treats the result as incomplete instead of guessing.
 
 Opening the Control UI at `/` or `/chat` restores the browser's last selected
 session. If that session no longer exists, the UI opens its agent's main session;
-if the agent was removed, it uses the current agent instead. Explicit links to
-missing sessions keep showing the "Session not found" recovery page.
+if the agent was removed, it uses the current agent instead. If the signed-in
+operator cannot open that Home session, such as an invited OpenClaw ID member on
+someone else's Gateway, the default landing opens **New Session** for the same
+agent. Explicit links to unavailable sessions show recovery on the linked page.
 
 To continue one of these links in the terminal or attach a coding harness, see
 [Session synchronization and attachment](/concepts/session-attachment).
@@ -357,6 +359,8 @@ the card shows a work receipt with change counts and recorded PR/check details.
 Cards preserve included text without secret masking and never fetch Git or GitHub
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
+
+An enabled [published-session card plugin](/plugins/sdk-overview/events-and-hooks#published-session-cards) can provide a video and matching poster. HTTPS public links advertise an X Player Card and Open Graph video when the plugin has a clip ready. The public reader and the embedded player start the clip muted when the browser allows it. Visitors who prefer reduced motion or use data saving can press Play. Image-only clients can use the poster. Unpublishing the session closes the player and its media URLs.
 
 ### Public session card appearance
 

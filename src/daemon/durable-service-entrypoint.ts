@@ -46,7 +46,7 @@ export class DurableServiceCliError extends Error {
   override name = "DurableServiceCliError";
 }
 
-function resolveDurableLayout(env: NodeJS.ProcessEnv) {
+export function resolveDurableLayout(env: NodeJS.ProcessEnv) {
   const layout = resolveNpmGlobalPrefixLayoutFromPrefix(path.join(resolveStateDir(env), "npm"));
   const packageRoot = path.join(layout.globalRoot, "openclaw");
   return { layout, packageRoot };

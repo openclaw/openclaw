@@ -15,9 +15,12 @@ import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../../packages/gateway-prot
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type { DeviceIdentity } from "../../../../src/infra/device-identity.js";
 import {
+  NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
 } from "../../../../src/infra/node-commands.js";
+import { createNodeDuplexEndpoint } from "../../../../src/infra/node-duplex-framing.js";
 import {
   NODE_RUNNER_INVENTORY_UPDATE_METHOD,
   NODE_WORKER_BUNDLE_RETENTION_VERSION,
@@ -25,6 +28,7 @@ import {
   NODE_WORKER_ENVIRONMENT_SESSION_VERSION,
   NODE_WORKER_NATIVE_INFERENCE_VERSION,
   NODE_WORKER_PROMPT_CONTEXT_VERSION,
+  NODE_WORKER_SANDBOX_EXEC_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
@@ -36,11 +40,19 @@ import {
   coerceNodeInvokeCancelPayload,
 } from "../../../../src/node-host/invoke-payload.js";
 import type { NodeInvokeRequestPayload } from "../../../../src/node-host/invoke.js";
+import {
+  dispatchNodeInvokeInput,
+  registerNodeInvokeInputHandler,
+  type NodeInvokeInputTarget,
+} from "../../../../src/node-host/node-invoke-input.js";
+import { createNodeInvokeProgressWriter } from "../../../../src/node-host/node-invoke-progress.js";
 import type { NodeWorkerBundleInstaller } from "../../../../src/node-host/node-worker-bundle-installer.js";
-import type { NodeWorkerContainerEngine } from "../../../../src/node-host/node-worker-container-engine.js";
 import type { createNodeWorkerSupervisor } from "../../../../src/node-host/node-worker-supervisor.js";
 import type { NodeWorkerWorkspaceRuntime } from "../../../../src/node-host/node-worker-workspace.js";
+import type { OpenClawPluginNodeHostCommandIo } from "../../../../src/plugins/types.node-host.js";
+import { BoundedBuffer } from "../../../../src/shared/bounded-buffer.js";
 import { VERSION } from "../../../../src/version.js";
+import { NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES } from "../../../../src/worker/node-sandbox-exec-protocol.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../helpers/promise.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 
@@ -414,8 +426,6 @@ type WireWorkerHostOptions = {
   root: string;
   label?: string;
   capacity?: number;
-  containerEngine?: NodeWorkerContainerEngine;
-  containerImage?: string;
   workerGatewayUrl?: string;
   password?: string;
   workspaceGatewayUrl?: (frame: NodeInvokeRequestPayload) => string;
@@ -446,7 +456,7 @@ export type PairedNodeWorkerHost = {
   readonly bundleInstaller: NodeWorkerBundleInstaller;
   readonly workspace: NodeWorkerWorkspaceRuntime;
   readonly client: GatewayClient | undefined;
-  connect(options?: { environmentSession?: boolean }): Promise<void>;
+  connect(options?: { environmentSession?: boolean; operator?: GatewayClient }): Promise<void>;
   disconnect(): Promise<void>;
   publishInventory(): Promise<void>;
   waitForInvokes(): Promise<void>;
@@ -457,7 +467,7 @@ export type PairedNodeWorkerHost = {
 };
 
 export async function createPairedNodeWorkerHost(
-  options: WireWorkerHostOptions,
+  requested: WireWorkerHostOptions,
 ): Promise<PairedNodeWorkerHost> {
   const [
     { loadOrCreateDeviceIdentity },
@@ -474,6 +484,25 @@ export async function createPairedNodeWorkerHost(
     import("../../../../src/node-host/node-worker-native-inference.js"),
     import("../../../../src/node-host/node-worker-workspace.js"),
   ]);
+  // Like a current node host, it answers command review for its placed sessions.
+  const options: WireWorkerHostOptions = requested.pluginRuntime
+    ? requested
+    : {
+        ...requested,
+        pluginRuntime: await (
+          await import("../../../../src/node-host/runtime.js")
+        ).prepareNodeHostRuntime({
+          config: requested.nodeConfig ?? {},
+          env: {
+            ...process.env,
+            OPENCLAW_STATE_DIR: path.join(
+              requested.root,
+              `${requested.label ?? "node"}-review-state`,
+            ),
+          },
+          commands: ["system.run", "system.run.prepare"],
+        }),
+      };
   const label = options.label ?? "node";
   const nodeStateDir = path.join(options.root, `${label}-state`);
   const nodeHostRoot = path.join(nodeStateDir, "node-host");
@@ -514,6 +543,69 @@ export async function createPairedNodeWorkerHost(
   const commands: string[] = [];
   const frames: NodeInvokeRequestPayload[] = [];
   const identity = loadOrCreateDeviceIdentity({ env: nodeEnv });
+  const sandboxInvokes = new Map<
+    string,
+    { controller: AbortController; input: NodeInvokeInputTarget }
+  >();
+  // Mirrors the node runtime's duplex plumbing for sandbox exec invokes.
+  const openSandboxIo = (frame: NodeInvokeRequestPayload, receiver: GatewayClient) => {
+    const controller = new AbortController();
+    const input: NodeInvokeInputTarget = {
+      nextInputSeq: 0,
+      pendingInput: new BoundedBuffer<string>(
+        64 * 1024,
+        {
+          mode: "fail-closed",
+          onOverflow: () => controller.abort(new Error("sandbox input exceeded the buffer")),
+        },
+        (payload) => Buffer.byteLength(payload, "utf8"),
+      ),
+      inputFailed: false,
+    };
+    sandboxInvokes.set(frame.id, { controller, input });
+    const progress = createNodeInvokeProgressWriter({
+      client: receiver,
+      frame,
+      idleTimeoutMs: NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+      signal: controller.signal,
+      onError: () => controller.abort(),
+    });
+    progress.startHeartbeats();
+    const framed = createNodeDuplexEndpoint({
+      maxMessageBytes: NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
+      sendFrame: async (payload) => await progress.write(JSON.stringify(payload)),
+      onError: (error) => controller.abort(error),
+    });
+    let registered = false;
+    const io: OpenClawPluginNodeHostCommandIo = {
+      signal: controller.signal,
+      emitChunk: async (chunk) => await progress.write(chunk),
+      onInput: (callback) => registerNodeInvokeInputHandler(input, callback),
+      frames: {
+        send: async (message) => await framed.send(message),
+        onMessage: (callback) => {
+          const unsubscribe = framed.onMessage(callback);
+          if (!registered) {
+            registered = true;
+            registerNodeInvokeInputHandler(input, (payloadJSON) => framed.receive(payloadJSON));
+            void framed.sendReady().catch(() => controller.abort());
+          }
+          return unsubscribe;
+        },
+      },
+    };
+    return {
+      io,
+      signal: controller.signal,
+      drain: framed.drain,
+      close: async () => {
+        framed.close();
+        progress.stop();
+        await progress.flush();
+        sandboxInvokes.delete(frame.id);
+      },
+    };
+  };
 
   const inventory = () => ({
     protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE],
@@ -528,6 +620,7 @@ export async function createPairedNodeWorkerHost(
           }
         : {}),
       promptContext: NODE_WORKER_PROMPT_CONTEXT_VERSION,
+      sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
       ...(environmentSession
         ? { environmentSession: NODE_WORKER_ENVIRONMENT_SESSION_VERSION }
         : {}),
@@ -548,8 +641,6 @@ export async function createPairedNodeWorkerHost(
     workspace,
     capacity: options.capacity,
     nativeInferenceSnapshot,
-    ...(options.containerEngine ? { containerEngine: options.containerEngine } : {}),
-    ...(options.containerImage ? { containerImage: options.containerImage } : {}),
     onCapacityChanged: (nextCapacity) => {
       capacity = nextCapacity;
     },
@@ -558,7 +649,10 @@ export async function createPairedNodeWorkerHost(
   const onEvent = (event: WireGatewayEvent) => {
     if (event.event === "node.invoke.input") {
       const input = coerceNodeInvokeInputPayload(event.payload);
-      if (input) {
+      const sandbox = input && sandboxInvokes.get(input.invokeId);
+      if (input && sandbox) {
+        dispatchNodeInvokeInput(sandbox.input, input.seq, input.payloadJSON);
+      } else if (input) {
         pluginRuntime?.handleInput(input.invokeId, input.seq, input.payloadJSON);
       }
       return;
@@ -566,6 +660,7 @@ export async function createPairedNodeWorkerHost(
     if (event.event === "node.invoke.cancel") {
       const cancel = coerceNodeInvokeCancelPayload(event.payload);
       if (cancel) {
+        sandboxInvokes.get(cancel.invokeId)?.controller.abort();
         pluginRuntime?.cancel(cancel.invokeId);
       }
       return;
@@ -579,6 +674,10 @@ export async function createPairedNodeWorkerHost(
     commands.push(frame.command);
     frames.push(frame);
     options.onInvoke?.(frame);
+    const sandboxIo =
+      frame.command === NODE_WORKER_SANDBOX_EXEC_COMMAND
+        ? openSandboxIo(frame, receiver)
+        : undefined;
     const task = Promise.resolve()
       .then(async () => await options.beforeInvoke?.(frame, host))
       .then(async () => {
@@ -597,6 +696,13 @@ export async function createPairedNodeWorkerHost(
           return;
         }
         await handleInvoke(frame, receiver, { current: async () => [] }, undefined, {
+          ...(sandboxIo
+            ? {
+                pluginCommandIo: sandboxIo.io,
+                flushPluginCommandIo: sandboxIo.drain,
+                signal: sandboxIo.signal,
+              }
+            : {}),
           workerBundleInstaller: bundleInstaller,
           workerSupervisor: supervisor,
           workerWorkspace: workspace,
@@ -606,6 +712,13 @@ export async function createPairedNodeWorkerHost(
               : (options.workspaceGatewayUrl?.(frame) ?? options.gateway.wsUrl),
         });
       })
+      .then(
+        async () => await sandboxIo?.close(),
+        async (error: unknown) => {
+          await sandboxIo?.close();
+          throw error;
+        },
+      )
       .then(async () => await options.afterInvoke?.(frame, host))
       .catch((error: unknown) => {
         invokeErrors.push(error);
@@ -614,7 +727,11 @@ export async function createPairedNodeWorkerHost(
     invokeTasks.add(task);
   };
 
-  const connect = async (connectOptions?: { environmentSession?: boolean }) => {
+  const connect = async (connectOptions?: {
+    environmentSession?: boolean;
+    operator?: GatewayClient;
+  }) => {
+    const operator = connectOptions?.operator ?? options.operator;
     await host.disconnect();
     if (closing) {
       throw new Error("paired worker node is closing");
@@ -664,11 +781,11 @@ export async function createPairedNodeWorkerHost(
       if (!isPairingRequired(error)) {
         throw error;
       }
-      await approvePairing(options.operator, identity.deviceId);
+      await approvePairing(operator, identity.deviceId);
       next = await open();
     }
     client = next;
-    if (await ensureNodeApproved(options.operator, identity.deviceId)) {
+    if (await ensureNodeApproved(operator, identity.deviceId)) {
       await client.stopAndWait({ timeoutMs: 2_000 });
       client = await open();
     }
@@ -695,6 +812,9 @@ export async function createPairedNodeWorkerHost(
     },
     connect,
     async disconnect() {
+      // Retire readiness first: a publication racing this disconnect must fail, not
+      // wait for plugin commands to stop on the outgoing client.
+      retireConnection();
       if (pluginRuntime) {
         await host.stopPluginCommands();
       }
@@ -856,7 +976,7 @@ export async function startPairedNodeWorkerGateway(params: {
                 profiles: {
                   native: {
                     provider: "device",
-                    settings: { device: params.nativeWorkerDeviceId, inference: "worker" },
+                    settings: { device: params.nativeWorkerDeviceId, inference: "gateway" },
                   },
                 },
               },

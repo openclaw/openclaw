@@ -62,7 +62,10 @@ import {
   resolvePluginRuntimeExecutionArtifact,
   prefersBuiltPluginArtifacts,
 } from "./plugin-runtime-artifact-selection.js";
-import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
+import {
+  getPluginSetupModuleLoader,
+  preparePluginSetupModuleLoader,
+} from "./plugin-setup-module.js";
 import type { createPluginRegistry, PluginRecord } from "./registry.js";
 import {
   clearActiveDegradedPlugin,
@@ -360,6 +363,9 @@ export function* loadRuntimePluginCandidate(params: {
         }),
         surfaceLabel: `${pluginId} capabilityCatalogEntry`,
       });
+      if (source.capabilityCatalog?.context !== catalogRequest.context) {
+        yield () => preparePluginSetupModuleLoader(manifestRecord, modulePath, artifact.rootDir);
+      }
       if (source.capabilityCatalog?.context !== catalogRequest.context) {
         const moduleLoader = getPluginSetupModuleLoader(
           manifestRecord,

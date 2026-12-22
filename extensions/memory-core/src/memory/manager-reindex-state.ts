@@ -1,3 +1,4 @@
+import type { MemoryEmbeddingProviderRuntime } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { resolveEmbeddingInputFormatVersion } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   hashText,
@@ -204,6 +205,8 @@ type MemoryIndexIdentityParams = {
   provider: { id: string; model?: string; dimensions?: number } | null;
   providerKey?: string;
   providerAliases?: Array<Pick<MemoryIndexProviderIdentity, "model" | "providerKey">>;
+  providerRebuildFrom?: MemoryEmbeddingProviderRuntime["indexRebuildFrom"];
+  documentPrefix?: string;
   providerKeyKnown?: boolean;
   configuredSources: MemorySource[];
   configuredScopeHash: string;
@@ -227,6 +230,30 @@ function resolveConfigurationIndexIdentityState(
     ...(params.providerAliases ?? []),
   ].filter((identity) => identity.model === meta.model);
   if (expectedModel !== undefined && matchingModelIdentities.length === 0) {
+    // A provider may now resolve a transient name to its owner. The old
+    // vectors could belong to different weights, even if the name still works.
+    const previous = params.providerRebuildFrom;
+    if (
+      params.provider &&
+      meta.provider === params.provider.id &&
+      params.providerKeyKnown !== false &&
+      previous &&
+      previous.model === meta.model &&
+      meta.providerKey &&
+      resolveMemoryIndexProviderIdentities({
+        provider: { id: params.provider.id, model: previous.model },
+        cacheKeyData: previous.cacheKeyData,
+        documentPrefix: params.documentPrefix,
+      })[0]?.providerKey === meta.providerKey &&
+      // A scope mismatch alone can permit automatic repair. Keep the model
+      // mismatch below when the operator also changed the indexed content.
+      resolveContentScopeIdentityState(params, meta).status === "valid"
+    ) {
+      return {
+        ...openClawIndexMismatch("embedding_weights", "embedding model identity changed", "older"),
+        lexicalCompatible: true,
+      };
+    }
     return configuredIndexMismatch(
       "model",
       `index was built for model ${meta.model}, expected ${expectedModel}`,

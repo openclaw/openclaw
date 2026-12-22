@@ -341,8 +341,11 @@ describe("CI changed lint", () => {
           encoding: "utf8", env: { ...process.env, ...command.env }
         });
         if (result.error) throw result.error;
-        diagnostics.push(...JSON.parse(result.stdout).diagnostics);
         process.stderr.write(result.stderr);
+        if (!result.stdout.trim()) {
+          throw new Error("Missing lint JSON (" + (result.signal ?? "exit " + result.status) + "): " + command.args.join(" "));
+        }
+        diagnostics.push(...JSON.parse(result.stdout).diagnostics);
         if (result.status !== 0) process.exitCode = result.status ?? 1;
       }
       process.stdout.write(JSON.stringify({ diagnostics }));

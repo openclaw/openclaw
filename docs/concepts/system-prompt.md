@@ -106,7 +106,7 @@ See [Secrets](/tools/secrets).
 
 Native Codex threads use this prompt's thread-stable policy sections as their base
 instructions in place of Codex's model prompt. See
-[Workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files).
+[Workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files).
 
 UI presentation guidance is shared with native Codex developer instructions.
 It includes only current callable tools, including deferred and Code Mode tools;

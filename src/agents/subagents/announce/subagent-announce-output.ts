@@ -38,6 +38,7 @@ import {
 import {
   callSubagentLifecycleGateway,
   getRuntimeConfig,
+  readCollectorTranscriptPages,
   readSubagentSessionEntry,
   readSessionMessagesAsync,
   resolveSessionStorePathCore,
@@ -69,7 +70,10 @@ function readStructuredToolPayload(content: unknown): Record<string, unknown> | 
 
 const FAST_TEST_RETRY_INTERVAL_MS = 8;
 
+type CompletedCollectorTurn = { startedAt: number; endedAt: number };
+
 type SubagentOutputSnapshot = {
+  previousAssistantCalledYield?: boolean;
   latestText?: string;
   latestToolCallCount?: number;
   waitingForContinuation?: boolean;
@@ -97,16 +101,28 @@ export function withSubagentOutcomeTiming(
   return { ...outcome, ...nextTiming };
 }
 
-function summarizeSubagentOutputHistory(
-  messages: Array<unknown>,
-  completedCollectorTurn = false,
-): SubagentOutputSnapshot {
-  const snapshot: SubagentOutputSnapshot = {};
-  let previousAssistantCalledYield = false;
+function applySubagentOutputPage(
+  snapshot: SubagentOutputSnapshot,
+  messages: readonly unknown[],
+  completedCollectorTurn?: CompletedCollectorTurn,
+): void {
+  let previousAssistantCalledYield = snapshot.previousAssistantCalledYield ?? false;
   for (const message of messages) {
     const record = asOptionalObjectRecord(message);
     if (!record) {
       continue;
+    }
+    if (completedCollectorTurn) {
+      const metadata = asOptionalObjectRecord(record["__openclaw"]);
+      const timestamp =
+        asFiniteNumber(metadata?.recordTimestampMs) ?? asFiniteNumber(record.timestamp);
+      if (
+        timestamp === undefined ||
+        timestamp < completedCollectorTurn.startedAt ||
+        timestamp > completedCollectorTurn.endedAt
+      ) {
+        continue;
+      }
     }
     const { role, provenance } = record;
     if (role === "user" || (isRecord(provenance) && provenance.kind === "inter_session")) {
@@ -179,7 +195,7 @@ function summarizeSubagentOutputHistory(
     }
     previousAssistantCalledYield = false;
   }
-  return snapshot;
+  snapshot.previousAssistantCalledYield = previousAssistantCalledYield;
 }
 
 export async function readSubagentOutput(
@@ -188,7 +204,7 @@ export async function readSubagentOutput(
   options?: {
     childAgentId?: string;
     sessionTarget?: SessionTranscriptRuntimeTarget;
-    completedCollectorTurn?: { startedAt: number; endedAt: number };
+    completedCollectorTurn?: CompletedCollectorTurn;
   },
 ): Promise<string | undefined> {
   const agentId =
@@ -201,46 +217,34 @@ export async function readSubagentOutput(
     return undefined;
   }
   const collectorTurn = options?.completedCollectorTurn;
-  if (
-    collectorTurn &&
-    (!options.sessionTarget ||
+  const snapshot: SubagentOutputSnapshot = {};
+  if (collectorTurn) {
+    if (
+      !options.sessionTarget ||
       !Number.isFinite(collectorTurn.startedAt) ||
       !Number.isFinite(collectorTurn.endedAt) ||
-      collectorTurn.endedAt < collectorTurn.startedAt)
-  ) {
-    return undefined;
+      collectorTurn.endedAt < collectorTurn.startedAt
+    ) {
+      return undefined;
+    }
+    // Record timestamps can be out of order. Carry the summary across every page.
+    for await (const page of readCollectorTranscriptPages(options.sessionTarget)) {
+      applySubagentOutputPage(snapshot, page.messages, collectorTurn);
+    }
+  } else if (options?.sessionTarget) {
+    const messages = await readSessionMessagesAsync(options.sessionTarget, {
+      mode: "recent",
+      maxMessages: 100,
+      maxBytes: 1024 * 1024,
+    });
+    applySubagentOutputPage(snapshot, messages);
+  } else {
+    const history = await callSubagentLifecycleGateway({
+      method: "chat.history",
+      params: { sessionKey, limit: 100, agentId },
+    });
+    applySubagentOutputPage(snapshot, Array.isArray(history?.messages) ? history.messages : []);
   }
-  let messages: unknown[] | undefined;
-  if (options?.sessionTarget) {
-    messages = await readSessionMessagesAsync(
-      options.sessionTarget,
-      collectorTurn
-        ? { mode: "full", reason: "completed collector execution result" }
-        : { mode: "recent", maxMessages: 100, maxBytes: 1024 * 1024 },
-    );
-  }
-  const history =
-    messages === undefined
-      ? await callSubagentLifecycleGateway({
-          method: "chat.history",
-          params: { sessionKey, limit: 100, agentId },
-        })
-      : undefined;
-  const sourceMessages = messages ?? (Array.isArray(history?.messages) ? history.messages : []);
-  const executionMessages = collectorTurn
-    ? sourceMessages.filter((message) => {
-        const record = asOptionalObjectRecord(message);
-        const metadata = asOptionalObjectRecord(record?.["__openclaw"]);
-        const timestamp =
-          asFiniteNumber(metadata?.recordTimestampMs) ?? asFiniteNumber(record?.timestamp);
-        return (
-          timestamp !== undefined &&
-          timestamp >= collectorTurn.startedAt &&
-          timestamp <= collectorTurn.endedAt
-        );
-      })
-    : sourceMessages;
-  const snapshot = summarizeSubagentOutputHistory(executionMessages, collectorTurn !== undefined);
   if (snapshot.waitingForContinuation && !collectorTurn) {
     return undefined;
   }
@@ -309,7 +313,7 @@ export async function captureSubagentCompletionReply(
     waitForReply?: boolean;
     outcome?: SubagentRunOutcome;
     sessionTarget?: SessionTranscriptRuntimeTarget;
-    completedCollectorTurn?: { startedAt: number; endedAt: number };
+    completedCollectorTurn?: CompletedCollectorTurn;
   },
 ): Promise<string | undefined> {
   const waitForReply = options?.waitForReply;

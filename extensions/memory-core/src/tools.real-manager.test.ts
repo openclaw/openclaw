@@ -17,6 +17,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetMemoryEntries } from "./memory-forget.js";
 import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
 import * as generationLease from "./memory/manager-index-generation-lease.js";
@@ -119,6 +120,37 @@ describe("memory_search real manager", () => {
     await manager.sync({ reason: "test", force: true });
     expect(await query()).toEqual([]);
     expect((await runSessionBackfill(opts)).candidateCount).toBe(1);
+  });
+
+  it("keeps unrelated imported facts searchable after forgetting a mixed-session citation", async () => {
+    const cfg = keywordConfig();
+    const workspaceDir = fixture.paths.workspace;
+    for (const [sessionId, content] of [
+      ["target", "I prefer morning delivery. See [main/sessions/main/other#L1]."],
+      ["other", "My project codename is Amberwombat."],
+    ] as const) {
+      await seedCanonicalTranscript(sessionId, [
+        { role: "user", owner: true, content, timestamp: "2026-01-09T12:00:00.000Z" },
+      ]);
+    }
+    await runSessionBackfill({ agentId: "main", workspaceDir, timezone: "UTC", apply: true });
+    const relativePath = "memory/session-backfill/main/2026-01-09.md";
+    const filePath = path.join(workspaceDir, relativePath);
+    const content = await fs.readFile(filePath, "utf8");
+    const manager = await indexedManager(cfg);
+    const query = () => manager.search("Amberwombat", { minScore: 0 });
+    const retained = expect.arrayContaining([
+      expect.objectContaining({
+        path: relativePath,
+        snippet: expect.stringContaining("Amberwombat"),
+      }),
+    ]);
+    expect(await query()).toEqual(retained);
+
+    await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
+    expect(await fs.readFile(filePath, "utf8")).toBe(content);
+    await manager.sync({ reason: "cli" });
+    expect(await query()).toEqual(retained);
   });
 
   beforeEach(() => testing.resetMemorySearchToolCooldowns());
