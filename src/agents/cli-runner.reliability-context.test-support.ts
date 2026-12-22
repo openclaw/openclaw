@@ -1,12 +1,27 @@
-import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
+import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
+import { expect } from "vitest";
+import {
+  loadTranscriptEvents,
+  type SessionTranscriptRuntimeTarget,
+} from "../config/sessions/session-accessor.js";
 import type {
   CliBackendConfig,
   CliBackendExecute,
   CliBackendLiveSessionHandle,
 } from "../plugins/cli-backend.types.js";
+import type { getProcessSupervisor } from "../process/supervisor/index.js";
+import type { RunExit } from "../process/supervisor/types.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { executePreparedCliRun as executePreparedCliRunCore } from "./cli-runner/execute.js";
-import { wrapPreparedCliRunWithTestAdmission } from "./cli-runner/execute.test-support.js";
+import {
+  createManagedRun,
+  createSuccessfulProcessExit,
+  supervisorSpawnMock,
+  wrapPreparedCliRunWithTestAdmission,
+} from "./cli-runner/execute.test-support.js";
 import {
   buildPreparedContext,
   type PreparedContextOverrides,
@@ -14,6 +29,7 @@ import {
 import { captureCliRunStartTime } from "./cli-runner/types.js";
 import type { PreparedCliRunContext } from "./cli-runner/types.js";
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunCore);
+
 export function withParams(
   context: PreparedCliRunContext,
   overrides: Partial<PreparedCliRunContext["params"]>,
@@ -37,6 +53,32 @@ export function makeClaudePreparedContext(
   overrides: PreparedContextOverrides = {},
 ): PreparedCliRunContext {
   return buildPreparedContext({ provider: "claude-cli", model: "opus", ...overrides });
+}
+
+export async function submitCliSteering(
+  context: PreparedCliRunContext,
+  recorder: NonNullable<PreparedCliRunContext["params"]["userTurnTranscriptRecorder"]>,
+) {
+  const injection = createSteeredCliMessageInjection({
+    assertCurrent: () => {
+      context.params.abortSignal?.throwIfAborted();
+      context.params.assertCurrent?.();
+    },
+    cwd: context.params.cwd ?? context.params.workspaceDir,
+    backendId: context.backendResolved.id,
+    submittedUserTurns: context.submittedUserTurns,
+    signal: context.params.abortSignal ?? new AbortController().signal,
+    getInjection: () => ({
+      isAvailable: () => true,
+      queueMessage: async (_text, withCurrent) => withCurrent(() => {}),
+    }),
+  });
+  await injection.queueMessage(
+    "input admitted during execution",
+    { userTurnTranscriptRecorder: recorder, isInboundUserMessage: true },
+    () => context.params.abortSignal?.throwIfAborted(),
+    "run",
+  );
 }
 
 export function capturedContext(
@@ -102,6 +144,63 @@ export async function usePluginLiveBackend(
   return { admission, context };
 }
 
+export const requireRecord = createRequireRecord("object", "expected-label");
+
+export function requireArray(value: unknown, label: string): Array<unknown> {
+  expect(Array.isArray(value), label).toBe(true);
+  return value as Array<unknown>;
+}
+
+export function callArg(
+  mock: { mock: { calls: Array<Array<unknown>> } },
+  callIndex: number,
+  argIndex: number,
+  label: string,
+) {
+  const call = mock.mock.calls[callIndex];
+  if (!call) {
+    throw new Error(`Expected mock call: ${label}`);
+  }
+  if (argIndex >= call.length) {
+    throw new Error(`Expected mock call argument ${argIndex}: ${label}`);
+  }
+  return call[argIndex];
+}
+
+export function expectTextMessage(value: unknown, fields: { role: string; content: string }) {
+  const message = requireRecord(value, "message");
+  expect(message).toMatchObject({ ...fields, timestamp: expect.any(Number) });
+}
+
+export function hookEvent(mock: Parameters<typeof callArg>[0]) {
+  return requireRecord(callArg(mock, 0, 0, "hook event"), "hook event");
+}
+
+export async function readTranscriptMessages(
+  sessionTarget: SessionTranscriptRuntimeTarget,
+): Promise<unknown[]> {
+  const events = await loadTranscriptEvents(sessionTarget);
+  return events.flatMap((entry) =>
+    typeof entry === "object" && entry !== null && "message" in entry ? [entry.message] : [],
+  );
+}
+
+export function createCliUserTurnRecorder(params: {
+  text: string;
+  sessionTarget: SessionTranscriptRuntimeTarget;
+  sessionKey?: string;
+  workspaceDir: string;
+}) {
+  return createUserTurnTranscriptRecorder({
+    input: { text: params.text },
+    target: createTestUserTurnTranscriptTarget({
+      ...params.sessionTarget,
+      sessionKey: params.sessionKey ?? params.sessionTarget.sessionKey,
+      cwd: params.workspaceDir,
+    }),
+  });
+}
+
 export async function warmedPluginContext(
   overrides: PreparedContextOverrides,
   execute: (
@@ -153,4 +252,59 @@ export async function warmedPluginContext(
     close();
     throw error;
   }
+}
+
+export function makeManagedRun(overrides: Partial<RunExit> = {}) {
+  return createManagedRun({ ...createSuccessfulProcessExit(), ...overrides });
+}
+
+export function queueRuns(...exits: Partial<RunExit>[]) {
+  for (const exit of exits) {
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun(exit));
+  }
+}
+
+export function mockCapturedRun(exit: Partial<RunExit>, capture: (captureKey: string) => void) {
+  supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
+    const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
+    capture(input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "");
+    return makeManagedRun(exit);
+  });
+}
+
+export const syntheticNoResponse = [
+  {
+    type: "assistant",
+    message: {
+      model: "<synthetic>",
+      content: [{ type: "text", text: "No response requested." }],
+    },
+  },
+  { type: "result", subtype: "success", result: "" },
+]
+  .map((frame) => JSON.stringify(frame))
+  .join("\n");
+
+export function sourceReplyResult(text: string) {
+  return {
+    details: {
+      deliveryStatus: "sent",
+      messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+      sourceReplySink: "internal-ui",
+      sourceReply: { text },
+    },
+  };
+}
+
+export const noOutputTimeoutExit = {
+  reason: "no-output-timeout",
+  exitCode: null,
+  exitSignal: "SIGKILL",
+  durationMs: 200,
+  timedOut: true,
+  noOutputTimedOut: true,
+} satisfies Partial<RunExit>;
+
+export function makeNoOutputTimeoutRun() {
+  return makeManagedRun(noOutputTimeoutExit);
 }

@@ -1,5 +1,5 @@
-import "./attempt-selectors.test-support.js";
 import fsp from "node:fs/promises";
+import "./attempt-selectors.test-support.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Tool as SdkTool } from "@github/copilot-sdk";
@@ -7,7 +7,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as agentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   abortAgentHarnessRun,
-  applyEmbeddedAttemptToolsAllow,
   attachModelProviderRequestTransport,
   queueAgentHarnessMessage,
   type AgentHarnessAttemptParamsV2 as AgentHarnessAttemptParams,
@@ -45,6 +44,7 @@ import {
   requireSystemMessage,
   requirePermissionHandler,
 } from "./attempt-session.test-support.js";
+import { createStubToolBridge } from "./attempt-tool-bridge.test-support.js";
 import type { AttemptParamsLike, CopilotAttemptDeps } from "./attempt-types.js";
 import { registerCopilotWorkspaceTests } from "./attempt-workspace.test-support.js";
 import { runCopilotAttempt as runCopilotAttemptEntry } from "./attempt.js";
@@ -195,28 +195,6 @@ function makeSdkTool(name: string): SdkTool {
     handler: async () => ({ resultType: "success", textResultForLlm: "ok" }),
     name,
     parameters: { type: "object" },
-  };
-}
-
-function createStubToolBridge(
-  sdkTools: SdkTool[] = [],
-  sourceTools: AnyAgentTool[] = [],
-  extras: { cleanup?: () => void; codeModeEngaged?: boolean } = {},
-) {
-  return {
-    ...extras,
-    promptToolPolicy: {
-      apply: (params: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
-        const allowed = applyEmbeddedAttemptToolsAllow(sdkTools, params.toolsAllow);
-        const names = new Set([
-          ...allowed.map((tool) => tool.name),
-          ...(params.forceToolNames ?? []),
-        ]);
-        const tools = sdkTools.filter((tool) => names.has(tool.name));
-        return { tools, callableToolNames: tools.map((tool) => tool.name) };
-      },
-    },
-    sourceTools,
   };
 }
 
@@ -1397,7 +1375,12 @@ describe("runCopilotAttempt", () => {
     async ({ toolsAllow }) => {
       const { sdk, run } = makeAttempt();
       const llmInput = vi.fn();
-      installHooks({ before_prompt_build: () => ({ toolsAllow }), llm_input: llmInput });
+      const agentEnd = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({ toolsAllow }),
+        llm_input: llmInput,
+        agent_end: agentEnd,
+      });
       const makeTool = (name: string): AnyAgentTool => ({
         name,
         label: name,
@@ -1430,11 +1413,14 @@ describe("runCopilotAttempt", () => {
       );
       if (toolsAllow?.length === 0) {
         expect(submitted.tools).toEqual([]);
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toEqual([]);
         expect(content).not.toContain("Available deferred-schema tools:");
         expect(content).not.toContain("fixture_allowed");
       } else {
         expect(content).toContain("Available deferred-schema tools:");
         expect(content).toContain("fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toContain("fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).not.toContain("fixture_denied");
         expect(content).toContain("Allowed catalog capability.");
         expect(submitted.tools?.map((tool) => tool.name)).not.toContain("fixture_allowed");
         expect(content).toContain("Deferred names are not directly callable.");

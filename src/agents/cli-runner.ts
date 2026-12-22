@@ -12,12 +12,10 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { sleep } from "../utils/sleep.js";
-import {
-  hasAcceptedSessionSpawn,
-  hasCompletionMessageSessionSpawn,
-} from "./accepted-session-spawn.js";
+import { hasCompletionMessageSessionSpawn } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
+import { stopFallbackAfterToolEffects } from "./cli-runner-tool-effects.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
@@ -65,7 +63,7 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/type
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
-import { coerceToFailoverError, recordModelFallbackStop } from "./failover-error.js";
+import { coerceToFailoverError } from "./failover-error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
@@ -81,18 +79,6 @@ import {
 } from "./tools/gateway-caller-context.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
-
-// A turn that ends without a final answer cannot authorize replaying the tool effects it completed.
-function stopFallbackAfterToolEffects(
-  error: unknown,
-  output: Pick<CliOutput, "toolSummary" | "acceptedSessionSpawns">,
-): void {
-  const completedToolEffects =
-    (output.toolSummary?.calls ?? 0) > 0 || hasAcceptedSessionSpawn(output.acceptedSessionSpawns);
-  if (completedToolEffects && error instanceof Error) {
-    recordModelFallbackStop(error);
-  }
-}
 
 /** Checks whether a Claude CLI session binding has reached its transcript file. */
 export async function isCliBindingFlushed(
@@ -263,6 +249,7 @@ async function runPreparedCliAgentOwned(
   const hasAgentEndHooks = hookRunner?.hasHooks("agent_end") === true;
   const hasBeforeAgentRunHooks = hookRunner?.hasHooks("before_agent_run") === true;
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
+  context.submittedUserTurns = hasAgentEndHooks ? [] : undefined;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
   let promptImageFailedCount = 0;
@@ -287,20 +274,27 @@ async function runPreparedCliAgentOwned(
     ...(context.memoryAudience ? { memoryAudience: context.memoryAudience } : {}),
     workspaceDir: params.workspaceDir,
     trigger: params.trigger,
+    toolNames: context.toolNames,
     ...(params.config ? { config: params.config } : {}),
     ...contextWindowFields(),
     ...buildAgentHookContextChannelFields(params),
     ...buildAgentHookContextIdentityFields(params),
   } as const;
 
-  const buildAgentEndMessages = (lastAssistant?: unknown): unknown[] =>
-    buildAgentHookConversationMessages({
+  const buildAgentEndMessages = (lastAssistant?: unknown): unknown[] => {
+    const persistedUser = params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return buildAgentHookConversationMessages({
       historyMessages,
       currentTurnMessages: [
-        buildCliHookUserMessage(promptForHooks),
+        persistedUser ?? buildCliHookUserMessage(promptForHooks),
+        ...(context.submittedUserTurns?.flatMap((recorder) => {
+          const message = recorder.getPersistedMessage?.();
+          return message ? [message] : [];
+        }) ?? []),
         ...(lastAssistant ? [lastAssistant] : []),
       ],
     });
+  };
 
   const finishAgentEndHook = (messages: unknown[], error?: string) =>
     runCliAgentEndHook(params, {
@@ -588,6 +582,7 @@ async function runPreparedCliAgentOwned(
           usage: output.usage,
           turnUsage: output.diagnosticUsage,
         });
+        const agentEndMessages = buildAgentEndMessages(lastAssistant);
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
           ...resolveCliAssistantRows({
@@ -633,7 +628,7 @@ async function runPreparedCliAgentOwned(
         const interruptionError = terminalInterruption
           ? formatCliTerminalInterruption(terminalInterruption)
           : undefined;
-        await finishAgentEndHook(buildAgentEndMessages(lastAssistant), interruptionError);
+        await finishAgentEndHook(agentEndMessages, interruptionError);
         return runResult;
       } catch (error) {
         if (completed) {

@@ -255,6 +255,7 @@ export type PreparedCliRunContext = {
   /** Set after bootstrap; sent as current-turn context so the system prompt stays cacheable. */
   contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
+  submittedUserTurns?: NonNullable<RunCliAgentParams["userTurnTranscriptRecorder"]>[];
   /** Logical model input retained for policy/observation hooks when transport context is separate. */
   promptForHooks?: string;
   modelId: string;
@@ -263,6 +264,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  toolNames?: readonly string[];
   /** Native skill plugin launch args and its Skill command map, for usage receipts. */
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,

@@ -349,6 +349,7 @@ export async function runCopilotExecution(context: {
       settledToolFinalization,
       signal: params.abortSignal,
     });
+    hookContext.toolNames = sessionSetup.toolNames;
     const {
       attemptInput,
       compactionSessionConfig,

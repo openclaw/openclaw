@@ -220,7 +220,7 @@ describeLive("memory plugin live tests", () => {
             { role: "user", content: "I prefer Fish for shell commands every day." },
           ],
         },
-        { agentId: "main", sessionKey },
+        { agentId: "main", sessionKey, toolNames: ["memory_store"] },
       );
       expect(counter.count).toBe(2);
 
@@ -233,7 +233,7 @@ describeLive("memory plugin live tests", () => {
             { role: "user", content: "I prefer Zed for editing code every day." },
           ],
         },
-        { agentId: "main", sessionKey },
+        { agentId: "main", sessionKey, toolNames: ["memory_store"] },
       );
 
       expect(counter.count).toBe(3);

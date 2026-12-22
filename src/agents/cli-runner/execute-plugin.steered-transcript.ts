@@ -27,6 +27,7 @@ export function createSteeredCliMessageInjection(params: {
   backendId: string;
   /** Native owns the steered input; reset only this input's reply state. */
   onInputSubmitted?: () => void;
+  submittedUserTurns?: import("./types.js").PreparedCliRunContext["submittedUserTurns"];
 }): ReplyBackendMessageInjectionV2 {
   const queueMessage = async (
     text: string,
@@ -59,6 +60,9 @@ export function createSteeredCliMessageInjection(params: {
                 params.assertCurrent();
                 submit();
                 submitted = true;
+                if (recorder) {
+                  params.submittedUserTurns?.push(recorder);
+                }
                 params.onInputSubmitted?.();
               });
             });

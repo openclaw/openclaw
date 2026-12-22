@@ -25,10 +25,7 @@ import {
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
-import type {
-  CliBackendPreparedExecution,
-  CliBackendPromptContext,
-} from "../../plugins/cli-backend.types.js";
+import type { CliBackendPromptContext } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import {
@@ -41,6 +38,7 @@ import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -135,6 +133,10 @@ import { mintCliMcpClientGrant } from "./mcp-client-grant.js";
 import { buildCliMcpGrantContext } from "./mcp-grant-context.js";
 import { resolveCliModelCapabilities } from "./model-capabilities.js";
 import { detectNodeClaudePlacement } from "./prepare-claude.js";
+import {
+  type PrivateCliBackendPreparedExecution,
+  type RunCliAgentPrepareParams,
+} from "./prepare-execution.types.js";
 import { prepareCliTurnHookContext, runCliAuthorizedPromptBuild } from "./prepare-hook-context.js";
 import { resolveCliPrepareInput } from "./prepare-input.js";
 import * as mcp from "./prepare-mcp.js";
@@ -169,20 +171,9 @@ import { captureCliRunToolAuthority } from "./tool-authority.js";
 import {
   captureCliRunStartTime,
   type CliReusableSession,
-  type CliSecretInput,
   type PreparedCliRunContext,
   type RunCliAgentParams,
 } from "./types.js";
-type PrivateCliBackendPreparedExecution = CliBackendPreparedExecution & {
-  isolatedCompletionEnforced?: true;
-  secretInput?: CliSecretInput;
-};
-
-type RunCliAgentPrepareParams = RunCliAgentParams & {
-  /** Ring-zero tool transport supplied only by the OpenClaw orchestrator. */
-  systemAgentTool?: import("../tools/system-agent-tool.js").SystemAgentToolOptions;
-};
-
 export async function prepareCliRunContext(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
@@ -1566,6 +1557,7 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
+      toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
       claudeSkillsPlugin,
       ...(cliHistoryWriter ? { cliHistoryWriter } : {}),
       resumeContext: sessionPromptContext?.resumeContext,

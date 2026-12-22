@@ -304,6 +304,7 @@ export async function createCopilotSessionSetup(params: {
     : sessionConfig;
   return {
     attemptInput,
+    toolNames: promptPolicyResult?.callableToolNames ?? [],
     compactionSessionConfig,
     emitLlmInput,
     hasNativePromptHook,

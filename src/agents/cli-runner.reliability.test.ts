@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -36,7 +35,6 @@ import {
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookBeforeAgentRunEvent } from "../plugins/hook-types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
-import type { RunExit } from "../process/supervisor/types.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
@@ -51,28 +49,36 @@ import {
   withParams,
   sessionParams,
   makeClaudePreparedContext,
+  submitCliSteering,
   capturedContext,
   checkpointContext,
   admitPreparedContext,
   warmedPluginContext,
+  makeManagedRun,
+  queueRuns,
+  mockCapturedRun,
+  syntheticNoResponse,
+  sourceReplyResult,
+  noOutputTimeoutExit,
+  makeNoOutputTimeoutRun,
+  requireRecord,
+  requireArray,
+  callArg,
+  expectTextMessage,
+  hookEvent,
+  readTranscriptMessages,
+  createCliUserTurnRecorder,
 } from "./cli-runner.reliability-context.test-support.js";
 import { registerCliReplyCompletionTests } from "./cli-runner.reply-completion.test-support.js";
 import { failClosedPluginResumeCases } from "./cli-runner.resume.test-fixtures.js";
-import {
-  createManagedRun,
-  enqueueSessionEventMock,
-  supervisorSpawnMock,
-} from "./cli-runner.test-support.js";
+import { enqueueSessionEventMock, supervisorSpawnMock } from "./cli-runner.test-support.js";
 import { registerCliWatchdogNoticeTests } from "./cli-runner.watchdog.cases.js";
 import { executePreparedCliRun as executePreparedCliRunCore } from "./cli-runner/execute.js";
-import {
-  createSuccessfulProcessExit,
-  wrapPreparedCliRunWithTestAdmission,
-} from "./cli-runner/execute.test-support.js";
+import { wrapPreparedCliRunWithTestAdmission } from "./cli-runner/execute.test-support.js";
 import { prepareCliRunContext } from "./cli-runner/prepare.js";
 import { buildPreparedContext } from "./cli-runner/prepared-context.test-support.js";
 import { hashCliReseedPrompt } from "./cli-runner/reseed-envelope.js";
-import { loadCliSessionPromptContext } from "./cli-runner/session-history.js";
+import * as cliSessionHistory from "./cli-runner/session-history.js";
 import { persistCliSessionBindingResult } from "./cli-session-store.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
@@ -119,37 +125,6 @@ function createSessionFixture(params?: {
   return { dir, sessionFile: sessionTarget.sessionKey, sessionTarget, storePath };
 }
 
-function makeManagedRun(overrides: Partial<RunExit> = {}) {
-  return createManagedRun({ ...createSuccessfulProcessExit(), ...overrides });
-}
-
-function queueRuns(...exits: Partial<RunExit>[]) {
-  for (const exit of exits) {
-    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun(exit));
-  }
-}
-
-function mockCapturedRun(exit: Partial<RunExit>, capture: (captureKey: string) => void) {
-  supervisorSpawnMock.mockImplementationOnce(async (...args: unknown[]) => {
-    const input = args[0] as Parameters<ReturnType<typeof getProcessSupervisor>["spawn"]>[0];
-    capture(input.env?.OPENCLAW_MCP_CLI_CAPTURE_KEY ?? "");
-    return makeManagedRun(exit);
-  });
-}
-
-const syntheticNoResponse = [
-  {
-    type: "assistant",
-    message: {
-      model: "<synthetic>",
-      content: [{ type: "text", text: "No response requested." }],
-    },
-  },
-  { type: "result", subtype: "success", result: "" },
-]
-  .map((frame) => JSON.stringify(frame))
-  .join("\n");
-
 function blockBeforeAgentRun(message = "The agent cannot read this message.") {
   return vi.fn(async () => ({
     pluginId: "policy-plugin",
@@ -192,87 +167,6 @@ function mockPendingMessage(args: Record<string, unknown>) {
     return makeNoOutputTimeoutRun();
   });
   return started.promise;
-}
-
-function sourceReplyResult(text: string) {
-  return {
-    details: {
-      deliveryStatus: "sent",
-      messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
-      sourceReplySink: "internal-ui",
-      sourceReply: { text },
-    },
-  };
-}
-
-const noOutputTimeoutExit = {
-  reason: "no-output-timeout",
-  exitCode: null,
-  exitSignal: "SIGKILL",
-  durationMs: 200,
-  timedOut: true,
-  noOutputTimedOut: true,
-} satisfies Partial<RunExit>;
-
-function makeNoOutputTimeoutRun() {
-  return makeManagedRun(noOutputTimeoutExit);
-}
-
-const requireRecord = createRequireRecord("object", "expected-label");
-
-function requireArray(value: unknown, label: string): Array<unknown> {
-  expect(Array.isArray(value), label).toBe(true);
-  return value as Array<unknown>;
-}
-
-function callArg(
-  mock: { mock: { calls: Array<Array<unknown>> } },
-  callIndex: number,
-  argIndex: number,
-  label: string,
-) {
-  const call = mock.mock.calls[callIndex];
-  if (!call) {
-    throw new Error(`Expected mock call: ${label}`);
-  }
-  if (argIndex >= call.length) {
-    throw new Error(`Expected mock call argument ${argIndex}: ${label}`);
-  }
-  return call[argIndex];
-}
-
-function expectTextMessage(value: unknown, fields: { role: string; content: string }) {
-  const message = requireRecord(value, "message");
-  expect(message).toMatchObject({ ...fields, timestamp: expect.any(Number) });
-}
-
-function hookEvent(mock: Parameters<typeof callArg>[0]) {
-  return requireRecord(callArg(mock, 0, 0, "hook event"), "hook event");
-}
-
-async function readTranscriptMessages(
-  sessionTarget: SessionTranscriptRuntimeTarget,
-): Promise<unknown[]> {
-  const events = await loadTranscriptEvents(sessionTarget);
-  return events.flatMap((entry) =>
-    typeof entry === "object" && entry !== null && "message" in entry ? [entry.message] : [],
-  );
-}
-
-function createCliUserTurnRecorder(params: {
-  text: string;
-  sessionTarget: SessionTranscriptRuntimeTarget;
-  sessionKey?: string;
-  workspaceDir: string;
-}) {
-  return createUserTurnTranscriptRecorder({
-    input: { text: params.text },
-    target: createTestUserTurnTranscriptTarget({
-      ...params.sessionTarget,
-      sessionKey: params.sessionKey ?? params.sessionTarget.sessionKey,
-      cwd: params.workspaceDir,
-    }),
-  });
 }
 
 const BLOCK_MESSAGE =
@@ -422,7 +316,10 @@ describe("runCliAgent reliability", () => {
     });
     onTestFinished((await admitPreparedContext(context)).close);
     context.resumeContext = (
-      await loadCliSessionPromptContext({ ...context.params, nativeSessionId: "native-session" })
+      await cliSessionHistory.loadCliSessionPromptContext({
+        ...context.params,
+        nativeSessionId: "native-session",
+      })
     ).resumeContext;
     supervisorSpawnMock.mockResolvedValueOnce(makeNoOutputTimeoutRun()).mockResolvedValueOnce(
       makeManagedRun({
@@ -750,6 +647,7 @@ describe("runCliAgent reliability", () => {
       sessionKey: "agent:main:main",
       runId: "run-visible-source-reply",
     });
+    context.toolNames = ["message", "memory_store"];
     context.mcpDeliveryCapture = true;
     context.params.sourceReplyDeliveryMode = "message_tool_only";
     context.params.sessionFile = sessionFile;
@@ -764,6 +662,9 @@ describe("runCliAgent reliability", () => {
     const llmOutputEvent = hookEvent(hookRunner.runLlmOutput);
     expect(llmOutputEvent.assistantTexts).toEqual(["visible source reply"]);
     const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+    expect(callArg(hookRunner.runAgentEnd, 0, 1, "agent_end context")).toMatchObject({
+      toolNames: ["message", "memory_store"],
+    });
     const messages = requireArray(agentEndEvent.messages, "agent_end messages");
     const lastMessage = requireRecord(messages.at(-1), "agent_end assistant message");
     expect(lastMessage).toMatchObject({ role: "assistant" });
@@ -1210,8 +1111,21 @@ describe("runCliAgent reliability", () => {
   it.each(["fresh", "missing", "omitted", "persisted"] as const)(
     "records fresh Claude reseed proof for a %s user turn",
     async (proof) => {
-      supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "hello from claude" }));
+      const hookRunner = createLifecycleHooks(["agent_end"]);
       const { dir, sessionTarget } = createSessionFixture();
+      supervisorSpawnMock.mockImplementationOnce(async () => {
+        if (proof === "fresh") {
+          await submitCliSteering(
+            context,
+            createCliUserTurnRecorder({
+              text: "input admitted during execution",
+              sessionTarget,
+              workspaceDir: dir,
+            }),
+          );
+        }
+        return makeManagedRun({ stdout: "hello from claude" });
+      });
       vi.mocked(cliTranscript.claudeCliSessionTranscriptHasContent).mockResolvedValue(true);
       const context = makeClaudePreparedContext({
         model: "claude-opus-4-6",
@@ -1249,6 +1163,13 @@ describe("runCliAgent reliability", () => {
 
       const result = await runPreparedCliAgent(context);
       const receipt = result.meta.agentMeta?.cliSessionBinding?.reseedReceipt;
+      if (proof === "fresh") {
+        const messages = requireArray(hookEvent(hookRunner.runAgentEnd).messages, "hook history");
+        const persisted = await readTranscriptMessages(sessionTarget);
+        expect(
+          messages.filter((message) => requireRecord(message, "hook message").role === "user"),
+        ).toEqual(persisted);
+      }
       if (proof === "missing") {
         expect(receipt).toBeUndefined();
         await expect(readTranscriptMessages(sessionTarget)).resolves.not.toContainEqual(
@@ -1268,6 +1189,61 @@ describe("runCliAgent reliability", () => {
         } else if (proof === "persisted") {
           expect(onUserMessagePersisted).not.toHaveBeenCalled();
         }
+      }
+    },
+  );
+
+  it.each(["abort", "history unavailable"] as const)(
+    "settles CLI completion with persisted inputs after %s",
+    async (failure) => {
+      const hookRunner = createLifecycleHooks(["agent_end"]);
+      const { dir, sessionTarget } = createSessionFixture();
+      const controller = new AbortController();
+      const recorder = (text: string) =>
+        createCliUserTurnRecorder({ text, sessionTarget, workspaceDir: dir });
+      const original = recorder("original ask");
+      const steered = recorder("input admitted during execution");
+      const context = withParams(buildPreparedContext(), {
+        ...sessionParams(sessionTarget, dir),
+        sessionKey: sessionTarget.sessionKey,
+        userTurnTranscriptRecorder: original,
+        abortSignal: controller.signal,
+        persistAssistantTranscript: true,
+      });
+      context.toolNames = [];
+      const history = vi.spyOn(cliSessionHistory, "loadCliSessionHistoryMessages");
+      supervisorSpawnMock.mockImplementationOnce(async () => {
+        await submitCliSteering(context, steered);
+        if (failure === "abort") {
+          const error = new DOMException("stopped", "AbortError");
+          controller.abort(error);
+          throw error;
+        }
+        history.mockRejectedValue(new Error("history unavailable"));
+        return makeManagedRun({ stdout: "saved reply" });
+      });
+      try {
+        const run = runPreparedCliAgent(context);
+        if (failure === "abort") {
+          await expect(run).rejects.toThrow("stopped");
+        } else {
+          await expect(run).resolves.toMatchObject({ payloads: [{ text: "saved reply" }] });
+          await expect(readTranscriptMessages(sessionTarget)).resolves.toContainEqual(
+            expect.objectContaining({
+              role: "assistant",
+              content: [{ type: "text", text: "saved reply" }],
+            }),
+          );
+        }
+        expect(hookEvent(hookRunner.runAgentEnd)).toMatchObject({
+          success: failure !== "abort",
+          messages: expect.arrayContaining([
+            original.getPersistedMessage?.(),
+            steered.getPersistedMessage?.(),
+          ]),
+        });
+      } finally {
+        history.mockRestore();
       }
     },
   );
