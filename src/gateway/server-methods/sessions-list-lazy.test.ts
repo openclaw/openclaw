@@ -3,9 +3,9 @@ import { coreGatewayHandlers } from "./core-handlers.js";
 import { prepareGatewayRequestHandler } from "./lazy-core-handlers.js";
 
 const recallLoaded = vi.hoisted(() => vi.fn());
-vi.mock("./sessions-search-recall.js", () => {
+vi.mock(import("./sessions-search-recall.js"), async (importOriginal) => {
   recallLoaded();
-  return { searchRecallSessionTranscripts: vi.fn() };
+  return { ...(await importOriginal()) };
 });
 
 it("prepares session lists without loading transcript recall", async () => {
