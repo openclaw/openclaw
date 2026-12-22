@@ -175,9 +175,7 @@ export function createGatewayUnreachableTransportError(params: {
     requestDispatched: params.requestDispatched,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,
-      params.matchesLocalGatewayConfig === false
-        ? "Check `openclaw gateway status`."
-        : "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
+      "Check `openclaw gateway status`.",
       params.connectionDetails.message,
     ].join("\n"),
   });

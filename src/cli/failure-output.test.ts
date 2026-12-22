@@ -124,8 +124,11 @@ it.each<{
     expect(output.includes("openclaw gateway run")).toBe(startHint);
     expect(output.includes("openclaw gateway start")).toBe(startHint);
     expect(formatCliJsonFailure(error, { env: {} }).error.message).toBe(diagnostic);
-    expect(failure(error, ["agent"], true).join("\n")).toBe(diagnostic);
+    const debug = failure(error, ["agent"], true).join("\n");
+    expect(debug).toContain(diagnostic);
+    expect(debug.includes("openclaw gateway run")).toBe(startHint);
     if (startHint) {
+      expect(failure(error, ["gateway", "call", "health"], true).join("\n")).toBe(diagnostic);
       expect(failure(error, ["gateway", "call", "health"]).join("\n")).not.toContain("Start it");
       const profiled = formatCliFailureLines({
         title: "The CLI command failed.",
