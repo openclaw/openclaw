@@ -216,6 +216,21 @@ async function runModelsStatusCommand(
   if (opts.plain && opts.probe) {
     throwExpectedCliError("--probe cannot be used with --plain output.");
   }
+  if (opts.probeProvider !== undefined && !normalizeOptionalString(opts.probeProvider)) {
+    throwExpectedCliError(
+      "--probe-provider needs a provider name. Omit it to check every provider.",
+    );
+  }
+  const probeProfileIds = [opts.probeProfile ?? []]
+    .flat()
+    .flatMap((value) => (value ?? "").split(","))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (opts.probeProfile !== undefined && probeProfileIds.length === 0) {
+    throwExpectedCliError(
+      "--probe-profile needs at least one profile id. Omit it to check every profile.",
+    );
+  }
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
     commandName: "models status",
@@ -926,11 +941,6 @@ async function runModelsStatusCommand(
         )
         .toSorted((a, b) => a.localeCompare(b));
 
-      const probeProfileIds = [opts.probeProfile ?? []]
-        .flat()
-        .flatMap((value) => (value ?? "").split(","))
-        .map((value) => value.trim())
-        .filter(Boolean);
       const probeTimeoutMs = parseProbeOption(opts.probeTimeout, "--probe-timeout", 8000);
       const probeConcurrency = parseProbeOption(
         opts.probeConcurrency,
