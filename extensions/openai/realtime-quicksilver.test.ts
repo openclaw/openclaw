@@ -19,6 +19,7 @@ describe("openai gpt-live model detection", () => {
 
   it("distinguishes released routes from unlisted family members", () => {
     expect(isSupportedOpenAIGptLiveModel("gpt-live-1")).toBe(true);
+    expect(isSupportedOpenAIGptLiveModel("gpt-live-1.2")).toBe(true);
     expect(isSupportedOpenAIGptLiveModel(" GPT-Live-1 ")).toBe(true);
     expect(isSupportedOpenAIGptLiveModel("gpt-live-1-codex")).toBe(true);
     expect(isSupportedOpenAIGptLiveModel(" GPT-Live-1-Codex ")).toBe(true);

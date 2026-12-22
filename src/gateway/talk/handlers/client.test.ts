@@ -312,6 +312,30 @@ function toolBrowser(dynamicVoice = false) {
   return { ...fixture, createBrowserSession, create, attempt, control };
 }
 
+it("admits Gateway-owned camera sessions only when the provider supports video", async () => {
+  const fixture = toolBrowser();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: true,
+    supportsVideoFrames: false,
+  });
+  const launch = {
+    model: "gpt-live-1.2",
+    capabilities: ["gateway-control-v1", "camera-frame"],
+  };
+  await fixture.create(undefined, launch);
+  expect(fixture.createBrowserSession).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "gpt-live-1.2", clientControl: { owner: "gateway" } }),
+  );
+  fixture.createBrowserSession.mockClear();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: false,
+    supportsVideoFrames: true,
+  });
+  await fixture.attempt(undefined, launch);
+  expectErrorResponse(fixture.respond, expect.stringContaining("does not support browser video"));
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+});
+
 beforeEach(async () => {
   vi.clearAllMocks();
   voiceMocks.executionReady.mockReset().mockResolvedValue(undefined);

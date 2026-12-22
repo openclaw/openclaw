@@ -77,6 +77,66 @@ function answerOffer(fixture: Broker, token: string, body = SDP) {
 const EMPTY_COUNTS = { pending: 0, inFlight: 0, active: 0, reservations: 0 };
 
 it.each([
+  ["gpt-live-1", "9", "sendonly", true, false],
+  ["gpt-live-1.2", "9", "sendonly", true, true],
+  ["gpt-live-1.2", "9", "sendonly", false, true],
+  ["gpt-live-1.2", "0", "sendonly", true, false],
+  ["gpt-live-1.2", "9", "inactive", true, false],
+  ["gpt-live-1.2", "9", "", true, false],
+  ["gpt-live-1.2", "", "", true, false],
+] as const)(
+  "negotiates %s camera input on port %s (%s, Gateway control %s)",
+  async (model, port, direction, gatewayOwned, expectsCamera) => {
+    const fetchImpl = liveFetch();
+    const fixture = liveBroker({ fetchImpl });
+    const sessionRequest = { providerConfig: {}, model, runAgentConsult: fixture.runAgentConsult };
+    const reservation = await reserveBrowserSession(
+      fixture.realtime,
+      gatewayOwned
+        ? {
+            ...sessionRequest,
+            clientControl: { owner: "gateway" },
+            gatewayControl: {
+              bindBridge: vi.fn(),
+              bindControl: vi.fn(),
+              handleDelegationInput: () => "consult",
+            },
+          }
+        : sessionRequest,
+    );
+    const audio = SDP.replace("m=audio", "a=recvonly\r\nm=audio") + "a=sendrecv\r\n";
+    const videoDirection = direction ? `a=${direction}\r\n` : "";
+    const sdp = port
+      ? `${audio}m=video ${port} UDP/TLS/RTP/SAVPF 102\r\n${videoDirection}a=rtpmap:102 H264/90000\r\n`
+      : SDP;
+    const response = await answerOffer(fixture, reservation.clientSecret, sdp);
+    if (model === "gpt-live-1") {
+      expect(response.res.statusCode).toBe(400);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      return;
+    }
+    expect(response.res.statusCode).toBe(200);
+    const [url, request] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(LIVE_URL);
+    if (typeof request?.body !== "string") {
+      throw new Error("Expected a JSON string for the Live API offer");
+    }
+    expect(JSON.parse(request.body)).toMatchObject({
+      session: {
+        model,
+        delegation: { type: "client" },
+        instructions: expectsCamera
+          ? expect.stringContaining("answer directly from fresh video")
+          : expect.not.stringContaining("answer directly from fresh video"),
+      },
+      transport: { type: "webrtc", sdp },
+    });
+    expect(fixture.socketRequests[0]?.url).toContain("/live/sessions/");
+    expect(JSON.stringify(reservation)).not.toContain("platform-key");
+  },
+);
+
+it.each([
   { reason: "expired", outcome: "completed" },
   { reason: "content", outcome: "error" },
   { reason: "connection_lost", outcome: "error" },

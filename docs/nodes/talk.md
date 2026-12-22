@@ -132,6 +132,12 @@ OpenAI browser WebRTC and Gateway-relay Talk support native GPT-Live. Select
 **Settings → Talk**. The public API requires a Platform key; the Codex route
 prefers an OpenClaw ChatGPT OAuth profile and falls back to Platform API-key
 authentication. Browser Talk uses client WebRTC with Gateway-owned control.
+For camera input, use a client that sends a WebRTC video track, such as an
+iOS or Android build with live camera controls. Select `gpt-live-1.2` with
+an OpenAI Platform key that has model access. ChatGPT sign-in alone does not grant API access.
+The Gateway handles control and tool requests while the client sends media
+directly to OpenAI. The Gateway relay remains audio-only for GPT-Live.
+
 Gateway relay uses direct Platform-key WebSockets for `gpt-live-1` and
 Gateway-owned WebRTC for `gpt-live-1-codex`. Discord uses these same Gateway
 bridges when configured with the corresponding Live model.

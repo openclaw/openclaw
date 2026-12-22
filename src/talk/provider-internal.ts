@@ -41,6 +41,8 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   handlesAgentConsult?: boolean;
   /** The provider can keep browser media direct while exposing its control wire to Gateway. */
   supportsGatewayControl?: boolean;
+  /** A native WebRTC sender, distinct from the snapshot capability exposed in talk.catalog. */
+  supportsWebRTCVideo?: boolean;
 };
 
 export function resolveRealtimeVoiceProviderBrain(

@@ -63,6 +63,7 @@ import {
   resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
   resolveTalkClientLaunchError,
+  supportsTalkBrowserVideo,
 } from "../session-config.js";
 import { readTalkRealtimeInitialItems } from "../session-history.js";
 import { restoreTalkSessionTarget } from "../session-start.js";
@@ -126,7 +127,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       mode,
       brain,
       transport,
-      wantsGatewayControl,
       wantsCameraFrames,
     });
     if (transportError) {
@@ -178,7 +178,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         `Realtime provider "${resolution.provider.id}" does not support gateway-control-v1 with its configured authentication`,
       );
     }
-    if (wantsCameraFrames && providerCapabilities?.supportsVideoFrames !== true) {
+    if (wantsCameraFrames && !supportsTalkBrowserVideo(providerCapabilities, wantsGatewayControl)) {
       return rejectRequest(
         ErrorCodes.INVALID_REQUEST,
         `Realtime provider ${resolution.provider.id} does not support browser video frames`,
@@ -200,7 +200,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
           : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
-      if (wantsCameraFrames && tools.length > 0) {
+      if (wantsCameraFrames && providerCapabilities?.supportsVideoFrames && tools.length > 0) {
         tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
       }
       const instructions =
