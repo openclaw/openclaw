@@ -41,12 +41,14 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 const CURRENT = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const POST = { id: "post-fixture", message: "permitted history", create_at: 1_700_000_000_000 };
+const currentMetadataPath = `/api/v4/channels/${CURRENT}`;
 const metadataPath = `/api/v4/channels/${OTHER}`;
 const postsPath = (target: string) => `/api/v4/channels/${target}/posts?per_page=1`;
 const posts = { order: [POST.id], posts: { [POST.id]: POST } };
 const routes: Record<string, unknown> = {
   "/api/v4/users/me": { id: "fixture-bot" },
   "/api/v4/users/fixture-bot/channels?per_page=200": [{ id: OTHER, name: "allowed", type: "O" }],
+  [currentMetadataPath]: { id: CURRENT, type: "D" },
   [metadataPath]: { id: OTHER, type: "O" },
   [postsPath(CURRENT)]: posts,
   [postsPath(OTHER)]: posts,
@@ -239,7 +241,7 @@ describe("Mattermost registered message reads", () => {
       { currentChatType: "direct", currentMessagingTarget: "user:cccccccccccccccccccccccccc" },
       CURRENT,
       { ok: true, channelId: CURRENT, messages: [{ id: POST.id }] },
-      [postsPath(CURRENT)],
+      [currentMetadataPath, postsPath(CURRENT)],
     ));
 
   it.each([false, true])("directory resolution retains authority (revoked=%s)", (revoked) =>
@@ -273,7 +275,7 @@ describe("Mattermost registered message reads", () => {
       { allowOtherChannel: false },
       OTHER,
       "Mattermost read target channel is not allowed",
-      [metadataPath],
+      [metadataPath, metadataPath],
     ));
 
   it.each<Revocation>([
@@ -285,24 +287,24 @@ describe("Mattermost registered message reads", () => {
       {},
       OTHER,
       /no longer active/,
-      at === metadataPath ? [metadataPath] : [metadataPath, postsPath(OTHER)],
+      at === metadataPath ? [metadataPath] : [metadataPath, metadataPath, postsPath(OTHER)],
       [owner, at, status],
     ),
   );
 
   it("checks bundled read authority after DNS preparation before each request", async () => {
-    for (const beforePosts of [false, true]) {
+    for (const expectedRequests of [[], [metadataPath], [metadataPath, metadataPath]]) {
       await withReadFixture({ origin: "bundled" }, async ({ read, requests, revoke }) => {
         let lookups = 0;
         preparation.afterLookup = () => {
           lookups += 1;
-          if (!beforePosts || requests.includes(metadataPath)) {
+          if (requests.length === expectedRequests.length) {
             revoke("plugin");
           }
         };
         await expect(read(OTHER)).rejects.toThrow(/no longer active/);
         expect(lookups).toBeGreaterThan(0);
-        expect(requests).toEqual(beforePosts ? [metadataPath] : []);
+        expect(requests).toEqual(expectedRequests);
         preparation.afterLookup = undefined;
       });
     }
