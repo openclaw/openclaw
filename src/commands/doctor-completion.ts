@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { CLI_NAME } from "../cli/cli-name.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   completionCacheExists,
   COMPLETION_SKIP_PLUGIN_COMMANDS_ENV,
@@ -125,12 +126,17 @@ export async function checkShellCompletionStatus(
   };
 }
 
+function formatCompletionHint(command: string): string {
+  return `\`${formatRecoveryCommand(command)}\``;
+}
+
 export function shellCompletionStatusToHealthFindings(
   status: ShellCompletionStatus,
 ): readonly HealthFinding[] {
   if (!status.usesSlowPattern && (!status.profileInstalled || status.cacheExists)) {
     return [];
   }
+  const doctorFix = formatCompletionHint("openclaw doctor --fix");
   return [
     {
       checkId: "core/doctor/shell-completion",
@@ -140,8 +146,8 @@ export function shellCompletionStatusToHealthFindings(
         : `Shell completion is configured in your ${status.shell} profile but the cache is missing.`,
       path: `shellCompletion.${status.shell}`,
       fixHint: status.usesSlowPattern
-        ? "Run `openclaw doctor --fix` to upgrade to cached completion."
-        : `Run \`openclaw completion --write-state\` or \`openclaw doctor --fix\` to regenerate ${status.cachePath}.`,
+        ? `Run ${doctorFix} to upgrade to cached completion.`
+        : `Run ${formatCompletionHint("openclaw completion --write-state")} or ${doctorFix} to regenerate ${status.cachePath}.`,
     },
   ];
 }
@@ -216,7 +222,7 @@ export async function doctorShellCompletion(
     const generated = await generateCompletionCache({ generationMode: "core-only" });
     if (!generated) {
       note(
-        `Failed to ${regenerate ? "regenerate" : "generate"} completion cache. Run \`${CLI_NAME} completion --write-state\` manually.`,
+        `Failed to ${regenerate ? "regenerate" : "generate"} completion cache. Run ${formatCompletionHint(`${CLI_NAME} completion --write-state`)} manually.`,
         "Shell completion",
       );
       return;
