@@ -53,12 +53,42 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "LINENO=6+1; true",
     String.raw`bash -xc 'PS4="trace-\$? "; true'`,
     String.raw`dash -xc 'PS4="trace-\$? "; true'`,
+    "zsh -f -c 'HISTSIZE=6+1; true'",
+    "zsh -f -c 'path=(bin); true'",
+    "HISTSIZE=6+1; true",
     "PATH=bin; bash -c true",
     "HOME=alternate; true",
   ])("does not authorize a special assignment through the next command: %s", async (command) => {
     const result = await evaluate(command);
     expect(result.allowlistSatisfied).toBe(false);
     expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it.each(["dash -c 'RANDOM=6+1; true'", "bash -c 'HISTSIZE=6+1; path=(one two); true'"])(
+    "keeps shell-specific locals eligible: %s",
+    async (command) => {
+      expect((await evaluate(command)).allowlistSatisfied).toBe(true);
+    },
+  );
+
+  it("requires independent permission for a wrapper and its neighbors", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const bash = makeExecutable(dir, "bash");
+    const options = {
+      cwd: dir,
+      env: makePathEnv(dir),
+      allowlist: [{ pattern: bash, argPattern: "^-c HOME=other && true$" }],
+    };
+    const wrapper = "bash -c 'HOME=other && true'";
+    expect((await evaluate(`true && ${wrapper}`, options)).allowlistSatisfied).toBe(true);
+    for (const command of [
+      `true && ${wrapper.replace("other", "changed")}`,
+      `${wrapper} && unlisted`,
+      `HOME=first; ${wrapper}`,
+      `HOME=first ${wrapper}`,
+    ]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+    }
   });
 
   it("keeps ordinary locals eligible for the allowlist", async () => {

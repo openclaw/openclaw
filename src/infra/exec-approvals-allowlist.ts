@@ -1216,6 +1216,7 @@ export async function resolveAllowAlwaysPatternEntries(params: {
 export async function evaluateShellAllowlistWithAuthorization(
   params: {
     command: string;
+    shell?: string;
     env?: NodeJS.ProcessEnv;
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {

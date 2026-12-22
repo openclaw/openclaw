@@ -1,4 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -466,13 +467,26 @@ async function planFromExplanation(params: {
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
   const topLevelSteps: CommandStepWithSegment[] = [];
+  const exactWrappers = new Map<string, ExecCommandSegment>();
   for (const step of params.explanation.topLevelCommands) {
-    topLevelSteps.push({ step, segment: await commandSegmentFromStep(step, params.context) });
+    const segment = await commandSegmentFromStep(step, params.context);
+    topLevelSteps.push({ step, segment });
+    if (step.hasSpecialAssignment && step.id) {
+      exactWrappers.set(step.id, segment);
+    }
   }
   const nestedSteps: CommandStepWithSegment[] = [];
   for (const step of params.explanation.nestedCommands) {
     if (step.context === "wrapper-payload") {
-      nestedSteps.push({ step, segment: await commandSegmentFromStep(step, params.context) });
+      const segment = await commandSegmentFromStep(step, params.context);
+      nestedSteps.push({ step, segment });
+      const wrapper = step.parentCommandId && exactWrappers.get(step.parentCommandId);
+      if (wrapper) {
+        wrapper.nestedInlineEval ??= detectInlineEvalInSegments([segment]);
+        if (step.id) {
+          exactWrappers.set(step.id, wrapper);
+        }
+      }
     }
   }
   const blockingRisk = hasBlockingRisk(params.explanation);
@@ -495,7 +509,7 @@ async function planFromExplanation(params: {
 
   const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
-    allowNestedPayload: !blockingRisk,
+    allowNestedPayload: !blockingRisk && exactWrappers.size === 0,
     topLevelSteps,
     nestedSteps,
     operators: params.explanation.operators ?? [],
@@ -529,6 +543,7 @@ async function planFromExplanation(params: {
 
 export async function planShellAuthorization(params: {
   command: string;
+  shell?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
@@ -541,7 +556,7 @@ export async function planShellAuthorization(params: {
     });
   }
   try {
-    const explanation = await explainShellCommand(params.command);
+    const explanation = await explainShellCommand(params.command, { shell: params.shell });
     return await planFromExplanation({
       command: params.command,
       explanation,
@@ -595,6 +610,7 @@ export async function planExecAuthorization(params: {
     if (inlineCommand && wrapperSegment && canUseWrapperShellInvocation(wrapperSegment)) {
       const shellPlan = await planShellAuthorization({
         command: inlineCommand,
+        shell: argv[0],
         cwd: params.cwd,
         env: params.env,
       });

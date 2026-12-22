@@ -1634,6 +1634,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(invoke.sendInvokeResult, "app-ok");
   });
 
+  it("keeps wrapped inline programs visible after a special assignment", async () => {
+    setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+    approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+    const invoke = await runLocal({
+      command: ["/bin/sh", "-c", "bash -c 'HOME=other; node -e 0'"],
+    });
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+  });
+
   it("does not let timeout fallback satisfy strict inline review", async () => {
     const plan = await strictInlinePlan("openclaw-fallback-inline-");
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });

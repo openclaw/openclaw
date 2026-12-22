@@ -86,6 +86,7 @@ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
+import { getShellConfig } from "./shell-utils.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -119,6 +120,7 @@ export async function processGatewayAllowlist(
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
+    shell: process.platform === "win32" ? undefined : (await getShellConfig()).shell,
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,

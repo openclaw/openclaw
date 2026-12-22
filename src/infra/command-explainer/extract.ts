@@ -63,6 +63,8 @@ type WalkState = {
   parse: BashCommandParser;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
+  shell: string;
+  outerWrapper?: RecordedCommandStep;
   parentCommandId?: string;
 };
 
@@ -269,35 +271,74 @@ function isCommandLikeNode(node: TreeSitterNode): boolean {
   );
 }
 
-const DYNAMIC_ASSIGNMENT_TARGETS = new Set([
+const BASH_INTEGER_TARGETS = new Set([
   "BASHPID",
   "HISTCMD",
   "LINENO",
   "OPTIND",
   "RANDOM",
   "SRANDOM",
-  "PS4",
-  "PATH",
-  "HOME",
+]);
+const ZSH_SPECIAL_TARGETS = new Set([
+  "COLUMNS",
+  "EGID",
+  "EUID",
+  "FUNCNEST",
+  "GID",
+  "HISTSIZE",
+  "KEYTIMEOUT",
+  "LINES",
+  "LISTMAX",
+  "MAILCHECK",
+  "OPTIND",
+  "RANDOM",
+  "SAVEHIST",
+  "SECONDS",
+  "SHLVL",
+  "TRY_BLOCK_ERROR",
+  "TRY_BLOCK_INTERRUPT",
+  "UID",
+  "path",
 ]);
 
-function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
-  if (node.type !== "variable_assignment") {
+function isSpecialAssignmentTarget(name: string, shell: string): boolean {
+  if (name === "PS4" || name === "PATH" || name === "HOME") {
+    return true;
+  }
+  if (shell === "dash") {
     return false;
   }
+  return (
+    (shell !== "zsh" && BASH_INTEGER_TARGETS.has(name)) ||
+    (shell !== "bash" && ZSH_SPECIAL_TARGETS.has(name))
+  );
+}
+
+function recordStandaloneAssignment(
+  node: TreeSitterNode,
+  state: WalkState,
+  span: SourceSpan,
+  output: MutableExplanation,
+): void {
   const parentType = node.parent?.type;
   if (parentType === "command" || parentType === "declaration_command") {
-    return false;
+    return;
   }
   const name = node.childForFieldName("name");
   const value = node.childForFieldName("value");
-  return (
+  const dynamic =
     name?.type !== "variable_name" ||
-    DYNAMIC_ASSIGNMENT_TARGETS.has(name.text) ||
     (value?.type === "array" &&
       value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
-    node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0
-  );
+    node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0;
+  if (!dynamic && !isSpecialAssignmentTarget(name.text, state.shell)) {
+    return;
+  }
+  if (!dynamic && state.outerWrapper) {
+    state.outerWrapper.hasSpecialAssignment = true;
+    return;
+  }
+  output.risks.push({ kind: "dynamic-assignment", span });
 }
 
 function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
@@ -416,11 +457,13 @@ function payloadBaseFromArguments(
   return null;
 }
 
+type WrapperPayload = { command: string; shell: string; spanBase: SpanBase };
+
 function recordCommandRisks(
   parsed: CommandArgv,
   span: SourceSpan,
   output: MutableExplanation,
-): { command: string; spanBase: SpanBase } | null {
+): WrapperPayload | null {
   const { argv, dynamicArguments } = parsed;
   const executable = argv[0];
   if (!executable) {
@@ -447,7 +490,7 @@ function recordCommandRisks(
 
   const shellWrapper = extractShellWrapperCommand(argv);
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(argv);
-  let wrapperPayload: { command: string; spanBase: SpanBase } | null = null;
+  let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
     const transportArgv = resolveShellWrapperTransportArgv(argv) ?? argv;
     const shellExecutable = transportArgv[0] ?? executable;
@@ -458,7 +501,11 @@ function recordCommandRisks(
     ) {
       const spanBase = payloadBaseFromArguments(shellWrapperPayload, parsed.arguments);
       if (spanBase) {
-        wrapperPayload = { command: shellWrapperPayload, spanBase };
+        wrapperPayload = {
+          command: shellWrapperPayload,
+          shell: normalizeExecutableToken(shellExecutable),
+          spanBase,
+        };
       }
     }
     if (isShellWrapperExecutable(executable)) {
@@ -559,8 +606,8 @@ function visitNode(
     output.risks.push({ kind: "redirect", span });
   } else if (node.type === "ERROR") {
     output.risks.push({ kind: "syntax-error", span });
-  } else if (isDynamicStandaloneAssignment(node)) {
-    output.risks.push({ kind: "dynamic-assignment", span });
+  } else if (node.type === "variable_assignment") {
+    recordStandaloneAssignment(node, state, span, output);
   }
 
   if (isCommandLikeNode(node)) {
@@ -623,6 +670,8 @@ function visitNode(
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
+              shell: wrapperPayload.shell,
+              outerWrapper: state.outerWrapper ?? step,
             });
           } finally {
             wrapperTree.delete();
@@ -694,7 +743,10 @@ function walk(
 
 export async function explainShellCommand(
   source: string,
-  { allowLiteralControlArguments = true } = {},
+  {
+    allowLiteralControlArguments = true,
+    shell,
+  }: { allowLiteralControlArguments?: boolean; shell?: string } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
@@ -711,6 +763,7 @@ export async function explainShellCommand(
     walk(source, tree.rootNode, output, "top-level", {
       allowLiteralControlArguments,
       parse,
+      shell: normalizeExecutableToken(shell ?? ""),
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
