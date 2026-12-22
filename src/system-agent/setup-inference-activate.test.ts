@@ -668,6 +668,17 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
+  it("does not mark a saved key rejected when the runtime omits its account binding", async () => {
+    const setup = await fixture({ authMethod: "api_key" });
+    setup.run.mockImplementationOnce((params) =>
+      setup.reply({ ...params, onSuccessfulAuthBinding: undefined }),
+    );
+    expect(await setup.activate()).toMatchObject({ ok: false, status: "auth" });
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    expect(readAuthStore(setup.agentDir).usageStats?.[saved[0]]?.signInRejected).toBeFalsy();
+  });
+
   it("promotes only the explicitly chosen alternate model after it verifies with the saved sign-in", async () => {
     const setup = await fixture({ primaryModel: "stable/working" });
     const alternateModel = "gpt-5.4";

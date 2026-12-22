@@ -680,14 +680,18 @@ describe("renderModelProviders", () => {
     const other = { profileId: "openai:other", type: "api_key", status: "static" } as const;
     const rejected = { ...other, profileId: "openai:key", reconnectRequired: true } as const;
     const showAccounts = (profiles: ModelProviderCard["profiles"]) => {
-      const provider = card({ apiKey: undefined, profiles, catalogStatus: "auth-rejected" });
+      const provider = card({
+        apiKey: { source: "env", shadowedByProfiles: true },
+        profiles,
+        catalogStatus: "auth-rejected",
+      });
       mount(props({ catalogProviders: [openai], cards: [provider] }), container);
     };
     const summary = () =>
       text(container.querySelector('[data-models-catalog-provider="openai"] p'));
     showAccounts([rejected]);
     expect(summary()).not.toContain("Connected");
-    expect(text(container.querySelector('[data-provider-id="openai"]'))).toContain("Replace");
+    expect(text(container.querySelector('[data-provider-id="openai"]'))).toContain("Test access");
     showAccounts([rejected, other]);
     expect(summary()).toContain("Connected");
   });

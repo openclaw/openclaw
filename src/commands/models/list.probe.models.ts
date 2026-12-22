@@ -67,6 +67,7 @@ export function selectProbeModel(params: {
   catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status">>;
   config?: OpenClawConfig;
   profile?: AuthProfileCredential;
+  rejectedSetupModel?: string;
 }): { provider: string; model: string } | null {
   const { provider, candidates, catalog, profile } = params;
   const direct = candidates.get(provider);
@@ -84,13 +85,8 @@ export function selectProbeModel(params: {
       }).authRequirement
     : undefined;
   const models = catalog.filter((entry) => normalizeProviderId(entry.provider) === provider);
-  if (
-    !models.length &&
-    profile?.type === "api_key" &&
-    profile.setup &&
-    !profile.setup.replacement
-  ) {
-    const saved = parseModelRef(profile.setup.modelRef, DEFAULT_PROVIDER);
+  if (!models.length && params.rejectedSetupModel) {
+    const saved = parseModelRef(params.rejectedSetupModel, DEFAULT_PROVIDER);
     if (saved?.provider === provider) {
       models.push({ provider, id: saved.model });
     }

@@ -80,6 +80,7 @@ export async function runSetupInferenceTurn(params: {
   prompt?: string;
   timeoutMs?: number;
   requireExecutionOwner: boolean;
+  onAuthRejected?: () => Promise<void>;
   assertSourceCurrent?: () => void;
   signal?: AbortSignal;
   runtime?: RuntimeEnv;
@@ -127,6 +128,7 @@ export async function runSetupInferenceTurn(params: {
     params.assertSourceCurrent,
   );
   let successfulAuth: AgentExecutionAuthBinding | undefined;
+  let onAuthRejected: typeof params.onAuthRejected;
   const prompt = params.prompt ?? CONNECTION_CHECK_PROMPT;
   const shared = {
     preparedRunAdmission,
@@ -178,6 +180,7 @@ export async function runSetupInferenceTurn(params: {
     } else {
       const { runEmbeddedAgent: runEmbedded } = await import("../agents/embedded-agent.js");
       const harness = route.agentHarnessRuntimeOverride;
+      onAuthRejected = params.onAuthRejected;
       result = await runSetupInferenceProbeWork(runEmbedded, {
         ...shared,
         sessionPersistence: "detached",
@@ -205,6 +208,7 @@ export async function runSetupInferenceTurn(params: {
     if (terminalError) {
       throw new Error(terminalError);
     }
+    onAuthRejected = undefined;
     const text = extractAgentRunText(result);
     if (!text) {
       return failed(
@@ -239,6 +243,9 @@ export async function runSetupInferenceTurn(params: {
     };
   } catch (error) {
     const described = describeSetupInferenceError(error, route);
+    if (described.status === "auth" && !params.signal?.aborted) {
+      await onAuthRejected?.();
+    }
     return failed(described.status, described.error);
   } finally {
     preparedRunAdmission.close();

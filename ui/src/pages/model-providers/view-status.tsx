@@ -134,7 +134,7 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
 
 export function providerSignInRejected(card: ModelProviderCard): boolean {
   return (
-    !card.apiKey &&
+    (!card.apiKey || card.apiKey.shadowedByProfiles === true) &&
     card.configApiKeys.length === 0 &&
     card.profiles.length > 0 &&
     card.profiles.every((profile) => profile.type === "api_key" && profile.reconnectRequired)

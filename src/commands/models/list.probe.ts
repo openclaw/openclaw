@@ -432,7 +432,12 @@ export async function buildProbeTargets(params: {
         });
         continue;
       }
+      const rejectedSetupModel =
+        !profile?.setup?.replacement && hasRejectedSetupSignIn(store, profileId)
+          ? profile?.setup?.modelRef
+          : undefined;
       const profileModel = selectProbeModel({
+        rejectedSetupModel,
         provider: providerKey,
         candidates,
         catalog,
@@ -506,11 +511,7 @@ export async function buildProbeTargets(params: {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
       }
-      if (
-        profileModel &&
-        !profile?.setup?.replacement &&
-        hasRejectedSetupSignIn(store, profileId)
-      ) {
+      if (profileModel && rejectedSetupModel) {
         target.onVerified = () =>
           recordSetupKeyCheck({ store, profileId, agentDir, rejected: false });
       }

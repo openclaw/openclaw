@@ -348,7 +348,10 @@ describe("buildProbeTargets", () => {
           ...createApiKeyCredential("anthropic", "bad"),
           setup: { modelRef: "anthropic/first", configJson: "{}", replacement: false },
         },
-        other: createApiKeyCredential("anthropic", "other"),
+        other: {
+          ...createApiKeyCredential("anthropic", "other"),
+          setup: { modelRef: "anthropic/other", configJson: "{}", replacement: false },
+        },
       },
       usageStats: { rejected: { signInRejected: true } },
     };

@@ -5,7 +5,6 @@ import {
   resolveNativeModelPrimary,
 } from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
-import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
@@ -62,6 +61,7 @@ import {
   validateSetupModelTarget,
 } from "./setup-inference-core.js";
 import {
+  type SetupCredentialCheck,
   withPreparedSetupCredentialAccess,
   activatePreparedSetupCredential,
 } from "./setup-inference-credential-access.js";
@@ -324,8 +324,8 @@ async function activateCandidate(
   await using cache = createPluginCache();
   const prepared = await prepareSetupNativeRuntimeConsent(ctx, staged, cache);
   staged.config = prepared.config;
-  const verify = (runtimeCredential?: SetupRuntimeCredential) =>
-    verifyAndActivateCandidate(ctx, staged, failure, cache, prepared.generation, runtimeCredential);
+  const verify = (check?: SetupCredentialCheck) =>
+    verifyAndActivateCandidate(ctx, staged, failure, cache, prepared.generation, check);
   if (!staged.authProfileId) {
     return await verify();
   }
@@ -346,7 +346,7 @@ async function verifyAndActivateCandidate(
   ) => ActivateSetupInferenceResult,
   cache: PluginCache,
   preparedGeneration: SetupInferencePluginGeneration | undefined,
-  runtimeCredential?: SetupRuntimeCredential,
+  check?: SetupCredentialCheck,
 ): Promise<ActivateSetupInferenceResult> {
   const { params, snapshot, cfg, routeAgentId } = ctx;
   const source = snapshot.sourceConfig;
@@ -502,6 +502,7 @@ async function verifyAndActivateCandidate(
       return await runSetupInferenceTurn({
         route,
         requireExecutionOwner: true,
+        onAuthRejected: check?.onAuthRejected,
         signal: params.signal,
         runtime: params.runtime,
       });
@@ -640,7 +641,7 @@ async function verifyAndActivateCandidate(
       ctx,
       profileId,
       savedCredential,
-      runtimeCredential,
+      check?.runtimeCredential,
       async () => {
         const latest = await readSnapshot();
         const current = latest.runtimeConfig ?? latest.config;

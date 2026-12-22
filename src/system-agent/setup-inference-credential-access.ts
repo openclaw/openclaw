@@ -37,11 +37,16 @@ export type SetupCredentialActivationReceipt = {
   assertCurrent: () => void;
 };
 
+export type SetupCredentialCheck = {
+  runtimeCredential?: SetupRuntimeCredential;
+  onAuthRejected: () => Promise<void>;
+};
+
 export async function withPreparedSetupCredentialAccess(
   ctx: StageContext,
   staged: StagedCandidate,
   profileId: string,
-  verify: (runtimeCredential?: SetupRuntimeCredential) => Promise<ActivateSetupInferenceResult>,
+  verify: (check: SetupCredentialCheck) => Promise<ActivateSetupInferenceResult>,
   failure: (
     result: Extract<ActivateSetupInferenceResult, { ok: false }>,
   ) => ActivateSetupInferenceResult,
@@ -52,13 +57,8 @@ export async function withPreparedSetupCredentialAccess(
     const credentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
     const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir);
     const credential = store.profiles[profileId];
-    const check = async (runtimeCredential?: SetupRuntimeCredential) => {
-      const result = await verify(runtimeCredential);
-      if (!result.ok && result.status === "auth") {
-        await recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
-      }
-      return result;
-    };
+    const onAuthRejected = () =>
+      recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
     const refInput =
       credential?.type === "api_key"
         ? (credential.keyRef ?? credential.key)
@@ -67,7 +67,7 @@ export async function withPreparedSetupCredentialAccess(
           : undefined;
     const ref = parseSecretRef(refInput, staged.config.secrets?.defaults);
     if (!credential || !ref) {
-      return await check();
+      return await verify({ onAuthRejected });
     }
     const source = structuredClone(credential);
     const { prepareSecretsRuntimeSnapshot } = await import("../secrets/runtime.js");
@@ -113,7 +113,7 @@ export async function withPreparedSetupCredentialAccess(
     }
     const runtimeCredential = { source, materialized, credentialsRevision };
     return await withSetupCredentialAccess({ ...access, runtimeCredential }, () =>
-      check(runtimeCredential),
+      verify({ runtimeCredential, onAuthRejected }),
     );
   });
 }
