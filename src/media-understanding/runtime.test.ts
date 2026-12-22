@@ -382,6 +382,24 @@ describe("media-understanding runtime", () => {
     expect(mocks.cleanup).toHaveBeenCalledOnce();
   });
 
+  it("honors a pinned image output cap without splitting a surrogate pair", async () => {
+    const prefix = "r".repeat(79);
+    mocks.describeImageWithModel.mockResolvedValue({ text: ` ${prefix}🦞tail `, model: "vision" });
+    const result = await describePreparedImageWithModel({
+      ...IMAGE_MODEL_DEFAULTS,
+      image: { buffer: Buffer.from("image"), mime: "image/png" },
+      cfg: {
+        tools: {
+          media: {
+            image: { maxChars: 160 },
+            models: [{ provider: "zai", model: "glm-4.6v", capabilities: ["image"], maxChars: 80 }],
+          },
+        },
+      },
+    });
+    expect(result).toEqual({ text: prefix, model: "vision" });
+  });
+
   it("caps explicit image description timeouts before fetch and provider execution", async () => {
     mocks.normalizeMediaAttachments.mockReturnValue([
       { index: 0, url: "https://example.com/photo.png", mime: "image/png" },

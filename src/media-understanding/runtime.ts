@@ -27,8 +27,13 @@ import {
   getMediaUnderstandingProvider,
   normalizeMediaProviderId,
 } from "./provider-registry.js";
-import { resolveMaxBytes, resolveMediaRuntimeTimeoutMs, resolveModelEntries } from "./resolve.js";
-import type { MediaRequestOverrides } from "./runner.entries.js";
+import {
+  resolveEntryRunOptions,
+  resolveMaxBytes,
+  resolveMediaRuntimeTimeoutMs,
+  resolveModelEntries,
+} from "./resolve.js";
+import { trimOutput, type MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
   createMediaAttachmentCache,
@@ -310,7 +315,18 @@ export async function describePreparedImageWithModel(
     }),
   });
   assertMediaExecutionCurrent(execution);
-  return await describeImage({
+  const [pinned] = resolveModelEntries({
+    cfg: params.cfg,
+    capability: "image",
+    providerRegistry,
+    modelOverride: { provider: params.provider, model: params.model },
+  });
+  const { maxChars } = resolveEntryRunOptions({
+    cfg: params.cfg,
+    capability: "image",
+    entry: pinned?.entry ?? {},
+  });
+  const result = await describeImage({
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,
@@ -325,6 +341,7 @@ export async function describePreparedImageWithModel(
     agentDir,
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
+  return { ...result, text: trimOutput(result.text, maxChars) };
 }
 
 /** Describes one image with an explicit provider/model, bypassing configured media model selection. */
