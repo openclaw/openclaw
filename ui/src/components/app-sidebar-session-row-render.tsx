@@ -128,13 +128,16 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     },
     { equals: sameSidebarPresentation },
   );
-  const subtitle = createProjection(() => {
+  const subtitleState = createMemo(() => {
     const { input, value } = subtitleInput();
     return (
       value ??
       (input ? resolveSidebarSessionSubtitle(input) : { subtitle: undefined, narration: undefined })
     );
   });
+  const subtitle = createMemo(() => subtitleState().subtitle),
+    narration = createMemo(() => subtitleState().narration),
+    toolName = createMemo(() => subtitleState().toolName);
   const indicators = renderSidebarSessionIndicators(host, session, display, icon);
   const { running, stateId, metaId, pullRequest, childrenExpanded } = indicators;
   const controls: CatalogRowControls = {};
@@ -239,7 +242,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--nest":
             host().sessionOrganizer.parentDropTarget === session().key,
           "sidebar-recent-session--single-line":
-            team() || (!subtitle.subtitle && !session().channelPresentation),
+            team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
           "sidebar-recent-session--active": highlighted(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
@@ -355,9 +358,9 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             </Show>
             {team() ? undefined : (
               <SidebarSessionSubtitle
-                subtitle={subtitle.subtitle}
-                narration={subtitle.narration}
-                toolName={subtitle.toolName}
+                subtitle={subtitle()}
+                narration={narration()}
+                toolName={toolName()}
               />
             )}
             {indicators.content}
