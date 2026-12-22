@@ -173,6 +173,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   }
 
   it.each([
+    "zsh -b ./main.mjs",
     "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
     "echo start && node --trace-uncaught ./main.mjs",
     "echo start && node --trace-gc-nvp ./main.mjs",
@@ -218,6 +219,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "--trace-gc-nvp missing.mjs",
     "--unknown-option main.mjs -c",
     "--import=./init.mjs main.mjs",
+    "--env-file-if-exists=missing.env main.mjs",
+    "--env-file-if-exists=missing.env --import=./init.mjs main.mjs",
   ])("does not skip required review when the script cannot be pinned for node %s", async (args) => {
     allowNodeChain();
     fs.writeFileSync(path.join(root, "init.mjs"), "");

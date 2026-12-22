@@ -281,21 +281,21 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Edit agent allowlists in the macOS app. Manual globs match paths like `~/.local/bin/*` or bare names.
-Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
+- Paths and globs include `/opt/homebrew/bin/rg`, `~/.local/bin/*`, and `~/path/to/**/bin/peekaboo`.
+- Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
-For `host=node`, the Gateway skips its own `PATH` and working directory. Use absolute paths or **Always allow here**.
-Script and forwarding rules require verified shells.
+For `host=node`, use absolute paths like `/opt/homebrew/bin/git push` or **Always allow here**.
+The Gateway cannot verify bare names on the node's `PATH`.
 
-Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` or `openclaw update`
-to [migrate saved policies](/gateway/doctor/config-migrations#exec-approval-policy) containing `agents.default` or `commandText`.
+Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` to
+[migrate older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
-Incomplete parses prevent automatic approval. See [Commands exec rejects](/tools/exec#commands-exec-rejects).
+Unanalyzable commands never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
-Manual `argPattern` rules test parsed arguments after the executable, joined with single spaces.
-Anchor matches with `^` and `$`.
+Manual `argPattern` rules test a JavaScript regular expression against the parsed arguments after the executable,
+joined with single spaces. Anchor matches with `^` and `$`.
 
 ```json
 {
@@ -308,17 +308,18 @@ Anchor matches with `^` and `$`.
 }
 ```
 
-Replace path-only rules allowing `python3 other.py`. BusyBox and Toybox rules can cover shell applets.
+Replace broader `python3` entries so only `python3 safe.py` matches.
 
 **Always allow here** saves exact arguments and the working directory.
-Older rules missing empty arguments can match shorter commands. In the Control UI, select the host
-and agent, compare entries with your request, remove only affected entries and save.
-Check arguments and directory before reapproving.
+If an older Windows Bash rule omitted empty or whitespace-only arguments, including a trailing `""`,
+the complete command needs fresh approval. Unattended jobs can stop. The rule still allows the shorter command.
+To revoke it, choose the host and agent in the Control UI, remove the rule, and save.
+Check all arguments and the directory before reapproving.
 
 POSIX PowerShell script rules require `-NoProfile` without startup or directory switches.
-Unverified interpreters or incomplete argument records require fresh approval after upgrades. Rules remain stored.
-Unattended jobs can stop. Approve once if safe, or save a complete rule for a verified installation.
-For portable PowerShell, authorize the exact executable, working directory and arguments.
+Stored rules with unverified interpreters or missing arguments require fresh approval. Unattended jobs can stop.
+Approve once if safe, or save a complete rule for a verified installation.
+For portable PowerShell, authorize the exact executable, working directory, and arguments.
 
 Approve filenames containing `*` or `?` once. Generated absolute POSIX paths match them literally.
 Manual globs still work.
@@ -374,9 +375,8 @@ If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.
 
 ## Safe bins (stdin-only)
 
-`tools.exec.safeBins` lets stdin-only filters run without allowlist entries. They reject file arguments
-and path-like tokens. POSIX names match exactly. Profile keys ignore case.
-After upgrades, check filter paths and spelling in `safeBins`. Keep restrictive profiles.
+`tools.exec.safeBins` lists small filter programs that may run in allowlist mode **without** an allowlist entry. They can
+only read from stdin: file arguments and path-like arguments are rejected.
 
 <Warning>
 Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,

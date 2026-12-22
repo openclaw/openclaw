@@ -2,7 +2,6 @@ import path from "node:path";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
-  normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import {
   isInterpreterLikeAllowlistPattern,
@@ -159,13 +158,7 @@ export function resolveSafeBins(entries?: readonly string[] | null): Set<string>
   const bins = entries === undefined ? DEFAULT_SAFE_BINS : entries;
   return new Set(
     Array.isArray(bins)
-      ? bins
-          .map((entry) =>
-            process.platform === "win32"
-              ? normalizeLowercaseStringOrEmpty(entry)
-              : (normalizeOptionalString(entry) ?? ""),
-          )
-          .filter(Boolean)
+      ? bins.map((entry) => normalizeLowercaseStringOrEmpty(entry)).filter(Boolean)
       : [],
   );
 }
@@ -182,7 +175,7 @@ async function isSafeBinUsage(params: {
     return false;
   }
   const resolution = params.resolution;
-  const execName = resolution?.executableName;
+  const execName = resolution?.executableName.toLowerCase();
   if (!execName || !params.safeBins.has(execName)) {
     return false;
   }
@@ -200,7 +193,7 @@ async function isSafeBinUsage(params: {
   }
   const argv = params.argv.slice(1);
   const safeBinProfiles = params.safeBinProfiles ?? SAFE_BIN_PROFILES;
-  const profile = safeBinProfiles[execName.toLowerCase()];
+  const profile = safeBinProfiles[execName];
   if (!profile) {
     return false;
   }
@@ -242,10 +235,6 @@ type ExecAllowlistContext = {
   preparedPatterns?: readonly AllowAlwaysPattern[];
 };
 
-function skillBinName(name: string) {
-  return process.platform === "win32" ? normalizeOptionalLowercaseString(name) : name;
-}
-
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
   if (!value) {
     return null;
@@ -265,7 +254,7 @@ function buildSkillBinTrustIndex(
     return trustByName;
   }
   for (const entry of entries) {
-    const name = skillBinName(entry.name);
+    const name = normalizeOptionalLowercaseString(entry.name);
     const resolvedPath = normalizeSkillBinResolvedPath(entry.resolvedPath);
     if (!name || !resolvedPath) {
       continue;
@@ -295,7 +284,7 @@ async function isSkillAutoAllowedSegment(params: {
   if (!rawExecutable || isPathScopedExecutableToken(rawExecutable)) {
     return false;
   }
-  const executableName = skillBinName(execution.executableName);
+  const executableName = execution.executableName.toLowerCase();
   const resolvedPath = normalizeSkillBinResolvedPath(trustPath);
   if (!executableName || !resolvedPath) {
     return false;
@@ -419,13 +408,20 @@ export async function requiresShellArgvAuthorization(params: {
     return false;
   }
   const resolution = await resolveCommandResolutionFromArgv(
-    transport,
+    params.argv,
     params.cwd,
     params.env,
     process.platform,
     { useCache: false },
   );
-  return !canDelegateShell(transport, resolution?.execution.resolvedRealPath);
+  return (
+    Boolean(resolution?.unverifiedWrapper) ||
+    !canDelegateShell(
+      transport,
+      resolution?.execution.resolvedRealPath,
+      resolution?.execution.resolvedPath,
+    )
+  );
 }
 
 function resolvePowerShellFileScriptArgv(params: {
@@ -474,11 +470,15 @@ function remoteTrustPath(
   context: ExecAllowlistContext,
   argv?: string[],
   singleExecutable = false,
+  shellIdentity?: AllowAlwaysPattern,
 ) {
   if (!path.posix.isAbsolute(raw) || raw.split("/").includes("..")) {
     return undefined;
   }
-  const { preparedPatterns, cwd, platform } = context;
+  const { cwd, platform } = context;
+  const preparedPatterns = shellIdentity
+    ? context.preparedPatterns?.filter((entry) => entry !== shellIdentity)
+    : context.preparedPatterns;
   let target = path.posix.normalize(raw);
   if (local && local !== target) {
     if (!singleExecutable || !argv || preparedPatterns?.length !== 1) {
@@ -532,6 +532,22 @@ async function resolveSegmentAllowlistMatch(params: {
     return { effectiveArgv, inlineCommand: null, match: null, matches: [] };
   }
   const resolution = params.segment.resolution;
+  if (resolution?.unverifiedWrapper && !isWindowsPlatform(params.context.platform)) {
+    const outer = resolution.unverifiedWrapper;
+    const argv = params.segment.argv;
+    const directPolicyTarget =
+      outer.rawExecutable === resolution.policy.rawExecutable &&
+      outer.resolvedPath === outer.resolvedRealPath;
+    const rules = params.context.allowlist.filter(
+      (entry) =>
+        entry.pattern === outer.resolvedRealPath &&
+        (isCwdBoundHashedArgPattern(entry.argPattern) || (directPolicyTarget && !entry.argPattern)),
+    );
+    const match = params.context.remotePaths
+      ? null
+      : matchAllowlist(rules, outer, argv, params.context.platform, params.context.cwd);
+    return { effectiveArgv: argv, inlineCommand: null, match, matches: match ? [match] : [] };
+  }
   const allowlistSegment =
     effectiveArgv === params.segment.argv
       ? params.segment
@@ -620,17 +636,25 @@ async function resolveSegmentAllowlistMatch(params: {
   if (requiresBoundArgPattern && !hasBoundArgPattern && !isBareWildcardMatch) {
     executableMatch = null;
   }
+  const shellIdentity = remote
+    ? preparedShellIdentity(
+        allowlistSegment,
+        params.context.preparedPatterns,
+        params.context.cwd,
+        params.context.platform,
+      )
+    : undefined;
   const delegate =
     isShellWrapperInvocation &&
     (carrier || inlineCommand === null) &&
     (remote
-      ? preparedShellIdentity(
-          allowlistSegment,
-          params.context.preparedPatterns,
-          params.context.cwd,
-          params.context.platform,
-        )
-      : canDelegateShell(allowlistSegment.argv, resolution?.execution.resolvedRealPath));
+      ? shellIdentity
+      : isWindowsPlatform(params.context.platform) ||
+        canDelegateShell(
+          allowlistSegment.argv,
+          resolution?.execution.resolvedRealPath,
+          resolution?.execution.resolvedPath,
+        ));
   const shellPositionalArgvCandidate =
     carrier && delegate
       ? await resolveShellWrapperPositionalArgvCandidate({
@@ -650,7 +674,14 @@ async function resolveSegmentAllowlistMatch(params: {
   ) => {
     const physical = candidateTrustPath ?? (await resolveExecutableRealPath(candidate));
     const target = remote
-      ? remoteTrustPath(candidate, physical, params.context, argv)
+      ? remoteTrustPath(
+          candidate,
+          physical,
+          params.context,
+          argv,
+          Boolean(carrier && shellIdentity && params.multipleCommands === false),
+          shellIdentity,
+        )
       : (physical ?? candidate);
     if (!target) {
       return null;
@@ -735,7 +766,7 @@ async function resolveSegmentSatisfaction(params: {
     sourceArgv: params.segment.argv,
     env: params.context.env,
   });
-  if (typeof program === "string") {
+  if (params.segment.resolution?.unverifiedWrapper || typeof program === "string") {
     return null;
   }
   const safe = await isSafeBinUsage({
@@ -1420,7 +1451,12 @@ async function collectAllowAlwaysPatterns(
   depth: number,
   out: AllowAlwaysPattern[],
 ) {
-  if (depth >= 3 || inputSegment.resolution?.policyBlocked || inputSegment.firstExpansion !== undefined) {
+  if (
+    depth >= 3 ||
+    inputSegment.resolution?.policyBlocked ||
+    inputSegment.firstExpansion !== undefined ||
+    (inputSegment.resolution?.unverifiedWrapper && !isWindowsPlatform(params.platform))
+  ) {
     return;
   }
 
@@ -1474,7 +1510,11 @@ async function collectAllowAlwaysPatterns(
   });
   if (
     !isWindowsPlatform(params.platform) &&
-    !canDelegateShell(segment.argv, segment.resolution?.execution.resolvedRealPath)
+    !canDelegateShell(
+      segment.argv,
+      segment.resolution?.execution.resolvedRealPath,
+      segment.resolution?.execution.resolvedPath,
+    )
   ) {
     return;
   }

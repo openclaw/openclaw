@@ -2,7 +2,6 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { listAgentEntriesWithSource } from "../../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { resolveSafeBins } from "../../../infra/exec-approvals-allowlist.js";
 import { resolveCommandResolutionFromArgv } from "../../../infra/exec-command-resolution.js";
 import {
   normalizeConfiguredSafeBins,
@@ -63,7 +62,7 @@ function collectExecSafeBinScopes(cfg: OpenClawConfig): ExecSafeBinScopeRef[] {
     if (!exec) {
       continue;
     }
-    const safeBins = Array.isArray(exec.safeBins) ? [...resolveSafeBins(exec.safeBins)] : [];
+    const safeBins = normalizeConfiguredSafeBins(exec.safeBins);
     if (safeBins.length === 0) {
       continue;
     }
@@ -82,11 +81,10 @@ function collectExecSafeBinScopes(cfg: OpenClawConfig): ExecSafeBinScopeRef[] {
 }
 
 function inspectSafeBinProfiles(scope: ExecSafeBinScopeRef) {
-  const safeBins = normalizeConfiguredSafeBins(scope.safeBins);
-  const interpreterBins = new Set(listInterpreterLikeSafeBins(safeBins));
-  const riskyHits = listRiskyConfiguredSafeBins(safeBins);
+  const interpreterBins = new Set(listInterpreterLikeSafeBins(scope.safeBins));
+  const riskyHits = listRiskyConfiguredSafeBins(scope.safeBins);
   const riskyBins = new Set(riskyHits.map((hit) => hit.bin));
-  const missingBins = safeBins.filter(
+  const missingBins = scope.safeBins.filter(
     (bin) =>
       !scope.mergedProfiles[bin] &&
       !Object.hasOwn(SAFE_BIN_PROFILES, bin) &&

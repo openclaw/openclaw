@@ -2607,7 +2607,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       for (const wrapper of [`'${env}'`, `'${time}' -f '' -o ./report`]) {
         expect((await run(wrapper)).runCommand).not.toHaveBeenCalled();
       }
-      expectOk((await run(`'${time}' -f ''`)).sendInvokeResult);
+      expect((await run(`'${time}' -f ''`)).runCommand).not.toHaveBeenCalled();
       const shell = ["/bin/sh", "-c", "true"];
       const wrapped = (prefix: string[]) => runLocal({ cwd, command: [...prefix, ...shell] });
       for (const prefix of [
@@ -2617,12 +2617,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       ]) {
         expect((await wrapped(prefix)).runCommand).not.toHaveBeenCalled();
       }
-      expectOk((await wrapped([time, "-f", ""])).sendInvokeResult);
+      for (const format of ["", "ok"]) {
+        expect((await wrapped([time, "-f", format])).runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await wrapped(["/usr/bin/time", "-p"])).sendInvokeResult);
     },
   );
 
   it.skipIf(process.platform === "win32").each(["busybox", "toybox"])(
-    "only delegates a script grant to the literal %s applet host",
+    "does not delegate script grants through workspace %s",
     async (name) => {
       const cwd = fs.realpathSync(fixtureDir("openclaw-applet-"));
       const pattern = executable(cwd, "job");
@@ -2631,7 +2634,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const run = (bin: string) =>
         runLocal({ cwd, command: ["/bin/sh", "-c", `'${bin}' sh '${pattern}'`] });
       expect((await run(executable(cwd, name + " "))).runCommand).not.toHaveBeenCalled();
-      expectOk((await run(executable(cwd, name))).sendInvokeResult);
+      const applet = executable(cwd, name);
+      expect((await run(applet)).runCommand).not.toHaveBeenCalled();
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({ agents: { main: { allowlist: [{ pattern: applet }] } } }),
+      );
+      const tail = ["sh", "-lc", "echo hi"];
+      const { runCommand } = await runLocal({ cwd, command: [applet, ...tail] });
+      expectCommandPinnedToCanonicalPath(runCommand, applet, tail, cwd);
     },
   );
 

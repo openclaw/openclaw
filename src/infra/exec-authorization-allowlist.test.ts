@@ -90,7 +90,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it("looks up normalized profiles only after matching the literal filter name", async () => {
+  it("preserves case-normalized filter configuration and profile limits", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     makeExecutable(cwd, "MyFilter");
     makeExecutable(cwd, "wc");
@@ -99,7 +99,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       env: makePathEnv(cwd),
       ...(await resolveExecSafeBinRuntimePolicy({
         global: {
-          safeBins: ["MyFilter", "wc"],
+          safeBins: ["myfilter", "WC"],
           safeBinTrustedDirs: [cwd],
           safeBinProfiles: { myfilter: { maxPositional: 0 }, wc: { deniedFlags: ["-w"] } },
         },
@@ -111,7 +111,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     for (const command of ["MyFilter", "wc"]) {
       expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(true);
     }
-    for (const command of ["myfilter", "MyFilter file", "wc -l", "wc -w", "WC"]) {
+    for (const command of ["MyFilter file", "wc -l", "wc -w"]) {
       expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
     }
   });
@@ -234,6 +234,48 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         (await evaluate(command, { ...remote, preparedPatterns: [proof, shell] }))
           .allowlistSatisfied,
       ).toBe(pattern === only);
+    }
+  });
+
+  it("never uses a caller cwd shell to authorize a node builtin", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    fs.symlinkSync("/bin/bash", path.join(cwd, "bash"));
+    for (const remotePaths of ["caller", "node"] as const) {
+      const options = { cwd, env: { PATH: "" }, remotePaths };
+      expect((await evaluate("bash -c true", options)).allowlistSatisfied).toBe(false);
+      expect((await evaluate("true", options)).allowlistSatisfied).toBe(true);
+    }
+  });
+
+  it("checks both shell and forwarded alias against prepared identities", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const program = makeExecutable(cwd, "receiver");
+    const alias = path.join(cwd, "alias");
+    fs.symlinkSync(program, alias);
+    const payload = '"$0" "$@"';
+    const command = `sh -c '${payload}' '${alias}' hello`;
+    const bind = (argv: string[]) => buildCwdBoundHashedArgPattern(argv, cwd, process.platform);
+    const shell = { pattern: "/bin/sh", argPattern: bind(["sh", "-c", payload, alias, "hello"]) };
+    const grant = { pattern: program, argPattern: bind([program, "hello"]) };
+    for (const remotePaths of ["caller", "node"] as const) {
+      const options = { cwd, remotePaths, allowlist: [grant] };
+      for (const preparedPatterns of [
+        [grant],
+        [grant, shell, grant],
+        [grant, { ...shell, pattern: cwd + "/sh" }],
+        [{ ...grant, pattern: alias }, shell],
+        [{ ...grant, argPattern: bind([program, "other"]) }, shell],
+      ]) {
+        expect((await evaluate(command, { ...options, preparedPatterns })).allowlistSatisfied).toBe(
+          false,
+        );
+      }
+      const prepared = { ...options, preparedPatterns: [grant, shell] };
+      expect((await evaluate(command, prepared)).allowlistSatisfied).toBe(true);
+      expect((await evaluate(command + " extra", prepared)).allowlistSatisfied).toBe(false);
+      expect(
+        (await evaluate(command, { ...prepared, cwd: path.dirname(cwd) })).allowlistSatisfied,
+      ).toBe(false);
     }
   });
 

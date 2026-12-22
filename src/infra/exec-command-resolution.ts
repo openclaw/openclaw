@@ -40,6 +40,7 @@ export type CommandResolution = {
   shellLaunch?: Awaited<ReturnType<typeof resolveExternalLaunchers>>;
   policyBlocked?: boolean;
   blockedWrapper?: string;
+  unverifiedWrapper?: ExecutableResolution;
 };
 
 export async function realpathForExec(filePath: string): Promise<string> {
@@ -185,12 +186,16 @@ function unresolvedLauncher(
     : undefined;
 }
 
+export function isInstalledCommand(name: string, target: string | undefined): boolean {
+  return target === "/bin/" + name || target === "/usr/bin/" + name;
+}
+
 export async function resolveCommandResolutionFromArgv(
   argv: string[],
   cwd?: string,
   env?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-  options?: { useCache?: boolean; literalArgv?: boolean },
+  options?: { useCache?: boolean; literalArgv?: boolean; retained?: "local" | "remote" },
 ): Promise<CommandResolution | null> {
   const plan = resolveExecWrapperTrustPlan(argv, undefined, platform);
   const effectiveArgv = plan.argv;
@@ -209,6 +214,29 @@ export async function resolveCommandResolutionFromArgv(
   };
   const execution =
     ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
+  let unverifiedWrapper: ExecutableResolution | undefined;
+  if (
+    platform !== "win32" &&
+    !plan.policyBlocked &&
+    plan.wrapperInvocations.length &&
+    (options?.retained || plan.shellWrapperExecutable)
+  ) {
+    const shellCommand = !options?.literalArgv;
+    const { launchers, blocksScript } = await resolveExternalLaunchers({ argv, cwd, env, shellCommand });
+    if (
+      blocksScript ||
+      launchers.some(
+        (receiver) =>
+          options?.retained === "remote" ||
+          !isInstalledCommand(normalizeExecutableToken(receiver.rawExecutable), receiver.resolvedRealPath),
+      )
+    ) {
+      unverifiedWrapper =
+        launchers[0]?.rawExecutable === argv[0]
+          ? launchers[0]
+          : await resolveExternalLauncher(argv, { cwd, env, shellCommand });
+    }
+  }
   const policyRawExecutable = plan.policyArgv[0];
   return {
     kind: "command",
@@ -219,6 +247,7 @@ export async function resolveCommandResolutionFromArgv(
         : execution,
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
+    unverifiedWrapper,
     policyBlocked: plan.policyBlocked || Boolean(ambiguous),
     blockedWrapper: plan.blockedWrapper,
   };

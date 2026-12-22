@@ -116,6 +116,7 @@ function replacementForCandidate(params: {
   }
   const plannedArgv = resolvePlannedSegmentArgv(params.candidate.sourceSegment, {
     safeBin: params.satisfiedBy === "safeBins",
+    allowlist: params.satisfiedBy === "allowlist",
   });
   if (!plannedArgv) {
     return { ok: false, reason: "segment execution plan unavailable" };

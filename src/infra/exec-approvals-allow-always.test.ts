@@ -18,6 +18,7 @@ import {
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
   resolveExecApprovalAllowedDecisions,
+  resolvePlannedSegmentArgv,
   resolveSafeBins,
 } from "./exec-approvals.js";
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
@@ -1269,6 +1270,39 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "keeps the installed BusyBox sh applet on replay",
+  async () => {
+    const f = scriptFixture();
+    const argv = ["sh", f.script, "ok"];
+    const analysis = mockSystemShell(argv);
+    const segment = analysis.segments[0]!;
+    const shell = segment.resolution!.execution;
+    shell.resolvedRealPath = "/bin/busybox";
+    const entries = await f.patterns(analysis);
+    expect(entries).toEqual([{ pattern: f.script, argPattern: f.hash(argv.slice(1)) }]);
+    expect(await f.allowed(analysis, entries)).toBe(true);
+    expect(resolvePlannedSegmentArgv(segment)).toEqual(["/bin/sh", f.script, "ok"]);
+    shell.resolvedPath = path.join(f.dir, "sh");
+    expect(await f.allowed(analysis, entries)).toBe(false);
+    expect(await f.patterns(analysis)).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires separate authority for a retained timing command",
+  async () => {
+    const f = fixture(true);
+    const time = f.exe("time");
+    const argv = [time, "-f", "", "/bin/sh", "-c", "true"];
+    const analysis = await f.analyze(argv);
+    const exact = [{ pattern: time, argPattern: f.hash(argv) }];
+    expect(await f.allowed(analysis, exact)).toBe(true);
+    expect(await f.allowed(await f.analyze([...argv, "extra"]), exact)).toBe(false);
+    expect(await f.patterns(analysis)).toEqual([]);
+  },
+);
+
 it("does not bind mksh option values as shell script allowlist targets", async () => {
   const f = fixture();
   const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
@@ -1342,10 +1376,35 @@ it.each(["zsh -oxtrace true", "zsh +oxtrace true", "mksh +oxtrace true", "ksh -o
     f.write("true", "#!/bin/sh\necho script\n", true);
     await f.reject(command, []);
     const argv = command.split(" ");
-    const analysis = await systemShellAnalysis(argv);
+    const analysis = mockSystemShell(argv);
     expect(await f.allowed(analysis, [{ pattern: "/bin/true" }])).toBe(false);
   },
 );
+
+it("does not save a script through an interactive zsh option", async () => {
+  const f = scriptFixture();
+  for (const flags of [["-oInteractive"], ["-o", "inter_active"], ["-xo", "interactive"]]) {
+    const analysis = mockSystemShell(["zsh", ...flags, f.script]);
+    expect(await f.patterns(analysis)).toEqual([]);
+    expect(await f.allowed(analysis, [{ pattern: f.script }])).toBe(false);
+  }
+});
+
+it("replays Windows Bash file approvals with the saved arguments", async () => {
+  const f = scriptFixture();
+  const bash = f.exe(process.platform === "win32" ? "bash" : "bash.exe");
+  const argv = [bash, f.script, "ok"];
+  const analysis = await f.analyze(argv, "win32");
+  const entries = await f.patterns(analysis, "win32");
+  expect(entries).toEqual([{ pattern: f.script, argPattern: f.hash(argv.slice(1), "win32") }]);
+  expect(await f.allowed(analysis, entries, "win32")).toBe(true);
+  for (const changed of [
+    [bash, f.script, "other"],
+    [...argv, ""],
+  ]) {
+    expect(await f.allowed(await f.analyze(changed, "win32"), entries, "win32")).toBe(false);
+  }
+});
 
 it("persists the script zsh runs after an attached -o option value", async () => {
   const f = fixture();
@@ -1431,8 +1490,8 @@ it("matches package-manager exec against the package manager, not the inner exec
     bunx: f.exe("bunx"),
   };
   const tsx = f.exe("tsx");
-  f.exe("env");
-  f.exe("nice");
+  fs.symlinkSync("/usr/bin/env", path.join(f.dir, "env"));
+  fs.symlinkSync("/usr/bin/nice", path.join(f.dir, "nice"));
   const otherCwd = path.join(f.dir, "other");
   fs.mkdirSync(otherCwd);
   const innerEntries = [

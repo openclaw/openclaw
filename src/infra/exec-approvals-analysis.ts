@@ -46,20 +46,24 @@ function renderWindowsQuotedArgv(argv: readonly string[]):
 
 export function resolvePlannedSegmentArgv(
   segment: ExecCommandSegment,
-  options?: { safeBin?: boolean },
+  options?: { safeBin?: boolean; allowlist?: boolean },
 ): string[] | null {
   if (segment.resolution?.policyBlocked === true) {
     return null;
   }
+  const outer =
+    options?.allowlist && segment.resolution?.unverifiedWrapper?.resolvedRealPath
+      ? segment.resolution.unverifiedWrapper
+      : undefined;
   const baseArgv =
-    segment.resolution?.effectiveArgv && segment.resolution.effectiveArgv.length > 0
+    !outer && segment.resolution?.effectiveArgv && segment.resolution.effectiveArgv.length > 0
       ? segment.resolution.effectiveArgv
       : segment.argv;
   if (baseArgv.length === 0) {
     return null;
   }
   const argv = [...baseArgv];
-  const execution = segment.resolution?.execution;
+  const execution = outer ?? segment.resolution?.execution;
   const realPath = execution?.resolvedRealPath;
   const lookupPath = execution?.resolvedPath;
   const resolvedExecutable =

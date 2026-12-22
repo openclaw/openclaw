@@ -302,7 +302,16 @@ function scanInlineCommand(
       keywordMode = true;
     }
     const shortFlags = shortOptionFlags(token, shell);
-    if (token === "--interactive" || shortFlags.includes("i") || token === "-ointeractive") {
+    const namedOption =
+      shell === "zsh" && shortFlags.endsWith("o")
+        ? (token.slice(shortFlags.length + 1) || argv[index + 1])?.replaceAll("_", "").toLowerCase()
+        : undefined;
+    if (
+      token === "--interactive" ||
+      shortFlags.includes("i") ||
+      namedOption === "interactive" ||
+      token === "-ointeractive"
+    ) {
       startup = "interactive";
     } else if (!startup && (token === "--login" || shortFlags.includes("l"))) {
       startup = "login";
@@ -329,7 +338,13 @@ function scanInlineCommand(
     }
     const lower = normalizeLowercaseStringOrEmpty(token);
     const comparableToken = options.allowCombinedC ? token : lower;
-    if (comparableToken === "--") {
+    if (
+      comparableToken === "--" ||
+      (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token))
+    ) {
+      if (comparableToken !== "--") {
+        noteOption(token, i);
+      }
       if (options.allowCombinedC && i + 1 < argv.length && argv[i + 1] !== "-") {
         return {
           command: null,

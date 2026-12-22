@@ -113,7 +113,10 @@ export function resolvePlannedAllowlistArgv(params: {
   }
   const plannedAllowlistArgv = resolvePlannedSegmentArgv(
     expectDefined(params.segments[0], "segments entry at 0"),
-    { safeBin: params.segmentSatisfiedBy[0] === "safeBins" },
+    {
+      safeBin: params.segmentSatisfiedBy[0] === "safeBins",
+      allowlist: params.segmentSatisfiedBy[0] === "allowlist",
+    },
   );
   return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
 }

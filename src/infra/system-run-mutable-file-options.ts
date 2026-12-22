@@ -178,11 +178,8 @@ export function resolveNodeEntry(
       continue;
     }
     const kind = runtimeOptionKind(option, false);
-    if (kind === "module") {
+    if (kind === "module" || NODE_STARTUP_OPTIONS.has(option)) {
       return "additional-load";
-    }
-    if (NODE_STARTUP_OPTIONS.has(option)) {
-      return null;
     }
     if (["-e", "--eval", "-p", "--print"].includes(option)) {
       text = true;

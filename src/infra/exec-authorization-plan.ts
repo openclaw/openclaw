@@ -25,6 +25,7 @@ import {
   shellWrapperPreludeReasons,
   stepReasons,
 } from "./exec-authorization-risks.js";
+import { isInstalledCommand } from "./exec-command-resolution.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 import {
   extractBindableShellWrapperInlineCommand,
@@ -99,6 +100,7 @@ type CommandStepWithSegment = {
 };
 
 type PlanningContext = {
+  remote?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   unknownInheritedEnv?: boolean;
@@ -343,6 +345,7 @@ async function commandSegmentFromArgv(
       context.cwd,
       context.env,
       normalizePlanningPlatform(context.platform),
+      { retained: context.remote ? "remote" : "local" },
     ),
   };
 }
@@ -391,7 +394,11 @@ function isShellExecutable(argv: readonly string[]): boolean {
   return POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable);
 }
 
-export function canDelegateShell(argv: string[], target: string | undefined): boolean {
+export function canDelegateShell(
+  argv: string[],
+  target: string | undefined,
+  lookup = argv[0],
+): boolean {
   const token = argv[0] ?? "";
   const shell = normalizeExecutableToken(token);
   if (
@@ -402,11 +409,14 @@ export function canDelegateShell(argv: string[], target: string | undefined): bo
   ) {
     return false;
   }
+  if (shell === "sh" && isInstalledCommand("sh", lookup) && isInstalledCommand("busybox", target)) {
+    return true;
+  }
   const actual = path.posix.basename(target);
   if (actual !== shell && !(shell === "sh" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(actual))) {
     return false;
   }
-  if (target === "/bin/" + actual || target === "/usr/bin/" + actual) {
+  if (isInstalledCommand(actual, target)) {
     return true;
   }
   if (actual === "pwsh") {
@@ -435,7 +445,11 @@ function canUseWrapperShellInvocation(
   return (
     POSIX_PARSEABLE_SHELL_WRAPPERS.has(argv[0] ?? "") &&
     extractBindableShellWrapperInlineCommand(argv) !== null &&
-    canDelegateShell(segment.argv, segment.resolution?.execution.resolvedRealPath)
+    canDelegateShell(
+      segment.argv,
+      segment.resolution?.execution.resolvedRealPath,
+      segment.resolution?.execution.resolvedPath,
+    )
   );
 }
 
@@ -798,7 +812,7 @@ async function planFromExplanation(params: {
       }
     }
   }
-  const payloadPlan = await wrapperPayloadPlan({
+  const payloadPlan = params.context.remote ? null : await wrapperPayloadPlan({
     context: params.context,
     explanation: params.explanation,
     blockingRisk,
@@ -825,7 +839,7 @@ async function planFromExplanation(params: {
 }
 
 export async function planShellAuthorization(
-  params: PlanningContext & { command: string },
+  params: PlanningContext & { command: string; remotePaths?: "caller" | "node" },
 ): Promise<ExecAuthorizationPlan> {
   if (params.platform === "win32") {
     return unanalyzablePlan({
@@ -839,7 +853,7 @@ export async function planShellAuthorization(
     return await planFromExplanation({
       command: params.command,
       explanation,
-      context: params,
+      context: { ...params, remote: params.remotePaths !== undefined },
     });
   } catch (error) {
     return unanalyzablePlan({
