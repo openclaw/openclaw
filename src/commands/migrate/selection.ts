@@ -26,7 +26,6 @@ export function getSelectableMigrationItems(
   plan: MigrationPlan,
   kind: MigrationSelectionKind,
 ): MigrationItem[] {
-  // Manual-review bundles and aggregate config writes are not install selections.
   return plan.items.filter(
     (item) =>
       item.kind === kind &&
@@ -66,7 +65,6 @@ export function formatMigrationSelectionHint(
   return label ? `${label}${kind === "plugin" ? " plugin" : ""} ${reason}` : reason;
 }
 
-/** Keep selected copies/installs and their corresponding config writes together. */
 export function applyMigrationSelectedItemIds(
   plan: MigrationPlan,
   selectedItemIds: ReadonlySet<string>,
@@ -93,7 +91,6 @@ export function applyMigrationSelectedItemIds(
       }
     } else {
       const configPath = item.kind === "config" ? item.details?.path : undefined;
-      // A deselected skill's policy cannot mutate the target or block another import.
       if (
         Array.isArray(configPath) &&
         configPath.length === 3 &&
@@ -195,7 +192,6 @@ function applyCodexPluginConfigSelection(
   item: MigrationItem,
   selectedConfigKeys: ReadonlySet<string>,
 ): MigrationItem | undefined {
-  // Nonmatching config shapes still pass through ordinary item-id selection.
   if (item.kind !== "config" || item.action !== "merge") {
     return undefined;
   }

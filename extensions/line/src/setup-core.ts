@@ -72,14 +72,9 @@ export const lineSetupAdapter: ChannelSetupAdapter = {
   }),
   applyAccountConfig: ({ cfg, accountId, input }) => {
     const typedInput = input as LineSetupInput;
-    // Shipped alias: `--token` writes channelAccessToken; the explicit switch wins.
     const accessToken = typedInput.channelAccessToken ?? typedInput.token;
     const normalizedAccountId = normalizeAccountId(accountId);
     const useEnv = normalizedAccountId === DEFAULT_ACCOUNT_ID && Boolean(typedInput.useEnv);
-    // A credential resolves from the inline value first and only then from its
-    // file, so writing one form has to retire the other. Leaving both behind
-    // makes a rotation onto a file a silent no-op: the stale inline value keeps
-    // winning and setup still reports success.
     const credentials = [
       {
         fileKey: "tokenFile",
@@ -126,8 +121,6 @@ export const lineSetupContract = defineChannelSetupContract({
       sensitive: true,
       cli: { flags: "--channel-access-token <token>", description: "LINE channel access token" },
     },
-    // Shipped alias: released CLIs configured LINE via the shared `--token`
-    // envelope switch; the adapter maps it onto channelAccessToken.
     token: {
       kind: "string",
       sensitive: true,

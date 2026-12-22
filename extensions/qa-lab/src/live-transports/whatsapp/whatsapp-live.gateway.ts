@@ -68,8 +68,6 @@ export async function callWhatsAppGatewaySendConcurrently(
   context: WhatsAppQaGatewayCallContext & { gateway: WhatsAppQaGatewayRuntime },
   sends: WhatsAppQaGatewaySendParams[],
 ) {
-  // Each QA RPC client serializes its own requests. Separate clients preserve
-  // real Gateway overlap so this probe reaches the shared WhatsApp socket concurrently.
   const connection = resolveWhatsAppGatewayRpcConnection(context.gateway);
   const connections = sends.map(async (send) => ({
     send,
@@ -85,7 +83,6 @@ export async function callWhatsAppGatewaySendConcurrently(
       ),
     );
   } finally {
-    // A sibling connection can finish after another rejects; settle all acquisitions before teardown.
     const settled = await Promise.allSettled(connections);
     await Promise.all(
       settled.flatMap((result) =>

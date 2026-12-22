@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { SessionCatalogProvider } from "openclaw/plugin-sdk/session-catalog";
 import { isControlUiCatalogShareId } from "openclaw/plugin-sdk/session-catalog-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { describeBeamDocument } from "./screenshot.js";
 import type { BeamStore } from "./store.js";
 import { BEAM_HOST_ID, BEAM_SESSION_SHARE_ROUTE, type BeamStoredSession } from "./types.js";
 
@@ -52,9 +53,7 @@ function decodeTranscriptCursor(value: string): TranscriptCursor {
     ) {
       return { revision: parsed.revision, end: parsed.end };
     }
-  } catch {
-    // Reject malformed cursors below.
-  }
+  } catch {}
   throw new BeamTranscriptCursorError("invalid");
 }
 
@@ -79,8 +78,6 @@ function readBeamSession(
     hostId: BEAM_HOST_ID,
     label: session.title,
     threadId: session.beamId,
-    // Project only the selected page; keep chronological source indices in IDs
-    // while exposing newest-first items on the catalog wire.
     items: session.items
       .slice(start, end)
       .map((item, index) => ({
@@ -136,7 +133,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
     },
     supportsProcessHomeIsolation: true,
     async list(params) {
-      // Normalize comparison text only; uploaded titles and stored identities stay original.
       const search = params.search?.trim().toLowerCase().normalize("NFC");
       const shareId =
         search && isControlUiCatalogShareId(BEAM_SESSION_SHARE_ROUTE, search) ? search : undefined;
@@ -199,16 +195,31 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
     async read(params) {
       const session = await requireSession(params.hostId, params.threadId);
       const page = readBeamSession(session, params);
-      // Export, import and pagination only read transcript text. A viewer opts in to the preview.
-      if (!params.includePreviewImage || params.cursor || !session.presentationDigest) {
+      if (params.downloadAttachmentDigest && (params.cursor || !session.presentationDigest)) {
+        throw new Error("The attachment changed or expired. Reload the snapshot.");
+      }
+      // A transcript read is independent of replacement or eviction of its optional files.
+      if (
+        (!params.includePreviewImage && !params.downloadAttachmentDigest) ||
+        params.cursor ||
+        !session.presentationDigest
+      ) {
         return page;
       }
       const image = await store.getScreenshot?.(session.beamId, session.presentationDigest);
       if (!image) {
         throw new Error("The snapshot image changed or expired. Reload the snapshot.");
       }
+      const doc = image.document;
+      if (params.downloadAttachmentDigest) {
+        if (!doc || doc.digest !== params.downloadAttachmentDigest) {
+          throw new Error("The attachment changed or expired. Reload the snapshot.");
+        }
+        return { ...page, downloadedAttachment: { digest: doc.digest, data: doc.pdf } };
+      }
       return {
         ...page,
+        ...(doc ? { attachments: [describeBeamDocument(doc)] } : {}),
         previewImage: {
           name: image.name,
           digest: image.digest,
@@ -225,7 +236,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
       if (!params.assertCurrent) {
         throw new Error("Beam resolution requires current request authority");
       }
-      // An existing binding acquires a keyed read guard without reserving or writing state.
       const guarded = await store.reserveContinuation(
         session,
         session.continuation.agentId,

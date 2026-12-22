@@ -99,8 +99,6 @@ export async function buildExportSessionReply(params: HandleCommandsParams): Pro
   }
   const { entry } = sessionTarget;
 
-  // Active exports run after startup migration, so SQLite rows are canonical.
-  // Do not read sessionFile here; a SQLite marker is an identifier, not a path.
   const events = await withSessionTranscriptHydrationCaller("export", () =>
     loadTranscriptEvents({
       agentId: sessionTarget.agentId,
@@ -196,10 +194,10 @@ export async function buildExportSessionReply(params: HandleCommandsParams): Pro
 
   const replacements: Array<[string, string]> = [
     ["CSS", templateCss],
-    ["SESSION_DATA", sessionDataBase64],
     ["MARKED_JS", markedJs],
     ["HIGHLIGHT_JS", hljsJs],
     ["JS", templateJs],
+    ["SESSION_DATA", sessionDataBase64],
   ];
   const html = replacements.reduce((currentHtml, [name, value]) => {
     let replaced = false;
@@ -227,9 +225,6 @@ export async function buildExportSessionReply(params: HandleCommandsParams): Pro
     const workspaceRoot = await root(params.workspaceDir, { mkdir: true, mode: 0o600 });
     let writtenPath: string;
     if (args.outputPath) {
-      // Explicit regular files retain overwrite behavior. Rebase only lexical workspace
-      // aliases onto the canonical Root; nested aliases, symlinks, and outside paths
-      // still reach fs-safe unchanged and are blocked.
       writtenPath = normalizeWorkspaceAliasPath(workspaceRoot, args.outputPath);
       await workspaceRoot.write(writtenPath, html, { encoding: "utf-8" });
     } else {

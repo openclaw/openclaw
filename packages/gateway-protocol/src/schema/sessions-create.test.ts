@@ -6,8 +6,11 @@ import {
 } from "../index.js";
 
 describe("sessions.create schema", () => {
-  it("accepts only the dock presentation surface without accepting creator attribution", () => {
+  it("accepts dock and side chat surfaces without accepting creator attribution", () => {
     expect(validateSessionsCreateParams({ surface: "plugin-dock" })).toBe(true);
+    expect(
+      validateSessionsCreateParams({ surface: "side-chat", fork: true, parentSessionKey: "main" }),
+    ).toBe(true);
     for (const surface of ["operator", "spawn", "internal", "plugin", "", null]) {
       expect(validateSessionsCreateParams({ surface })).toBe(false);
     }

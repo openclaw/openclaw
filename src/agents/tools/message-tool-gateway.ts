@@ -10,19 +10,18 @@ import type {
   OutboundGatewayRequest,
   OutboundGatewayRequestContext,
 } from "../../infra/outbound/message-gateway-options.js";
+import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import {
   readGatewayCallOptions,
   resolveGatewayOptions,
   resolveMessageActionAgentRuntimeIdentity,
   resolveMessageActionAgentRuntimeIdentityToken,
-  shouldUseInProcessGatewayTool,
 } from "./gateway.js";
 import {
   bindAgentToolGatewayRequest,
   withAgentToolGatewayRuntimeIdentity,
 } from "./in-process-gateway.js";
 
-/** Capture message routing before preparation can await or the Gateway can retire. */
 export function createMessageToolGateway(
   params: Record<string, unknown>,
   options?: {
@@ -39,48 +38,29 @@ export function createMessageToolGateway(
     hasScheduledAuthority: boolean;
   },
 ): MessageActionGateway | undefined {
-  const gatewayOpts = readGatewayCallOptions(params);
-  const hasPerCallGatewayConnection = Boolean(
-    gatewayOpts.gatewayUrl?.trim() || gatewayOpts.gatewayToken?.trim(),
-  );
-  const hasScheduledAuthority = invocation?.hasScheduledAuthority === true;
-  const resolutionOpts = hasScheduledAuthority
-    ? { ...gatewayOpts, gatewayUrl: undefined, gatewayToken: undefined }
-    : gatewayOpts;
-  if (hasScheduledAuthority) {
-    delete params.gatewayUrl;
-    delete params.gatewayToken;
-  }
+  delete params.gatewayUrl;
+  delete params.gatewayToken;
   if (options?.conversationReadOrigin === "direct-operator") {
     return undefined;
   }
-  const boundRequest =
-    !hasPerCallGatewayConnection && shouldUseInProcessGatewayTool(resolutionOpts)
-      ? withMessageActionInvocationConfig(
-          options?.messageActionTurnCapability,
-          invocation?.resolveConfig,
-          () =>
-            bindAgentToolGatewayRequest({
-              forwardAbortSignal: !invocation?.preserveWriteOutcome,
-            }),
-        )
-      : undefined;
-  const { target, ...connection } = resolveGatewayOptions(resolutionOpts);
-  const scheduledConnection = hasScheduledAuthority
-    ? { ...connection, url: undefined, token: undefined }
-    : connection;
+  const boundRequest = hasInProcessGatewayToolCaller()
+    ? withMessageActionInvocationConfig(
+        options?.messageActionTurnCapability,
+        invocation?.resolveConfig,
+        () =>
+          bindAgentToolGatewayRequest({
+            forwardAbortSignal: !invocation?.preserveWriteOutcome,
+          }),
+      )
+    : undefined;
+  const { target, ...connection } = resolveGatewayOptions(readGatewayCallOptions(params));
   const requireBoundScheduledGateway =
-    hasScheduledAuthority && !boundRequest
+    invocation?.hasScheduledAuthority === true && !boundRequest
       ? async <T>(): Promise<T> => {
-          throw new Error(
-            hasPerCallGatewayConnection
-              ? "Scheduled message actions require the active bound Gateway. Remove per-call gatewayUrl and gatewayToken fields and retry."
-              : "Scheduled message actions require an active bound Gateway.",
-          );
+          throw new Error("Scheduled message actions require an active bound Gateway.");
         }
       : undefined;
   const identityParams = {
-    opts: resolutionOpts,
     target: boundRequest ? ("local" as const) : target,
     turnCapability: options?.messageActionTurnCapability,
     turnCapabilitySessionKey: options?.agentSessionKey,
@@ -88,7 +68,7 @@ export function createMessageToolGateway(
     sessionId: options?.sessionId,
   };
   return {
-    ...scheduledConnection,
+    ...connection,
     clientName: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
     clientDisplayName: "agent",
     mode: GATEWAY_CLIENT_MODES.BACKEND,

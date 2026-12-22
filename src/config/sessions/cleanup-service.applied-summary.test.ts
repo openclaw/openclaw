@@ -150,7 +150,6 @@ it.each(["age", "count"] as const)(
           resourceRetired = true;
         },
       });
-      // Reopening must follow native retirement, not only synchronous revocation.
       await closeOpenClawAgentDatabasesAsync(state.root);
       closeOpenClawAgentDatabasesForTest(state.root);
       expect(resourceRetired).toBe(true);

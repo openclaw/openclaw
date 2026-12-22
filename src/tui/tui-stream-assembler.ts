@@ -44,16 +44,12 @@ export class TuiStreamAssembler {
     });
   }
 
-  /** Ingests a streaming delta and returns updated display text only when it changed. */
   ingestDelta(runId: string, message: unknown, showThinking: boolean): string | null {
     const existing = this.runs.get(runId);
     const state = existing ?? this.createRunState();
-    // Keep a still-streaming older run ahead of abandoned runs in eviction order.
     this.runs.delete(runId);
     this.runs.set(runId, state);
     if (!existing && this.runs.size > MAX_TRACKED_STREAM_RUNS) {
-      // A run can pause while a tool executes; unrelated deltas must not evict
-      // the partial reply that its eventual empty final still needs to render.
       for (const trackedRunId of this.runs.keys()) {
         if (this.runs.size <= MAX_TRACKED_STREAM_RUNS) {
           break;
@@ -77,9 +73,7 @@ export class TuiStreamAssembler {
     return Boolean(this.runs.get(runId)?.displayText);
   }
 
-  /** Finalizes a run, combines any error text, and drops stored stream state. */
   finalize(runId: string, message: unknown, showThinking: boolean, errorMessage?: string): string {
-    // Late finals must not insert an evicted run and displace a live stream.
     const state = this.runs.get(runId) ?? this.createRunState();
     this.updateRunState(state, message, showThinking);
     const responseText = resolveFinalAssistantText({
@@ -87,8 +81,6 @@ export class TuiStreamAssembler {
       errorMessage,
       message,
     });
-    // Thinking is optional presentation around the selected response content;
-    // it must not hide errors or attachments when the final has no text.
     const omitEmptyPlaceholder = responseText === "(no output)" && Boolean(state.thinkingText);
     const finalText = composeThinkingAndContent({
       thinkingText: state.thinkingText,
@@ -100,12 +92,10 @@ export class TuiStreamAssembler {
     return finalText || "(no output)";
   }
 
-  /** Drops stored stream state for an aborted or discarded run. */
   drop(runId: string) {
     this.runs.delete(runId);
   }
 
-  /** Clears stream fragments when the selected conversation changes. */
   clear() {
     this.runs.clear();
   }

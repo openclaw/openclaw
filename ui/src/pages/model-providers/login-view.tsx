@@ -1,5 +1,6 @@
 import { createMemo, Errored, For, Loading, onSettled, Show } from "solid-js";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
+import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
@@ -63,7 +64,11 @@ export function ModelProviderLoginView(props: { controller: ModelProviderLogin }
 function CompletionModelSelection(props: { controller: ModelProviderLogin }) {
   let section: HTMLDivElement | undefined;
   const picker = createMemo(() => props.controller.completionModelPicker());
-  onSettled(() => section?.focus({ preventScroll: true }));
+  onSettled(() => {
+    if (props.controller.completionPickerRequested()) {
+      section?.focus({ preventScroll: true });
+    }
+  });
   return (
     <div
       class="field"
@@ -189,11 +194,10 @@ function PickerDialog(props: {
                             provider={group().id}
                             label={group().label}
                             hint={
-                              // A provider with only a key has one way in, so its row stays quiet.
                               group().choices.length
                                 ? [
                                     ...group().choices.map((choice) => choice.label),
-                                    ...(group().apiKeyProvider
+                                    ...(group().apiKeyProviders.length
                                       ? [t("modelProviders.status.apiKey")]
                                       : []),
                                   ].join(" · ")
@@ -257,17 +261,32 @@ function PickerDialog(props: {
                         )}
                       </For>
                     </div>
-                    <Show when={provider().apiKeyProvider}>
-                      <LoginOption
-                        buttonRef={props.controller.setApiKeyChoice.bind(props.controller)}
-                        label={t("modelProviders.status.apiKey")}
-                        hint={t("modelProviders.login.apiKeyHint")}
-                        apiKey
-                        card
-                        disabled={current().disabled}
-                        onClick={() => current().onApiKey()}
-                      />
-                    </Show>
+                    <For
+                      each={provider().apiKeyProviders}
+                      keyed={(apiKeyProvider) => apiKeyProvider}
+                    >
+                      {(apiKeyProvider, index) => (
+                        <LoginOption
+                          buttonRef={(element) => {
+                            if (index() === 0) {
+                              props.controller.setApiKeyChoice(element);
+                            }
+                          }}
+                          label={
+                            provider().apiKeyProviders.length > 1
+                              ? t("modelProviders.login.apiKeyFor", {
+                                  provider: providerDisplayLabel(apiKeyProvider()),
+                                })
+                              : (provider().apiKeyLabel ?? t("modelProviders.status.apiKey"))
+                          }
+                          hint={t("modelProviders.login.apiKeyHint")}
+                          apiKey
+                          card
+                          disabled={current().disabled}
+                          onClick={() => current().onApiKey(apiKeyProvider())}
+                        />
+                      )}
+                    </For>
                   </section>
                 </>
               )}
@@ -309,7 +328,6 @@ function LoginOption(props: {
   hint?: string;
   provider?: string;
   apiKey?: boolean;
-  /** Connection methods are cards; catalog providers are plain rows. */
   card?: boolean;
   disabled: boolean;
   onClick: () => void;

@@ -7,11 +7,11 @@ read_when:
 title: "Configuration — agent workspace and bootstrap"
 ---
 
-`agents.defaults.*` keys for filesystem scope, bootstrap context injection, the context budget map, inbound image handling, and the agent timezone.
+Where an agent reads and writes files, what goes into its prompt at startup, how images are scaled, and which timezone it uses. Most keys live under `agents.defaults` and have a per-agent override under `agents.entries.<agentId>`.
 
 ## `agents.defaults.workspace`
 
-Default: `OPENCLAW_WORKSPACE_DIR` when set, otherwise `<state-dir>/workspace`. This is `~/.openclaw/workspace` for the default install and `~/.openclaw-<profile>/workspace` for a named profile. A custom `OPENCLAW_STATE_DIR` keeps the workspace under that state directory.
+Default: `OPENCLAW_WORKSPACE_DIR` when set, otherwise `<state-dir>/workspace`. That is `~/.openclaw/workspace` for a default install and `~/.openclaw-<profile>/workspace` for a named profile.
 
 ```json5
 {
@@ -19,29 +19,22 @@ Default: `OPENCLAW_WORKSPACE_DIR` when set, otherwise `<state-dir>/workspace`. T
 }
 ```
 
-An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WORKSPACE_DIR`. A sole agent uses this path directly. In a multi-agent fleet, agents without their own `workspace` use an agent-id subdirectory so no implicit owner claims the shared root.
+This key wins over `OPENCLAW_WORKSPACE_DIR`. A single agent uses the path directly. With several agents, each one without its own `workspace` uses a subdirectory named after its agent id.
 
 ## `agents.defaults.workspaceFileMode`
 
 Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
 `agents.entries.<agentId>.workspaceFileMode`.
 
-Controls newly created memory-core `DREAMS.md`, `MEMORY.md`, and
-`memory/dreaming/` reports. Existing file modes are preserved. Unset means exact
-mode `0600`; an explicit value is restricted by the writing host's umask
-(`"0660"` with umask `022` becomes `0640`), including remote execution hosts.
-Daily memory, the `memory/.dreams/` session corpus, credentials, configuration,
-logs, and other state remain private.
-
-Operators must provision directory traversal and default ACLs separately; this
-option does not repair directory access. See [Sharing generated memory
-files](/concepts/agent-workspace#sharing-generated-memory-files).
+Plugins can read this setting. Bundled memory ignores it, and files under
+`memory/session-backfill/` are always `0600`. Stable releases through
+`2026.12.15` also use it for Dreaming output. See
+[Existing Dreaming data](/concepts/memory#existing-dreaming-data).
 
 ## `agents.defaults.cwd`
 
-Optional working directory for agent reply runs. Use it to run coding tools in an
-existing repository while bootstrap files (`AGENTS.md`, `SOUL.md`) and memory stay
-in the managed agent workspace.
+Optional working directory for agent runs. Use it to work in an existing
+repository while `AGENTS.md`, `SOUL.md`, and memory stay in the agent workspace.
 
 ```json5
 {
@@ -52,16 +45,14 @@ in the managed agent workspace.
 }
 ```
 
-Session-spawned working directories take precedence, then `agents.entries.*.cwd`,
-then `agents.defaults.cwd`. When none is set, tools use the agent workspace.
-Paths expand `~` like `workspace`; relative paths resolve against the Gateway
-process working directory. A distinct working directory requires an unsandboxed
-run; sandboxed runs reject it. When the directories differ, the system prompt
-identifies their separate roles so deliverables stay in the working directory.
+The first match wins: the session's own working directory,
+`agents.entries.*.cwd`, then `agents.defaults.cwd`. Otherwise tools use the agent
+workspace. Paths accept `~`. Relative paths resolve against the Gateway's working directory.
+Sandboxed runs reject a `cwd` that differs from the workspace.
 
 ## `agents.defaults.repoRoot`
 
-Optional repository root shown in the system prompt's Runtime line. If unset, OpenClaw auto-detects by walking upward from the workspace.
+Optional repository root shown in the system prompt. If unset, OpenClaw searches upward from the workspace.
 
 ```json5
 {
@@ -71,8 +62,7 @@ Optional repository root shown in the system prompt's Runtime line. If unset, Op
 
 ## `agents.defaults.skills`
 
-Optional default skill allowlist for agents that do not set
-`agents.entries.*.skills`.
+Optional skill allowlist for agents that do not set `agents.entries.*.skills`.
 
 ```json5
 {
@@ -88,15 +78,15 @@ Optional default skill allowlist for agents that do not set
 }
 ```
 
-- Omit `agents.defaults.skills` for unrestricted skills by default.
-- Omit `agents.entries.*.skills` to inherit the defaults.
-- Set `agents.entries.*.skills: []` for no skills.
-- A non-empty `agents.entries.*.skills` list is the final set for that agent; it
-  does not merge with defaults.
+- Omit `agents.defaults.skills` to allow all skills by default.
+- An agent's own `skills` list replaces the defaults. It does not merge with them.
+- `agents.entries.*.skills: []` allows no skills.
 
 ## `agents.defaults.skipBootstrap`
 
-Disables automatic creation of workspace bootstrap files (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`), not injection of existing files. For the embedded runtime, use `contextInjection: "never"` to disable injection, unless overridden per agent.
+Stops OpenClaw from creating `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, and `BOOTSTRAP.md`. Existing files are still added to the prompt. To stop that too, set `contextInjection: "never"`.
+
+`openclaw agent --local` and `openclaw agent exec` never create these files in the agent workspace. The first Gateway or chat run does. A sandbox with `workspaceAccess: "none"` gets its own copy unless `skipBootstrap` is set.
 
 ```json5
 {
@@ -106,7 +96,7 @@ Disables automatic creation of workspace bootstrap files (`AGENTS.md`, `SOUL.md`
 
 ## `agents.defaults.skipOptionalBootstrapFiles`
 
-Skips creation of selected optional workspace files while still writing required bootstrap files (`AGENTS.md`, `BOOTSTRAP.md`). Valid values: `SOUL.md`, `USER.md`, and `IDENTITY.md` (`HEARTBEAT.md` is accepted but a no-op since heartbeat context moved to cron monitor scratch).
+Skips selected optional files: `SOUL.md`, `USER.md`, and `IDENTITY.md`. `AGENTS.md` and `BOOTSTRAP.md` are still created. `HEARTBEAT.md` is accepted but has no effect.
 
 ```json5
 {
@@ -120,11 +110,13 @@ Skips creation of selected optional workspace files while still writing required
 
 ## `agents.defaults.contextInjection`
 
-Controls workspace bootstrap-file injection in the embedded runtime. Default: `"always"`. These modes do not control CLI-backed prompt preparation or prevent an agent from reading files with tools.
+Controls when bootstrap files go into the embedded runtime's prompt. It does not affect CLI backends or stop an agent from reading the files with tools.
 
-- `"always"`: use normal workspace bootstrap injection, subject to the run's context mode and file filters.
-- `"continuation-skip"`: eligible continuation turns after a successful turn that delivered workspace context skip bootstrap re-injection, including workspaces whose setup is already complete. Failed, aborted, lightweight, cron, and heartbeat turns do not record completion; unreadable files are retried on the next turn. Pending full-bootstrap setup and post-compaction retries still use normal context resolution.
-- `"never"`: disable workspace bootstrap and context-file injection on every turn, including heartbeat and compaction-recovery turns. Use this for embedded agents with specialized bootstrap-free workflows.
+| Value                 | Behavior                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `"always"` (default)  | Adds bootstrap files on every normal turn.                                                                               |
+| `"continuation-skip"` | Skips repeat checks once a turn has delivered the files. An edited, added, or deleted file still takes effect next turn. |
+| `"never"`             | Never adds bootstrap or context files.                                                                                   |
 
 ```json5
 {
@@ -132,14 +124,13 @@ Controls workspace bootstrap-file injection in the embedded runtime. Default: `"
 }
 ```
 
-Per-agent override: `agents.entries.*.contextInjection`. Omitted values inherit
-`agents.defaults.contextInjection`.
+Per-agent override: `agents.entries.*.contextInjection`.
 
 ## `agents.defaults.bootstrapMaxChars`
 
-Max characters per workspace bootstrap file before truncation. Default: `20000`.
-Exception: `USER.md` has a fixed 4,000-character cap; this setting can only
-lower it for `USER.md`, never raise it. See [User model](/concepts/user-model).
+Maximum characters per bootstrap file. Default: `20000`. `USER.md` is always
+capped at 4,000 characters. This setting can only lower that cap. See
+[User model](/concepts/user-model).
 
 ```json5
 {
@@ -147,12 +138,11 @@ lower it for `USER.md`, never raise it. See [User model](/concepts/user-model).
 }
 ```
 
-Per-agent override: `agents.entries.*.bootstrapMaxChars`. Omitted values inherit
-`agents.defaults.bootstrapMaxChars`.
+Per-agent override: `agents.entries.*.bootstrapMaxChars`.
 
 ## `agents.defaults.bootstrapTotalMaxChars`
 
-Max total characters injected across all workspace bootstrap files. Default: `60000`.
+Maximum total characters across all bootstrap files. Default: `60000`.
 
 ```json5
 {
@@ -160,16 +150,14 @@ Max total characters injected across all workspace bootstrap files. Default: `60
 }
 ```
 
-Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`. Omitted values
-inherit `agents.defaults.bootstrapTotalMaxChars`.
+Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`.
 
 ## `agents.entries.*.sharedUserDir`
 
-Directory holding a `USER.md` that several agents share. When set, the agent
-loads that file in place of its workspace `USER.md`. Agents without it keep
-their workspace file. The workspace path guard is unchanged: the directory is
-read only for bootstrap and is not exposed to workspace file tools. See
-[One USER.md for several agents](/concepts/user-model#one-usermd-for-several-agents).
+Directory with a `USER.md` that several agents share. The agent loads that file
+instead of its workspace `USER.md`. Workspace file tools cannot reach the
+directory. See
+[One USER.md for several agents](/concepts/user-model#one-user-md-for-several-agents).
 
 ```json5
 {
@@ -184,9 +172,8 @@ read only for bootstrap and is not exposed to workspace file tools. See
 
 ## Per-agent bootstrap profile overrides
 
-Use per-agent bootstrap profile overrides when one agent needs different prompt
-injection behavior from the shared defaults. Omitted fields inherit from
-`agents.defaults`.
+Set these fields on one agent to change them for that agent only. Omitted fields
+inherit from `agents.defaults`.
 
 ```json5
 {
@@ -209,27 +196,24 @@ injection behavior from the shared defaults. Omitted fields inherit from
 
 ## Bootstrap truncation notice
 
-When bootstrap context is truncated, OpenClaw always injects a concise
-agent-visible notice into the system prompt saying some bootstrap files were
-truncated and to read the affected files directly. This notice is built in
-and not configurable, and it deliberately omits per-file diagnostics: file
-names, raw vs injected counts, and limit causes stay in diagnostics such as
-context/status reports and logs.
+When files are truncated, the system prompt tells the agent to read them
+directly. You cannot turn this off. File names and character counts appear in
+context reports and logs.
 
-## Context budget ownership map
+<a id="context-budget-ownership-map" />
 
-OpenClaw has multiple high-volume prompt/context budgets, and they are
-intentionally split by subsystem instead of all flowing through one generic
-knob.
+## Context budgets
 
-| Budget                                                         | Covers                                                                                                                                                          |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents.defaults.bootstrapMaxChars` / `bootstrapTotalMaxChars` | Normal workspace bootstrap injection                                                                                                                            |
-| `agents.defaults.startupContext.*`                             | One-shot reset/startup model-run prelude, including recent daily `memory/*.md` files. Bare chat `/new` and `/reset` are acknowledged without invoking the model |
-| `skills.limits.*`                                              | The compact skills list injected into the system prompt                                                                                                         |
-| `agents.defaults.contextLimits.*`                              | Bounded runtime excerpts and injected runtime-owned blocks                                                                                                      |
+Each kind of injected context has its own limit:
 
-Matching per-agent overrides:
+| Keys                                                           | Limits                                                                       |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `agents.defaults.bootstrapMaxChars` / `bootstrapTotalMaxChars` | Workspace bootstrap files                                                    |
+| `agents.defaults.startupContext.*`                             | Context for the first model run after a reset, including recent daily memory |
+| `skills.limits.*`                                              | The skills list in the system prompt                                         |
+| `agents.defaults.contextLimits.*`                              | Memory excerpts and other runtime context                                    |
+
+Per-agent overrides:
 
 - `agents.entries.*.skillsLimits.maxSkillsPromptChars`
 - `agents.entries.*.contextInjection`
@@ -239,9 +223,9 @@ Matching per-agent overrides:
 
 ### `agents.defaults.startupContext`
 
-Controls the first-turn startup prelude injected on reset/startup model runs.
-Bare chat `/new` and `/reset` commands acknowledge the reset without invoking
-the model, so they do not load this prelude.
+Context added to the first model run after a reset, including recent daily
+`memory/*.md` files. `/new` and `/reset` on their own do not call the model, so
+they do not load it.
 
 ```json5
 {
@@ -262,34 +246,26 @@ the model, so they do not load this prelude.
 
 ### `agents.defaults.contextLimits`
 
-Shared defaults for bounded runtime context surfaces.
-
 ```json5
 {
   agents: {
     defaults: {
       contextLimits: {
         memoryGetMaxChars: 12000,
-        postCompactionMaxChars: 1800,
       },
     },
   },
 }
 ```
 
-- `memoryGetMaxChars`: default `memory_get` excerpt cap before truncation
-  metadata and continuation notice are added.
-- When `memory_get` omits `lines`, OpenClaw uses a built-in 120-line window and
-  then applies `memoryGetMaxChars`.
-- Live tool results use a model-context auto cap: `16000` chars below 100K
-  tokens, `32000` chars at 100K+ tokens, and `64000` chars at 200K+ tokens.
-- `postCompactionMaxChars`: AGENTS.md excerpt cap used during post-compaction
-  refresh injection.
+- `memoryGetMaxChars`: maximum characters in a `memory_get` excerpt. When a call
+  omits `lines`, it reads up to 120 lines first.
+- Tool results have an automatic cap: 16,000 characters below 100K tokens of
+  model context, 32,000 from 100K, and 64,000 from 200K.
 
 ### `agents.entries.*.contextLimits`
 
-Per-agent override for the shared `contextLimits` knobs. Omitted fields inherit
-from `agents.defaults.contextLimits`.
+Per-agent override. Omitted fields inherit from `agents.defaults.contextLimits`.
 
 ```json5
 {
@@ -310,8 +286,8 @@ from `agents.defaults.contextLimits`.
 
 ### `skills.limits.maxSkillsPromptChars`
 
-Global cap for the compact skills list injected into the system prompt. This
-does not affect reading `SKILL.md` files on demand.
+Maximum characters in the skills list in the system prompt. It does not limit
+reading `SKILL.md` files.
 
 ```json5
 {
@@ -321,7 +297,7 @@ does not affect reading `SKILL.md` files on demand.
 
 ### `agents.entries.*.skillsLimits.maxSkillsPromptChars`
 
-Per-agent override for the skills prompt budget.
+Per-agent override for the skills list limit.
 
 ```json5
 {
@@ -335,11 +311,8 @@ Per-agent override for the skills prompt budget.
 
 ## `agents.defaults.imageMaxDimensionPx`
 
-Max pixel size for the longest image side in transcript/tool image blocks before provider calls.
-Default: `1200`.
-
-Lower values usually reduce vision-token usage and request payload size for screenshot-heavy runs.
-Higher values preserve more visual detail.
+Maximum length in pixels of an image's longest side. Default: `1200`. Lower
+values use fewer tokens. Higher values keep more detail.
 
 ```json5
 {
@@ -349,17 +322,14 @@ Higher values preserve more visual detail.
 
 ## `agents.defaults.imageQuality`
 
-Image-tool compression/detail preference for images loaded from file paths, URLs, and media references.
-Default: `auto`.
+Detail level for images the image tool loads from paths, URLs, and media references.
 
-OpenClaw adapts the resize ladder to the selected image model. For example, Claude Opus 4.8, OpenAI GPT-6 Astra, Qwen VL, and hosted Llama 4 vision models can use larger images than older/default high-detail vision paths, while multi-image turns are compressed more aggressively in `auto` mode to control token and latency cost.
-
-Values:
-
-- `auto`: adapt to model limits and image count.
-- `efficient`: prefer smaller images for lower token and byte usage.
-- `balanced`: use the standard middle-ground ladder.
-- `high`: preserve more detail for screenshots, diagrams, and document images.
+| Value            | Behavior                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `auto` (default) | Adapts to the model's limits and the number of images. Several images are compressed more. |
+| `efficient`      | Smaller images, fewer tokens.                                                              |
+| `balanced`       | A middle ground.                                                                           |
+| `high`           | Keeps more detail for screenshots, diagrams, and documents.                                |
 
 ```json5
 {
@@ -369,8 +339,8 @@ Values:
 
 ## `agents.defaults.userTimezone`
 
-Timezone for message envelopes, queued system events, and the system prompt's local
-date context. Falls back to the host timezone.
+Timezone for message timestamps, system events, and the date in the system
+prompt. Defaults to the host timezone.
 
 ```json5
 {

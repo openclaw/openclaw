@@ -33,7 +33,8 @@ struct ChatInlineNarrationRegressionTests {
 
     private static func project(_ messages: [OpenClawChatMessage]) -> [ChatTranscriptRow] {
         ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages)), runWorking: false)
+            ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: messages).answeredByOpenAI()),
+            runWorking: false)
     }
 
     private static func workID(_ row: ChatTranscriptRow) -> UUID? {
@@ -42,11 +43,7 @@ struct ChatInlineNarrationRegressionTests {
     }
 
     private static func message(_ text: String, phase: String) -> OpenClawChatMessage {
-        OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: text)],
-            timestamp: nil,
-            phase: phase)
+        testChatText(role: "assistant", text: text, at: nil, phase: phase)
     }
 
     private static func work(_ id: String) -> OpenClawChatMessage {

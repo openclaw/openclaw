@@ -1,26 +1,44 @@
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { threadId, Worker } from "node:worker_threads";
+import { pathToFileURL } from "node:url";
+import { MessageChannel, threadId, Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createGatewayChatMetadataLifecycle } from "../gateway/server-chat-metadata-lifecycle.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
+import { requestModelsList } from "../gateway/server-methods/models-list-result.openai-routes.test-support.js";
 import { registerGatewayModelCatalogPrivateAccess } from "../gateway/server-model-catalog-auth.js";
-import { loadPreparedGatewayModelCatalogSnapshot } from "../gateway/server-model-catalog.js";
+import {
+  loadGatewayModelCatalogSnapshot as loadPublicModelCatalogSnapshot,
+  loadPreparedGatewayModelCatalogSnapshot,
+  readPreparedGatewayModelCatalogOwnerSnapshot,
+} from "../gateway/server-model-catalog.js";
+import { createGatewayRequestContext } from "../gateway/server-request-context.js";
+import { makeContextParams } from "../gateway/server-request-context.test-support.js";
+import { createGatewaySidecarStopOwner } from "../gateway/server-sidecar-owners.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { unregisterResolvedAgentDir } from "./agent-dir-registry.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { isPendingOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
-import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
+import {
+  ensureAuthProfileStoreAsync,
+  saveAuthProfileStore,
+} from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import { stubCatalogEnv } from "./prepared-model-catalog-worker.shared.test-support.js";
@@ -112,7 +130,6 @@ const saveProfiles = (
 
 async function createReadyWorkerFixture(spinMs = 0) {
   const fixture = await createStaticSnapshot(spinMs);
-  // Warm the worker without running discovery hooks.
   await requestAuth(fixture.snapshot, []);
   expect(fs.existsSync(fixture.marker)).toBe(false);
   return fixture;
@@ -121,6 +138,40 @@ async function createReadyWorkerFixture(spinMs = 0) {
 describe("prepared model catalog worker boundary", () => {
   beforeEach(() => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
+  });
+
+  it("starts the built catalog worker without initializing the default inference runtime", async ({
+    signal,
+  }) => {
+    const source = `
+      import { workerData } from "node:worker_threads";
+      const initialized = () => Object.hasOwn(globalThis, Symbol.for("openclaw.ai.defaultRuntime"));
+      await import(workerData.entry);
+      const cold = initialized();
+      await import(workerData.runtime);
+      workerData.result.postMessage([cold, initialized()]);
+    `;
+    const runtime = createRequire(import.meta.url).resolve("@openclaw/ai/internal/runtime");
+    const { port1, port2 } = new MessageChannel();
+    const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
+      execArgv: [],
+      workerData: {
+        entry: new URL("../../dist/agents/prepared-model-catalog.worker.js", import.meta.url).href,
+        runtime: pathToFileURL(runtime).href,
+        result: port2,
+      },
+      transferList: [port2],
+    });
+    try {
+      const [states] = await withinTest(
+        Promise.race([once(port1, "message"), once(worker, "exit")]),
+        signal,
+      );
+      expect(states).toEqual([false, true]);
+    } finally {
+      port1.close();
+      await worker.terminate();
+    }
   });
 
   it("keeps explicit read-only full inventories discoverable without a runtime registry", async () => {
@@ -149,7 +200,6 @@ describe("prepared model catalog worker boundary", () => {
     retireAfterTest(() => {
       unregisterResolvedAgentDir({ agentId: "main", agentDir, env: fixture.env });
     });
-    // The fixture harness retires published owners and joins their workers before cleanup.
     const snapshot = await publishPreparedModelRuntimeSnapshot(input, { catalogMode: "static" });
     const modelCatalog = await loadCompletedFullCatalog(snapshot);
     expect(modelCatalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
@@ -177,6 +227,108 @@ describe("prepared model catalog worker boundary", () => {
     await expect(project()).resolves.toMatchObject(expectedOwner);
   });
 
+  it("settles models.list follow-up reads after real worker external-auth discovery", async ({
+    signal,
+  }) => {
+    const fixture = await createCatalogFixture(
+      makeTempDir,
+      0,
+      {},
+      {
+        receiptBroadcastName: receipts.broadcastName,
+      },
+    );
+    stubCatalogEnv(fixture.env);
+    const config: OpenClawConfig = {
+      ...fixture.config,
+      agents: {
+        ...fixture.config.agents,
+        entries: {
+          main: { agentDir: fixture.agentDir, workspace: fixture.workspaceDir },
+        },
+      },
+    };
+    saveProfiles(fixture.agentDir, {
+      ...(await ensureAuthProfileStoreAsync(fixture.agentDir, { config, readOnly: true })).profiles,
+      [EXTERNAL_AUTH_PROFILE_ID]: {
+        type: "oauth",
+        provider: PROVIDER_ID,
+        access: "startup-not-real",
+        refresh: "startup-refresh-not-real",
+        expires: Date.now() + 60_000,
+      },
+    });
+    await refreshPreparedModelRuntimeSnapshots(config, {
+      gatewayLifecycle: true,
+      catalogMode: "static",
+    });
+    const snapshot = getPreparedModelRuntimeSnapshot({
+      config,
+      agentId: "main",
+      agentDir: fixture.agentDir,
+    })!;
+    const settled = createDeferred();
+    const broadcast = vi.fn((event: string) => {
+      const catalog = snapshot.readFullModelCatalog?.();
+      if (
+        event === "chat.metadata.changed" &&
+        !catalog?.pendingProviders?.length &&
+        catalog?.entries.some(({ id }) => id === "plugin-generation-v1")
+      ) {
+        settled.resolve();
+      }
+    });
+    const contextParams = makeContextParams({ broadcast });
+    const lifecycle = await createGatewayChatMetadataLifecycle({
+      getConfig: () => config,
+      log: contextParams.log,
+    });
+    const loader = (params?: Parameters<typeof loadPublicModelCatalogSnapshot>[0]) =>
+      loadPublicModelCatalogSnapshot({ ...params, getConfig: () => config });
+    registerGatewayModelCatalogPrivateAccess(loader, {
+      loadDeferred: (params) =>
+        loadPreparedGatewayModelCatalogSnapshot({ ...params, getConfig: () => config }),
+      readPrepared: (params) =>
+        readPreparedGatewayModelCatalogOwnerSnapshot({ ...params, getConfig: () => config }),
+    });
+    const context = createGatewayRequestContext({
+      ...contextParams,
+      runtime: { ...contextParams.runtime, loadGatewayModelCatalogSnapshot: loader },
+      chatMetadataLifecycle: lifecycle,
+    });
+    context.getRuntimeConfig = context.getCommittedRuntimeConfig = () => config;
+    const sidecars = createGatewaySidecarStopOwner();
+    retireAfterTest(() => sidecars.stop());
+    await lifecycle.attachContext(context, sidecars.publish);
+    broadcast.mockClear();
+    await using held = heldDiscovery(fixture);
+    const request = () => requestModelsList(context, { agentId: "main", view: "all" });
+    const pending = held.track(request());
+    await held.entered(pending, signal);
+    expect(await pending).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ pendingProviders: expect.arrayContaining([PROVIDER_ID]) }),
+      undefined,
+    );
+    held.release();
+    await withinTest(settled.promise, signal);
+    const discovery = fs.readFileSync(fixture.marker, "utf8");
+    expect(discovery).toBe("start\ndone\n");
+    broadcast.mockClear();
+    for (let read = 0; read < 2; read++) {
+      const response = await request();
+      expect(response.mock.calls[0]?.[0]).toBe(true);
+      const result = structuredClone(response.mock.calls[0]?.[1]);
+      expect(result).toMatchObject({
+        models: expect.arrayContaining([catalogEntry("plugin-generation-v1")]),
+      });
+      expect(result).not.toHaveProperty("pendingProviders");
+      await nextTurn();
+      expect(fs.readFileSync(fixture.marker, "utf8")).toBe(discovery);
+      expect(broadcast).not.toHaveBeenCalled();
+    }
+  });
+
   it("keeps unaffected workers live across scoped sibling reloads", async ({ signal }) => {
     const fixture = await createCatalogFixture(
       makeTempDir,
@@ -184,7 +336,6 @@ describe("prepared model catalog worker boundary", () => {
       {},
       { receiptBroadcastName: receipts.broadcastName },
     );
-    // Configured publication reads the parent environment, unlike explicit fixture builds.
     stubCatalogEnv(fixture.env);
     const siblingDir = path.join(fixture.root, "sibling-agent");
     const configWithSiblingPolicy = (ask: "off" | "always") =>
@@ -366,7 +517,6 @@ describe("prepared model catalog worker boundary", () => {
       const reason = new Error("catalog generation superseded");
       fixture.retire(reason);
       await nextTurn();
-      // Against the old owner, keep the response held through actual worker exit.
       await terminate.mock.results[0]?.value;
       expect(terminate).not.toHaveBeenCalled();
       fixture.releaseResponse();
@@ -449,11 +599,17 @@ describe("prepared model catalog worker boundary", () => {
     };
     const expectAvailability = (
       result: Awaited<ReturnType<typeof projectModels>>,
-      available: boolean,
-    ) =>
-      expect(result.result.models).toContainEqual(
-        expect.objectContaining({ id: "durable-model", available }),
-      );
+      available: boolean | undefined,
+    ) => {
+      const model = result.result.models.find(({ id }) => id === "durable-model");
+      expect(model).toBeDefined();
+      if (available === undefined) {
+        expect(model).not.toHaveProperty("available");
+        expect(model).not.toHaveProperty("unavailableReason");
+      } else {
+        expect(model).toHaveProperty("available", available);
+      }
+    };
     const profileId = `${DURABLE_AUTH_PROVIDER_ID}:default`;
     const writeDurableProfile = (key?: string, usageStats?: AuthProfileStore["usageStats"]) => {
       saveProfiles(
@@ -512,7 +668,7 @@ describe("prepared model catalog worker boundary", () => {
     writeDurableProfile();
     const removed = await projectModels();
     expectCatalogAuth(fixture.snapshot, DURABLE_AUTH_PROVIDER_ID).toBe("missing");
-    expectAvailability(removed, false);
+    expectAvailability(removed, undefined);
     expect(removed.projected.authStore).toBeDefined();
     expect(removed.projected.authStore?.profiles[profileId]).toBeUndefined();
     fixture.supersede();
@@ -551,7 +707,6 @@ describe("prepared model catalog worker boundary", () => {
   ] as const)(
     "auth-refresh worker request scopes native login/logout to explicit sharing (nativeOwner=%s, homeScope=%s)",
     async (nativeOwner, homeScope) => {
-      // Ambient OpenAI auth would make the route available before the staged login.
       vi.stubEnv("OPENAI_API_KEY", undefined);
       const codexHome = makeTempDir("openclaw-models-list-codex-");
       fs.writeFileSync(
@@ -637,7 +792,6 @@ describe("prepared model catalog worker boundary", () => {
     const catalog = work.track(loadCompletedFullCatalog(fixture.snapshot));
     const accepted: ReturnType<typeof loadPreparedModelRuntimeAuth>[] = [];
     await work.entered(catalog, signal);
-    // Alternating scopes reach the worker instead of sharing the latest auth request.
     for (let index = 0; index < 127; index += 1) {
       const auth = work.track(
         requestAuth(

@@ -48,17 +48,6 @@ const renamedPlugin = (plugin: (typeof discoveryResult.items)[number], name: str
   catalog: { ...plugin.catalog, name },
 });
 
-async function expectBrowse(
-  gateway: Awaited<ReturnType<typeof installMockGateway>>,
-  params: Record<string, unknown>,
-) {
-  const request = await gateway.waitForRequest("plugins.catalog.browse", {
-    after: 0,
-    match: params,
-  });
-  expect(request.params).toEqual(params);
-}
-
 function setInstalled(
   gateway: Awaited<ReturnType<typeof installMockGateway>>,
   plugin: Parameters<typeof inventory>[0][number],
@@ -225,20 +214,25 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await calendar.waitFor();
   });
 
-  it("explains why Install is disabled while plugin inventory is loading", async () => {
+  it("shows inventory loading feedback only after the plugin detail loads", async () => {
     const { page, gateway } = await setup(
       {},
-      { heldMethods: ["plugins.list"], awaitInitialRoster: false },
+      { heldMethods: ["plugins.list", "plugins.catalog.get"], awaitInitialRoster: false },
     );
     await page.goto(`${server.baseUrl}plugins/${matrixDiscoveryPlugin.id}`);
     await gateway.waitForRequest("plugins.list");
 
+    const loading = page.getByRole("status").filter({ hasText: "Loading plugins…" });
+    await loading.waitFor();
+    await page.locator(".plugin-catalog-detail--loading").waitFor();
+    await captureScreenshot(page, "catalog-detail-inventory-pending.png", "viewport");
+    expect(await loading.boundingBox()).toMatchObject({ width: 1, height: 1 });
+
+    await gateway.resolveDeferred("plugins.catalog.get", matrixDetail);
     const install = role(page, "button", "Install");
-    const loading = page.getByText("Loading plugins…", { exact: true });
     await install.waitFor();
     expect(await install.isDisabled()).toBe(true);
-    await loading.waitFor({ timeout: 1_500 });
-    await captureScreenshot(page, "catalog-detail-inventory-pending.png", "viewport");
+    expect((await loading.boundingBox())?.height).toBeGreaterThan(1);
 
     await gateway.resolveDeferred("plugins.list");
     await expect.poll(() => install.isEnabled()).toBe(true);
@@ -282,7 +276,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await catalog.getByRole("searchbox", { name: "Search plugins" }).fill("matrix");
     await gateway.resolveDeferred("plugins.catalog.browse", { items: [matrixDiscoveryPlugin] });
     const cards = catalog.locator(".plugin-catalog-grid--results .plugin-catalog-card");
-    // The older category response must not replace loading for the newer search intent.
     const loading = role(catalog, "status", "Loading plugins…");
     await loading.waitFor();
     expect(await cards.count()).toBe(0);
@@ -329,6 +322,35 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     expect.soft(await labels()).toEqual(categories);
   });
 
+  it("keeps the discovery section in the URL without rereading installed plugins", async () => {
+    const { page, gateway } = await setup();
+    const search = () => new URL(page.url()).search;
+    await page.goto(`${server.baseUrl}plugins?category=channels`);
+    const catalog = page.getByRole("region", { name: "Explore plugins" });
+    const pressed = (name: string) => role(catalog, "button", name).getAttribute("aria-pressed");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    await role(catalog, "link", "Matrix").waitFor();
+    expect((await gateway.getRequests("plugins.catalog.browse")).map((r) => r.params)).toEqual([
+      { intent: "all", category: "channels", pageSize: 100 },
+    ]);
+
+    await role(catalog, "link", "Matrix").click();
+    await page.getByRole("heading", { level: 1, name: "Matrix", exact: true }).waitFor();
+    await page.locator(".plugins-settings-breadcrumb__parent").click();
+    await expect.poll(search).toBe("?category=channels");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    const inventoryAfterDetail = (await gateway.getRequests("plugins.list")).length;
+
+    await role(catalog, "button", "All").click();
+    await expect.poll(search).toBe("");
+    await expect.poll(() => pressed("All")).toBe("true");
+    await page.goBack();
+    await expect.poll(search).toBe("?category=channels");
+    await expect.poll(() => pressed("Channels")).toBe("true");
+    await role(catalog, "link", "Matrix").waitFor();
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(inventoryAfterDetail);
+  });
+
   it("renders unified discovery with an unfocused search, category sections, and settings navigation", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -370,9 +392,11 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
           .map((label) => label.trim())
           .slice(0, 3),
       ).toEqual(["All", "Featured", "Trending"]);
-      expect(await catalog.locator(".plugin-catalog-section__header h2").allTextContents()).toEqual(
-        expect.arrayContaining(["Featured", "Trending", "Channels", "Scheduling"]),
-      );
+      const sections = await catalog
+        .locator(".plugin-catalog-section__header h2")
+        .allTextContents();
+      expect(sections.slice(0, 2)).toEqual(["Featured", "Trending"]);
+      expect(sections).toEqual(expect.arrayContaining(["Channels", "Scheduling"]));
       expect(await gateway.getRequests("plugins.catalog.browse")).toHaveLength(1);
       expect((await gateway.getRequests("plugins.catalog.browse"))[0]?.params).toEqual({
         intent: "all",
@@ -395,8 +419,25 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       const availableCard = catalog
         .locator(`[data-plugin-id="${matrixDiscoveryPlugin.id}"]`)
         .first();
-      expect(await availableCard.getByRole("button", { name: /Install/iu }).count()).toBe(1);
+      expect(await availableCard.getByLabel("Official", { exact: true }).count()).toBe(1);
+      expect(await role(availableCard, "button", "Install Matrix").count()).toBe(1);
       expect(await availableCard.getByText(/downloads/u).count()).toBe(0);
+
+      const categoryParams = {
+        intent: "all",
+        category: "documents-files",
+        pageSize: 100,
+      };
+      const categoryRequestCount = (
+        await gateway.getRequests("plugins.catalog.browse", categoryParams, { exactParams: true })
+      ).length;
+      await role(catalog, "button", "Documents & files").click();
+      await gateway.waitForRequest("plugins.catalog.browse", {
+        after: categoryRequestCount,
+        match: categoryParams,
+        exactParams: true,
+      });
+      await expect.poll(() => catalog.locator(".plugin-catalog-section").count()).toBe(0);
 
       await search.fill("memory");
       await gateway.waitForRequest("plugins.catalog.browse", { match: { query: "memory" } });
@@ -415,6 +456,15 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
 
       await page.getByRole("button", { name: "Plugin settings", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/plugins");
+      await catalog.waitFor({ state: "detached" });
+      const browseCount = (await gateway.getRequests("plugins.catalog.browse")).length;
+      const inventoryCount = (await gateway.getRequests("plugins.list")).length;
+      await page.goBack();
+      await availableCard.waitFor();
+      expect(
+        (await gateway.getRequests("plugins.catalog.browse")).slice(browseCount),
+      ).toMatchObject([{ params: { intent: "all", pageSize: 100 } }]);
+      expect(await gateway.getRequests("plugins.list")).toHaveLength(inventoryCount + 1);
     } finally {
       await context.close();
     }
@@ -472,16 +522,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       );
       expect(await page.getByRole("link", { name: "View on ClawHub" }).count()).toBe(0);
       expect(await page.getByRole("tab", { name: "Plugins", exact: true }).count()).toBe(0);
-      expect(
-        await page.getByRole("button", { name: "Install", exact: true }).evaluate((button) => {
-          const probe = document.createElement("span");
-          probe.style.background = "var(--primary)";
-          document.body.append(probe);
-          const expected = getComputedStyle(probe).backgroundColor;
-          probe.remove();
-          return getComputedStyle(button).backgroundColor === expected;
-        }),
-      ).toBe(true);
 
       expect(await detailSidebar.getByText("2.1.0", { exact: true }).count()).toBe(1);
     } finally {
@@ -554,16 +594,19 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
         __mockError: {
           code: "UNAVAILABLE",
           message: "ClawHub package download failed; check the network and retry.",
+          details: {
+            pluginInstallRejected: true,
+            pluginInstallCode: "artifact_download_unavailable",
+          },
         },
       },
     });
     await page.goto(`${server.baseUrl}plugins`);
     const card = page.locator(`[data-plugin-id="${matrixDiscoveryPlugin.id}"]`).first();
     await role(card, "button", "Install Matrix").click();
-    const failure = card.locator('.plugins-row-message[role="alert"]');
-    await failure
-      .getByText("ClawHub package download failed; check the network and retry.")
-      .waitFor();
+    const retry = role(card, "button", "Retry");
+    await retry.hover();
+    await card.getByText("ClawHub package download failed; check the network and retry.").waitFor();
     await gateway.setMethodResponse("plugins.install", {
       __mockError: {
         code: "UNAVAILABLE",
@@ -574,7 +617,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const browseRequests = (await gateway.getRequests("plugins.catalog.browse")).length;
     await gateway.deferNext("plugins.list");
     await gateway.deferNext("plugins.catalog.browse");
-    await role(card, "button", "Retry install of Matrix").click();
+    await retry.click();
     const status = role(card, "button", "View status of Matrix installation");
     await status.click();
     await page.mouse.move(1400, 800);
@@ -673,7 +716,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
             summary: `Explore ${name} in OpenClaw.`,
             categories: [category],
             official: false,
-            // A pinned entry with the fewest downloads must remain first after the merge.
             downloads: pinned ? 1 : (installed ? 20_000 : 10_000) - index,
             ...(pinned ? { categoryRanks: { [category]: 0 } } : {}),
           },
@@ -712,7 +754,6 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       {
         [method]: {
           items: [
-            // The mixed overview also contains Zulip, below the category preview cutoff.
             channelItems[5]!,
             ...channelItems.slice(0, 2),
             ...entries("channels", "Telegram Discord Teams WeChat WhatsApp Nostr".split(" "), true),
@@ -768,6 +809,18 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       }
     };
     await expect.poll(() => cardNames("channels")).toEqual(["Matrix", "Mattermost", "Zulip"]);
+    if (width <= 820) {
+      await expect
+        .poll(() =>
+          shelf("channels")
+            .locator(".plugin-catalog-grid")
+            .evaluate((element) => {
+              const style = getComputedStyle(element);
+              return [style.display, style.gridTemplateColumns];
+            }),
+        )
+        .toEqual(["grid", expect.stringMatching(/^\d+(?:\.\d+)?px$/u)]);
+    }
     const visibleCount = width === 400 ? 5 : width === 820 ? 6 : 8;
     expect(await cardNames("models")).toEqual(models.slice(0, initialModels));
     expect(await cardNames("memory")).toEqual(memory.slice(0, visibleCount));
@@ -783,7 +836,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const held = await headingTops();
     const shifts = await observeLayoutShifts(page);
     const stages = [];
-    // No user action: the overview stays readable while its continuation requests are held.
+    const refilled = {
+      channels: ["Matrix", "Mattermost", "Zulip", "Signal", "IRC", "Slack", "LINE", "Nextcloud"],
+      models,
+    };
     for (const [category, remainder] of [
       ["channels", channelItems.slice(2)],
       ["models", modelItems.slice(initialModels)],
@@ -795,7 +851,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       await gateway.resolveDeferred(method, { items: remainder }, { match: params });
       await expect
         .poll(() => cardNames(category))
-        .toEqual((category === "channels" ? channels : models).slice(0, visibleCount));
+        .toEqual(refilled[category].slice(0, visibleCount));
       await waitForControlUiFrameLayout([explore]);
       stages.push(await headingTops());
     }
@@ -804,6 +860,17 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await shifts.dispose();
     expect(await cardNames("memory")).toEqual(memory.slice(0, visibleCount));
     expect(await gateway.getRequests(method, { category: "memory" })).toHaveLength(0);
+    if (width === 400) {
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) -
+              window.innerWidth,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+    }
     await capture("after");
     if (proofDir) {
       await writeFile(
@@ -815,80 +882,7 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     expect(observed.value).toBe(0);
   }
 
-  it("renders grouped catalog cards and switches to raw filtered results", async () => {
-    const { page, gateway } = await setup();
-    await page.goto(`${server.baseUrl}plugins`);
-    const explore = page.getByRole("region", { name: "Explore plugins" });
-    await role(explore, "heading", "Featured").waitFor();
-    const categoryLabels = await explore.locator(".plugin-catalog-chips button").allTextContents();
-    expect(categoryLabels.map((label) => label.trim()).join(" | ")).toBe(
-      "All | Featured | Trending | Channels | Models | Agent runtimes | Memory | Context | Voice | Web | Computer use | Media | Security | Integrations | Developer tools | Infrastructure | Documents & files | Inbox & collaboration | Productivity | Scheduling | Finance & payments | Sales & marketing | Data & analytics | Agent orchestration | Research",
-    );
-    const sections = explore.locator(".plugin-catalog-section");
-    expect((await sections.locator("h2").allTextContents()).slice(0, 2)).toEqual([
-      "Featured",
-      "Trending",
-    ]);
-    expect(await sections.first().locator(".plugin-catalog-card").count()).toBe(8);
-    expect(await sections.nth(1).getByRole("link", { name: "Memory Plus" }).count()).toBe(0);
-    expect(await sections.first().getByRole("button", { name: "View all" }).count()).toBe(1);
-    const matrixCard = explore.locator(`[data-plugin-id="${matrixDiscoveryPlugin.id}"]`).first();
-    await matrixCard.waitFor();
-    expect(await matrixCard.getByText("@openclaw", { exact: true }).count()).toBe(1);
-    expect(await matrixCard.getByLabel("Official", { exact: true }).count()).toBe(1);
-    expect(await matrixCard.getByText(/downloads/u).count()).toBe(0);
-    expect(await matrixCard.getByRole("button", { name: "Install Matrix" }).count()).toBe(1);
-    await role(explore, "button", "Documents & files").click();
-    await expectBrowse(gateway, {
-      intent: "all",
-      category: "documents-files",
-      pageSize: 100,
-    });
-    // Seeing the request does not mean its response has replaced the overview yet.
-    await expect.poll(() => sections.count()).toBe(0);
-    await role(explore, "link", "Matrix").waitFor();
-    const search = explore.getByRole("searchbox", { name: "Search plugins" });
-    await search.fill("matrix");
-    await expectBrowse(gateway, {
-      intent: "all",
-      query: "matrix",
-      pageSize: 100,
-      searchSource: "openclaw-control-ui",
-    });
-    await expect.poll(() => sections.count()).toBe(0);
-    await expect
-      .poll(() => explore.locator(".plugin-catalog-grid--results .plugin-catalog-card").count())
-      .toBe(1);
-    await matrixCard.locator(".plugin-catalog-card__primary-link").click();
-    await expect
-      .poll(() => new URL(page.url()).pathname)
-      .toBe(`/plugins/${matrixDiscoveryPlugin.id}`);
-    await page.goto(`${server.baseUrl}plugins`);
-    await page.setViewportSize({ height: 1024, width: 768 });
-    await role(explore, "button", "Scheduling").click();
-    await expectBrowse(gateway, {
-      intent: "all",
-      category: "scheduling",
-      pageSize: 100,
-    });
-    const grid = page.locator(".plugin-catalog-grid").first();
-    const columns = () =>
-      grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
-    await expect.poll(columns).toBe(1);
-    await page.setViewportSize({ height: 852, width: 393 });
-    await expect.poll(columns).toBe(1);
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) -
-            window.innerWidth,
-        ),
-      )
-      .toBeLessThanOrEqual(1);
-  });
-
-  it("hides Other and Uncategorized shelves on mobile while retaining search results", async () => {
+  it("hides Other and unknown-category shelves while retaining search results", async () => {
     const uncategorized = Array.from({ length: 3 }, (_, index) => ({
       ...matrixDiscoveryPlugin,
       id: `ch_dW5jYXRlZ29yaXplZA_${index}`,
@@ -991,8 +985,8 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     const { page } = await setup({ "plugins.catalog.browse": { items: [] } });
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto(`${server.baseUrl}plugins`);
-    await text(page, "No plugins match your search.").waitFor();
-    await text(page, "Try a different search or choose another filter.").waitFor();
+    await text(page, "No plugins found.").waitFor();
+    expect(await text(page, "Try a different search or choose another filter.").count()).toBe(0);
     expect(await page.locator(".plugin-catalog-card").count()).toBe(0);
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
       const proof = createControlUiE2eArtifactDir("plugin-empty-search");

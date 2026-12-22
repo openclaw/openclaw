@@ -10,11 +10,7 @@ import * as gatewayService from "../../daemon/service.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import { gitReleaseSlot } from "../../infra/git-release-paths.js";
 import * as stale from "../../infra/restart-stale-pids.js";
-import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
 import { recordUpdateRunVerification } from "../../infra/update-run-ledger.js";
-import type { UpdateRunRecord } from "../../infra/update-run-record.js";
-import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
-import { updateRunReportInputFromResult } from "../../infra/update-run-report.js";
 import { isUpdateRunVerificationConfirmed } from "../../infra/update-run-verification.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -33,12 +29,12 @@ import { verifyUpdatedGateway } from "./update-command-verification.js";
 
 vi.mock("../../infra/update-run-ledger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-run-ledger.js")>()),
-  recordUpdateRunPhase: vi.fn(),
   recordUpdateRunStep: vi.fn(),
   recordUpdateRunVerification: vi.fn(),
 }));
-vi.mock("../../infra/update-run-report-health.js", () => ({
-  readUpdateRunReportHealth: vi.fn(async () => ({ kind: "unavailable" })),
+vi.mock("../../infra/update-run-write.async.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-write.async.js")>()),
+  recordUpdateRunPhaseAsync: vi.fn(),
 }));
 vi.mock("../../runtime.js", () => ({
   defaultRuntime: { log: vi.fn(), error: vi.fn() },
@@ -303,7 +299,6 @@ it("clears an earlier process's PID when the running service reports none", asyn
   restart.callGateway.mockImplementation(healthResponse(candidate.version, candidate.buildId));
   await listen();
   await verifyGateway({ opts: withRun("pidless-service"), requireRunningService: true });
-  // Observations merge into the run: an omitted PID would keep the previous Gateway's.
   const facts = vi.mocked(recordUpdateRunVerification).mock.calls.at(-1)?.[1];
   expect(facts).toMatchObject({ serviceRunning: true, runningVersion: candidate.version });
   expect(facts).toHaveProperty("pid", undefined);
@@ -312,9 +307,7 @@ it("clears an earlier process's PID when the running service reports none", asyn
 it.each([
   { refusal: "none", advice: "Rollback: reinstall OpenClaw 2026.9.1" },
   { refusal: "restart", advice: "Rollback: unavailable; update state was migrated" },
-  // Final recovery verifies again after rollback settled; the recorded refusal still holds.
   { refusal: "recorded", advice: "Rollback: unavailable; update state was migrated" },
-  // No pre-activation baseline (PostgreSQL state) proves nothing was migrated.
   { refusal: "unverified", advice: "Rollback: unavailable; rollback safety could not be verified" },
 ])(
   "offers the previous version only while rollback is allowed (refusal=$refusal)",
@@ -429,7 +422,6 @@ it.each([true, false])(
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mockProcessPlatform("linux");
     useService();
-    // The retained updater speaks an older protocol than the restarted Gateway.
     rpc.mockRejectedValue(restart.gatewayProtocolMismatchError());
     const inspecting = createDeferred();
     let completedInspections = Number(observed);
@@ -455,7 +447,6 @@ it.each([true, false])(
       vi.useRealTimers();
     }
     const deadline = "Gateway restart observation timed out during health-wait:port-inspection.";
-    // Before the first observation, the wait owner's placeholder carries no probe result.
     const message = observed
       ? `${deadline} Last health probe: protocol mismatch: Web app v5, Gateway v4, connection check min v3`
       : deadline;
@@ -467,7 +458,7 @@ it.each([true, false])(
   },
 );
 
-it("prefers a pending recovery observation over previously saved healthy facts", async () => {
+it("keeps a pending recovery observation unverified", async () => {
   result.status = "error";
   await expect(
     verifyGateway({
@@ -479,33 +470,13 @@ it("prefers a pending recovery observation over previously saved healthy facts",
       health: pendingHealth("still-starting", 19101),
     }),
   ).resolves.toMatchObject({ ok: false, stopReason: "still-starting" });
-  const saved: UpdateRunRecord["verification"] = {
-    versionMatch: true,
-    readyz: true,
-    settled: true,
-    runningVersion: "2026.9.5",
-    recovery: { serviceRestartSafe: true, service: "healthy", version: "2026.9.5" },
-  };
-  const input = updateRunReportInputFromResult(result);
-  expect(input.verification).toMatchObject({ readyz: false, settled: false });
-  expect(input.steps).toContainEqual(
+  expect(result.verification).toMatchObject({ readyz: false, settled: false });
+  expect(result.steps).toContainEqual(
     expect.objectContaining({
-      detail: expect.stringContaining("readiness is pending"),
+      advisory: expect.objectContaining({
+        message: expect.stringContaining("readiness is pending"),
+      }),
     }),
-  );
-  const publicReport = await prepareUpdateFailureReport(
-    {
-      attemptId: "pending-recovery",
-      result,
-      recordedRun: { runId: "pending-recovery", steps: input.steps, verification: saved },
-    },
-    { env: {}, stateDir: "/fixture/state" },
-  );
-  expect(publicReport.body).not.toContain("verified serving");
-  expect(publicReport.body).toContain("readiness is pending");
-  expect(readUpdateRunReportHealth).toHaveBeenLastCalledWith(
-    expect.objectContaining({ readyz: false, settled: false, port: 19101 }),
-    expect.anything(),
   );
 });
 
@@ -598,7 +569,6 @@ it("preserves Windows cold startup within the default update timeout", async () 
     { platform: "win32", readyAtMs },
   );
   restart.sleep.mockImplementation(async (delayMs) => {
-    // Advance the cold-loading interval without thousands of identical probes.
     restart.monotonicClock.nowMs +=
       restart.monotonicClock.nowMs === 0 ? Math.min(readyAtMs, budgetMs) : delayMs;
   });
@@ -766,7 +736,7 @@ async function gitReleaseRestart() {
   const verify = (gitReleaseRestartMode?: RestartParams["gitReleaseRestartMode"]) =>
     restartGateway({
       gitReleaseRestartMode,
-      requireRunningServiceAfterRestart: false, // The update did not stop the resident.
+      requireRunningServiceAfterRestart: false,
       opts: withRun("release-handoff", { assertCurrent: () => controller.signal.throwIfAborted() }),
       timeoutMs: 60_000,
       onVerified,
@@ -853,8 +823,6 @@ it.each([
     }
     using now = vi.spyOn(Date, "now").mockReturnValue(10_000);
     lease.mockReturnValue(incumbent);
-    // An older resident has no deferral receipt. Its listener changes after the lease
-    // wait gave up, just as the ordinary verifier begins inspecting the service.
     vi.mocked(service.readRuntime).mockImplementation(async () => {
       now.mockReturnValue(10_100);
       lease.mockReturnValue({

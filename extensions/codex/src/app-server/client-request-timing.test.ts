@@ -13,7 +13,6 @@ function read(harness: Harness, options: RequestOptions = {}, method = "thread/l
     method === "turn/start" ? { threadId: "held-turn", input: [] } : { limit: 1 },
     { timeoutMs: 1_000, ...options },
   );
-  // Teardown closes all fixture clients even if an assertion fails before a reply.
   void request.catch(() => undefined);
   return request;
 }

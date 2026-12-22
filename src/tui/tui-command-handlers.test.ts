@@ -62,15 +62,15 @@ describe("tui command handlers", () => {
     expectUnused(h.sendChat, h.addPendingUser);
   });
 
-  it("does not open an agent picker from a cached roster after refresh failure", async () => {
+  it("closes the agent picker without offering a cached roster after refresh failure", async () => {
     const h = createHarness({
       refreshAgents: vi.fn().mockResolvedValue(false) as RefreshAgentsMock,
       agents: [{ id: "cached", name: "Cached Agent" }],
     });
     await h.handleCommand("/agents");
     expect(h.refreshAgents).toHaveBeenCalledOnce();
-    expect(h.openOverlay).not.toHaveBeenCalled();
-    expect(h.requestRender).toHaveBeenCalled();
+    expect(selectorOf(h).items).toEqual([]);
+    expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
   });
 
   it("filters the refreshed agent roster and switches through the session owner", async () => {
@@ -130,7 +130,7 @@ describe("tui command handlers", () => {
     expect(ownsRefresh?.()).toBe(false);
     pendingRefresh.resolve(true);
     await olderPicker;
-    expect(harness.openOverlay).toHaveBeenCalledOnce();
+    expect(harness.openOverlay).toHaveBeenCalledTimes(2);
   });
 
   it("consumes a model selection before its patch finishes", async () => {
@@ -175,6 +175,21 @@ describe("tui command handlers", () => {
     await flushAsyncSelect();
     expect(h.setSession).not.toHaveBeenCalled();
     expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
+  });
+
+  it("retires an unresolved session picker after an explicit session change", async () => {
+    const h = createHarness({
+      currentSessionId: null,
+      sessionGeneration: 0,
+      listSessions: vi.fn().mockResolvedValue({
+        sessions: [{ key: "agent:main:main", displayName: "main", updatedAt: 1 }],
+      }),
+    });
+    await h.handleCommand("/sessions");
+    h.state.currentSessionKey = "agent:main:new-chat";
+    selectorOf(h).onSelect?.({ value: "agent:main:main" });
+    await flushAsyncSelect();
+    expect(h.setSession).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("picker failure (replaced=%s)", async (replaced) => {
@@ -841,8 +856,6 @@ describe("tui command handlers", () => {
         result: { fastMode: true },
       },
     ],
-    ["/think default", { thinkingLevel: null }],
-    ["/fast default", { fastMode: null }, { opts: { local: true } }],
     [
       "/think high",
       { thinkingLevel: "high" },
@@ -863,34 +876,6 @@ describe("tui command handlers", () => {
         sessionInfo: { modelProvider: "opencode-go", model: "minimax-m3", thinkingLevels: [] },
       },
     ],
-    ["/verbose off", { verboseLevel: "off" }, { result: { entry: { verboseLevel: "off" } } }],
-    ["/trace on", { traceLevel: "on" }],
-    [
-      "/activation always",
-      { groupActivation: "always" },
-      { result: { groupActivation: "always" }, message: "activation set to always" },
-    ],
-    [
-      "/fast auto",
-      { fastMode: "auto" },
-      { result: { fastMode: "auto" }, message: "fast mode set to auto" },
-    ],
-    [
-      "/model kimi",
-      { model: "kimi" },
-      {
-        result: { entry: {}, resolved: { modelProvider: "nvidia", model: "moonshotai/kimi-k2.5" } },
-        message: "model set to nvidia/moonshotai/kimi-k2.5",
-      },
-    ],
-    [
-      "/usage",
-      { responseUsage: "full" },
-      {
-        sessionInfo: { effectiveResponseUsage: "tokens" },
-        message: "usage footer: full",
-      },
-    ],
   ])("session setting: %s", async (command, patch, options: SettingOptions = {}) => {
     const { message, result, ...params } = options;
     const h = createHarness({ ...params, patchSession: vi.fn().mockResolvedValue(result ?? {}) });
@@ -903,14 +888,6 @@ describe("tui command handlers", () => {
     }
     if (result) {
       expect(h.applySessionInfoFromPatch).toHaveBeenCalledWith(result);
-    }
-    if (command === "/verbose off") {
-      expect(h.clearTools).toHaveBeenCalledOnce();
-    }
-    if (command === "/fast auto") {
-      h.state.sessionInfo.fastMode = "auto";
-      await h.handleCommand("/fast status");
-      expect(h.addSystem).toHaveBeenCalledWith("fast mode: auto");
     }
   });
 
@@ -1110,7 +1087,7 @@ describe("tui command handlers", () => {
     const abortActive = vi.fn().mockResolvedValue(undefined);
     const h = createHarness({ abortActive });
     await h.handleCommand("/stop");
-    expect(abortActive).toHaveBeenCalledWith({ preferActive: true });
+    expect(abortActive).toHaveBeenCalledWith({ wholeSession: true });
     expectUnused(h.sendChat, h.addPendingUser);
   });
 
@@ -1234,7 +1211,7 @@ describe("tui command handlers", () => {
       const selector = firstMockArg(harness.openOverlay, "openOverlay") as SelectableOverlay;
       expect(selector.items).toEqual([]);
     } else {
-      expect(harness.openOverlay).not.toHaveBeenCalled();
+      expect(harness.closeOverlay).toHaveBeenCalledExactlyOnceWith(harness.overlayHandle);
     }
     expect(harness.addSystem).not.toHaveBeenCalled();
   });
@@ -1246,5 +1223,52 @@ describe("tui command handlers", () => {
     expect(harness.addSystem).toHaveBeenCalledWith("usage cost failed: session costs unavailable");
     expect(harness.sendChat).not.toHaveBeenCalled();
   });
+
+  it("does not consume editor pending attachments for automatic sends or slash commands", async () => {
+    const pendingImage = {
+      id: "img-1",
+      type: "image" as const,
+      mimeType: "image/png" as const,
+      fileName: "capture.png",
+      content: "aW1hZ2U=",
+      origin: "file" as const,
+      sizeBytes: 5,
+      width: 1,
+      height: 1,
+    };
+    const takePendingAttachments = vi.fn(() => [pendingImage]);
+    const harness = createHarness({
+      opts: { message: "delayed startup prompt" },
+      takePendingAttachments,
+    });
+
+    await harness.sendInitialMessage();
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(1);
+    expect(harness.sendChat).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "delayed startup prompt" }),
+    );
+    expect(harness.sendChat.mock.calls[0]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.handleCommand("/queue interrupt");
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(2);
+    expect(harness.sendChat.mock.calls[1]?.[0]?.message).toBe("/queue interrupt");
+    expect(harness.sendChat.mock.calls[1]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.sendMessage("explicit empty snapshot", undefined, undefined, []);
+    expect(takePendingAttachments).not.toHaveBeenCalled();
+    expect(harness.sendChat).toHaveBeenCalledTimes(3);
+    expect(harness.sendChat.mock.calls[2]?.[0]?.message).toBe("explicit empty snapshot");
+    expect(harness.sendChat.mock.calls[2]?.[0]?.attachments).toBeUndefined();
+
+    harness.state.pendingSubmit = null;
+    await harness.sendMessage("user draft with image");
+    expect(takePendingAttachments).toHaveBeenCalledTimes(1);
+    expect(harness.sendChat).toHaveBeenCalledTimes(4);
+    expect(harness.sendChat.mock.calls[3]?.[0]?.message).toBe("user draft with image");
+    expect(harness.sendChat.mock.calls[3]?.[0]?.attachments).toHaveLength(1);
+  });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -11,6 +11,8 @@ import {
   getSessionCostUsageUpdatedAt,
   publishSessionCostUsageUpdated,
 } from "../infra/session-cost-usage-events.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import { emitOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createPreparedReadHandler } from "./server-methods/prepared-read.js";
 import type {
@@ -48,6 +50,12 @@ vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/prepared-model-runtime.js")>()),
   registerPreparedModelRuntimePublicationListener: mocks.registerModelListener,
 }));
+const createModelVisibilityPolicy = vi.hoisted(() => vi.fn());
+vi.mock("../agents/model-visibility-policy.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/model-visibility-policy.js")>();
+  createModelVisibilityPolicy.mockImplementation(actual.createModelVisibilityPolicy);
+  return { ...actual, createModelVisibilityPolicy };
+});
 vi.mock("../skills/runtime/refresh.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../skills/runtime/refresh.js")>()),
   registerSkillsChangeListener: mocks.registerSkillsListener,
@@ -114,6 +122,37 @@ function expectMetadataBroadcast(broadcast: Mock, payload: Record<string, unknow
     dropIfSlow: true,
   });
 }
+
+it("refreshes a cooling account at the earliest eligibility change and cancels on retirement", async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);
+  const broadcast = vi.fn();
+  await attachLifecycle({ broadcast });
+  const retirement = new AbortController();
+  const changed = () =>
+    notifyPreparedModelRuntimePublication({
+      phase: "catalog-observation",
+      agentId: "main",
+      modelFactsChanged: false,
+    });
+  const account = createPreparedAccountCatalogAccess(() => true, retirement.signal, {}, changed);
+  account.invalidateAt(31_000);
+  account.invalidateAt(3_000);
+  account.invalidateAt(15_000);
+  vi.advanceTimersByTime(1_999);
+  expect(broadcast).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expectMetadataBroadcast(broadcast, {
+    agentId: "main",
+    modelCatalogChanged: true,
+    authChanged: false,
+    commandsChanged: false,
+  });
+  account.invalidateAt(31_000);
+  retirement.abort();
+  vi.advanceTimersByTime(31_000);
+  expect(broadcast).toHaveBeenCalledOnce();
+});
 
 it("broadcasts only downgrade onset and recovery for alternating service-tier responses", async () => {
   vi.useFakeTimers({ now: 1_000 });
@@ -294,7 +333,52 @@ it("retires model choices at its config commit before pending metadata settles",
   expect(broadcast).not.toHaveBeenCalled();
 });
 
+it("rebuilds only changed agents' selection policies at a config commit", async () => {
+  const broadcast = vi.fn();
+  const entries = Object.fromEntries(
+    Array.from({ length: 466 }, (_, index) => [`agent-${index}`, {}]),
+  );
+  let committedConfig: OpenClawConfig = { agents: { entries } };
+  const { requestContext } = await attachLifecycle({
+    broadcast,
+    getCommittedRuntimeConfig: () => committedConfig,
+  });
+  const commit = (next: OpenClawConfig) => {
+    committedConfig = next;
+    createModelVisibilityPolicy.mockClear();
+    publishOperatorRoleConfigChange(requestContext);
+    return createModelVisibilityPolicy.mock.calls.map(([params]) => params.agentId);
+  };
+  const thinkingOnly = commit({
+    agents: { entries: { ...entries, "agent-7": { thinkingDefault: "high" } } },
+  });
+  expect(thinkingOnly).toEqual([undefined, undefined, "agent-7", "agent-7"]);
+  expect(broadcast).not.toHaveBeenCalled();
+  for (const order of ["a/m b/m", "b/m a/m"]) {
+    const models = Object.fromEntries(order.split(" ").map((ref) => [ref, { alias: "pick" }]));
+    const agent = { thinkingDefault: "high" as const, models, modelPolicy: { allow: ["pick"] } };
+    expect(commit({ agents: { entries: { ...entries, "agent-7": agent } } })).toContain("agent-7");
+    expectMetadataBroadcast(broadcast, { modelSelectionChanged: true, commandsChanged: false });
+    broadcast.mockClear();
+  }
+  const sharedChange = commit({
+    ...committedConfig,
+    agents: { ...committedConfig.agents, defaults: { thinkingDefault: "low" } },
+  });
+  expect(sharedChange).toHaveLength(2 * 467);
+  expect(broadcast).not.toHaveBeenCalled();
+});
+
 describe("gateway chat metadata lifecycle", () => {
+  it("refreshes metadata on agent admission, not on database registration", async () => {
+    await attachLifecycle();
+    mocks.refresh.mockClear();
+    emitOpenClawAgentDatabaseRegistryChange("main");
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    sessionChanges.emit({ all: true, scope: { agentId: "main", topology: true } });
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+  });
+
   it("coalesces availability flips without delaying credential changes and cancels on stop", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { sidecarOwner } = await attachLifecycle({ broadcast: vi.fn() });

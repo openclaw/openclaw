@@ -6,10 +6,8 @@ import {
   logTypingFailure,
   resolveAckReaction,
   shouldAckReaction,
-  type StatusReactionController,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
   createChannelInboundDebouncer,
   resolveInboundDebounceMs,
   formatInboundEnvelope,
@@ -65,6 +63,7 @@ import type { SignalSseEvent } from "../client-types.js";
 import {
   formatSignalPairingIdLine,
   formatSignalSenderDisplay,
+  formatSignalSenderAliasIds,
   formatSignalSenderId,
   normalizeSignalAllowRecipient,
   resolveSignalPeerId,
@@ -76,6 +75,7 @@ import { createSignalNativeReplyIdPlan } from "../native-reply.js";
 import { normalizeSignalMessagingTarget } from "../normalize.js";
 import { resolveSignalReactionLevel } from "../reaction-level.js";
 import { registerSignalReplyContext } from "../reply-authors.js";
+import { getSignalRuntime } from "../runtime.js";
 import { sendReactionSignal, type SignalReactionOpts } from "../send-reactions.js";
 import { sendMessageSignal, sendReadReceiptSignal, sendTypingSignal } from "../send.js";
 import { handleSignalDirectMessageAccess, resolveSignalAccessState } from "./access-policy.js";
@@ -99,6 +99,7 @@ import {
 import { renderSignalMentions, resolveSignalMentionDecision } from "./mentions.js";
 import {
   buildSignalReactionSystemEventText,
+  finalizeSignalStatusReaction,
   isSignalReactionMessage,
   resolveSignalReactionTargets,
   resolveSignalStatusReactionTimestamp,
@@ -110,18 +111,6 @@ type SignalInboundDebounceParams = Parameters<
 >[0];
 type SignalInboundFlushFactory = Parameters<SignalInboundDebounceParams["onFlush"]>[1];
 type SignalInboundFlush = ReturnType<SignalInboundDebounceParams["onFlush"]>;
-
-async function finalizeSignalStatusReaction(params: {
-  controller: StatusReactionController;
-  outcome: "done" | "error";
-}): Promise<void> {
-  if (params.outcome === "done") {
-    await params.controller.setDone();
-  } else {
-    await params.controller.setError();
-  }
-  await params.controller.restoreInitial();
-}
 
 export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDeps) {
   const readConfig = createRuntimeConfigReader(deps.cfg);
@@ -190,9 +179,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       entry.isBatched === true,
     );
     const media = await toInboundMediaFactsWithMetadata(history?.media ?? entry.media);
-    const ctxPayload = (
-      deps.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext
-    )({
+    const ctxPayload = getSignalRuntime().channel.inbound.buildContext({
       channel: "signal",
       supplemental: {
         quote: entry.replyToBody
@@ -210,6 +197,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : `signal:${entry.senderRecipient}`,
       sender: {
         id: entry.senderDisplay,
+        aliases: formatSignalSenderAliasIds(entry.sender),
         name: entry.senderName,
       },
       conversation: {
@@ -256,6 +244,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       extra: {
         GroupSubject: entry.isGroup ? (entry.groupName ?? undefined) : undefined,
         ReplyThreading: replyThreading,
+        CommandCancelledQueuedCount: entry.cancelledQueuedCount,
       },
     });
 
@@ -314,7 +303,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
               },
             },
             initialEmoji: ackReaction,
-            // Signal has one reaction slot. A stall warning otherwise reads as terminal failure.
             emojis: { stallHard: DEFAULT_EMOJIS.stallSoft },
             onError: (err) => {
               logAckFailure({
@@ -344,7 +332,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         accountId: route.accountId,
         typing: {
           start: () => sendTyping(),
-          // Without a stop, Signal keeps showing typing until its own timeout.
           stop: () => sendTyping(true),
           onStartError: (err) => {
             logTypingFailure({
@@ -442,7 +429,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           accountId: route.accountId,
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
-          // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
           dispatchReplyFromConfig: deps.channelRuntime?.reply?.dispatchReplyFromConfig,
           record: {
             updateLastRoute: !entry.isGroup
@@ -483,6 +469,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             isGroup: entry.isGroup,
             historyKey,
             historyMap: deps.groupHistories,
+            capturedEntries: history?.capturedHistory ?? [],
             limit: deps.historyLimit,
           },
           afterRecord: () => {
@@ -492,7 +479,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           },
           dispatcherOptions,
           delivery,
-          // Durable ingress owns redelivery; do not retry a dispatch inside the debounce lane.
           sessionInitRetry: { delaysMs: [] },
           replyOptions: {
             ...(entry.turnAdoptionLifecycle
@@ -602,16 +588,15 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     entries: SignalInboundEntry[],
     createFlush: SignalInboundFlushFactory,
   ): SignalInboundFlush => {
-    const { lifecycle, settle } = fanInChannelIngressLifecycles(
+    const { lifecycle, settle, cancel } = fanInChannelIngressLifecycles(
       entries.map((entry) => entry.turnAdoptionLifecycle),
     );
     return createFlush({
       lifecycle,
       dispatch: async (admissionLifecycle) => {
-        // enqueue() awaits inline and overflow admission, but not timer-backed work.
-        // Drain tracked completion on shutdown; stop delayed work with no owner.
         const hasActiveEnqueue = entries.some((entry) => activeEnqueueEntries.has(entry));
         if (!hasActiveEnqueue && deps.abortSignal?.aborted) {
+          await cancel();
           return;
         }
         try {
@@ -645,6 +630,12 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     channel: "signal",
     resolveDebounceMs: (entry) => resolveInboundDebounceMs({ cfg: entry.cfg, channel: "signal" }),
     buildKey: (entry) => resolveSignalInboundDebounceKey(deps.accountId, entry),
+    // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
+    // Every accepted append shares one id set, so the first entry stands for the batch.
+    canAppend: (entry, [first]) =>
+      !first ||
+      formatSignalSenderAliasIds(first.sender)?.join(",") ===
+        formatSignalSenderAliasIds(entry.sender)?.join(","),
     shouldDebounce: (entry) =>
       shouldDebounceTextInbound({
         text: entry.commandBody,
@@ -653,12 +644,20 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       }),
     onFlush: flushNormalSignalInboundEntries,
     onError: reportSignalInboundFlushError,
-    onCancel: pendingInboundRegistry.complete,
+    onCancel: (entries) => {
+      pendingInboundRegistry.cancelled(entries);
+      const { settle, cancel } = fanInChannelIngressLifecycles(
+        entries.map((entry) => entry.turnAdoptionLifecycle),
+      );
+      const settlement = (deps.abortSignal?.aborted ? cancel() : settle()).catch((err: unknown) => {
+        deps.runtime.error?.(`signal ingress cancellation failed: ${String(err)}`);
+      });
+      deps.runTrackedTask?.(() => settlement);
+    },
   });
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,
     channel: "signal",
-    // Controls bypass normal batching but retain FIFO ordering with each other.
     serializeImmediate: true,
     buildKey: (entry) => resolveSignalControlLaneKey(deps.accountId, entry),
     shouldDebounce: () => false,
@@ -707,10 +706,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       return;
     }
 
-    // Filter all sync messages (sentTranscript, readReceipts, etc.).
-    // signal-cli may set syncMessage to null instead of omitting it, so
-    // check property existence rather than truthiness to avoid replaying
-    // the bot's own sent messages on daemon restart.
     if ("syncMessage" in envelope) {
       return;
     }
@@ -722,7 +717,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         ? dataMessage?.reaction
         : null;
 
-    // Signal encodes mentions as the object replacement character; hydrate them from metadata first.
     const rawMessage = dataMessage?.message ?? "";
     const normalizedMessage = renderSignalMentions(rawMessage, dataMessage?.mentions);
     const messageText = normalizedMessage.trim();
@@ -962,7 +956,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         onceKey: JSON.stringify([deps.accountId, groupId]),
         hint: `Mention patterns can be derived from the agent identity name. Set ${groupsConfigPath}[${JSON.stringify(groupId)}].requireMention=false to process messages without a mention. Preserve existing groups entries; when adding the first groups map, include "*": {} to keep other chats admitted.`,
       });
-      // Keep eligible image references in the pending window without fetching bytes.
       const pendingMediaText = formatSignalMediaText(mediaFacts);
       const pendingBodyText = messageText || pendingMediaText || visibleQuoteText;
       const historyKey = groupId ?? "unknown";
@@ -1032,7 +1025,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       return;
     }
 
-    // View-once media must not be persisted or forwarded to the agent.
     const skipAttachments = deps.ignoreAttachments || dataMessage.viewOnce === true;
     let unavailableAttachmentCount = skipAttachments ? attachments.length : 0;
     if (!skipAttachments) {
@@ -1136,9 +1128,8 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       turnAdoptionLifecycle,
       resolveChannelIngress,
     };
-    pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey);
-    // Normal and stateful turns stay on the existing ingress path so core session admission owns
-    // queueing and lifecycle mutations; only the narrow safe set uses channel-level serialization.
+    entry.cancelledQueuedCount =
+      pendingInboundRegistry.cancelPendingOnAbort(entry, debouncer.cancelKey) || undefined;
     const inboundLane = resolveSignalControlLaneKey(deps.accountId, entry)
       ? controlDebouncer
       : debouncer;
@@ -1152,12 +1143,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       activeEnqueueEntries.delete(entry);
     }
     if (turnAdoptionLifecycle) {
-      // Debounce merging stays on under the drain: the claim defers (held,
-      // watchdog armed) and completes when the merged turn adopts. Returning
-      // completed here would tombstone before the buffered flush dispatches,
-      // losing the message if the gateway dies inside the debounce window.
       return { kind: "deferred" };
     }
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

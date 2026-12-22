@@ -110,7 +110,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
     const cleanup = () => {
       cleanupPromise ??= (async () => {
         if (signal.aborted && commandChild?.exitCode === null && commandChild.signalCode === null) {
-          // The held child owns this identity; its exit starts the product's graceful group cleanup.
           commandChild.kill("SIGTERM");
         }
         await pending?.catch(() => undefined);
@@ -118,7 +117,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       })();
       return cleanupPromise;
     };
-    // Vitest abandons timed-out bodies; its hook must join the same finally cleanup.
     onTestFinished(cleanup);
     let stdout = "";
     spawnMock.mockImplementation((...args: Parameters<NonNullable<typeof actualSpawn.value>>) => {
@@ -130,7 +128,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
     try {
       const descendantScript = [
         "process.on('SIGTERM', () => {});",
-        // Disconnect follows the leader's flushed write and exit, regardless of scheduling.
         "process.once('disconnect', () => process.stdout.write('delayed descendant output\\n'));",
         "process.send('ready');",
         "setInterval(() => {}, 1000);",
@@ -165,7 +162,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       );
 
       expect(Date.now() - startedAt).toBeLessThan(1_500);
-      // Assert cleanup through the result, not a PID probe that can race PID reuse.
       expect(result).toEqual({
         exitCode: 7,
         signal: null,
@@ -197,13 +193,11 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
 
       const result = await runScript(root, leaderScript);
 
-      // The fixture writes its PID before stdout, which the settled result retains.
       descendantPid = Number.parseInt(await readFile(descendantPidPath, "utf8"), 10);
       expect(result).toMatchObject({ exitCode: 1, failureMessage: "stdio-drain-timeout" });
       expect(result.stdout).toContain("escaped descendant output");
       expect(isProcessAlive(descendantPid)).toBe(true);
     } finally {
-      // A true setsid descendant is outside the original PGID by design.
       if (descendantPid && isProcessAlive(descendantPid)) {
         process.kill(descendantPid, "SIGKILL");
         await waitForDead(descendantPid).catch(() => undefined);
@@ -216,8 +210,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
     const root = await mkdtemp(path.join(os.tmpdir(), "qa-command-parent-signal-"));
     const bundlePath = path.join(root, "test-file-scenario-command-lifecycle.mjs");
     const settlementFixture = "qa-command-settlement-timing";
-    // Compile before the readiness window; a cold tsx child can exceed it under the full QA suite.
-    // Keep the real SDK helper implementations without unrelated barrel startup or SQL assets.
     await esbuild({
       alias: {
         "openclaw/plugin-sdk/process-runtime": sourcePath("../../../src/shared/pid-alive.ts"),
@@ -250,7 +242,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
         },
       ],
       target: "node22",
-      // The plugin package tsconfig targets built SDK declarations; this fixture runs from source.
       tsconfig: sourcePath("../../../tsconfig.json"),
     });
     const moduleUrl = pathToFileURL(bundlePath).href;
@@ -292,7 +283,6 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
       if (!descendant) {
         throw new Error("descendant did not connect");
       }
-      // The held socket identifies this process even after its numeric PID is reused.
       const descendantClosed = once(descendant, "close", {
         signal: AbortSignal.timeout(10_000),
       });

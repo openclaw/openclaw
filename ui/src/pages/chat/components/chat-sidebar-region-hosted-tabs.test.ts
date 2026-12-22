@@ -2,7 +2,7 @@
 
 import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../../../test/helpers/promise.js";
 import {
   PANEL_HOSTED_TABS_CHANGE_EVENT,
   type PanelHostedTab,
@@ -235,6 +235,24 @@ it.each([false, true])("closes pages before the empty panel (native=%s)", async 
   expect(region.callbacks!.closeSlot).toHaveBeenCalledExactlyOnceWith("browser");
 });
 
+it.each(["header", "native"] as const)(
+  "keeps the panel open after a failed %s close",
+  async (source) => {
+    const { shell, region, panel, changed } = await mount({ tabs: [firstTab] });
+    region.presentation = "desktop";
+    closeSlots(region);
+    panel.closeHostedTab.mockImplementation(async () => {
+      await changed([]);
+      return false;
+    });
+    await region.updateComplete;
+    closeFocused(shell, source);
+    await panel.closeHostedTab.mock.results[0]!.value;
+    await nextEventLoopTurn();
+    expect(region.callbacks!.closeSlot).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   { presentation: "desktop", sessionChanged: false, source: "native" },
   { presentation: "desktop", sessionChanged: false, source: "header" },
@@ -251,7 +269,7 @@ it.each([
     const mobile = presentation === "mobile" ? createMountedPanes([]) : undefined;
     const mobileHost = () => mobile!.pane.render().layout!.region.mobileHost!;
     if (mobile) {
-      getPaneTestRuntime(mobile.pane).mergedChrome = true;
+      getPaneTestRuntime(mobile.pane).viewport = { mergedChrome: true };
       mobileHost().navigate({ area: "panels" });
       region.mobileHost = mobileHost();
     }
@@ -353,7 +371,7 @@ it("keeps remote and native fallback icons when no favicon is available", async 
 });
 
 async function startCloseAll(removeTab: boolean) {
-  const { panel, region, shell, changed } = await mount({ tabs: [firstTab] });
+  const { panel, region, shell, changed } = await mount();
   const confirmation = createDeferred();
   const finishCloseAll = vi.fn(() => true);
   region.presentation = "desktop";
@@ -364,11 +382,13 @@ async function startCloseAll(removeTab: boolean) {
     openPanel: vi.fn(),
     finishCloseAll,
   };
-  panel.closeHostedTab.mockImplementation(async () => {
+  panel.closeHostedTab.mockImplementation(async (id: string) => {
     await confirmation.promise;
     if (removeTab) {
-      await changed([]);
+      await changed(panel.hostedTabs.filter((tab) => tab.id !== id));
+      return id === firstTab.id ? "verified" : true;
     }
+    return false;
   });
   await region.updateComplete;
   shell.querySelector<HTMLButtonElement>('button[aria-label="Panel position"]')!.click();
@@ -385,9 +405,10 @@ async function startCloseAll(removeTab: boolean) {
 }
 
 it("closes hosted resources sequentially while presenting close-all progress", async () => {
-  const { region, confirmation, finishCloseAll } = await startCloseAll(true);
+  const { panel, region, confirmation, finishCloseAll } = await startCloseAll(true);
   confirmation.resolve();
   await vi.waitFor(() => expect(finishCloseAll).toHaveBeenCalledOnce());
+  expect(panel.closeHostedTab.mock.calls).toEqual([[firstTab.id], [secondTab.id]]);
   expect(region.callbacks!.closeSlot).toHaveBeenCalledWith("browser");
 });
 

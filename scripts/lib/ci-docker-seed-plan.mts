@@ -1,3 +1,5 @@
+import { isTestOnlyPath } from "./changed-path-facts.mjs";
+
 const MAIN_DOCKER_SEED_LANES = ["published-upgrade-survivor"] as const;
 const OWNER_DOCKER_SEED_LANES = [
   "mcp-channels",
@@ -17,8 +19,6 @@ export function resolveDockerSeedLanes(options: { includeReleaseOnly: boolean })
     : [...MAIN_DOCKER_SEED_LANES];
 }
 
-// Published-driver compatibility stays main/release-only. The source-built
-// successor below proves the current update owners on relevant PRs.
 const MCP_DOCKER_SEED_LANES = [
   "mcp-channels",
   "cron-mcp-cleanup",
@@ -56,13 +56,12 @@ export function resolveChangedDockerSeedLanes(changedPaths: string[]) {
   for (const changedPath of changedPaths) {
     const normalizedPath = changedPath.replaceAll("\\", "/");
     if (
-      [
-        "src/update/",
-        "src/state/",
-        "src/cli/update-cli/",
-        "src/daemon/",
-        "scripts/e2e/lib/upgrade-survivor/",
-      ].some((prefix) => normalizedPath.startsWith(prefix)) ||
+      (normalizedPath.startsWith("src/update/") && !isTestOnlyPath(normalizedPath)) ||
+      (["src/state/", "src/cli/update-cli/"].some((prefix) => normalizedPath.startsWith(prefix)) &&
+        !/\.test\.tsx?$/u.test(normalizedPath)) ||
+      ["src/daemon/", "scripts/e2e/lib/upgrade-survivor/"].some((prefix) =>
+        normalizedPath.startsWith(prefix),
+      ) ||
       [
         "openclaw.mjs",
         "release-launcher-forward.mjs",

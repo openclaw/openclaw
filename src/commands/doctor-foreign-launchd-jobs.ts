@@ -34,13 +34,12 @@ async function resolveForeignLaunchdRepairBlock(env: NodeJS.ProcessEnv) {
       nextStep: "After the update completes, rerun Doctor.",
     };
   }
-  const deferred = isServiceRepairDeferred(policy);
-  if (deferred || !(await shouldManageGatewayService(env))) {
+  if (isServiceRepairDeferred(policy) || !(await shouldManageGatewayService(env))) {
     let reason = "service management is unavailable in this environment";
-    if (policy === "external") {
-      reason = "service repair is configured as external";
-    } else if (deferred || resolveGatewayPlatformSupervisor(env)) {
+    if (resolveGatewayPlatformSupervisor(env)) {
       reason = "an external supervisor owns service management";
+    } else if (policy === "external") {
+      reason = "service repair is configured as external";
     }
     return {
       reason,
@@ -54,7 +53,6 @@ async function resolveForeignLaunchdRepairBlock(env: NodeJS.ProcessEnv) {
 const selectRemovableJobs = (jobs: readonly ForeignLaunchdJob[]) =>
   jobs.filter((job) => job.safeToRemove);
 
-/** Read-only: whether `noteMacForeignLaunchdJobs` would try to remove a stray job. */
 export async function checkMacForeignLaunchdJobRepairPending(
   options: DoctorOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -69,7 +67,6 @@ export async function checkMacForeignLaunchdJobRepairPending(
   return "work";
 }
 
-/** Reports foreign launchd jobs; only explicit Doctor repair may remove lifecycle jobs. */
 export async function noteMacForeignLaunchdJobs(
   options: DoctorOptions,
   runtime: RuntimeEnv,

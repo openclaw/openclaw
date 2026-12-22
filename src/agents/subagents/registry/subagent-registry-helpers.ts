@@ -26,6 +26,7 @@ import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
@@ -33,14 +34,12 @@ import {
 } from "./subagent-session-metrics.js";
 import { resolveCompletionFromSessionEntry } from "./subagent-session-reconciliation.js";
 
-/** A kill no operation settlement confirmed is reconciled by the sweeper after this window. */
 export const PROVISIONAL_KILL_RECONCILIATION_MS = 5 * 60_000;
 export const GATEWAY_ADMISSION_RETRY_DELAY_MS = 1_000;
 export const MIN_ANNOUNCE_RETRY_DELAY_MS = 15_000;
 const MAX_ANNOUNCE_RETRY_DELAY_MS = 5 * 60_000;
 const ANNOUNCE_RETRY_JITTER = 0.2;
 export const ANNOUNCE_COMPLETION_HARD_EXPIRY_MS = 30 * 60_000;
-/** The durable media outbox owns its own delivery window, independent of the mailbox. */
 export const SESSION_DELIVERY_DEADLINE_MS = ANNOUNCE_COMPLETION_HARD_EXPIRY_MS;
 
 const ANNOUNCE_RETRY_BACKOFF = {
@@ -102,15 +101,12 @@ export async function persistSubagentSessionTiming(
     options?.session?.storePath ??
     options?.settledQueuedCancellation?.storePath ??
     configuredStorePath;
-  // Controllers retain logical store scopes; native currency pins physical reads.
   const mutationScopes = new Set([configuredStorePath, storePath]);
   const refused = new Error("Subagent timing owner changed before commit");
   const assertGenerationCurrent = () => {
     if (options?.isCurrentGeneration?.() === false) {
       throw refused;
     }
-    // Reset/delete own the retained row; late best-effort timing must not
-    // invalidate it. Ordinary kill mutations still publish terminal timing.
     for (const scope of mutationScopes) {
       if (
         isSessionMutationActive(
@@ -158,9 +154,6 @@ export async function persistSubagentSessionTiming(
         notBeforeMs: entry.execution.startedAt ?? entry.createdAt,
       });
       if (existingCompletion && existingCompletion.reason !== SUBAGENT_ENDED_REASON_KILLED) {
-        // A provider result already reached durable session state. The kill
-        // marker is provisional and must not erase an accepted result
-        // or leave the session looking aborted after that completion won.
         if (sessionEntry.abortedLastRun !== true) {
           return null;
         }
@@ -171,8 +164,6 @@ export async function persistSubagentSessionTiming(
     }
     const next = { ...sessionEntry };
     if (settled) {
-      // Exact queued withdrawal and successful resource cleanup qualify identity,
-      // without fabricating an agent start or execution.
       next.lastRunId = entry.swarmRunId ?? entry.runId;
     }
 
@@ -235,7 +226,6 @@ export async function persistSubagentSessionTiming(
       update: ([row]) => {
         if (
           !row ||
-          options?.isCurrentGeneration?.() === false ||
           (expected &&
             (row.entry.sessionId !== expected.sessionId ||
               row.entry.lifecycleRevision !== expected.lifecycleRevision))
@@ -272,15 +262,12 @@ export async function persistSubagentSessionTiming(
     }
   };
   try {
-    if (options?.session) {
-      options.session.assertCurrent();
-      if (options.session.entry) {
-        await persist(options.session.entry, options.session.assertCurrent);
+    const session = options?.session;
+    if (session || options?.sessionEntryCurrent) {
+      session?.assertCurrent();
+      if (!session || session.entry) {
+        await persist(session?.entry, session?.assertCurrent);
       }
-      return;
-    }
-    if (options?.sessionEntryCurrent) {
-      await persist(undefined);
       return;
     }
     await withSessionEntryReadOnlyInWorker(
@@ -296,14 +283,12 @@ export async function persistSubagentSessionTiming(
       },
     );
   } catch (error) {
-    // A duplicate completion can retire this generation while its reader drains.
     if (error !== refused) {
       throw error;
     }
   }
 }
 
-/** Kept sessions may retain their attachments; every other cleanup removes them with the run. */
 export function shouldRemoveSubagentAttachments(
   entry: SubagentRunRecord,
   cleanup: SubagentRunRecord["cleanup"] = entry.cleanup,
@@ -316,7 +301,6 @@ export async function safeRemoveAttachmentsDir(
   isCurrent?: () => boolean,
 ): Promise<boolean> {
   if (!entry.attachmentId) {
-    // Legacy absolute/workspace paths are untrusted and intentionally retired without traversal.
     return true;
   }
 
@@ -344,7 +328,6 @@ function resolveArchiveAfterMs(cfg?: OpenClawConfig) {
   return minutes === 0 ? undefined : minutes * 60_000;
 }
 
-/** Arms retention only after the run or its waitable collector result has completed. */
 export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenClawConfig): boolean {
   const endedAt = asFiniteNumber(entry.execution.endedAt);
   const completedAt = entry.collect
@@ -355,7 +338,7 @@ export function updateSubagentArchiveAtMs(entry: SubagentRunRecord, cfg?: OpenCl
         ? entry.completion.capturedAt
         : endedAt
     : entry.cleanup === "delete" &&
-        (entry.pauseReason !== "sessions_yield" ||
+        (!isSubagentPausedByYield(entry) ||
           (!entry.waitForMessage && subagentRuns.isCompletionAuthorityRetired(entry)))
       ? entry.delivery?.discardReason === "task-missing"
         ? (entry.delivery.discardedAt ?? endedAt)

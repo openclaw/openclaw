@@ -11,9 +11,6 @@ export async function collectStaleRuntimeBuildFindings(
   params: { env?: NodeJS.ProcessEnv; root?: string } = {},
 ): Promise<readonly HealthFinding[]> {
   const env = params.env ?? process.env;
-  // An update is stale by construction between pulling source and rebuilding
-  // dist, so reporting there would flag the update against its own intermediate
-  // state. Doctor runs inside update recovery; stay silent for that caller.
   if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
     return [];
   }
@@ -38,16 +35,9 @@ export async function collectStaleRuntimeBuildFindings(
         },
       ]
     : [];
-  // Source runs carry no build provenance, so only a real build can be stale.
-  // Packaged installs ship provenance whose commit the checkout read falls back
-  // to, which keeps them matching instead of reporting a phantom drift.
   if (!builtCommit) {
     return findings;
   }
-  // resolveCommitHash prefers GIT_COMMIT/GIT_SHA, which declare the *built*
-  // identity for packaged installs. Honouring them here would compare the build
-  // against itself (hiding real drift) or against an unrelated commit (inventing
-  // it), so the checkout identity must come from the checkout alone.
   const { GIT_COMMIT: _gitCommit, GIT_SHA: _gitSha, ...checkoutEnv } = env;
   const checkoutCommit = resolveCommitHash({ cwd: root, env: checkoutEnv });
   if (!checkoutCommit || gitCommitPrefixesMatch(builtCommit, checkoutCommit)) {

@@ -35,7 +35,6 @@ export function createSqliteWorkerBackend(
 export function openExistingSqliteWorkerBackend(): SqliteWorkerBackend<
   Pick<IMessageChatDbOperations, "startupWatermark">
 > {
-  // The test host publishes this exact structured-cloned gate before creating workers.
   const fixture = getEnvironmentData(CHAT_DB_ADMISSION_GATE) as AdmissionGate;
   const gate = new Int32Array(fixture.gate);
   const block = () => {

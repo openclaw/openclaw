@@ -6,8 +6,6 @@ import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 
 function extractMessageSenderLabel(entry: Record<string, unknown>): string | null {
-  // Sender labels can be explicit fields or embedded in text/envelope content.
-  // Preserve the first label found so user-origin rows keep human context.
   if (typeof entry.senderLabel === "string" && entry.senderLabel.trim()) {
     return entry.senderLabel.trim();
   }
@@ -35,8 +33,6 @@ function extractMessageSenderLabel(entry: Record<string, unknown>): string | nul
   return null;
 }
 
-// Text content blocks need role-aware stripping because user messages carry
-// inbound envelopes while assistant/tool content may carry internal metadata.
 function stripEnvelopeFromContentWithRole(content: unknown[], role: string): unknown[] {
   const stripUserEnvelope = role === "user";
   return mapChatDisplayMessages(content, (item) => {
@@ -58,7 +54,6 @@ function stripEnvelopeFromContentWithRole(content: unknown[], role: string): unk
   });
 }
 
-/** Strips OpenClaw envelope metadata from one display message without mutating it. */
 function stripEnvelopeFromMessage(message: unknown): unknown {
   if (!message || typeof message !== "object") {
     return message;
@@ -69,7 +64,6 @@ function stripEnvelopeFromMessage(message: unknown): unknown {
   const stripUserEnvelope = role === "user";
 
   let next: Record<string, unknown> | undefined;
-  // Labels come from the raw message before runtime-context and envelope removal.
   const senderLabel = stripUserEnvelope ? extractMessageSenderLabel(entry) : null;
   if (senderLabel && entry.senderLabel !== senderLabel) {
     next = { ...entry, senderLabel };
@@ -93,7 +87,6 @@ function stripEnvelopeFromMessage(message: unknown): unknown {
   return next ?? projected;
 }
 
-/** Strips envelope metadata from a message array, preserving the original array when unchanged. */
 export function stripEnvelopeFromMessages(messages: unknown[]): unknown[] {
   return mapChatDisplayMessages(messages, stripEnvelopeFromMessage);
 }

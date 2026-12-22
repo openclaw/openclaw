@@ -22,6 +22,7 @@ export type StartChatDispatchParams = {
   client: GatewayRequestHandlerOptions["client"];
   context: GatewayRequestHandlerOptions["context"];
   toolsAllow?: string[];
+  readCompletionError?: () => Promise<string | undefined>;
   deferWorkspaceBootstrap?: true;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   skillLibrary: Parameters<typeof prepareGatewaySkillLibraryTurn>[0];
@@ -40,5 +41,6 @@ export type StartChatDispatchParams = {
     chatSendTiming: ChatRunTiming | undefined;
   };
   turn: Awaited<ReturnType<typeof prepareChatSendUserTurn>>;
+  trackTitle?: (work: Promise<unknown>) => void;
   userTurn: ReturnType<typeof createGatewayChatUserTurnController>;
 };

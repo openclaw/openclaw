@@ -10,9 +10,13 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import {
+  observeMainThreadReads,
+  observeMainThreadSql,
+} from "../test-utils/main-thread-sql-spies.test-support.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.test-support.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { prepareUpdateRunAdmissionRead } from "./update-run-admission.read.js";
 import {
   createUpdateRun,
@@ -24,8 +28,10 @@ import {
   listUpdateRuns,
   listUpdateRunsAsync,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
+import { getUpdateRunHistoryStatusAsync } from "./update-run-reader.js";
 
 const tempDirs = useStateDatabaseTempDirs();
 
@@ -65,6 +71,19 @@ function snapshotDatabaseFiles(filename: string) {
 }
 
 describe("update run history reads", () => {
+  it("loads a stored completion notice step", async () => {
+    const options = isolatedOptions();
+    const run = createUpdateRun({ trigger: "chat" }, options);
+    recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
+    finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    const stored = getUpdateRun(run.runId, options)!;
+    expect(stored.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+    );
+    expect(await getUpdateRunAsync(run.runId, options)).toEqual(stored);
+    expect(await listUpdateRunsAsync({}, options)).toEqual([stored]);
+  });
+
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {
     const options = isolatedOptions();
     const runId = randomUUID();
@@ -135,6 +154,60 @@ describe("update run history reads", () => {
     expect(listUpdateRuns({}, options)).toEqual([created]);
   });
 
+  it("probes one status outside the snapshot and reads current records inside it", async () => {
+    const options = isolatedOptions();
+    const { runId } = createUpdateRun({ trigger: "cli" }, options);
+    const other = createUpdateRun({ trigger: "api" }, options);
+    const { db } = openOpenClawStateDatabase(options);
+    const selected = await prepareUpdateRunAdmissionRead({
+      type: "updateRuns.reconciliationCandidates",
+      input: { runIds: [other.runId, runId], excludeRunId: other.runId },
+    });
+    const all = await prepareUpdateRunAdmissionRead({
+      type: "updateRuns.reconciliationCandidates",
+      input: {},
+    });
+    const reads: [pinned: boolean, sql: string, bindings: readonly unknown[]][] = [];
+    const observer = observeMainThreadReads((sql, bindings) => {
+      if (sql.includes('from "update_runs"')) {
+        reads.push([db.isTransaction, sql, bindings]);
+      }
+    });
+    const exec = db.exec.bind(db);
+    const begin = vi.spyOn(db, "exec").mockImplementationOnce((sql) => {
+      expect(sql).toBe("BEGIN");
+      db.prepare("UPDATE update_runs SET phase = 'staging' WHERE run_id = ?").run(runId);
+      exec(sql);
+    });
+    try {
+      expect(selected(db)).toMatchObject({ candidates: [{ record: { runId, phase: "staging" } }] });
+      const running = 'from "update_runs" where "status" = ?';
+      const targeted = `${running} and "run_id" in (?, ?) and "run_id" != ?`;
+      const ids = ["running", other.runId, runId, other.runId];
+      const fullRead = `select * ${running} order by "run_id"`;
+      expect(reads.splice(0)).toEqual([
+        [false, `select "status" ${targeted} order by "run_id" limit ?`, [...ids, 1]],
+        [true, `select * ${targeted} order by "run_id"`, ids],
+      ]);
+      all(db);
+      expect(reads.splice(0)).toEqual([
+        [false, `select "status" ${running} limit ?`, ["running", 1]],
+        [true, fullRead, ["running"]],
+      ]);
+      runSqliteReadSnapshotSync(db, () => all(db));
+      expect(reads).toEqual([[true, fullRead, ["running"]]]);
+      begin.mockImplementationOnce((sql) => {
+        expect(sql).toBe("BEGIN");
+        exec("DROP TABLE update_runs");
+        exec(sql);
+      });
+      expect(all(db)).toMatchObject({ candidates: [] });
+    } finally {
+      begin.mockRestore();
+      observer.restore();
+    }
+  });
+
   it.each([
     ...(["get", "list", "active", "get-async", "list-async", "status"] as const).map((reader) => ({
       reader,
@@ -157,8 +230,6 @@ describe("update run history reads", () => {
         options = isolatedOptions();
         const filename = resolveOpenClawStateSqlitePath(options.env);
         fs.mkdirSync(path.dirname(filename), { recursive: true });
-        // Capture committed WAL bytes while the only producer is idle, then close
-        // it before observing the copy. Omitting WAL must not return stale history.
         fs.copyFileSync(sourcePath, filename);
         fs.copyFileSync(`${sourcePath}-wal`, `${filename}-wal`);
         const mainOnly = path.join(tempDirs.make("openclaw-update-main-only-"), "main.sqlite");
@@ -208,8 +279,6 @@ describe("update run history reads", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);
     recordUpdateRunVerification(run.runId, { serviceRunning: true }, options);
-    // Rows written before verification stopped recording inference keep the key;
-    // the non-strict record schema drops it instead of rejecting the run.
     openOpenClawStateDatabase(options)
       .db.prepare("UPDATE update_runs SET verification_json = ? WHERE run_id = ?")
       .run(JSON.stringify({ serviceRunning: true, inferenceProbe: "passed" }), run.runId);
@@ -303,6 +372,9 @@ describe("update run history reads", () => {
     expect((await listUpdateRunsAsync({ limit: 2 }, options)).map((run) => run.runId)).toEqual(
       tied.map((run) => run.runId),
     );
+    const selection = { active: true, limit: 1, excludeRunIds: tied.map((run) => run.runId) };
+    expect(listUpdateRuns(selection, options)).toEqual([oldest]);
+    expect(await listUpdateRunsAsync(selection, options)).toEqual([oldest]);
     expect(findActiveUpdateRun(options)).toEqual(tied[0]);
     for (const run of tied) {
       finishUpdateRun(run.runId, { status: "skipped", reason: "dry-run" }, options);
@@ -320,5 +392,42 @@ describe("update run history reads", () => {
     finishUpdateRun(oldest.runId, { status: "succeeded" }, options);
     expect(findActiveUpdateRun(options)).toBeUndefined();
     expect(listUpdateRuns({}, options)).toHaveLength(3);
+  });
+
+  it("keeps the completed update as the last run when later requests are refused before starting", async () => {
+    const options = isolatedOptions();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const completed = createUpdateRun({ trigger: "cli" }, options);
+    clock.mockReturnValue(2_000);
+    const refused = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(
+      refused.runId,
+      { status: "failed", reason: "update-running", nextAction: "Update is already running." },
+      options,
+    );
+    clock.mockReturnValue(3_000);
+    finishUpdateRun(completed.runId, { status: "succeeded" }, options);
+    clock.mockReturnValue(4_000);
+    const preview = createUpdateRun({ trigger: "cli", preview: true }, options);
+    finishUpdateRun(
+      preview.runId,
+      { status: "skipped", reason: "container-image-install" },
+      options,
+    );
+
+    expect((await getUpdateRunHistoryStatusAsync(options)).lastRun).toMatchObject({
+      runId: completed.runId,
+      status: "succeeded",
+    });
+    expect(listUpdateRuns({}, options).map((run) => run.reason)).toEqual([
+      "container-image-install",
+      "update-running",
+      null,
+    ]);
+
+    clock.mockReturnValue(5_000);
+    const failed = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(failed.runId, { status: "failed", reason: "missing-tool" }, options);
+    expect((await getUpdateRunHistoryStatusAsync(options)).lastRun?.runId).toBe(failed.runId);
   });
 });

@@ -23,7 +23,6 @@ class ToolsMcpServer extends Server {
   #closing: Promise<void> | undefined;
 
   runRequest<T>(run: () => Promise<T>, signal: AbortSignal): Promise<T> {
-    // SDK request callbacks are queued in microtasks and may enter after transport closure.
     if (this.#closing || !this.transport) {
       return Promise.reject(new SdkError(SdkErrorCode.ConnectionClosed, "Connection closed"));
     }
@@ -41,11 +40,9 @@ class ToolsMcpServer extends Server {
     const work = this.#work;
     void (async () => {
       try {
-        // Native close delivers cancellation; it does not join accepted tool work.
         await super.close();
       } finally {
         await work.drain();
-        // The same SDK Server can connect again after this close has fully settled.
         this.#work = new AsyncWorkScope();
         this.#closing = undefined;
       }
@@ -74,7 +71,6 @@ export function createToolsMcpServer(params: {
     );
   });
   server.setRequestHandler("tools/call", async (request, ctx) => {
-    // Restore serving authority before runRequest installs the accepted-work scope.
     return await runInServingContext(() =>
       server.runRequest(async () => {
         if (!params.sdkResourceHost) {
@@ -91,7 +87,6 @@ export function createToolsMcpServer(params: {
 }
 
 export async function connectToolsMcpServerToStdio(server: Server): Promise<void> {
-  // MCP stdio requires stdout to stay protocol-only.
   routeLogsToStderr();
 
   const closeFailures = new Set<unknown>();
@@ -121,7 +116,6 @@ export async function connectToolsMcpServerToStdio(server: Server): Promise<void
       try {
         await super.close();
       } catch (error) {
-        // SDK self-close can consume this rejection before the serving owner sees it.
         closeFailures.add(error);
         throw error;
       } finally {
@@ -146,7 +140,6 @@ export async function connectToolsMcpServerToStdio(server: Server): Promise<void
   throwCollectedErrors(failures, "MCP connection and transport shutdown failed");
 }
 
-/** Owns discovered registrations and nested SDK borrows for one terminal stdio service. */
 export async function serveRegisteredToolsMcpServer(params: {
   acquireRegistry: () => Promise<PluginToolRegistryAcquisition>;
   createServer: (tools: AnyAgentTool[], sdkResourceHost: LegacyPluginSdkResourceHost) => Server;
@@ -186,7 +179,6 @@ export async function serveRegisteredToolsMcpServer(params: {
           failures.push(error);
         }
       }
-      // SDK results may retain the same source; both owners must release before physical disposal.
       const released = await Promise.allSettled([
         Promise.resolve().then(() => acquisition?.release()),
         Promise.resolve().then(() => sdkResourceHost.close()),
