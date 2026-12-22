@@ -181,11 +181,12 @@ This continuation rule applies to ordinary human guidance. It does not change qu
 
 This also applies when a subagent completion or visible same-session system wake (such as a background command completion or tool handoff) resumes the conversation: compatible guidance from the same person joins that turn without changing its capabilities, rather than waiting for a separate turn. The turn's own requester can guide it from the channel that turn answers on, including Telegram and Discord. Other participants, other channels, private completions or silent wakes, cron or scheduled turns, post-restart recoveries without original requester custody, subagent completions with a restricted tool list, and wakes from a turn that had a narrower tool list than the conversation (such as a group or sender restriction, a run or plugin tool limit, or delegated tools) still wait for a followup turn, which runs with that person's own tools.
 
-An authenticated Gateway owner with `operator.admin` can steer an active automation,
+An authenticated Gateway owner with `operator.admin` can steer an announcing automation,
 loop, or visible subagent turn in the same authorized session, even when collaborative
 steering is disabled. The incoming message keeps the owner's provenance and live
 authorization; the running turn keeps its existing permissions and tool bindings.
 This guidance does not answer pending questions under the automation's authority.
+If a scheduled job runs silently in your chat, your channel message waits for its own reply.
 The owner-guidance exception does not apply to system-authored direct commands in
 a parent conversation, including subagent completion reports. Those commands keep
 normal requester-compatibility checks, so a browser correction to a system-owned
