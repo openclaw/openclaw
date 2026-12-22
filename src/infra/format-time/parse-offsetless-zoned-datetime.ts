@@ -14,6 +14,7 @@ const zonedParseFormatters = new Map<string, Intl.DateTimeFormat>();
 export function parseOffsetlessIsoDateTimeInTimeZone(
   raw: string,
   timeZone: string,
+  fold: "earlier" | "later" = "earlier",
 ): { ok: true; iso: string } | { ok: false; reason: "invalid-timezone" | "invalid-datetime" } {
   const naiveMs = isOffsetlessIsoDateTime(raw) ? parseIsoCalendarTimeMs(raw) : undefined;
   if (naiveMs === undefined) {
@@ -41,7 +42,7 @@ export function parseOffsetlessIsoDateTimeInTimeZone(
   }
   try {
     // Probe both sides of the local day so non-hour DST folds use their first
-    // real occurrence while nonexistent spring-forward times remain rejected.
+    // real occurrence by default while nonexistent spring-forward times remain rejected.
     // At Date-range endpoints, one side of the probe window may be out of range.
     const matchingInstants = [-86_400_000, 0, 86_400_000]
       .map((shiftMs) => asDateTimestampMs(naiveMs + shiftMs))
@@ -52,8 +53,9 @@ export function parseOffsetlessIsoDateTimeInTimeZone(
           asDateTimestampMs(candidateMs) !== undefined &&
           getZonedWallTimeMs(candidateMs, formatter) === naiveMs,
       );
+    const select = fold === "later" ? Math.max : Math.min;
     return matchingInstants.length > 0
-      ? { ok: true, iso: new Date(Math.min(...matchingInstants)).toISOString() }
+      ? { ok: true, iso: new Date(select(...matchingInstants)).toISOString() }
       : { ok: false, reason: "invalid-datetime" };
   } catch {
     return { ok: false, reason: "invalid-datetime" };
