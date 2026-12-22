@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
+import Synchronization
 
 actor IOSSourceResourceLoader {
     private let gateway: GatewayNodeSession
@@ -417,23 +418,25 @@ actor IOSSourceResourceLoader {
     }
 }
 
-@MainActor
-final class IOSSourceConnectionReads {
+final class IOSSourceConnectionReads: Sendable {
     typealias Connection = IOSMediaArtifactLoader.Connection
     private let read: IOSMediaArtifactLoader.ConnectionProvider
-    private var pending: Task<Connection?, Never>?
+    private let pending = Mutex<Task<Connection?, Never>?>(nil)
 
-    nonisolated init(_ read: @escaping IOSMediaArtifactLoader.ConnectionProvider) {
+    init(_ read: @escaping IOSMediaArtifactLoader.ConnectionProvider) {
         self.read = read
     }
 
-    func current() async -> Connection? {
-        if let pending = self.pending { return await pending.value }
-        let next = Task {
-            self.pending = nil
-            return self.read()
+    nonisolated(nonsending) func current() async -> Connection? {
+        let task = self.pending.withLock { pending in
+            if let pending { return pending }
+            let next = Task { @MainActor [read] in
+                self.pending.withLock { $0 = nil }
+                return read()
+            }
+            pending = next
+            return next
         }
-        self.pending = next
-        return await next.value
+        return await task.value
     }
 }

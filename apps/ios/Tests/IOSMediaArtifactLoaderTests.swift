@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
+import os
 import Testing
 import UIKit
 import XCTest
@@ -556,6 +557,27 @@ struct IOSMediaArtifactLoaderTests {
         _ = await leaving.value
         #expect(current?.gatewayID == "restored")
         #expect(owner.count == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `source request resumes after a shared read while the main actor stays busy`() async {
+        let owner = SourceOwner("original")
+        let reads = IOSSourceConnectionReads { owner.connection() }
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        let request = Task.detached {
+            let connection = await reads.current()
+            finished.withLock { $0 = connection?.gatewayID == "original" }
+        }
+        while owner.count == 0 {
+            await Task.yield()
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !finished.withLock({ $0 }), ContinuousClock.now < deadline {
+            usleep(1000)
+        }
+        #expect(finished.withLock { $0 })
+        await request.value
+        #expect(owner.count == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) @MainActor
