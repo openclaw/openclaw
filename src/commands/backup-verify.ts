@@ -391,7 +391,8 @@ async function verifySqliteSnapshots(params: {
           // Matching extracted bytes are that same validated image; standalone verify has no receipt.
           if (
             trusted.role !== entry.role ||
-            (trusted.role === "agent" && trusted.agentId !== entry.agentId) ||
+            (trusted.role === "agent" &&
+              (entry.role !== "agent" || trusted.agentId !== entry.agentId)) ||
             trusted.sizeBytes !== entry.size ||
             (await sha256File(extractedPath)).digest !== trusted.sha256
           ) {
