@@ -14,6 +14,7 @@ import {
   McpSdkCompatibilityError,
   toLegacyMcpCallToolResult,
 } from "../agents/mcp-sdk-compatibility.js";
+import { isPowerShellFileTransport } from "../infra/exec-approvals-allowlist.js";
 import { DEFAULT_ASK, DEFAULT_SECURITY } from "../infra/exec-approvals-config.js";
 import {
   analyzeArgvCommand,
@@ -126,10 +127,13 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   const shellWrapper = extractShellWrapperCommand(params.argv, params.rawCommand);
   let segments: ExecCommandSegment[];
   let complete = true;
-  if (shellWrapper.isWrapper) {
-    if (!shellWrapper.command) {
-      return { complete: false, patterns: [] };
-    }
+  if (shellWrapper.isWrapper && !shellWrapper.command) {
+    return { complete: false, patterns: [] };
+  }
+  if (
+    shellWrapper.command &&
+    (process.platform === "win32" || !isPowerShellFileTransport(params.argv))
+  ) {
     const authorizationPlan = await planShellAuthorization({
       command: shellWrapper.command,
       shellArgv: params.argv,

@@ -1324,8 +1324,14 @@ describe("mutable file operand binding", () => {
           prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
         ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
       }
-      for (const options of [[], ["--no-warnings"], ["--"]]) {
-        const argv = ["node", ...options, "./main.mjs", loader];
+      for (const options of [
+        [],
+        ["--no-warnings"],
+        ["--trace-warnings"],
+        ["--title", "0"],
+        ["--"],
+      ]) {
+        const argv = ["node", ...options, "./main.mjs", loader, "0"];
         expect(scriptPaths(await bind({ kind: "argv", argv }, cwd))).toEqual([
           path.join(cwd, "main.mjs"),
         ]);
@@ -1815,6 +1821,16 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
         await expectRevalidation(parent, cwd, false);
         await expectRevalidation(binding, cwd, false);
+
+        for (const args of [
+          "--trace-warnings missing.mjs -r",
+          "--import=./other.mjs ./report.sh",
+        ]) {
+          const text = `/bin/bash -lc 'node ${args}'`;
+          await expect(
+            prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),
+          ).resolves.toMatchObject({ ok: false });
+        }
 
         await expectRevalidation(dispatched, cwd, false);
         await expectRevalidation(assigned, cwd, false);

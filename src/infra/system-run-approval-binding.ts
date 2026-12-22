@@ -28,7 +28,6 @@ import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
-  isSystemRunCommandTextBoundInterpreterInvocation,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
@@ -227,6 +226,7 @@ export function toSystemRunApprovalMismatchError(params: {
 
 export async function resolveMutableFileOperandSnapshot(params: {
   firstExpansion?: number;
+  allowCommandTextBinding?: boolean;
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -407,15 +407,9 @@ async function resolveCompoundLoginPayload(
       cwd,
       env,
       shellCommand: null,
+      allowCommandTextBinding: !expands,
     });
     if (!target.ok) {
-      if (
-        !expands &&
-        target.reason === "unsupported-command-shape" &&
-        isSystemRunCommandTextBoundInterpreterInvocation(argv)
-      ) {
-        continue;
-      }
       return null;
     }
     if (target.argvIndex !== null) {
@@ -453,18 +447,13 @@ async function prepareMutableFileBindingsForArgv(params: {
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
       expansions: firstExpansion === undefined ? undefined : new Set([firstExpansion]),
+      firstExpansion,
+      allowCommandTextBinding: params.allowCommandTextBinding !== false,
       env: params.env,
       cwd: params.cwd,
       shellCommand,
     });
     if (!prepared.ok) {
-      if (
-        params.allowCommandTextBinding !== false &&
-        prepared.reason === "unsupported-command-shape" &&
-        isSystemRunCommandTextBoundInterpreterInvocation(argv)
-      ) {
-        continue;
-      }
       return prepared;
     }
     if (prepared.snapshot) {
@@ -518,10 +507,11 @@ async function prepareMutableFileBindingsForArgv(params: {
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,
+            allowCommandTextBinding: true,
             expansions,
           })
         : null;
-      if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
+      if (payload && !payload.ok) {
         return payload;
       }
       if (payload?.ok && payload.snapshot) {

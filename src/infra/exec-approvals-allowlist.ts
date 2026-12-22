@@ -80,10 +80,9 @@ import {
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   parseShellPositionalCarrier,
-  isPowerShellInlineFileCommandFlag,
   resolvePosixInlineCommand,
   resolveShellPositionalTarget,
-  resolvePowerShellInlineCommandMatch,
+  resolvePowerShellFileInvocation,
 } from "./shell-inline-command.js";
 import { isLiteralShellWrapperExecutable, extractShellWrapperInlineCommand, resolveShellWrapperTransportArgv } from "./shell-wrapper-resolution.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
@@ -392,28 +391,20 @@ function scriptArgvAt(
   ) {
     return null;
   }
-  const file =
-    isPowerShell && (params.segment.sourceArgv || isWindowsPlatform(params.platform))
-      ? expandHomePrefix(token)
-      : token;
+  const file = isPowerShell && isWindowsPlatform(params.platform) ? expandHomePrefix(token) : token;
   const script = resolveExecFilePath(file, params.cwd, isPowerShell ? "lexical" : "physical");
   return [script, ...argv.slice(index + 1)];
 }
 
-function powerShellFileIndex(argv: string[]): number | null {
-  if (
-    !Array.isArray(argv) ||
-    argv.length < 3 ||
-    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
-  ) {
-    return null;
-  }
-  const { command, valueTokenIndex } = resolvePowerShellInlineCommandMatch(argv);
-  return command &&
-    valueTokenIndex !== null &&
-    isPowerShellInlineFileCommandFlag(argv[valueTokenIndex - 1] ?? "")
-    ? valueTokenIndex
+function powerShellFileInvocation(argv: string[]) {
+  return POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+    ? resolvePowerShellFileInvocation(argv)
     : null;
+}
+
+export function isPowerShellFileTransport(argv: string[]): boolean {
+  const transport = resolveShellWrapperTransportArgv(argv);
+  return Boolean(transport && powerShellFileInvocation(transport));
 }
 
 function resolvePowerShellFileScriptArgv(params: {
@@ -422,14 +413,15 @@ function resolvePowerShellFileScriptArgv(params: {
   cwd?: string;
 }): [string, ...string[]] | null {
   const argv = resolveSegmentSourceArgv(params.segment);
-  const index = powerShellFileIndex(argv);
+  const file = powerShellFileInvocation(argv);
   if (
-    index === null ||
+    !file ||
+    (file.changesDirectory && !isWindowsPlatform(params.platform)) ||
     !isLiteralShellWrapperExecutable(argv[0] ?? "", params.platform ?? process.platform)
   ) {
     return null;
   }
-  return scriptArgvAt(argv, index, true, params);
+  return scriptArgvAt(argv, file.argvIndex, true, params);
 }
 
 function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
@@ -1021,8 +1013,6 @@ function isOpaquePosixShellWrapperSegment(segment: ExecCommandSegment): boolean 
   return POSIX_SHELL_WRAPPERS.has(wrapper) && !POSIX_PARSEABLE_SHELL_WRAPPERS.has(wrapper);
 }
 
-const SHELL_WRAPPER_OPTIONS_WITH_VALUE = new Set(["-c", "--command", "-o", "-O", "+O", "+o"]);
-
 const SHELL_WRAPPER_DISQUALIFYING_SCRIPT_OPTIONS = [
   "--rcfile",
   "--init-file",
@@ -1035,40 +1025,22 @@ function hasDisqualifyingShellWrapperScriptOption(token: string): boolean {
   );
 }
 
-const POWERSHELL_OPTIONS_WITH_VALUE_RE =
-  /^-(?:executionpolicy|ep|windowstyle|w|workingdirectory|wd|inputformat|outputformat|settingsfile|configurationfile|version|v|psconsolefile|pscf|encodedcommand|en|enc|encodedarguments|ea)$/i;
-
 function resolveOtherShellScriptIndex(argv: string[], shell: string): number | null {
-  const isPowerShell = POWERSHELL_WRAPPERS.has(shell);
+  if (POWERSHELL_WRAPPERS.has(shell)) {
+    return null;
+  }
   for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim();
-    if (shell === "fish" && (!token || token !== argv[i])) {
+    const token = argv[i];
+    if (!token || token.trim() !== token) {
       return null;
-    }
-    if (!token) {
-      continue;
     }
     if (token === "--") {
       return i + 1;
     }
-    if (
-      token === "-s" ||
-      hasDisqualifyingShellWrapperScriptOption(token) ||
-      (!isPowerShell && (POSIX_INLINE_COMMAND_FLAGS.has(token) || /^-[^-]*[cs][^-]*$/i.test(token)))
-    ) {
-      return null;
-    }
-    if (
-      isPowerShell &&
-      (SHELL_WRAPPER_OPTIONS_WITH_VALUE.has(token) || POWERSHELL_OPTIONS_WITH_VALUE_RE.test(token))
-    ) {
-      i += 1;
-      continue;
-    }
     if (!token.startsWith("-") && !token.startsWith("+")) {
       return i;
     }
-    if (shell === "fish") {
+    if (shell === "fish" || hasDisqualifyingShellWrapperScriptOption(token) || /^-[^-]*[cs][^-]*$/i.test(token)) {
       return null;
     }
   }
@@ -1525,10 +1497,10 @@ export async function evaluateShellAllowlistWithAuthorization(
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {
   const windows = isWindowsPlatform(params.platform);
-  const transport =
-    !windows && params.shellArgv && resolveShellWrapperTransportArgv(params.shellArgv);
   const fileArgv =
-    transport && powerShellFileIndex(transport) !== null ? params.shellArgv : undefined;
+    !windows && params.shellArgv && isPowerShellFileTransport(params.shellArgv)
+      ? params.shellArgv
+      : undefined;
   if (windows || fileArgv) {
     const analysis = fileArgv
       ? await analyzeArgvCommand({ argv: fileArgv, cwd: params.cwd, env: params.env })

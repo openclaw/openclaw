@@ -69,7 +69,12 @@ const POWERSHELL_INLINE_COMMAND_FLAGS = new Set([
 
 const POWERSHELL_INLINE_REST_COMMAND_FLAGS = new Set(POWERSHELL_COMMAND_FLAGS);
 
+const POWERSHELL_DIRECTORY_OPTIONS = new Set([
+  ...expandPowerShellSwitchPrefixForms("workingdirectory", "w"),
+  ...expandPowerShellSwitchForms(["wd"]),
+]);
 const POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set([
+  ...POWERSHELL_DIRECTORY_OPTIONS,
   ...expandPowerShellSwitchPrefixForms("configurationfile", "conf"),
   ...expandPowerShellSwitchPrefixForms("configurationname", "config"),
   ...expandPowerShellSwitchPrefixForms("custompipename", "cus"),
@@ -83,8 +88,7 @@ const POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set([
   ...expandPowerShellSwitchPrefixForms("utctimestamp", "utc"),
   ...expandPowerShellSwitchPrefixForms("version", "v"),
   ...expandPowerShellSwitchPrefixForms("windowstyle", "w"),
-  ...expandPowerShellSwitchPrefixForms("workingdirectory", "w"),
-  ...expandPowerShellSwitchForms(["ea", "ep", "if", "of", "pscf", "wd"]),
+  ...expandPowerShellSwitchForms(["ea", "ep", "if", "of", "pscf"]),
 ]);
 
 const POSIX_SHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set(["--init-file", "--rcfile"]);
@@ -274,6 +278,7 @@ function scanInlineCommand(
   command: string | null;
   valueTokenIndex: number | null;
   startup: PosixStartup;
+  positionalIndex?: number;
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {
@@ -372,7 +377,7 @@ function scanInlineCommand(
     const isOptionToken =
       options.isOptionToken?.(token) ?? (token.startsWith("-") || token.startsWith("+"));
     if (options.stopAtFirstNonOption && !isOptionToken) {
-      break;
+      return { command: null, valueTokenIndex: null, startup: null, positionalIndex: i };
     }
     if (options.allowCombinedC && !token.startsWith("-") && !token.startsWith("+")) {
       break;
@@ -431,16 +436,37 @@ export function resolveShellPositionalTarget(
   return { argvIndex: index, exactTail };
 }
 
-export function resolvePowerShellInlineCommandMatch(argv: string[]): {
-  command: string | null;
-  valueTokenIndex: number | null;
-} {
-  return resolveInlineCommandMatch(argv, POWERSHELL_INLINE_COMMAND_FLAGS, {
+function scanPowerShellCommand(argv: string[]) {
+  return scanInlineCommand(argv, POWERSHELL_INLINE_COMMAND_FLAGS, {
     isOptionToken: isPowerShellOptionToken,
     restValueFlags: POWERSHELL_INLINE_REST_COMMAND_FLAGS,
     stopAtFirstNonOption: true,
     valueOptions: POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES,
   });
+}
+
+export function resolvePowerShellInlineCommandMatch(argv: string[]) {
+  const { command, valueTokenIndex } = scanPowerShellCommand(argv);
+  return { command, valueTokenIndex };
+}
+
+export function resolvePowerShellFileInvocation(argv: string[]) {
+  const { valueTokenIndex, positionalIndex } = scanPowerShellCommand(argv);
+  const argvIndex = valueTokenIndex ?? positionalIndex;
+  if (
+    argvIndex === undefined ||
+    (valueTokenIndex !== null && !isPowerShellInlineFileCommandFlag(argv[argvIndex - 1] ?? "")) ||
+    !argv[argvIndex] ||
+    argv[argvIndex] === "-"
+  ) {
+    return null;
+  }
+  const changesDirectory = argv
+    .slice(1, argvIndex)
+    .some((token) =>
+      POWERSHELL_DIRECTORY_OPTIONS.has(normalizeLowercaseStringOrEmpty(token.split(/[=:]/u, 1)[0])),
+    );
+  return { argvIndex, changesDirectory };
 }
 
 export function hasPowerShellProfileStartupBeforeInlineCommand(

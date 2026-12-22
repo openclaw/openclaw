@@ -32,6 +32,7 @@ import {
   resolveKnownPackageManagerExecInvocation,
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
+import { resolvePowerShellFileInvocation } from "./shell-inline-command.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
@@ -235,15 +236,12 @@ async function resolveGenericInterpreterScriptOperand(params: {
   argv: string[];
   cwd: string | undefined;
   optionsWithValue?: ReadonlySet<string>;
-  executable: string;
 }): Promise<{ argvIndex: number; filePath: string } | null> {
-  const node = isNodeInterpreter(params.executable);
-  const lexical = node || POWERSHELL_WRAPPERS.has(params.executable);
   let afterDoubleDash = false;
   let script: { argvIndex: number; filePath: string } | null = null;
   for (let i = 1; i < params.argv.length; i += 1) {
     const token = params.argv[i] ?? "";
-    if (!hits.length && (!token || token !== token.trim())) {
+    if (!script && (!token || token !== token.trim())) {
       if (
         !afterDoubleDash &&
         detectInlineEvalArgv(params.argv.slice(0, i)) &&
@@ -251,7 +249,7 @@ async function resolveGenericInterpreterScriptOperand(params: {
       ) {
         continue;
       }
-      return i;
+      return { argvIndex: i, filePath: resolveExecFilePath(token, params.cwd) };
     }
     if (!afterDoubleDash && token === "--") {
       afterDoubleDash = true;
@@ -265,15 +263,9 @@ async function resolveGenericInterpreterScriptOperand(params: {
         i += 1;
         continue;
       }
-      if (node && isNodeFileLoadingOption(token)) {
-        return script &&
-          params.argv.slice(1, script.argvIndex).every((flag) => flag === "--no-warnings")
-          ? script
-          : null;
-      }
       continue;
     }
-    const filePath = resolveExecFilePath(token, params.cwd, lexical ? "lexical" : "physical");
+    const filePath = resolveExecFilePath(token, params.cwd);
     if (await resolvesToExistingFile(filePath, params.cwd)) {
       if (script) {
         return null;
@@ -354,33 +346,71 @@ function hasRubyUnsafeApprovalFlag(argv: string[]): boolean {
   return false;
 }
 
-function isNodeFileLoadingOption(token: string): boolean {
-  const flag = normalizeLowercaseStringOrEmpty(parseInlineOptionToken(token).name);
-  return flag.startsWith("-r") || NODE_OPTIONS_WITH_FILE_VALUE.has(flag);
+const NODE_SCRIPT_FLAGS = new Set([
+  "--check",
+  "-c",
+  "--enable-source-maps",
+  "--no-warnings",
+  "--trace-warnings",
+  "--no-deprecation",
+  "--trace-deprecation",
+  "--throw-deprecation",
+  "--preserve-symlinks",
+  "--preserve-symlinks-main",
+  "--use-strict",
+]);
+const NODE_VALUE_OPTIONS = new Set(["--title", "--conditions", "-C", "--input-type"]);
+
+function resolveNodeEntry(argv: string[]): number | "command-text" | null {
+  let inline = false;
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--" || !token.startsWith("-")) {
+      if (inline) {
+        return "command-text";
+      }
+      return token === "--" ? i + 1 : i;
+    }
+    if (NODE_SCRIPT_FLAGS.has(token)) {
+      continue;
+    }
+    const option = parseInlineOptionToken(token);
+    if (NODE_OPTIONS_WITH_FILE_VALUE.has(option.name) || token.startsWith("-r")) {
+      return null;
+    }
+    if (["-e", "--eval", "-p", "--print"].includes(option.name)) {
+      inline = true;
+    } else if (!NODE_VALUE_OPTIONS.has(option.name)) {
+      return null;
+    }
+    if (!option.hasInlineValue) {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith("-")) {
+        return null;
+      }
+    }
+  }
+  return inline ? "command-text" : null;
 }
 
-export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[]): boolean {
-  const unwrapped = unwrapArgvForMutableOperand(argv);
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+function isCommandTextBoundInterpreterInvocation(argv: string[], executable: string): boolean {
   if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
-  if (isNodeInterpreter(executable) && unwrapped.argv.slice(1).some(isNodeFileLoadingOption)) {
-    return false;
+  if (
+    argv.length === 2 &&
+    ["--help", "--version", "-h", "-v"].includes(argv[1]?.trim().toLowerCase() ?? "")
+  ) {
+    return true;
   }
   if (
-    (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) ||
-    (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv))
+    isNodeInterpreter(executable) ||
+    (executable === "ruby" && hasRubyUnsafeApprovalFlag(argv)) ||
+    (executable === "perl" && hasPerlUnsafeApprovalFlag(argv))
   ) {
     return false;
   }
-  if (detectInlineEvalArgv(unwrapped.argv)) {
-    return true;
-  }
-  return (
-    unwrapped.argv.length === 2 &&
-    ["--help", "--version", "-h", "-v"].includes(unwrapped.argv[1]?.trim().toLowerCase() ?? "")
-  );
+  return Boolean(detectInlineEvalArgv(argv));
 }
 
 function isMutableScriptRunner(executable: string): boolean {
@@ -412,7 +442,7 @@ async function resolveMutableFileOperand(
   cwd: string | undefined,
   env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<ShellFileOperand | "unsupported-forwarding"> {
+): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text"> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -458,22 +488,19 @@ async function resolveMutableFileOperand(
         return "unsupported-forwarding";
       }
     }
+    const flag = plan.argv[1];
+    const inline =
+      flag?.startsWith("-") &&
+      detectInterpreterInlineEvalArgv(plan.argv.slice(0, 2))?.flag === flag;
     const script = await resolveSystemRunMutableFileOperandTarget({
       argv: forwarded,
       cwd,
       env,
       shellCommand: null,
+      allowCommandTextBinding: inline || plan.argv.length === 2,
     });
     if (!script.ok) {
-      const flag = plan.argv[1];
-      const inline =
-        flag?.startsWith("-") &&
-        detectInterpreterInlineEvalArgv(plan.argv.slice(0, 2))?.flag === flag;
-      return script.reason === "unsupported-command-shape" &&
-        (inline || plan.argv.length === 2) &&
-        isSystemRunCommandTextBoundInterpreterInvocation(plan.argv)
-        ? executableOperand
-        : "unsupported-forwarding";
+      return "unsupported-forwarding";
     }
     if (script.argvIndex === null) {
       return executableOperand;
@@ -482,14 +509,23 @@ async function resolveMutableFileOperand(
       ? "unsupported-forwarding"
       : { argvIndex: argvIndex + script.argvIndex, filePath: script.filePath };
   }
-  const node = isNodeInterpreter(executable);
-  if (node || MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
+  const powerShell = process.platform !== "win32" && POWERSHELL_WRAPPERS.has(executable);
+  if (isNodeInterpreter(executable) || powerShell) {
+    const entry = powerShell
+      ? (resolvePowerShellFileInvocation(unwrapped.argv)?.argvIndex ?? null)
+      : resolveNodeEntry(unwrapped.argv);
+    if (typeof entry !== "number") {
+      return entry;
+    }
+    return {
+      argvIndex: unwrapped.baseIndex + entry,
+      filePath: resolveExecFilePath(unwrapped.argv[entry] ?? "", cwd, "lexical"),
+    };
+  }
+  if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
     if (operand !== undefined && !operand.startsWith("-")) {
-      const argvIndex = unwrapped.baseIndex + 1;
-      return node
-        ? { argvIndex, filePath: resolveExecFilePath(operand, cwd, "lexical") }
-        : { argvIndex };
+      return { argvIndex: unwrapped.baseIndex + 1 };
     }
   }
   if (executable === "bun") {
@@ -524,7 +560,6 @@ async function resolveMutableFileOperand(
     argv: unwrapped.argv,
     cwd,
     optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
-    executable,
   });
   return script && { ...script, argvIndex: unwrapped.baseIndex + script.argvIndex };
 }
@@ -762,6 +797,7 @@ export const PROGRAM_SEARCH_DENIED = {
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   firstExpansion?: number;
+  allowCommandTextBinding?: boolean;
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -862,7 +898,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   ) {
     return { ok: false, message: UNSTABLE_SHELL_TARGET };
   }
-  if (operand === null) {
+  if (operand === null || operand === "command-text") {
     const shellCommand = params.shellCommand ?? (!isLiteralShellWrapperExecutable(unwrapped.argv[0] ?? "") || (POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable) && !hasPosixShellStartupBeforeInlineCommand(unwrapped.argv)) ? extractShellWrapperInlineCommand(unwrapped.argv) : null);
     const unbound =
       shellCommand === null
@@ -870,6 +906,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         : unwrapped.opaqueMultiplexerSeen ||
           (await shellPayloadNeedsStableBinding(shellCommand, params.cwd, executable, params.env));
     if (unbound) {
+      if (
+        params.allowCommandTextBinding &&
+        (operand === "command-text" ||
+          isCommandTextBoundInterpreterInvocation(unwrapped.argv, executable))
+      ) {
+        return { ok: true, argvIndex: null };
+      }
       return {
         ok: false,
         reason: "unsupported-command-shape",

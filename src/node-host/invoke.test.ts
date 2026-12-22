@@ -621,6 +621,29 @@ describe("node host invoke", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "prepares PowerShell file coverage from the invocation, including its directory switch",
+    async () => {
+      const cwd = fs.realpathSync(tempDirs.make("openclaw-node-file-"));
+      const pwsh = path.join(cwd, "pwsh");
+      const script = path.join(cwd, "job.ps1");
+      fs.writeFileSync(pwsh, "", { mode: 0o755 });
+      fs.writeFileSync(script, "");
+      for (const options of [[], ["-wd", "/other"]]) {
+        const { result } = await invokeCommand("system.run.prepare", {
+          command: [pwsh, "-NoProfile", ...options, "-File", script, "tail"],
+          cwd,
+        });
+        expect(JSON.parse(result?.payloadJSON ?? "{}")).toMatchObject({
+          allowAlwaysCoverage: {
+            complete: false,
+            patterns: options.length ? [] : [{ pattern: script, argPattern: expect.any(String) }],
+          },
+        });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "resolves node skill cwd locators before preparing system.run",
     async () => {
       const stateDir = fs.realpathSync(tempDirs.make("openclaw-node-skill-cwd-"));

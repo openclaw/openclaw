@@ -139,6 +139,32 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
+  it("checks the login-shell Node script again after a one-time approval", async () => {
+    const command = "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'";
+    const script = path.join(root, "main.mjs");
+    fs.writeFileSync(script, "");
+    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted", id: "login-approval" };
+      }
+      if (method === "exec.approval.waitDecision") {
+        fs.writeFileSync(script, "true");
+        return { decision: "allow-once" };
+      }
+      return { ok: true };
+    });
+    const result = await makeTool("ask").execute("login", { command });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining("approval script operand changed before execution"),
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    fs.writeFileSync(script, "");
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    const restored = await makeTool("ask").execute("restored", { command });
+    expect(restored.details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);
     const subdir = path.join(workdir, "sub");

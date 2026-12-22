@@ -425,6 +425,33 @@ it("keeps argument grant precedence and rechecks mutable argv on each call", () 
   expect(matchAllowlist(entries, resolution, argv, "linux")).toBe(fallback);
 });
 
+it.skipIf(process.platform === "win32")(
+  "keeps a PowerShell file grant tied to its literal path and directory",
+  async () => {
+    const f = fixture();
+    const pwsh = f.exe("pwsh");
+    fs.mkdirSync(path.join(f.dir, "~"));
+    const script = fs.realpathSync(f.write("~/job.ps1"));
+    const file = ["-File", "~/job.ps1", "tail"];
+    const argv = [pwsh, "-NoProfile", ...file];
+    const analysis = await f.analyze(argv);
+    const entries = [{ pattern: script, argPattern: f.hash([script, "tail"]) }];
+    expect(await f.patterns(analysis)).toEqual(entries);
+    expect(await f.allowed(analysis, entries)).toBe(true);
+    await f.expectAllowed("pwsh -NoProfile -File '~/job.ps1' tail", entries, true);
+    for (const flag of ["-WorkingDirectory", "-wd"]) {
+      const switched = [pwsh, "-NoProfile", flag, "/other", ...file];
+      const moved = await f.analyze(switched);
+      expect(await f.patterns(moved)).toEqual([]);
+      expect(await f.allowed(moved, entries)).toBe(false);
+      await f.reject(`pwsh -NoProfile ${flag} /other -File '~/job.ps1' tail`, entries);
+      expect(
+        await f.allowed(moved, [{ pattern: fs.realpathSync(pwsh), argPattern: f.hash(switched) }]),
+      ).toBe(true);
+    }
+  },
+);
+
 it("persists empty PowerShell file arguments after dispatch unwrap", async () => {
   const f = fixture();
   f.exe("env");
