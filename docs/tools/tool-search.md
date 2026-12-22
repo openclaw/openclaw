@@ -300,6 +300,9 @@ embedding model:
 | `model`                                                 | string  | Required | An explicit `provider/model` for that mode. No automatic selection or fallback. |
 | `timeoutMs`                                             | integer | 2000     | Search budget in milliseconds, from 50 to 10000.                                |
 
+For an OpenAI-compatible embedding endpoint, use the provider name from
+`models.providers`. For example, if `labbox` serves `bge-m3`, enter `labbox/bge-m3`.
+
 For a self-hosted chat model, set `mode: "generation"` and use its configured ID,
 for example `model: "ollama/qwen2.5:3b"`. Only the query goes to the model. OpenClaw
 accepts up to six short keywords and searches the visible catalog locally. It never

@@ -16,14 +16,16 @@ type EmbeddingProviderResult = {
   runtime?: MemoryEmbeddingProviderRuntime;
 };
 
+type EmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
+  provider: string;
+  fallback: string;
+  outputDimensionality?: number;
+};
 type RuntimeFacadeModule = {
-  createEmbeddingProvider: (
-    options: Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
-      provider: string;
-      fallback: string;
-      outputDimensionality?: number;
-    },
-  ) => Promise<EmbeddingProviderResult>;
+  createEmbeddingProvider: (options: EmbeddingProviderOptions) => Promise<EmbeddingProviderResult>;
+  resolveEmbeddingProviderIndexIdentity: (
+    options: EmbeddingProviderOptions,
+  ) => { provider: Pick<MemoryEmbeddingProvider, "id" | "model"> } | undefined;
 };
 type ApiFacadeModule = {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
@@ -52,6 +54,13 @@ export function getMissingLocalMemoryEmbeddingProviderMessage(): string {
 }
 
 const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(getRuntimeConfig);
+
+export function resolveEmbeddingProviderIndexIdentity(options: EmbeddingProviderOptions) {
+  return loadRuntimeFacadeModule().resolveEmbeddingProviderIndexIdentity({
+    ...options,
+    acquireLocalService,
+  });
+}
 
 export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvider"] = (
   options,

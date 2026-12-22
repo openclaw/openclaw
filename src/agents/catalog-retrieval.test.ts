@@ -26,6 +26,7 @@ import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 
 const fake = vi.hoisted(() => ({
+  identity: vi.fn(),
   create: vi.fn(),
   embed: vi.fn(),
   batch: vi.fn(),
@@ -37,6 +38,7 @@ const fake = vi.hoisted(() => ({
 
 // mock-isolation: replace the provider boundaries; exercise the real catalog and guest bridge.
 vi.mock("../plugin-sdk/memory-core-bundled-runtime.js", () => ({
+  resolveEmbeddingProviderIndexIdentity: fake.identity,
   createEmbeddingProvider: fake.create,
 }));
 // mock-isolation: no credentials or provider network access in discovery tests.
@@ -104,7 +106,9 @@ const discover =
 
 beforeEach(() => {
   vi.resetAllMocks();
+  fake.identity.mockReturnValue({ provider: { id: "localtest", model: "small" } });
   fake.create.mockResolvedValue({
+    requestedProvider: "localtest",
     provider: {
       id: "localtest",
       model: "small",
@@ -225,6 +229,7 @@ describe.each(["embedding", "generation"] as const)("%s retrieval", (mode) => {
 
   it("does not send a query to a substituted provider or model", async () => {
     fake.create.mockResolvedValue({
+      requestedProvider: "localtest",
       provider: { id: "other", model: "small", embed: fake.embed, close: fake.close },
     });
     fake.acquire.mockResolvedValue({
@@ -328,6 +333,38 @@ describe.each(["embedding", "generation"] as const)("%s retrieval", (mode) => {
     expect(raw.mcp.execute).not.toHaveBeenCalled();
   });
 });
+
+it("does not create an embedding client without a resolved identity", async () => {
+  fake.identity.mockReturnValue(undefined);
+  expect(await structured(config("embedding")).search("记忆召回")).toEqual([]);
+  expect(fake.create).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["fallback", { fallbackFrom: "localtest" }, "small"],
+  ["different configured provider", { requestedProvider: "other" }, "small"],
+  ["substituted model", {}, "other"],
+] as const)(
+  "rejects a shared embedding adapter with a %s before dispatch",
+  async (_, result, model) => {
+    fake.identity.mockReturnValue({ provider: { id: "shared", model: "small" } });
+    fake.create.mockResolvedValue({
+      requestedProvider: "localtest",
+      ...result,
+      provider: {
+        id: "shared",
+        model,
+        embed: fake.embed,
+        embedBatch: fake.batch,
+        close: fake.close,
+      },
+    });
+    expect(await structured(config("embedding")).search("记忆召回")).toEqual([]);
+    expect(fake.embed).not.toHaveBeenCalled();
+    expect(fake.batch).not.toHaveBeenCalled();
+    expect(fake.close).toHaveBeenCalledOnce();
+  },
+);
 
 it("bounds the metadata batch, skips flagged descriptions and preserves result limits", async () => {
   const skills = Array.from({ length: 150 }, (_, i) => ({

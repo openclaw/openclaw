@@ -242,21 +242,33 @@ async function rankEmbeddings(
   if (!documents.length) {
     return [];
   }
-  const { createEmbeddingProvider } = await import("../plugin-sdk/memory-core-bundled-runtime.js");
+  const { createEmbeddingProvider, resolveEmbeddingProviderIndexIdentity } =
+    await import("../plugin-sdk/memory-core-bundled-runtime.js");
   assertCurrent();
-  const result = await createEmbeddingProvider({
+  const options = {
     config,
     agentDir: resolveAgentDir(config, agentId),
     provider,
     model,
     fallback: "none",
-  });
+  };
+  const expected = resolveEmbeddingProviderIndexIdentity(options)?.provider;
+  if (!expected?.model) {
+    return [];
+  }
+  assertCurrent();
+  const result = await createEmbeddingProvider(options);
   const client = result.provider;
   if (!client) {
     return [];
   }
   try {
-    if (result.fallbackFrom || client.id !== provider || client.model !== model) {
+    if (
+      result.fallbackFrom !== undefined ||
+      result.requestedProvider !== provider ||
+      client.id !== expected.id ||
+      client.model !== expected.model
+    ) {
       return [];
     }
     assertCurrent();
@@ -266,6 +278,9 @@ async function rankEmbeddings(
       .update(
         JSON.stringify([
           documents,
+          provider,
+          client.id,
+          client.model,
           client.weightsSha256,
           result.runtime?.cacheKeyData,
           query.length,
