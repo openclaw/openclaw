@@ -408,6 +408,13 @@ it.each([
   expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
 });
 
+it("returns the hosted video above the configured media cap", async () => {
+  mockSuccessfulTask([], response("too-large"));
+  await expect(
+    generateVideo({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
+  ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
@@ -434,10 +441,6 @@ const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
     mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
   "Runway generated video download: malformed video response": () =>
     mockSuccessfulTask([], response("")),
-  "Runway generated video download exceeds 1 bytes": [
-    { cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } },
-    () => mockSuccessfulTask([], response("too-large")),
-  ],
 };
 it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {
   const [request, setup]: [Request, FailureSetup?] =
