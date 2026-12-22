@@ -35,7 +35,10 @@ import { resolveLlamaServerEndpoint } from "./endpoint.js";
 import { buildLlamaServerProviderConfig } from "./models.js";
 
 function selectSetupModelId(discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>) {
-  const candidates = discovery.models.filter((model) => !model.failed);
+  const candidates = discovery.models.filter(
+    ({ config, failed }) =>
+      !failed && config.inference?.chat !== false && config.inference?.chatEvidence !== "unlikely",
+  );
   const ready = candidates.filter(
     (model) => model.status === "loaded" || model.status === "sleeping",
   );
@@ -149,6 +152,7 @@ function stripAuthorizationHeader<T>(
 }
 
 function buildExistingProviderConfig(params: {
+  modelId: string;
   config: OpenClawConfig;
   discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>;
   resetEndpoint: boolean;
@@ -166,7 +170,16 @@ function buildExistingProviderConfig(params: {
       baseUrl: params.discovery.endpoint.inferenceBaseUrl,
       models: existing?.models ?? [],
     },
-    discoveredModels: params.discovery.models,
+    discoveredModels: params.discovery.models.flatMap((entry) => {
+      const { inference, family: _family, parameterCount: _count, ...config } = entry.config;
+      if (
+        inference?.chat === false ||
+        (inference?.chatEvidence === "unlikely" && config.id !== params.modelId)
+      ) {
+        return [];
+      }
+      return [{ ...entry, config }];
+    }),
   });
 }
 
@@ -279,7 +292,12 @@ export async function prepareLlamaServerSetup(
   }
   const prefix = `${LLAMA_CPP_PROVIDER_ID}/`;
   const modelId = ctx.modelRef.startsWith(prefix) ? ctx.modelRef.slice(prefix.length) : "";
-  if (!modelId || !discovery.models.some((model) => model.config.id === modelId)) {
+  if (
+    !modelId ||
+    !discovery.models.some(
+      (model) => model.config.id === modelId && model.config.inference?.chat !== false,
+    )
+  ) {
     return null;
   }
   return buildSetupResult({
@@ -461,7 +479,12 @@ async function validateNonInteractiveDiscovery(
   }
   const requestedModelId = normalizeOptionalSecretInput(ctx.opts.customModelId);
   const modelId = requestedModelId ?? selectSetupModelId(discovery);
-  if (!modelId || !discovery.models.some((model) => model.config.id === modelId)) {
+  if (
+    !modelId ||
+    !discovery.models.some(
+      (model) => model.config.id === modelId && model.config.inference?.chat !== false,
+    )
+  ) {
     const available = discovery.models.map((model) => model.config.id).join(", ");
     throw new Error(
       requestedModelId

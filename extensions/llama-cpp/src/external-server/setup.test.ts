@@ -479,3 +479,24 @@ it("rejects a requested model absent from discovery", async () => {
   );
   expect(ctx.runtime.exit).not.toHaveBeenCalled();
 });
+
+it("seeds only chat rows and the explicitly selected weak match without discovery metadata", async () => {
+  const discovery = successfulDiscovery(undefined, { parameterCount: 500_000_000 });
+  for (const id of ["manual", "sibling", "embedding"]) {
+    discovery.models.push({
+      config: modelConfig({
+        id,
+        inference: id === "embedding" ? { chat: false } : { chat: true, chatEvidence: "unlikely" },
+      }),
+      failed: false,
+      status: "loaded",
+    });
+  }
+  discoverMock.mockResolvedValue(discovery);
+  const prepared = await prepare({ config: {}, env: {}, modelRef: "llama-cpp/manual" });
+  const models = prepared?.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.models;
+  expect(models?.map((model) => model.id)).toEqual([MODEL_ID, "manual"]);
+  expect(models?.[0]).not.toHaveProperty("parameterCount");
+  expect(models?.[1]).not.toHaveProperty("inference");
+  expect(discovery.models[0]?.config.parameterCount).toBe(500_000_000);
+});

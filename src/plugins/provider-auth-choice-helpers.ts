@@ -10,6 +10,7 @@ import {
 import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
 import {
+  modelForConfigWrite,
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
   normalizeAgentModelSelectionForConfig,
@@ -225,7 +226,8 @@ function normalizeProviderCatalogModelIdsForWrite(
     return providerConfig;
   }
 
-  const nextModels = mapArrayIfChanged(models, (model) => {
+  const nextModels = mapArrayIfChanged(models, (row) => {
+    const model = modelForConfigWrite(provider, row);
     const trimmed = model.id.trim();
     const nextId = trimmed ? normalizeConfiguredProviderCatalogModelId(provider, trimmed) : trimmed;
     return nextId === model.id ? model : Object.assign({}, model, { id: nextId });

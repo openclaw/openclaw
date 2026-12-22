@@ -75,7 +75,12 @@ it("preserves fallbacks when setting primary", () => {
 });
 
 it("writes catalog model rows to config without their catalog family", () => {
-  const row = buildCatalogModel("family-model", { name: "Family model", family: "moonshot" });
+  const row = buildCatalogModel("family-model", {
+    name: "Family model",
+    family: "moonshot",
+    parameterCount: 1000,
+    inference: { chat: true },
+  });
   const written = applyProviderConfigWithDefaultModels(
     { models: { mode: "replace" } },
     {
@@ -86,7 +91,7 @@ it("writes catalog model rows to config without their catalog family", () => {
       defaultModels: [row],
     },
   );
-  const { family: _family, ...authored } = row;
+  const { family: _family, parameterCount: _count, inference: _inference, ...authored } = row;
   expect(written.models?.providers?.["family-host"]?.models).toEqual([authored]);
   // Strict config validation rejects the catalog-only field the onboarding write omits.
   const models = structuredClone(written.models);

@@ -548,3 +548,20 @@ describe("oMLX setup through the inference catalog", () => {
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
 });
+
+it("keeps live sizes available to discovery but out of guided and CLI replace config", async () => {
+  fixture([
+    { id: modelId, model_type: "llm", max_model_len: 32_768, parameterCount: 4_000_000_000 },
+  ]);
+  const config: OpenClawConfig = { models: { mode: "replace" } };
+  const live = await discoverOmlxProvider(catalogContext());
+  assert(live && "provider" in live);
+  expect(live.provider.models).toMatchObject([{ id: modelId, parameterCount: 4_000_000_000 }]);
+  const guided = await prepareOmlx({ ...guidedContext(), config, modelRef: `omlx/${modelId}` });
+  const cli = await configureOmlxNonInteractive(nonInteractiveContext(config));
+  for (const result of [guided?.configPatch, cli]) {
+    const models = result?.models?.providers?.omlx?.models;
+    expect(models).toMatchObject([{ id: modelId, contextWindow: 32_768 }]);
+    expect(models?.[0]).not.toHaveProperty("parameterCount");
+  }
+});

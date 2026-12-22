@@ -8,6 +8,7 @@ import {
 import { resolvePrimaryStringValue } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
 import {
+  modelForConfigWrite,
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
 } from "../config/model-input.js";
@@ -291,20 +292,18 @@ function mergeOnboardProviderRequest(
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-// Catalog-declared families describe the catalog row, not authored config; strict config rejects them.
-function withoutCatalogFamilies(provider: ModelProviderConfig): ModelProviderConfig {
-  return provider.models?.some((model) => model.family !== undefined)
-    ? { ...provider, models: provider.models.map(({ family: _family, ...model }) => model) }
-    : provider;
-}
-
 function mergeOnboardProviderConfigs(
   existingProviders: Record<string, ModelProviderConfig> | undefined,
   patchProviders: Record<string, ModelProviderConfig>,
 ): Record<string, ModelProviderConfig> {
   const merged: Record<string, ModelProviderConfig> = { ...existingProviders };
   for (const [providerId, patchProvider] of Object.entries(patchProviders)) {
-    const providerConfig = withoutCatalogFamilies(patchProvider);
+    const providerConfig = patchProvider.models
+      ? {
+          ...patchProvider,
+          models: patchProvider.models.map((model) => modelForConfigWrite(providerId, model)),
+        }
+      : patchProvider;
     const normalizedProviderId = normalizeProviderId(providerId);
     const patchProviderKey = Object.hasOwn(patchProviders, normalizedProviderId)
       ? normalizedProviderId

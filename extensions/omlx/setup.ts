@@ -34,6 +34,12 @@ import {
 } from "./defaults.js";
 type Listing = NonNullable<Awaited<ReturnType<typeof listOmlxModels>>>;
 
+function setupModels(listing: Listing) {
+  return listing.chatModels.map(
+    ({ inference: _inference, family: _family, parameterCount: _count, ...model }) => model,
+  );
+}
+
 function automaticModels(listing: Listing) {
   return listing.chatModels.filter((model) =>
     listing.rows.some(
@@ -72,7 +78,7 @@ function setupResult(
         providers: {
           [OMLX_PROVIDER_ID]: {
             ...provider,
-            models: listing.chatModels,
+            models: setupModels(listing),
             // Auth patches deep-merge; explicit undefined removes prior endpoint credentials.
             auth: provider.auth,
             authHeader: provider.authHeader,
@@ -282,7 +288,7 @@ export async function configureOmlxNonInteractive(
   }
   config.models.providers.omlx = {
     ...listing.provider,
-    models: listing.chatModels,
+    models: setupModels(listing),
     auth: credential?.keyRef ? "api-key" : listing.provider.auth,
     apiKey:
       credential?.keyRef ??
