@@ -83,7 +83,8 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
   let blockIndex: number | undefined;
   for (const { input, kind } of replies ?? []) {
     const payload = readChatSendReplyPayload(input);
-    if (payload.isReasoning || isHostNoticePayload(payload)) {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (payload.isReasoning || isHostNoticePayload(payload) || metadata?.continuationStatus) {
       continue;
     }
     const message = projectSessionDisplayMessage(
@@ -91,7 +92,7 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
       { maxChars: 800 },
     );
     if (message?.role === "assistant" && message.text) {
-      const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
+      const index = metadata?.assistantMessageIndex;
       text =
         kind === "block" && index === blockIndex && text
           ? truncateUtf16Safe(`${text}\n${message.text}`, 800)

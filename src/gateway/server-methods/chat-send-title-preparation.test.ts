@@ -101,6 +101,9 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       dispatcher.sendToolResult({ text: "Private tool output" });
       dispatcher.sendBlockReply({ text: "Private reasoning", isReasoning: true });
       dispatcher.sendFinalReply({ text, isError });
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata({ text: "Still waiting" }, { continuationStatus: true }),
+      );
       const hidden = { text: "Hidden reply", display: false };
       dispatcher.sendFinalReply(hidden);
       await dispatcher.waitForIdle();

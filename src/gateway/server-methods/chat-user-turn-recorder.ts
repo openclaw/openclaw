@@ -471,7 +471,7 @@ export function createGatewayChatUserTurnController(params: {
       const anchor = recorder.getAdmissionReceipt();
       const message = recorder.getPersistedMessage?.();
       if (anchor && message) {
-        return Promise.resolve({ anchor, message });
+        return Promise.resolve({ anchor: { ...anchor, storePath: session.storePath }, message });
       }
       return requiresRuntimeApproval ||
         !admission.admittedSessionEntry ||
