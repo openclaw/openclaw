@@ -492,8 +492,7 @@ export async function showDetail(
   const owned = el("section");
   owned.append(el("h3", t("knowledge.record.owned", { title: r.title })));
   const claims = el("section"),
-    connections = el("section"),
-    learned = el("section");
+    connections = el("section");
   if (r.kind === "page" && !merged) {
     if (r.type !== "meeting") {
       main.append(recordTimeline(ui, id, n, pending));
@@ -522,19 +521,15 @@ export async function showDetail(
     }
     connections.append(moved);
   }
-  learned.append(
-    el("h3", t("knowledge.record.learnedIn")),
-    el("p", t("knowledge.record.sessionUnknown"), "knowledge-muted"),
-  );
-  aside.append(connections, learned);
+  aside.append(connections);
   const { files, filePanel, checkpointValue, historyList, technical } = fileDetails(ui, r, id, n);
-  aside.append(files);
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);
     if (sources) {
-      aside.insertBefore(sources, learned);
+      aside.append(sources);
     }
   }
+  aside.append(files);
   if (r.kind === "page" && result.evidence?.length) {
     const originals = el("details", undefined, "knowledge-retained-originals");
     originals.append(
@@ -651,6 +646,7 @@ export async function showDetail(
     knownFrom,
     merged,
     technical,
+    files,
     checkpointValue,
     historyList,
   });

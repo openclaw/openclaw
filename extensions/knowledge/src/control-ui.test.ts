@@ -146,8 +146,11 @@ function mount(
   return { calls, release, gates, request, roster, host, registerAction, update };
 }
 
-const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
-  mount([], [], props, { actions });
+const mountView = (
+  props: Record<string, string>,
+  actions: Record<string, unknown> = {},
+  sessions: unknown[] = [],
+) => mount([], [], props, { actions, page: { sessions, hasMore: false } });
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector);
 const tab = (name: string) =>
@@ -834,9 +837,16 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     excerpt: "",
     excerptTruncated: false,
   };
+  const session = { key: "agent:main:garden", sessionId: "spring", label: "Garden planning" };
   mountView(
     { record: "synthetic_citation" },
     {
+      history: {
+        entries: [],
+        mutations: [],
+        nextOffset: null,
+        learnedIn: { sessionKey: session.key, sessionId: kind === "page" ? "spring" : "winter" },
+      },
       record_detail: {
         view: "content",
         record: {
@@ -858,8 +868,14 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
         sourceFiles: kind === "page" ? [{ evidence, citations: 0 }] : [],
       },
     },
+    [session],
   );
   await shows("Fictional garden notes");
+  const aside = $(".knowledge-entity-aside")!;
+  if (kind === "page") {
+    await shows("Garden planning");
+  }
+  expect(aside.textContent?.includes("Learned in")).toBe(kind === "page");
   const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";
   const citation = $(".knowledge-evidence .knowledge-source-reference")?.closest("figure");
   expect([

@@ -59,6 +59,8 @@ it("session reads and writes survive service reload; retries, inspector reads, r
   await service.grep({ query: "panel" }, context(api));
   await service.record_detail({ id: receipt.id }, op);
   const query = { sessionKey: o.sessionKey, sessionId: o.sessionId };
+  expect((await service.history({ id: receipt.id }, op)).learnedIn).toEqual(query);
+  expect((await service.history({ id: receipt.id }, ctx)).learnedIn).toBeUndefined();
   const result = await service.session_activity(query, op);
   expect(Check(contract.operations.session_activity.output, result)).toBeTruthy();
   expect(result.items.map((x) => x.action)).toStrictEqual(["read", "read", "write"]);
