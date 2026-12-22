@@ -46,6 +46,45 @@ struct ChatAssistantListCellTests {
 
     #if os(iOS)
     @MainActor
+    @Test func `the first answer to a participant keeps its attribution and original together`() throws {
+        func sender(_ name: String) throws -> OpenClawChatMessage {
+            let json = """
+            {"role":"user","content":"Hello","__openclaw":{"senderIdentity":{"type":"profile","id":"\(name)"},\
+            "senderName":"\(name)"}}
+            """
+            return try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        }
+        let first = try sender("Alex")
+        let prompt = try sender("Sam")
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let next = testChatText(role: "assistant", text: text, at: 2, runID: "two", phase: "final_answer")
+        let rows = [first, prompt, answer, next].map(ChatTranscriptRow.message)
+        let lines = ChatReplyAttribution.lines(in: rows)
+        #expect(lines[answer.presentationID] == ChatReplyLine(name: "Sam", targetID: prompt.presentationID))
+        let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        let cells = ChatAssistantListCell.paginate(
+            ChatAssistantListCell.cells(groups[...]), cache: ChatCompletedMarkdownCache(), replyLines: lines)
+        let original = try #require(cells.first { $0.id == .row(answer.id) })
+        #expect(original.page == nil)
+        #expect(cells.contains { $0.id == .row(next.id) && $0.page != nil })
+    }
+
+    @MainActor
+    @Test func `an answer that becomes a video card never gets a raw text page`() {
+        let paragraphs = (1...25).map { "Paragraph \($0)" }
+        let text = (paragraphs + [#"[embed url="https://youtu.be/AbCdEfGhI_1" /]"#]).joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let group = ChatAssistantRunGroup(id: .run("one", UUID(), 0), runID: "one", parts: [.row(.message(answer))])
+        let rows = ChatAssistantListCell.cells([group][...])
+        let cells = ChatAssistantListCell.paginate(rows, cache: ChatCompletedMarkdownCache())
+        #expect(cells.map(\.id) == rows.map(\.id))
+        #expect(cells.first?.page == nil)
+        #expect(answer.presentingYouTubeEmbeds(restoredFromCache: false).content.compactMap(\.preview).count == 1)
+        #expect(answer.presentingYouTubeEmbeds(restoredFromCache: true).content == answer.content)
+    }
+
+    @MainActor
     @Test func `paragraph pages keep the formatted text and references defined later`() throws {
         let paragraphs = (1...24).map { "**Part \($0)**: résumé" }
         let text = (["[Read this][docs]"] + paragraphs + ["[docs]: https://example.com"]).joined(separator: "\n\n")

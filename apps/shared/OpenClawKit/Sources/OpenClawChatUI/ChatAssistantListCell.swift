@@ -78,6 +78,7 @@ struct ChatAssistantListCell: Identifiable {
             let hasLive: Bool
             let search: Bool
             let virtualized: Bool
+            let replyLines: [UUID: ChatReplyLine]
             let streamedRun: String?
             let hasLiveText: Bool
             let cells: [ChatAssistantListCell]
@@ -98,6 +99,7 @@ struct ChatAssistantListCell: Identifiable {
             hasLive: Bool,
             search: Bool,
             markdown: ChatCompletedMarkdownCache? = nil,
+            replyLines: [UUID: ChatReplyLine] = [:],
             hasLiveText: Bool = false) -> [ChatAssistantListCell]
         {
             let owner = ObjectIdentifier(model), target = model.currentSessionTarget, sessionID = model.sessionId
@@ -105,7 +107,8 @@ struct ChatAssistantListCell: Identifiable {
                 $0.owner == owner && $0.target == target && $0.generation == model.sessionGeneration &&
                     $0.search == search && $0.virtualized == (markdown != nil) ? $0 : nil
             }
-            if let previous, previous.sessionID == sessionID || previous.sessionID == nil,
+            let reusable = previous.flatMap { $0.replyLines.keys == replyLines.keys ? $0 : nil }
+            if let previous = reusable, previous.sessionID == sessionID || previous.sessionID == nil,
                previous.hasLive == hasLive, previous.hasLiveText == hasLiveText,
                previous.liveRunID == liveRunID, previous.rows == rows
             {
@@ -113,7 +116,7 @@ struct ChatAssistantListCell: Identifiable {
                 return previous.cells
             }
             let next: [ChatAssistantListCell]
-            if !hasLive, let previous, previous.sessionID == sessionID,
+            if !hasLive, let previous = reusable, previous.sessionID == sessionID,
                let settled = self.settled(previous, rows: rows)
             {
                 next = settled
@@ -128,7 +131,7 @@ struct ChatAssistantListCell: Identifiable {
             let streamedRun = (hasLiveText ? liveRunID : nil) ?? previous?.streamedRun
             #if os(iOS)
             let displayed = markdown.map {
-                ChatAssistantListCell.paginate(next, cache: $0, keeping: streamedRun)
+                ChatAssistantListCell.paginate(next, cache: $0, keeping: streamedRun, replyLines: replyLines)
             } ?? next
             #else
             let displayed = next
@@ -143,6 +146,7 @@ struct ChatAssistantListCell: Identifiable {
                 hasLive: hasLive,
                 search: search,
                 virtualized: markdown != nil,
+                replyLines: replyLines,
                 streamedRun: streamedRun,
                 hasLiveText: hasLiveText,
                 cells: displayed)
@@ -209,7 +213,8 @@ struct ChatAssistantListCell: Identifiable {
     static func paginate(
         _ cells: [Self],
         cache: ChatCompletedMarkdownCache,
-        keeping streamedRun: String? = nil) -> [Self]
+        keeping streamedRun: String? = nil,
+        replyLines: [UUID: ChatReplyLine] = [:]) -> [Self]
     {
         var expanded: [Self] = []
         var remaining = 3
@@ -224,7 +229,8 @@ struct ChatAssistantListCell: Identifiable {
             remaining -= 1
             guard case let .row(id) = cell.id, !cell.group.includesLive, message.isCompletedReply,
                   streamedRun == nil || message.workRunID != streamedRun,
-                  ChatHistoricalTextRowInputs.accepts(message),
+                  replyLines[message.presentationID] == nil,
+                  ChatHistoricalTextRowInputs.accepts(message.presentingYouTubeEmbeds(restoredFromCache: false)),
                   !message.isForwardedTurnBoundary, !message.isCatalogTruncated,
                   message.inlinePreviewID == nil, message.createdAutomations == nil,
                   let pages = ChatReplyPage.pages(message, cache: cache)

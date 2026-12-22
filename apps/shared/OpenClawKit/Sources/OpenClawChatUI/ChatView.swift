@@ -908,6 +908,7 @@ extension OpenClawChatView {
             hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented,
             markdown: self.canPageReplies ? self.completedMarkdown : nil,
+            replyLines: transcript.replyLines,
             hasLiveText: self.hasVisibleStreamingAssistantText)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
