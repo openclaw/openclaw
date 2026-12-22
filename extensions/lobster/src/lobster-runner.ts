@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import type { LobsterSchemaCompiler } from "./lobster-schema-compiler.js";
 
 type LobsterInputRequest = {
   type?: "input_request";
@@ -71,7 +72,7 @@ type EmbeddedToolEnvelope = {
   };
 };
 
-export type EmbeddedToolRuntime = {
+type EmbeddedToolRuntime = {
   runToolRequest: (params: {
     pipeline?: string;
     filePath?: string;
@@ -86,6 +87,10 @@ export type EmbeddedToolRuntime = {
     cancel?: boolean;
     ctx?: EmbeddedToolContext;
   }) => Promise<EmbeddedToolEnvelope>;
+};
+
+type EmbeddedToolPackage = EmbeddedToolRuntime & {
+  withSchemaCompiler: <T>(compiler: LobsterSchemaCompiler, callback: () => T) => T;
 };
 
 const workflowExts = new Set([".lobster", ".yaml", ".yml", ".json"]);
@@ -180,7 +185,8 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
 async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime> {
   const { getRuntimeExecutionProfile } = await import("openclaw/plugin-sdk/runtime-profile");
   const profile = getRuntimeExecutionProfile();
-  const runtime = await import("@clawdbot/lobster/core");
+  // @ts-expect-error @clawdbot/lobster publishes no types.
+  const runtime: EmbeddedToolPackage = await import("@clawdbot/lobster/core");
   if (profile !== "embedded-aot") {
     return runtime;
   }
