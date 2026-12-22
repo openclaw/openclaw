@@ -390,9 +390,8 @@ export async function resolveGatewayScopedTools(
       sessionAgentId,
     ),
     installedSkills:
-      params.toolsAllow &&
       (!sandboxed || sandbox) &&
-      isToolExecutionAllowed(params.toolsAllow, "skills_read")
+      isToolExecutionAllowed(params.toolExecutionAllow ?? params.toolsAllow ?? [], "skills_read")
         ? bindHostSkillCatalog({
             snapshot: params.skillsSnapshot,
             workspaceDir,
