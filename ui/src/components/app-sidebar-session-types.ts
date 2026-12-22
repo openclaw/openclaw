@@ -36,6 +36,11 @@ import {
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
+import {
+  NO_SIDEBAR_ROUTE_SELECTION,
+  sidebarRouteBelow,
+  type SidebarRouteSelection,
+} from "./app-sidebar-route-selection.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
 import {
   SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY,
@@ -147,8 +152,6 @@ export type SidebarRecentSession = Readonly<{
   subtitle?: string;
   snapshotSubtitle?: { subtitle?: string; narration?: string; toolName?: string };
   workContext?: SessionWorkContext;
-  active: boolean;
-  visuallyActive: boolean;
   hasActiveRun: boolean;
   backgroundProcessCount?: number;
   yieldWaitReasons?: GatewaySessionRow["yieldWaitReasons"];
@@ -238,7 +241,6 @@ export type SidebarRecentSession = Readonly<{
   children: readonly SidebarRecentSession[];
   isChild: boolean;
   loadingChildren: boolean;
-  containsActiveDescendant: boolean;
   hasRunningDescendant?: boolean;
   runningChildCount: number;
 }>;
@@ -292,13 +294,14 @@ export const enum RowVisibilityReason {
 export function rowDemandsVisibility(
   row: SidebarRecentSession,
   reason: RowVisibilityReason = RowVisibilityReason.Any,
+  route: SidebarRouteSelection = NO_SIDEBAR_ROUTE_SELECTION,
 ) {
   return reason === RowVisibilityReason.ActiveRun
     ? row.hasActiveRun || row.runningChildCount > 0
     : reason === RowVisibilityReason.Attention
       ? row.attention.kind !== "none"
-      : row.visuallyActive ||
-        row.containsActiveDescendant ||
+      : route.highlightedKey === row.key ||
+        sidebarRouteBelow(row, route) ||
         (row.yieldWaitReasons?.length ?? 0) > 0 ||
         row.hasActiveRun ||
         row.runningChildCount > 0 ||
@@ -312,12 +315,15 @@ const SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT = 4;
 export function visibleSessionChildren(params: {
   session: SidebarRecentSession;
   fullyShown: boolean;
+  /** Read only for children past the limit, so short child lists do not depend on it. */
+  route: () => SidebarRouteSelection;
 }): readonly SidebarRecentSession[] {
   return params.fullyShown
     ? params.session.children
     : params.session.children.filter(
         (child, index) =>
-          index < SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT || rowDemandsVisibility(child),
+          index < SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT ||
+          rowDemandsVisibility(child, RowVisibilityReason.Any, params.route()),
       );
 }
 
