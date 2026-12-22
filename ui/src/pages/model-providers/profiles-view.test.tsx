@@ -572,5 +572,5 @@ it("starts the account's provider sign-in from its row", () => {
   rowFor(container, failed.profileId)
     .querySelector<HTMLButtonElement>("[data-models-sign-in-again]")!
     .click();
-  expect(onConnect).toHaveBeenCalledWith(providerCard);
+  expect(onConnect).toHaveBeenCalledWith(providerCard, true);
 });

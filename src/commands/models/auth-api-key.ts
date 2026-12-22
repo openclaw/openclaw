@@ -13,6 +13,7 @@ import {
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
+import { listProfilesForProvider } from "../../agents/auth-profiles/profile-list.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import {
@@ -94,6 +95,16 @@ export async function saveModelProviderApiKey(params: {
   const connectionBinding =
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
+  // Auth order selects a credential for requests, not an account to overwrite.
+  if (
+    !params.profileId &&
+    listProfilesForProvider(store, provider).filter((id) => store.profiles[id]?.type === "api_key")
+      .length > 1
+  ) {
+    throw new Error(
+      "Multiple API keys are saved. Choose the account with --profile-id in local CLI mode before replacing a key.",
+    );
+  }
   const replacementId = !connectionId
     ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
         const credential = store.profiles[id];

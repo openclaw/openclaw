@@ -2,9 +2,11 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type {
   ModelAuthStatusResult,
+  ModelCatalogEntry,
   ProviderLoginOption,
   SystemAgentSetupDetectResult,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
@@ -12,6 +14,22 @@ import { resolveAgentConfig, resolveModelPrimary } from "../../lib/agents/displa
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 
 registerModelSetupEnglish();
+
+export type ModelProviderLoginOptions = {
+  getScope: () => {
+    context: ApplicationContext;
+    agentId: string | null;
+    connectionEpoch: number;
+    authStatus?: ModelAuthStatusResult | null;
+  };
+  canStart: () => boolean;
+  canContinue: () => boolean;
+  refresh: (providerId?: string) => Promise<unknown>;
+  onDiscover?: () => void;
+  onApiKey?: (provider: string) => void;
+  getManualProviders?: () => SystemAgentSetupDetectResult["manualProviders"];
+  onManualProvider?: (authChoice: string) => void;
+};
 
 type LoginChoice = Omit<ProviderLoginOption, "kind"> & {
   kind: ProviderLoginOption["kind"] | "setup-secret";
@@ -31,11 +49,13 @@ export function buildLoginProviders({
   providers,
   authStatus,
   allowQuickApiKey,
+  oauthOnly = false,
   manualProviders,
 }: {
   providers?: string[];
   authStatus?: ModelAuthStatusResult | null;
   allowQuickApiKey: boolean;
+  oauthOnly?: boolean;
   manualProviders?: SystemAgentSetupDetectResult["manualProviders"];
 }): LoginProvider[] {
   const groups = new Map<string, LoginProvider>();
@@ -59,6 +79,9 @@ export function buildLoginProviders({
     }
     const loginOptions = capability.loginOptions ?? [];
     for (const option of loginOptions) {
+      if (oauthOnly && option.kind === "secret") {
+        continue;
+      }
       const group = ensureGroup(option.brandId, capability.provider);
       group.label ||= option.groupLabel?.trim() ?? "";
       if (!choices.has(option.id)) {
@@ -68,7 +91,7 @@ export function buildLoginProviders({
     }
     // Quick-key support is independent of wizard choices. Keep the exact
     // capability owner for the key form even when its login brand is an alias.
-    if (capability.quickApiKeySetup && allowQuickApiKey) {
+    if (!oauthOnly && capability.quickApiKeySetup && allowQuickApiKey) {
       const brands = loginOptions.length
         ? loginOptions.map((option) => option.brandId)
         : [capability.provider];
@@ -81,7 +104,7 @@ export function buildLoginProviders({
       }
     }
   }
-  for (const option of manualProviders ?? []) {
+  for (const option of oauthOnly ? [] : (manualProviders ?? [])) {
     const id = option.brandId ?? option.id;
     if (choices.has(option.id) || (providers && !providers.includes(id))) {
       continue;
@@ -142,4 +165,23 @@ export function resolveLoginSelection(
     modelRef,
     missing: { model, provider: canonicalModelAuthProviderId(modelProvider), authProvider },
   };
+}
+
+export function selectLoginCompletionModel(
+  models: readonly ModelCatalogEntry[],
+  selected: ModelCatalogEntry | undefined,
+  authProviderId: string | undefined,
+  verifiedModelRef: string | undefined,
+) {
+  const available = (model: ModelCatalogEntry) =>
+    canonicalModelAuthProviderId(model.provider) === authProviderId &&
+    model.available === true &&
+    model.manualSelectionAllowed !== false;
+  return selected
+    ? (models.find((model) => model.provider === selected.provider && model.id === selected.id) ??
+        selected)
+    : (models.find((model) => available(model) && model.recommended === true) ??
+        models.find(
+          (model) => available(model) && `${model.provider}/${model.id}` === verifiedModelRef,
+        ));
 }

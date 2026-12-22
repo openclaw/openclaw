@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { buildLoginProviders } from "./login-providers.ts";
 import {
   chooseLogin,
   loginHarness,
@@ -342,4 +343,27 @@ it("retains search and Retry controls through admitted core error feedback", asy
   expect(modelPicker(page, "primary")).toBe(primary);
   expect(page.querySelector('[data-provider-id="openai"]')).not.toBeNull();
   expect(page.querySelector(".model-providers__search input")).toBe(search);
+});
+
+it("keeps quick keys and secret choices out of OAuth reconnect", () => {
+  const providers = buildLoginProviders({
+    authStatus: {
+      ...createAuthStatus(),
+      providerCapabilities: [
+        {
+          provider: "example",
+          apiKeySupported: true,
+          quickApiKeySetup: true,
+          loginOptions: [
+            { id: "key", brandId: "example", label: "Key", kind: "secret", featured: false },
+            { id: "browser", brandId: "example", label: "Browser", kind: "oauth", featured: true },
+          ],
+        },
+      ],
+    },
+    allowQuickApiKey: true,
+    oauthOnly: true,
+  });
+  expect(providers[0]?.choices.map((option) => option.id)).toEqual(["browser"]);
+  expect(providers[0]?.apiKeyProvider).toBeUndefined();
 });

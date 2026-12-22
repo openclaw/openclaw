@@ -134,8 +134,8 @@ function ProviderCredentials(props: ProviderRowProps) {
         <ProviderProfiles
           {...props}
           canMutate={props.canMutate && !props.configBusy}
-          canSignInAgain={() => props.canConnect(props.card)}
-          onSignInAgain={() => props.onConnect(props.card)}
+          canSignInAgain={() => props.canConnect(props.card, true)}
+          onSignInAgain={() => props.onConnect(props.card, true)}
           keyAction={keySource(props.card) === undefined ? keyAction : undefined}
         />
       </Show>

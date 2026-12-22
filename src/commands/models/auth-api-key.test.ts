@@ -329,9 +329,14 @@ it.each(["configured", "explicit", "ordered"])(
         ...(selection === "configured" ? boundConfig(profileId) : {}),
       });
     }
+    if (selection === "ordered") {
+      await expect(save()).rejects.toThrow("Multiple API keys");
+      expect(savedProfile(profileId)).toMatchObject({ key: "old-key" });
+      expect(savedProfile("sample:backup")).toMatchObject({ key: "kept-backup" });
+    }
     const result = await save(
       "synthetic-new-key",
-      selection === "explicit" ? profileId : undefined,
+      selection === "configured" ? undefined : profileId,
     );
     const config = await readConfig();
     expect(config.auth?.profiles?.[profileId]).toMatchObject(profileConfig);
@@ -867,13 +872,14 @@ it.each([
 it.each(["sample:backup", undefined])(
   "preserves a newer provider binding of %s after key entry",
   async (apiKey) => {
-    for (const profileId of ["sample:original", "sample:backup"]) {
-      await seedKey(profileId, profileId);
-    }
+    await seedKey("sample:original", "sample:original");
     writeConfig(boundConfig("sample:original"));
     const config = await readConfig();
     const updated = { ...connection, apiKey };
-    writeConfig({ models: { providers: { sample: updated } } });
+    beforeConfigUpdate(async () => {
+      await seedKey("sample:backup", "sample:backup");
+      writeConfig({ models: { providers: { sample: updated } } });
+    });
 
     await expect(save("replacement-key", undefined, { config })).rejects.toThrow(
       "API key saved, but provider settings could not be applied",

@@ -1,10 +1,5 @@
 import { createSignal, onSettled } from "solid-js";
-import type {
-  ModelAuthStatusResult,
-  ModelCatalogEntry,
-  SystemAgentSetupDetectResult,
-} from "../../api/types.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
 import { createWizardLogin } from "../../components/wizard-login-controller.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -19,33 +14,25 @@ import type { ModelSetupWizardCompletion } from "../model-setup/wizard-runner.ts
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import { buildModelProviderCards, type ModelProviderCard } from "./data.ts";
 import { createLoginSavingPresentation } from "./login-presentation.ts";
-import { buildLoginProviders, resolveLoginSelection } from "./login-providers.ts";
+import {
+  buildLoginProviders,
+  type ModelProviderLoginOptions,
+  resolveLoginSelection,
+  selectLoginCompletionModel,
+} from "./login-providers.ts";
 import { createModelProviderStartChat } from "./login-start-chat.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
 import "../../styles/model-providers.css";
 registerEnglishCatalog(registerSettingsEnglish);
 
-export function createModelProviderLogin(options: {
-  getScope: () => {
-    context: ApplicationContext;
-    agentId: string | null;
-    connectionEpoch: number;
-    authStatus?: ModelAuthStatusResult | null;
-  };
-  canStart: () => boolean;
-  canContinue: () => boolean;
-  refresh: (providerId?: string) => Promise<unknown>;
-  onDiscover?: () => void;
-  onApiKey?: (provider: string) => void;
-  getManualProviders?: () => SystemAgentSetupDetectResult["manualProviders"];
-  onManualProvider?: (authChoice: string) => void;
-}) {
+export function createModelProviderLogin(options: ModelProviderLoginOptions) {
   let publish: (() => void) | undefined;
   const notify = () => publish?.();
   const [query, setQuery] = createSignal("");
   const [providerSelection, setProvider] = createSignal("");
   let currentPicker: {
     providers?: string[];
+    oauthOnly: boolean;
     allowSetup: boolean;
     isCurrent: () => boolean;
     inventory: { value: ModelAuthStatusResult | Promise<ModelAuthStatusResult | null> };
@@ -83,19 +70,12 @@ export function createModelProviderLogin(options: {
   const runner = wizard.runner;
   const completionCatalog = new ModelCatalogReader(notify, {
     onResult: (catalog) => {
-      const available = (model: ModelCatalogEntry) =>
-        canonicalModelAuthProviderId(model.provider) === authProviderId &&
-        model.available === true &&
-        model.manualSelectionAllowed !== false;
-      const selected = completionModel;
-      completionModel = selected
-        ? (catalog.models.find(
-            (model) => model.provider === selected.provider && model.id === selected.id,
-          ) ?? selected)
-        : (catalog.models.find((model) => available(model) && model.recommended === true) ??
-          catalog.models.find(
-            (model) => available(model) && `${model.provider}/${model.id}` === verifiedModelRef,
-          ));
+      completionModel = selectLoginCompletionModel(
+        catalog.models,
+        completionModel,
+        authProviderId,
+        verifiedModelRef,
+      );
       notify();
     },
   });
@@ -187,10 +167,12 @@ export function createModelProviderLogin(options: {
     providers?: string[],
     authStatus = options.getScope().authStatus,
     allowSetup = false,
+    oauthOnly = false,
   ) {
     return buildLoginProviders({
       providers,
       authStatus,
+      oauthOnly,
       allowQuickApiKey: Boolean(options.onApiKey),
       manualProviders:
         allowSetup && options.onManualProvider ? options.getManualProviders?.() : undefined,
@@ -205,7 +187,13 @@ export function createModelProviderLogin(options: {
 
   async function open(
     providers?: string[],
-    { allowSetup = Boolean(options.onManualProvider) }: { allowSetup?: boolean } = {},
+    {
+      allowSetup = Boolean(options.onManualProvider),
+      oauthOnly = false,
+    }: {
+      allowSetup?: boolean;
+      oauthOnly?: boolean;
+    } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
       return;
@@ -236,6 +224,7 @@ export function createModelProviderLogin(options: {
       providers,
       isCurrent,
       allowSetup,
+      oauthOnly,
       inventory: { value: scope.authStatus ?? request.result.promise },
     };
     setQuery("");
@@ -252,7 +241,7 @@ export function createModelProviderLogin(options: {
           signal: request.controller.signal,
         }));
       if (inventoryRequest === request && isCurrent()) {
-        const available = loginProviders(providers, authStatus, allowSetup);
+        const available = loginProviders(providers, authStatus, allowSetup, oauthOnly);
         const provider = providers && available.length === 1 ? available[0] : undefined;
         setProvider(provider?.id ?? "");
         // An awaited inventory mounts the modal before its inputs exist.
@@ -353,7 +342,7 @@ export function createModelProviderLogin(options: {
     }
     const canSelect = () => currentPicker === picker && Boolean(authStatus) && picker.isCurrent();
     const groups = authStatus
-      ? loginProviders(picker.providers, authStatus, picker.allowSetup)
+      ? loginProviders(picker.providers, authStatus, picker.allowSetup, picker.oauthOnly)
       : [];
     const provider = groups.find((group) => group.id === providerSelection());
     const accountsFor = (group: (typeof groups)[number]) =>
@@ -682,9 +671,14 @@ export function createModelProviderLogin(options: {
       return {
         canMutate: options.canStart(),
         loginBusy: busy(),
-        onConnect: (card: ModelProviderCard) => open([card.id, ...card.credentialProviderIds]),
-        canConnect: (card: ModelProviderCard) =>
-          loginProviders([card.id, ...card.credentialProviderIds]).length > 0,
+        onConnect: (card: ModelProviderCard, oauthOnly = false) =>
+          open(
+            [card.id, ...card.credentialProviderIds],
+            oauthOnly ? { allowSetup: false, oauthOnly } : {},
+          ),
+        canConnect: (card: ModelProviderCard, oauthOnly = false) =>
+          loginProviders([card.id, ...card.credentialProviderIds], undefined, false, oauthOnly)
+            .length > 0,
       };
     },
     get pageActions() {
