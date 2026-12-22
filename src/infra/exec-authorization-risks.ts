@@ -59,7 +59,7 @@ export function stepReasons(
   return uniqueStrings(reasons);
 }
 
-export function hasUnquotedShellExpansionSource(value: string, zshEquals = false): boolean {
+export function hasUnquotedShellExpansionSource(value: string, zsh = false): boolean {
   let quote: "single" | "double" | "ansi" | null = null;
   let escaped = false;
   let atWordStart = true;
@@ -104,13 +104,13 @@ export function hasUnquotedShellExpansionSource(value: string, zshEquals = false
       assignmentLike = false;
       continue;
     }
-    if (atWordStart && (char === "~" || (zshEquals && char === "="))) {
+    if (atWordStart && (char === "~" || (zsh && char === "="))) {
       return true;
     }
-    if (char === "{" || char === "*" || char === "?" || char === "[") {
+    if (char === "{" || char === "*" || char === "?" || char === "[" || (zsh && char === "#")) {
       return true;
     }
-    assignmentLike ||= zshEquals && char === "=";
+    assignmentLike ||= zsh && char === "=";
     atWordStart = assignmentLike && (char === "=" || char === ":");
   }
   return false;

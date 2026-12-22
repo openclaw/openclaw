@@ -53,7 +53,7 @@ type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
-  onUnquotedEquals?: (argvIndex: number) => void;
+  onUnquotedZshExpansion?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -153,10 +153,11 @@ function splitQuotedArgs(
     }
     if (
       rejectShellSyntax &&
-      ch === "=" &&
-      (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))
+      (ch === "#" ||
+        (ch === "=" &&
+          (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))))
     ) {
-      options?.onUnquotedEquals?.(tokens.length);
+      options?.onUnquotedZshExpansion?.(tokens.length);
     }
     if (rejectShellSyntax && ch === "~" && options?.onUnquotedTilde) {
       options.onUnquotedTilde(tokens.length);

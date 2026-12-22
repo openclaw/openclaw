@@ -360,18 +360,21 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
 
 export function resolvePosixShellOptions(
   argv: readonly string[],
-  initial?: { autoExport: boolean; errexit: boolean },
+  initial?: { autoExport: boolean; errexit: boolean; nounset: boolean },
 ) {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   let autoExport = initial?.autoExport ?? false;
   let errexit = initial?.errexit ?? false;
+  let nounset = initial?.nounset ?? false;
   const apply = (flag: string, enabled: boolean, name?: string) => {
     const option = name?.replaceAll("_", "").toLowerCase();
     if (flag === "a" || option === "allexport") {
       autoExport = enabled;
     } else if (flag === "e" || option === "errexit") {
       errexit = enabled;
+    } else if (flag === "u" || option === "nounset") {
+      nounset = enabled;
     }
   };
   for (let i = 1; i < argv.length;) {
@@ -399,7 +402,7 @@ export function resolvePosixShellOptions(
     }
     i += advance;
   }
-  return { autoExport, errexit };
+  return { autoExport, errexit, nounset };
 }
 
 export function hasPosixInteractiveStartupBeforeInlineCommand(

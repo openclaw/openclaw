@@ -1727,6 +1727,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "export BASH_ENV; export -nf BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "g() { if false; then local -; fi; set -a; local -; set +a; }; g; BASH_ENV=./startup; /bin/bash -c true",
       "shopt -so allexport; BASH_ENV=./startup; /bin/bash -c true",
+      'spec="([PATH=1]=x)"; declare -a items="$spec"; report; /bin/bash -c true',
+      'spec="([PATH=1]=x)"; declare -a items; declare items="$spec"; report; /bin/bash -c true',
+      "f() { if false; then local BASH_ENV; fi; declare -g BASH_ENV=./startup; export BASH_ENV; }; f; /bin/bash -c true",
+      "f() { if false; then local BASH_ENV; fi; export BASH_ENV; declare -g BASH_ENV=./startup; }; f; /bin/bash -c true",
+      "function unset { :; }; BASH_ENV=./startup; unset BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "unset() { :; }; BASH_ENV=./startup; unset -v BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "shopt -qso allexport; BASH_ENV=./startup; /bin/bash -c true",
+      "g() { local -; set -a; local -; set +a; }; g; BASH_ENV=./startup; /bin/bash -c true",
       "declare -n link=PATH; declare -i link=1; report; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
@@ -1753,6 +1761,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["an explicit option reset", "f() { local -; set -a; }; f; set +a; BASH_ENV=./startup"],
     ["a quoted array element", 'declare -a items=("[PATH=1]=x")'],
     ["a quoted unkeyed initializer", 'declare -a items="(one two)"'],
+    ["a scalar read", 'spec=ready; declare items="$spec"'],
+    ["an unkeyed array read", 'spec=ready; declare -a items=("$spec")'],
+    [
+      "a definite local export",
+      "f() { local BASH_ENV; declare -g BASH_ENV=./startup; export BASH_ENV; }; f",
+    ],
+    ["an option query", "shopt -qo allexport; BASH_ENV=./startup"],
     ["a disabled export option", "set -a; shopt -u -o allexport; BASH_ENV=./startup"],
     ["an ordinary integer", "declare -i seed=1"],
     ["a plain loop", "for label in ready; do echo ok; done"],

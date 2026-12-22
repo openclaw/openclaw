@@ -440,9 +440,13 @@ export function resolveProgramFile(
   }
   const awk = spec.names.includes("awk");
   let program: { index: number; file: string } | null = null;
+  let backupSuffix = -1;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
     if (token === "--") {
+      if (index === backupSuffix) {
+        return "ambiguous";
+      }
       break;
     }
     if (/^[-*?[{]/u.test(token) && context.expands?.(index)) {
@@ -463,6 +467,9 @@ export function resolveProgramFile(
       for (let offset = 1; offset < token.length; offset++) {
         flag = "-" + token[offset];
         if (awk ? /^-[dDLop]$/u.test(flag) : flag === "-i") {
+          if (executable === "sed" && offset + 1 === token.length) {
+            backupSuffix = index + 1;
+          }
           break;
         }
         if (flag === "-e" || (awk && flag === "-E") || spec.exactValueFlags?.has(flag)) {
@@ -490,13 +497,21 @@ export function resolveProgramFile(
     if (last && executable !== "gawk") {
       return "ambiguous";
     }
+    const separateValue =
+      value === undefined &&
+      (flag === "-e" ||
+        flag === (awk ? "--source" : "--expression") ||
+        spec.exactValueFlags?.has(flag));
+    if (
+      separateValue &&
+      argv[index + 1]?.startsWith("-") &&
+      (index === backupSuffix ||
+        (awk && executable !== "gawk" && flag !== "-F" && flag !== "-v" && flag !== "-f"))
+    ) {
+      return "ambiguous";
+    }
     if (!last && !spec.fileFlags?.has(flag)) {
-      if (
-        value === undefined &&
-        (flag === "-e" ||
-          flag === (awk ? "--source" : "--expression") ||
-          spec.exactValueFlags?.has(flag))
-      ) {
+      if (separateValue) {
         index++;
         if (context.expands?.(index)) {
           return "ambiguous";
