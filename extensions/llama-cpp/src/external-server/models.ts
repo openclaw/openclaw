@@ -170,7 +170,7 @@ export function mapLlamaServerModel(
     return null;
   }
   const id = row.id.trim();
-  const count = readLlamaServerParameterCount(row);
+  const count = readLlamaServerParameterCount(peers?.[0] ?? row);
   const parameterCount = peers?.some((peer) => readLlamaServerParameterCount(peer) !== count)
     ? undefined
     : count;

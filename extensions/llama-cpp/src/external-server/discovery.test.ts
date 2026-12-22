@@ -5,6 +5,7 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, it } from "vitest";
 import llamaCppProviderDiscovery from "../../provider-discovery.js";
 import { discoverLlamaServer } from "./discovery.js";
+import { mapLlamaServerModel } from "./models.js";
 import { prepareLlamaServerSetup } from "./setup.js";
 
 function withDiscovery(
@@ -258,3 +259,20 @@ it.each([false, true])(
     );
   },
 );
+
+it("keeps a count agreed across native and compatible peers when the merged row omits it", () => {
+  const row = { id: "local", model_type: "llm" };
+  const native = { ...row, meta: { n_params: 596_049_920 } };
+  const compatible = { ...row, parameterCount: 596_049_920 };
+  for (const peers of [
+    [native, compatible],
+    [compatible, native],
+  ]) {
+    expect(mapLlamaServerModel(row, undefined, true, peers)?.config.parameterCount).toBe(
+      596_049_920,
+    );
+  }
+  expect(
+    mapLlamaServerModel(row, undefined, true, [native, row])?.config.parameterCount,
+  ).toBeUndefined();
+});
