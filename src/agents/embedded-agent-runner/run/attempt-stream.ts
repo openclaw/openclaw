@@ -493,11 +493,7 @@ export function installEmbeddedAttemptStreamGuards(
       const previous = cacheObserver.getContextUsage();
       const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
       const previousRequest =
-        previous?.requestIndex === request.requestIndex - 1 &&
-        request.prefixUnchanged &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        )
+        previous?.requestIndex === request.requestIndex - 1 && request.measurementReusable
           ? previous
           : undefined;
       const pressure = await contextGuards.checkMidTurnPrecheck({

@@ -417,15 +417,15 @@ export function beginPromptCacheObservation(
   }
   // Server-side compaction returns its checkpoint on a new reply. From the next request on, the
   // transport sends that checkpoint in place of the history it summarized: a compaction rebuild.
-  if (
+  const checkpointAppended =
     previous &&
     params.messages
       .slice(previous.history.length)
       .some(
         (message) =>
           message.role === "assistant" && isCompactionReplayCheckpoint(message.providerReplay),
-      )
-  ) {
+      );
+  if (checkpointAppended) {
     changes.push({
       code: "compaction",
       detail: "provider compaction checkpoint replaced earlier history",
@@ -506,6 +506,12 @@ export function beginPromptCacheObservation(
   return {
     snapshot,
     prefixUnchanged: previous !== undefined && divergence < 0,
+    measurementReusable:
+      previous !== undefined &&
+      divergence < 0 &&
+      immediate.length === 0 &&
+      !checkpointAppended &&
+      !previous.declaredRewrites?.has("compaction"),
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
