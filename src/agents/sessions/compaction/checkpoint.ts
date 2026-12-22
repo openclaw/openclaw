@@ -1,4 +1,5 @@
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
+import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
   matchesContextOverflowMessage,
@@ -18,7 +19,6 @@ import type {
 } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -677,11 +677,7 @@ function nativeToolNames(
   tools: readonly Tool[] | undefined,
   deferred: ReadonlySet<string> | undefined,
 ): NativeToolReplay | undefined {
-  if (model.api !== "openai-completions") {
-    return undefined;
-  }
-  const compat = isRecord(model.compat) ? model.compat : undefined;
-  if (compat?.supportsTools === false || compat?.strictMessageKeys === true) {
+  if (!canReplayCompletionsTools(model)) {
     return undefined;
   }
   const projection = tools?.length ? projectOpenAITools(tools) : undefined;
