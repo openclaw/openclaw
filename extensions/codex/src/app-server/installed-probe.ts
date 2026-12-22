@@ -11,7 +11,10 @@ import {
   readCodexVersionFromUserAgent,
 } from "./client-initialize.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
-import { INSTALLED_CODEX_PROBE_TIMEOUT_MS as HANDSHAKE_TIMEOUT_MS } from "./managed-binary.js";
+import {
+  INSTALLED_CODEX_PROBE_TIMEOUT_MS as HANDSHAKE_TIMEOUT_MS,
+  resolveManagedCodexInterpreter,
+} from "./managed-binary.js";
 import {
   resolveCodexAppServerSpawnEnv,
   resolveCodexAppServerSpawnInvocation,
@@ -100,11 +103,12 @@ export async function probeCodexAppServerHandshake(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-codex-probe-"),
   );
   try {
+    const interpreter = await resolveManagedCodexInterpreter([command], deadline);
     const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       throw new Error("selection probe timed out before initialize");
     }
-    return await exchangeInitialize(command, codexHome, remainingMs);
+    return await exchangeInitialize(command, codexHome, remainingMs, interpreter);
   } finally {
     await rm(codexHome, { recursive: true, force: true });
   }
@@ -114,11 +118,13 @@ async function exchangeInitialize(
   command: string,
   codexHome: string,
   timeoutMs: number,
+  interpreter: Pick<CodexAppServerStartOptions, "managedNodePath">,
 ): Promise<string | undefined> {
   const options: CodexAppServerStartOptions = {
     transport: "stdio",
     command,
     commandSource: "resolved-managed",
+    ...interpreter,
     args: ["-c", `sqlite_home=${JSON.stringify(codexHome)}`, "app-server", "--listen", "stdio://"],
     headers: {},
     env: { CODEX_HOME: codexHome, CODEX_SQLITE_HOME: codexHome },

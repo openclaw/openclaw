@@ -53,8 +53,28 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", { value: originalPlatform });
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
+
+it.skipIf(originalPlatform === "win32")(
+  "uses host Node for the standalone installation handshake",
+  async () => {
+    await withTempDir("openclaw-installed-probe-", async (root) => {
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      const node = path.join(root, "node");
+      await writeFile(
+        node,
+        '#!/bin/sh\nread request\necho \'{"id":1,"result":{"userAgent":"codex-cli/0.162.1"}}\'\n',
+        { mode: 0o755 },
+      );
+      vi.spyOn(processRuntime, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
+      await expect(probeCodexAppServerHandshake(path.join(root, "codex.js"))).resolves.toBe(
+        "0.162.1",
+      );
+    });
+  },
+);
 
 it.each([portablePlatform, ...(originalPlatform === "win32" ? [] : ["darwin"])])(
   "isolates environment and system-configured SQLite state during the %s handshake",

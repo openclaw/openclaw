@@ -8,12 +8,17 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
-import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import {
+  resolveNodeRuntimeExecutableAsync,
+  resolveRuntimeWorkerEnv,
+  runUtf8CommandWithTimeout,
+} from "openclaw/plugin-sdk/process-runtime";
 import { parse as parseSemver } from "semver";
 import type { CodexAppServerStartOptions, CodexManagedCommandOrder } from "./config.js";
 import { resolveMacOSDesktopCodexAppServerCommandCandidates } from "./desktop-app-paths.js";
@@ -319,6 +324,28 @@ export async function runCodexVersionCommand(
   return `${result.stdout}\n${result.stderr}`;
 }
 
+export function isManagedCodexScript(command: string): boolean {
+  return /\.[cm]?js$/iu.test(command);
+}
+
+export function needsHostNode(command: string): boolean {
+  return (
+    isManagedCodexScript(command) &&
+    resolveRuntimeWorkerEnv(pathToFileURL(command), {}).BUN_BE_BUN === "1"
+  );
+}
+
+export async function resolveManagedCodexInterpreter(
+  commands: readonly string[],
+  deadline?: number,
+) {
+  if (!commands.some(needsHostNode)) {
+    return {};
+  }
+  const managedNodePath = await resolveNodeRuntimeExecutableAsync({ deadline });
+  return managedNodePath ? { managedNodePath } : {};
+}
+
 export async function resolveManagedCodexAppServerStartOptions(
   startOptions: CodexAppServerStartOptions,
   options: ResolveManagedCodexAppServerOptions = {},
@@ -375,6 +402,7 @@ export async function resolveManagedCodexAppServerStartOptions(
     ...startOptions,
     command: commandPath,
     commandSource: "resolved-managed",
+    ...(await resolveManagedCodexInterpreter(commandPaths)),
     ...(managedFallbackCommandPaths.length > 0 ? { managedFallbackCommandPaths } : {}),
   };
 }
