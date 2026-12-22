@@ -1,5 +1,6 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { LruCache } from "../../infra/lru-cache.js";
+import { estimateRetainedDataSize } from "../../infra/retained-data-size.js";
 import {
   readSqliteDatabaseScopedWriteTokenForPath,
   readSqliteDatabaseWriteTokenForPath,
@@ -12,10 +13,17 @@ import { collectSessionEntryLookupKeys } from "./store-entry.js";
 export type { SessionBranchSummaryReadResult } from "./session-history-read.types.js";
 
 const SESSION_BRANCH_CACHE_MAX_ENTRIES = 64;
+const SESSION_BRANCH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
 type SessionBranchCacheEntry = SessionBranchSummarySnapshot & {
   writeToken: string;
   scopedWriteToken?: string;
+};
+
+type RetainedBranchSummary = {
+  snapshot: SessionBranchCacheEntry;
+  branchBytes: number;
+  approximateBytes: number;
 };
 
 export type SessionBranchSummaryReadRequest = {
@@ -23,8 +31,38 @@ export type SessionBranchSummaryReadRequest = {
   sessionKey: string;
   previous?: SessionBranchSummarySnapshot;
 };
-// The host retains compact summaries across read-worker retirement.
-const sessionBranchCache = new Map<string, SessionBranchCacheEntry>();
+const sessionBranchCache = new LruCache<RetainedBranchSummary>(SESSION_BRANCH_CACHE_MAX_ENTRIES, {
+  maxBytes: SESSION_BRANCH_CACHE_MAX_BYTES,
+  sizeOf: (entry) => entry.approximateBytes,
+});
+
+function chargedEntry(
+  key: string,
+  snapshot: SessionBranchCacheEntry,
+  branchBytes: number,
+): RetainedBranchSummary {
+  const metadata = {
+    snapshot: { ...snapshot, branches: undefined },
+    branchBytes,
+    approximateBytes: 0,
+  };
+  return {
+    snapshot,
+    branchBytes,
+    approximateBytes: branchBytes + estimateRetainedDataSize([key, metadata]).approximateBytes,
+  };
+}
+
+function retainBranches(key: string, entry: RetainedBranchSummary, replace = false): void {
+  // Reject one oversized result before LRU insertion, preserving other conversations.
+  if (entry.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
+    sessionBranchCache.delete(key);
+  } else if (replace) {
+    sessionBranchCache.replaceExisting(key, entry);
+  } else {
+    sessionBranchCache.set(key, entry);
+  }
+}
 
 function sessionBranchCacheKey(databasePath: string, sessionKey: string): string {
   return `${databasePath}\0${sessionKey}`;
@@ -41,16 +79,25 @@ export function cloneSessionBranchSummaries(branches: readonly SessionBranchSumm
   return branches.map((branch) => ({ ...branch }));
 }
 
+function cloneBranchSnapshot(snapshot: SessionBranchCacheEntry): SessionBranchCacheEntry {
+  return {
+    ...snapshot,
+    branches: cloneSessionBranchSummaries(snapshot.branches),
+    ...(snapshot.source ? { source: { ...snapshot.source } } : {}),
+  };
+}
+
 export function readCachedSessionBranchSummaries(
   databasePath: string,
   sessionKey: string,
   writeToken?: string,
 ): SessionBranchCacheEntry | undefined {
   const cacheKey = sessionBranchCacheKey(databasePath, sessionKey);
-  const cached = sessionBranchCache.get(cacheKey);
-  if (!cached) {
+  const retained = sessionBranchCache.get(cacheKey);
+  if (!retained) {
     return undefined;
   }
+  let cached = retained.snapshot;
   if (
     writeToken !== undefined &&
     cached.writeToken !== writeToken &&
@@ -58,11 +105,10 @@ export function readCachedSessionBranchSummaries(
     cached.source &&
     branchWriteToken(databasePath, sessionKey, cached.source.sessionId) === cached.scopedWriteToken
   ) {
-    cached.writeToken = writeToken;
+    cached = { ...cached, writeToken };
+    retainBranches(cacheKey, chargedEntry(cacheKey, cached, retained.branchBytes), true);
   }
-  sessionBranchCache.delete(cacheKey);
-  sessionBranchCache.set(cacheKey, cached);
-  return cached;
+  return cloneBranchSnapshot(cached);
 }
 
 export function cacheSessionBranchSummaries(
@@ -78,17 +124,27 @@ export function cacheSessionBranchSummaries(
     ? branchWriteToken(databasePath, sessionKey, snapshot.source.sessionId)
     : undefined;
   const cacheKey = sessionBranchCacheKey(databasePath, sessionKey);
-  sessionBranchCache.delete(cacheKey);
-  sessionBranchCache.set(cacheKey, {
-    ...snapshot,
-    writeToken,
-    // A write during the read must not certify an older snapshot with a newer scoped token.
-    scopedWriteToken:
-      readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken
-        ? scopedWriteToken
-        : undefined,
-  });
-  pruneMapToMaxSize(sessionBranchCache, SESSION_BRANCH_CACHE_MAX_ENTRIES);
+  const branchSize = estimateRetainedDataSize([snapshot.branches]);
+  if (branchSize.truncated || branchSize.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
+    sessionBranchCache.delete(cacheKey);
+    return;
+  }
+  const entry = chargedEntry(
+    cacheKey,
+    {
+      ...snapshot,
+      writeToken,
+      scopedWriteToken:
+        readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken
+          ? scopedWriteToken
+          : undefined,
+    },
+    branchSize.approximateBytes,
+  );
+  if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
+    entry.snapshot = cloneBranchSnapshot(entry.snapshot);
+  }
+  retainBranches(cacheKey, entry);
 }
 
 export function invalidateSessionBranchCache(
@@ -96,7 +152,8 @@ export function invalidateSessionBranchCache(
   sessionIds: readonly string[],
 ): void {
   const selected = new Set(uniqueStrings(sessionIds));
-  for (const [key, snapshot] of sessionBranchCache) {
+  for (const key of sessionBranchCache.keys()) {
+    const snapshot = sessionBranchCache.peek(key)!.snapshot;
     if (
       key.startsWith(`${databasePath}\0`) &&
       snapshot.source &&
