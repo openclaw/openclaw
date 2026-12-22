@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
+import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ToolsGitHubStatusResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
@@ -29,7 +30,7 @@ const system: ToolsGitHubStatusResult["effective"] = {
 };
 const disconnected = disconnectedGitHub.personal;
 const personalStatus = { personal: disconnected, system };
-const unavailable = "Couldn’t load account status. Try again.";
+const unavailable = "Couldn’t load GitHub account status.";
 type Scope = "system" | "agent";
 type StatusParams = { agentId?: string; selectedScope?: Scope };
 const statusParams = (agentId: string, selectedScope: Scope = "system") => ({
@@ -76,6 +77,8 @@ function mount(
     hello: gatewayHelloForMethods([], scopes),
     selfUser: profileId ? { id: profileId } : null,
   } as ApplicationGatewaySnapshot);
+  const rosterChanges = createChangeListeners();
+  const configChanges = createChangeListeners();
   const agents = {
     state: {
       agentsList: {
@@ -88,7 +91,7 @@ function mount(
         ],
       },
     },
-    subscribe: () => () => undefined,
+    subscribe: rosterChanges.subscribe,
   };
   const context = {
     basePath: "/ui",
@@ -100,7 +103,7 @@ function mount(
     }),
     runtimeConfig: {
       state: { configForm: config },
-      subscribe: () => () => undefined,
+      subscribe: configChanges.subscribe,
       ensureLoaded: vi.fn(async () => undefined),
       runExternalMutation: vi.fn(),
     },
@@ -117,6 +120,8 @@ function mount(
   return {
     element,
     context,
+    notifyAgents: rosterChanges.publish,
+    notifyConfig: configChanges.publish,
     query,
     text,
     waitText: (...args: Parameters<typeof text>) => waitForFast(() => text(...args)),
@@ -266,6 +271,59 @@ it("lists every agent's account and opens setup under only the chosen agent", as
   expect(agentRow("research")?.querySelector("[data-github-setup]")).toBeNull();
 });
 
+it.each(["operator.read", "operator.admin"])(
+  "does not rescan agent settings when GitHub status settles for %s",
+  async (scope) => {
+    let scans = 0;
+    const entries = new Proxy(
+      { main: {}, research: {} },
+      {
+        ownKeys(target) {
+          scans++;
+          return Reflect.ownKeys(target);
+        },
+      },
+    );
+    const pending = createDeferredCore<typeof personalStatus>();
+    const request = vi.fn((method: string, params?: StatusParams) =>
+      method === "users.github.status" ? pending.promise : Promise.resolve(statusFor(params)),
+    );
+    const ui = mount([scope], "profile-a", request, { agents: { entries } });
+    await ui.waitText(["Loading account status…"]);
+    if (scope === "operator.admin") {
+      await waitForFast(() => expectText(ui.row("system"), ["Change for 2 agents"]));
+    } else {
+      expectText(ui.row("system"), ["Managed by admins"]);
+    }
+    scans = 0;
+    pending.resolve(personalStatus);
+    await ui.waitText(["Connect My GitHub"]);
+    expect(scans).toBe(0);
+  },
+);
+
+it("updates the shared count when agent overrides or the selectable roster change", async () => {
+  const entries: Record<string, unknown> = { Research: { tools: { github: {} } } };
+  const ui = mount(["operator.admin"], "profile-a", statusRequest(), { agents: { entries } });
+  const label = () => ui.button("Change shared agent account").textContent;
+  await waitForFast(() => expect(label()).toBe("Change for 1 agent"));
+  entries.main = { tools: { github: {} } };
+  ui.notifyConfig();
+  flush();
+  expect(label()).toBe("Change for 0 agents");
+  ui.context.agents.state.agentsList!.agents.push(
+    { id: "writer" },
+    { id: "internal", kind: "system" },
+  );
+  ui.notifyAgents();
+  flush();
+  expect(label()).toBe("Change for 1 agent");
+  ui.context.runtimeConfig.state.configForm = null;
+  ui.notifyConfig();
+  flush();
+  expect(label()).toBe("Change");
+});
+
 it("shows one status failure during setup and retries without reconnecting the account", async () => {
   const error = "GitHub status temporarily unavailable";
   const request = vi
@@ -297,7 +355,7 @@ it("shows one status failure during setup and retries without reconnecting the a
 });
 
 it.each(["available", "unavailable"] as const)("loads native %s", async (credentialState) => {
-  const label = credentialState === "available" ? "Verified" : "No account";
+  const label = credentialState === "available" ? "Verified" : "Status unknown";
   const pending = createDeferredCore<typeof personalStatus>();
   const request = vi.fn(() => pending.promise);
   const { text, waitText, context, row } = mount(["operator.read"], "profile-a", request);
@@ -318,7 +376,7 @@ it.each(["available", "unavailable"] as const)("loads native %s", async (credent
   await waitForFast(() => expectText(row("system"), [label]));
   expectText(row("system"), [], ["OS account running the Gateway"]);
   if (credentialState !== "unavailable") {
-    expectText(row("system"), [], ["No account"]);
+    expectText(row("system"), [], ["Status unknown"]);
   }
   text(
     ["Connect My GitHub", "Managed by admins"],

@@ -2,19 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
-import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import {
+  GIT_TIMEOUT_MS,
+  requireGitCommandOutput,
+  type GitCommandOptions,
+} from "../../infra/git-exec.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type {
   WorktreeFilesystemBackend,
   WorktreeFilesystemOptions,
 } from "./filesystem-backend.types.js";
 import { splitNullBuffer } from "./git-path-inventory.js";
-import {
-  commandError,
-  resolveGitMetadataPath,
-  WORKTREE_CHECKOUT_TIMEOUT_MS,
-  type GitResult,
-} from "./git.js";
+import { commandError, WORKTREE_CHECKOUT_TIMEOUT_MS, type GitResult } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import type { WorktreeTemplateRecord } from "./template-registry.js";
 
@@ -44,12 +43,13 @@ export async function estimateTemplateCloneBytes(template: {
   }
 }
 
-export async function cloneManagedWorktreeTemplate(
+export async function advanceManagedWorktreeCheckout(
   params: {
-    source: Pick<WorktreeTemplateRecord, "path" | "sourceCommit">;
+    source: Pick<WorktreeTemplateRecord, "sourceCommit">;
     target: Pick<WorktreeTemplateRecord, "path" | "sourceCommit">;
-    backend: WorktreeFilesystemBackend;
+    backend: Pick<WorktreeFilesystemBackend, "id">;
     git: WorktreeGitPolicy;
+    moveHead: boolean;
     checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
   },
   options: WorktreeFilesystemOptions,
@@ -66,32 +66,6 @@ export async function cloneManagedWorktreeTemplate(
     stateOwnerPath: options.workerAuthority?.stateOwnerPath,
     killProcessTree: true,
   };
-  const markerPath = path.join(params.target.path, ".git");
-  const marker = await fs.readFile(markerPath);
-  const destinationIndex = await resolveGitMetadataPath(params.target.path, "index", gitOptions);
-  const sourceIndex = await resolveGitMetadataPath(params.source.path, "index", gitOptions);
-  assertCurrent();
-  await fs.unlink(markerPath);
-  assertCurrent();
-  await fs.rmdir(params.target.path);
-  await params.backend.cloneTemplate(params.source.path, params.target.path, options);
-  const cloneCompletedAtMs = Date.now();
-  assertCurrent();
-  await fs.unlink(markerPath);
-  assertCurrent();
-  await fs.writeFile(markerPath, marker);
-  await prepareClonedWorktreeIndex(
-    {
-      source: params.source.path,
-      sourceIndex,
-      destination: params.target.path,
-      destinationIndex,
-      apfsCloneCompletedAtMs: params.backend.id === "apfs" ? cloneCompletedAtMs : undefined,
-      sourceOnly: params.git.sourceOnly,
-      checkoutBudget: params.checkoutBudget,
-    },
-    options,
-  );
   const delta =
     params.backend.id === "btrfs" && params.git.sourceOnly
       ? await readRegularFileDelta(params, gitOptions)
@@ -118,11 +92,13 @@ export async function cloneManagedWorktreeTemplate(
     );
     requireGitCommandOutput("git read-tree", materialized);
   }
-  await params.git.require(
-    params.target.path,
-    ["update-ref", "--no-deref", "HEAD", params.target.sourceCommit, params.source.sourceCommit],
-    gitOptions,
-  );
+  if (params.moveHead) {
+    await params.git.require(
+      params.target.path,
+      ["update-ref", "--no-deref", "HEAD", params.target.sourceCommit, params.source.sourceCommit],
+      gitOptions,
+    );
+  }
 }
 
 async function readRegularFileDelta(
@@ -202,9 +178,27 @@ export async function materializeManagedWorktree(
         options,
       );
     }
+    const { startRun: _startRun, ...lookupOptions } = options;
+    const workers = await git.run(params.destination, ["config", "--get", "checkout.workers"], {
+      ...lookupOptions,
+      input: undefined,
+      timeoutMs: GIT_TIMEOUT_MS,
+      noOutputTimeoutMs: undefined,
+    });
+    if (workers.code !== 0 && (workers.code !== 1 || workers.termination !== "exit")) {
+      throw commandError("git config checkout.workers", workers);
+    }
     const result = await git.run(
       params.destination,
-      ["read-tree", "--verbose", "--reset", "--no-recurse-submodules", "-u", params.commit],
+      [
+        ...(workers.code === 1 ? ["-c", "checkout.workers=0"] : []),
+        "read-tree",
+        "--verbose",
+        "--reset",
+        "--no-recurse-submodules",
+        "-u",
+        params.commit,
+      ],
       {
         ...options,
         env: { ...options.env, GIT_NO_LAZY_FETCH: "1" },
@@ -242,6 +236,7 @@ export async function prepareClonedWorktreeIndex(
     apfsCloneCompletedAtMs?: number;
     sourceOnly?: boolean;
     checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
+    refresh: boolean;
   },
   options: WorktreeFilesystemOptions,
 ): Promise<void> {
@@ -285,6 +280,9 @@ export async function prepareClonedWorktreeIndex(
       },
     );
   });
+  if (!params.refresh) {
+    return;
+  }
   const gitOptions = {
     idleIoPriority: options.idleIoPriority,
     signal: options.signal,

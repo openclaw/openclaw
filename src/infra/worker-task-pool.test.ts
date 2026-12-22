@@ -153,9 +153,9 @@ it("reclaims only its worker scratch after startup failure", async () => {
     restartOnError: false,
     prepareWorker: () => ({ temporaryDirectory: directory, options: {} }),
   });
-  await expect(pool.run({ label: "startup-error" }, {})).rejects.toMatchObject({
-    code: "unavailable",
-  });
+  const failure = pool.run({ label: "startup-error" }, {});
+  await expect(failure).rejects.toMatchObject({ code: "unavailable" });
+  await expect(failure).rejects.toThrow("stage=unconfirmed");
   await pool.close();
   expect(fs.existsSync(directory)).toBe(false);
   expect(fs.readFileSync(path.join(unrelated, "retained-module.js"), "utf8")).toBe(
@@ -356,6 +356,46 @@ it("keeps queued and reused tasks in their caller context through preparation an
   expect(observed).toHaveLength(18);
 });
 
+it.each(["consumed", "notification"] as const)(
+  "reports a running task when an ordinary worker sends %s before exiting",
+  async (progress) => {
+    const workerPath = path.join(directories.make("worker-acknowledged-exit-"), "worker.mjs");
+    const receipt = new Int32Array(new SharedArrayBuffer(4));
+    fs.writeFileSync(
+      workerPath,
+      `import { parentPort, workerData } from "node:worker_threads";
+    parentPort.on("message", ({ taskId }) => {
+      if (typeof taskId !== "number") return;
+      const receipt = new Int32Array(workerData);
+      const status = ${JSON.stringify(progress)};
+      parentPort.postMessage(status === "consumed"
+        ? { status, taskId, id: 0 }
+        : { status, taskId, value: "progress" });
+      Atomics.wait(receipt, 0, 0);
+      process.exit(77);
+    });`,
+    );
+    const pool = createPool({
+      workerUrl: pathToFileURL(workerPath),
+      workerOptions: { workerData: receipt.buffer },
+      restartOnError: false,
+    });
+    const release = () => {
+      Atomics.store(receipt, 0, 1);
+      Atomics.notify(receipt, 0);
+    };
+    await expect(
+      pool.run(
+        { label: "acknowledged-exit" },
+        {
+          timeoutMs: 10_000,
+          ...(progress === "consumed" ? { onInputConsumed: release } : { onNotification: release }),
+        },
+      ),
+    ).rejects.toThrow(/worker exited with code 77.*exchanges=0 stage=running/);
+  },
+);
+
 it("rejects a clean exit before a response and recovers capacity", async () => {
   const pool = createPool();
   await expect(
@@ -467,5 +507,7 @@ it("keeps SQLite worker diagnostics off the parent JSON stdout", async () => {
     },
   );
   expect(JSON.parse(stdout)).toEqual({ value: "ready" });
-  expect(stderr).toContain("[state/sqlite] SQLite read-only snapshot for synthetic.sqlite:");
+  expect(stderr).toMatch(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\S* \[state\/sqlite\] SQLite read-only snapshot for synthetic\.sqlite:/m,
+  );
 });

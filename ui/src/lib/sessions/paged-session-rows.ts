@@ -1,14 +1,37 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { SessionCapability, SessionListOptions } from "./index.ts";
 
 const MAX_SESSION_LIST_PASSES = 4;
+
+export async function continueChildSessionRows(
+  sessions: Pick<SessionCapability, "refreshList">,
+  query: SessionListOptions,
+  readWindow: () => GatewaySessionRow[] | number,
+  isCurrent: () => boolean,
+): Promise<GatewaySessionRow[] | null> {
+  let offset = 0;
+  let pass = 1;
+  while (isCurrent()) {
+    const next = readWindow();
+    if (typeof next !== "number") {
+      return next;
+    }
+    if (next > offset) {
+      offset = next;
+    } else {
+      if (++pass > MAX_SESSION_LIST_PASSES) {
+        throw new Error("The child session list kept changing. Try again.");
+      }
+      offset = 0;
+    }
+    await sessions.refreshList(offset ? { ...query, offset, append: true } : query);
+  }
+  return null;
+}
 
 export async function fetchPagedSessionRows(params: {
   list: (offset: number) => Promise<SessionsListResult | null>;
   initialResult?: SessionsListResult | null;
-  resultKind?: "page" | "window";
-  windowPagination?: () =>
-    | (Pick<SessionsListResult, "totalCount" | "hasMore" | "nextOffset"> & { count: number })
-    | undefined;
   isCurrent?: () => boolean;
   mapPageRows?: (rows: GatewaySessionRow[]) => GatewaySessionRow[];
   missingResultError: string;
@@ -36,12 +59,7 @@ export async function fetchPagedSessionRows(params: {
       if (!result) {
         throw new Error(params.missingResultError);
       }
-      const pagination = params.resultKind === "window" ? params.windowPagination?.() : undefined;
-      const totalCount = pagination?.totalCount ?? result.totalCount;
-      if (params.resultKind === "window") {
-        rowsByKey.clear();
-        expectedTotal = totalCount;
-      }
+      const totalCount = result.totalCount;
       if (totalCount !== undefined) {
         expectedTotal = Math.max(expectedTotal ?? 0, totalCount);
       }
@@ -49,18 +67,14 @@ export async function fetchPagedSessionRows(params: {
       for (const row of rows) {
         rowsByKey.set(row.key, row);
       }
-      receivedCount = pagination?.count ?? rowsByKey.size;
+      receivedCount = rowsByKey.size;
       const hasMore =
-        pagination?.hasMore ??
         result.hasMore ??
         (result.totalCount !== undefined && offset + result.sessions.length < result.totalCount);
       if (!hasMore) {
         break;
       }
-      const nextOffset =
-        pagination?.nextOffset ??
-        result.nextOffset ??
-        (result.offset ?? offset) + result.sessions.length;
+      const nextOffset = result.nextOffset ?? (result.offset ?? offset) + result.sessions.length;
       if (nextOffset <= offset) {
         if (params.stalledPaginationError) {
           throw new Error(params.stalledPaginationError);
@@ -70,7 +84,7 @@ export async function fetchPagedSessionRows(params: {
       offset = nextOffset;
     }
     if (
-      (params.resultKind !== "window" && rowsByKey.size === rowsBeforePass) ||
+      rowsByKey.size === rowsBeforePass ||
       expectedTotal === undefined ||
       receivedCount >= expectedTotal
     ) {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import os from "node:os";
@@ -11,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SpawnBrokerHost } from "../../src/process/spawn-broker/host.js";
 import type { ManagedRun, RunExit } from "../../src/process/supervisor/types.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 type Observed<T> = { status: "fulfilled"; value: T } | { status: "rejected"; errors: string[] };
 
@@ -361,9 +361,7 @@ const threadCpuUsage = threadCpu ? process.threadCpuUsage(threadCpu) : undefined
 let allocatedBytes: number | undefined;
 if (values.allocation) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 const scope = await observe(beforeDeadline(closeScope(), deadline));

@@ -1,3 +1,5 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
 import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
@@ -14,9 +16,9 @@ import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
-  opts?: { provider?: string },
+  opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
-  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, Date.now(), msg.errorBody);
+  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity
@@ -37,15 +39,63 @@ export function classifyAssistantFailoverReason(
   msg: AssistantHistoryMessage | undefined,
   opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
 ): FailoverReason | null {
+  return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
+}
+
+function isNvidiaDegradedFunctionError(
+  signal: FailoverSignal,
+  errorBody: string | undefined,
+): boolean {
+  if (
+    signal.provider !== "nvidia" ||
+    signal.status !== 400 ||
+    (signal.code !== undefined && signal.code !== "400") ||
+    signal.errorType?.trim().toLowerCase() === "invalid_request_error"
+  ) {
+    return false;
+  }
+  const body = signal.message?.match(
+    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
+  )?.[1];
+  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  const response = safeParseJsonRecord(errorBody ?? "");
+  return (
+    typeof detail === "string" &&
+    response?.detail === detail &&
+    (response?.param === undefined || response.param === null) &&
+    /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
+  );
+}
+
+export function resolveAssistantFailoverFacts(
+  msg: AssistantHistoryMessage | undefined,
+  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
+) {
   if (!msg || msg.stopReason !== "error" || isTerminalAssistantError(msg)) {
-    return null;
+    return undefined;
   }
   const providerOwner = opts?.providerOwner;
-  const classification = classifyFailoverSignal(
-    buildAssistantFailoverSignal(msg, { provider: providerOwner?.id ?? opts?.provider }),
-    { providerPlugin: providerOwner },
+  const nowMs = Date.now();
+  const signal = buildAssistantFailoverSignal(msg, {
+    provider: providerOwner?.id ?? opts?.provider,
+    nowMs,
+  });
+  const classifiedReason = failoverReasonFromClassification(
+    classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
-  return failoverReasonFromClassification(classification);
+  const reason =
+    classifiedReason === "format" && isNvidiaDegradedFunctionError(signal, msg.errorBody)
+      ? "server_error"
+      : classifiedReason;
+  const retryAfterMs = signal.retryAfterMs;
+  return {
+    reason,
+    status: signal.status,
+    rateLimitResetAt:
+      reason === "rate_limit" && retryAfterMs !== undefined && retryAfterMs > 0
+        ? asDateTimestampMs(nowMs + retryAfterMs)
+        : undefined,
+  };
 }
 export function isRateLimitAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isRateLimitErrorMessage(msg.errorMessage ?? "");
@@ -56,6 +106,9 @@ export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined
 export function isAuthAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isAuthErrorMessage(msg.errorMessage ?? "");
 }
-export function isFailoverAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
-  return classifyAssistantFailoverReason(msg) !== null;
+export function isFailoverAssistantError(
+  msg: AssistantHistoryMessage | undefined,
+  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
+): boolean {
+  return classifyAssistantFailoverReason(msg, opts) !== null;
 }

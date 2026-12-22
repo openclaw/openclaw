@@ -1,10 +1,6 @@
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
-  outboxPayloadMatchesOwner,
-  outboxStorageScope,
-} from "../../lib/chat/outbox-payload-store.runtime.ts";
-import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   MAX_STORED_QUEUE_ITEMS,
   normalizeStoredQueueItem,
@@ -12,10 +8,13 @@ import {
   type StoredComposerSession,
 } from "../../lib/chat/outbox-store-codec.ts";
 import {
+  outboxPayloadMatchesOwner,
+  outboxStorageScope,
   storedChatOutboxScopeKey,
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import {
+  addInlineOutboxFailureRuns,
   applyStoredChatOutboxScope,
   notifyStoredChatOutboxChanges,
   readStoredOutboxStore as readStore,
@@ -88,19 +87,23 @@ export function serializeQueueItemForScope(
     return null;
   }
   const serialized = normalizeStoredQueueItem({
-    ...item,
+    ...applyStoredChatOutboxScope(item, scope),
     attachments: attachments.length ? attachments : undefined,
     ...(item.sendState === "waiting-model" ? { sendError: INTERRUPTED_SETTINGS_WAIT_ERROR } : {}),
   });
-  return serialized ? applyStoredChatOutboxScope(serialized, scope) : null;
+  return serialized;
 }
 
 function queueItemVersionMatches(
   stored: ChatQueueItem,
   expected: ChatQueueItem,
   scope: StoredChatOutboxScope,
+  removing = false,
 ): boolean {
-  const canonicalExpected = serializeQueueItemForScope(expected, scope);
+  // Deletion must compare captured provenance, including an invalid held destination.
+  const canonicalExpected = removing
+    ? normalizeStoredQueueItem(expected, scope)
+    : serializeQueueItemForScope(expected, scope);
   return Boolean(canonicalExpected && sameQueuedDeliveryVersion(stored, canonicalExpected));
 }
 
@@ -115,13 +118,19 @@ function queueItemsEqual(
   );
 }
 
-export type ChatQueueAdmissionResult = "admitted" | "source-changed" | "full" | "storage-failed";
+export type ChatQueueAdmissionResult =
+  | "admitted"
+  | "source-changed"
+  | "full"
+  | "storage-failed"
+  | "unverified";
 
 export function admitStoredChatComposerQueueItemResult(
   state: ChatComposerScope,
   captured: ReturnType<typeof captureChatOutboxAdmission>,
   item: ChatQueueItem,
   replaces?: StoredChatQueueReplacement,
+  onDurable?: () => void,
 ): ChatQueueAdmissionResult {
   const storage = getSafeSessionStorage();
   if (
@@ -132,6 +141,13 @@ export function admitStoredChatComposerQueueItemResult(
   ) {
     return "storage-failed";
   }
+  // Once bytes have a durable owner, failed readback cannot grant a memory-only
+  // admission with a second delivery identity.
+  let durable = false;
+  const observedDurable = () => {
+    durable = true;
+    onDurable?.();
+  };
   try {
     const target = storageTargetForComposer(state);
     const store = readStore(storage, target);
@@ -159,8 +175,9 @@ export function admitStoredChatComposerQueueItemResult(
     const queue = storedQueue.filter((entry) => entry.id !== replaces?.id);
     const existing = queue.find((entry) => entry.id === serialized.id);
     if (existing) {
+      observedDurable();
       if (!queueItemsEqual(existing, serialized, scope)) {
-        return "storage-failed";
+        return "unverified";
       }
       if (migrated) {
         writeStore(storage, target, store);
@@ -172,18 +189,21 @@ export function admitStoredChatComposerQueueItemResult(
       return "full";
     }
     writeStoredComposerSession(store, storeSessionKey, session, [...queue, serialized]);
+    if (captured.inlineFailureRunIds?.length) {
+      addInlineOutboxFailureRuns(store, storeSessionKey, captured.inlineFailureRunIds);
+    }
     if (captured.awaitingDefaults) {
       store.sessions[storeSessionKey]!.awaitingDefaults = true;
     }
-    writeStore(storage, target, store);
+    writeStore(storage, target, store, { afterCommit: observedDurable });
     const persisted = readStore(storage, target).sessions[storeSessionKey]?.queue?.find(
       (entry) => entry.id === serialized.id,
     );
     const admitted = Boolean(persisted && queueItemsEqual(persisted, serialized, scope));
     notifyStoredChatOutboxChanges();
-    return admitted ? "admitted" : "storage-failed";
+    return admitted ? "admitted" : "unverified";
   } catch {
-    return "storage-failed";
+    return durable ? "unverified" : "storage-failed";
   }
 }
 
@@ -192,9 +212,11 @@ export function updateStoredChatComposerQueueItems(
   sessionKey: string,
   updates: readonly { expected: ChatQueueItem; next: ChatQueueItem | null }[],
   agentId?: string,
-): boolean {
+  discardRejected?: true,
+  beforeNotify?: () => void,
+): "committed" | "superseded" | "stale" | "failed" | "unverified" {
   if (updates.length === 0) {
-    return true;
+    return "committed";
   }
   const storage = getSafeSessionStorage();
   if (
@@ -202,8 +224,9 @@ export function updateStoredChatComposerQueueItems(
     !sessionKey.trim() ||
     updates.some(({ expected, next }) => (next ? expected.id !== next.id : !expected.id.trim()))
   ) {
-    return false;
+    return "failed";
   }
+  let written = false;
   try {
     const target = storageTargetForComposer(state);
     const store = readStore(storage, target);
@@ -220,38 +243,67 @@ export function updateStoredChatComposerQueueItems(
       if (index < 0 && next === null) {
         continue;
       }
-      if (index < 0 || !queueItemVersionMatches(nextQueue[index]!, expected, scope)) {
-        return false;
+      if (
+        index < 0 ||
+        !queueItemVersionMatches(nextQueue[index]!, expected, scope, next === null)
+      ) {
+        return "stale";
       }
       if (next === null) {
+        const row = nextQueue[index]!;
+        if (discardRejected && row.sendState === "failed" && row.supersededFailureRunId) {
+          const retired = (store.retiredFailureRuns ??= {});
+          const runId = row.supersededFailureRunId;
+          (retired[storeSessionKey] ??= []).push(runId);
+        }
         nextQueue.splice(index, 1);
       } else {
         const serializedNext = serializeQueueItemForScope(next, scope);
         if (!serializedNext) {
-          return false;
+          return "failed";
         }
         nextQueue[index] = serializedNext;
       }
       changed = true;
     }
     if (!changed) {
-      return true;
+      return "committed";
     }
+    const isPersisted = () => {
+      const persistedQueue = readStore(storage, target).sessions[storeSessionKey]?.queue ?? [];
+      return updates.every(({ expected, next }) => {
+        const persisted = persistedQueue.find((entry) => entry.id === expected.id);
+        if (next === null) {
+          return !persisted;
+        }
+        const serializedNext = serializeQueueItemForScope(next, scope);
+        return Boolean(
+          persisted && serializedNext && queueItemsEqual(persisted, serializedNext, scope),
+        );
+      });
+    };
     writeStoredComposerSession(store, storeSessionKey, session, nextQueue);
-    writeStore(storage, target, store);
-    notifyStoredChatOutboxChanges();
-    const persistedQueue = readStore(storage, target).sessions[storeSessionKey]?.queue ?? [];
-    return updates.every(({ expected, next }) => {
-      const persisted = persistedQueue.find((entry) => entry.id === expected.id);
-      if (next === null) {
-        return !persisted;
-      }
-      const serializedNext = serializeQueueItemForScope(next, scope);
-      return Boolean(
-        persisted && serializedNext && queueItemsEqual(persisted, serializedNext, scope),
-      );
+    writeStore(storage, target, store, {
+      afterCommit: () => {
+        written = true;
+      },
     });
+    // Payload custody must rebase live receipts after a verified commit, before synchronous readers.
+    if (beforeNotify) {
+      try {
+        if (!isPersisted()) {
+          return "superseded";
+        }
+        beforeNotify();
+      } finally {
+        notifyStoredChatOutboxChanges();
+      }
+    } else {
+      notifyStoredChatOutboxChanges();
+    }
+    return isPersisted() ? "committed" : "superseded";
   } catch {
-    return false;
+    // Accepted Storage writes keep their payload custody even when a later read fails.
+    return written ? "unverified" : "failed";
   }
 }

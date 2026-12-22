@@ -10,6 +10,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import {
   iterateUnindexedActiveTranscriptNavigation,
@@ -29,6 +30,7 @@ import {
   selectMessageRows,
   selectMessagePayload,
   selectMessageMetadata,
+  selectMessageMetadataWithBoundedPayload,
   type MessageRangeSelection,
   parseActiveTranscriptMessageRow,
   selectBoundedMessagePayload,
@@ -204,6 +206,31 @@ export function readUnindexedHistoryControls(
   return rows;
 }
 
+function readLatestIndexedBoundary(
+  projection: CurrentTranscriptProjection,
+  boundary: "reset" | "compaction" | "usage",
+  beforeRawSeq?: number,
+) {
+  // Paging uses raw sequence fences. Usage instead covers both kinds of
+  // controls and follows the order in which the selected branch sees them.
+  const usage = boundary === "usage";
+  return executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select([
+        "active.active_position",
+        "identity.event_id",
+        "identity.event_type",
+        "identity.seq",
+      ])
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "in", usage ? ["reset", "compaction"] : [boundary])
+      .$if(beforeRawSeq !== undefined, (query) => query.where("identity.seq", "<", beforeRawSeq!))
+      .orderBy(usage ? "active.active_position" : "identity.seq", "desc")
+      .limit(1),
+  );
+}
+
 function readLatestActiveBoundaryMetadataByType(
   projection: CurrentTranscriptProjection,
   eventType: "compaction" | "reset",
@@ -215,23 +242,7 @@ function readLatestActiveBoundaryMetadataByType(
     preparedReset !== undefined &&
     (!preparedReset || beforeRawSeq === undefined || preparedReset.seq < beforeRawSeq)
       ? (preparedReset ?? undefined)
-      : executeSqliteQueryTakeFirstSync(
-          projection.database.db,
-          selectActiveTranscriptIdentityRows(projection.database)
-            .select([
-              "active.active_position",
-              "identity.event_id",
-              "identity.event_type",
-              "identity.seq",
-            ])
-            .where("active.session_id", "=", projection.resolved.sessionId)
-            .where("identity.event_type", "=", eventType)
-            .$if(beforeRawSeq !== undefined, (query) =>
-              query.where("identity.seq", "<", beforeRawSeq!),
-            )
-            .orderBy("identity.seq", "desc")
-            .limit(1),
-        );
+      : readLatestIndexedBoundary(projection, eventType, beforeRawSeq);
   let unindexed: UnindexedActiveTranscriptNavigation | undefined;
   for (const row of readUnindexedHistoryControls(projection, beforeRawSeq)) {
     if (
@@ -270,6 +281,18 @@ export function readLatestActiveBoundaryMetadata(
   }
   const compaction = readLatestActiveBoundaryMetadataByType(projection, "compaction", beforeRawSeq);
   return reset && (!compaction || reset.seq > compaction.seq) ? reset : compaction;
+}
+
+// Usage resets on the active branch. A side branch may be written before its
+// parent, so neither raw sequence numbers nor the latest indexed reset suffice.
+export function readLatestUsageBoundaryPosition(projection: CurrentTranscriptProjection) {
+  const indexed = readLatestIndexedBoundary(projection, "usage");
+  const unindexed = readUnindexedHistoryControls(projection).findLast((row) =>
+    isWindowBoundary(row.event.type, "context"),
+  );
+  return unindexed && (!indexed || unindexed.active_position > indexed.active_position)
+    ? unindexed.active_position
+    : indexed?.active_position;
 }
 
 function readBoundaryWindowFacts(
@@ -424,31 +447,45 @@ export function resolveTranscriptBoundaryWindow(
   scope: BoundaryWindowScope = "history",
   beforeRawSeq?: number,
 ): ResetMessageWindow | null {
-  if (beforeRawSeq !== undefined || hasUncommittedSqliteWrites(projection.database.db)) {
+  if (beforeRawSeq !== undefined) {
     return findLatestResetMessageWindow(projection, scope, beforeRawSeq);
   }
+  const uncommitted = hasUncommittedSqliteWrites(projection.database.db);
   const key = `${projection.database.path}\0${projection.resolved.sessionId}\0${scope}`;
   const cached = resetMessageWindowCache.get(key);
   const generation = projection.generation;
   if (cached?.database === projection.database.db && "window" in cached) {
-    if (cached.generation === generation && cached.indexedSeq === projection.state.indexedSeq) {
+    if (
+      !uncommitted &&
+      cached.generation === generation &&
+      cached.indexedSeq === projection.state.indexedSeq
+    ) {
       return cached.window;
     }
     if (cached.generation === generation && cached.window) {
       const latestBoundary = readLatestActiveBoundaryMetadata(projection, scope);
       if (latestBoundary?.seq === cached.window.boundarySeq) {
-        cacheResetMessageWindow(key, { ...cached, indexedSeq: projection.state.indexedSeq });
+        if (!uncommitted) {
+          cacheResetMessageWindow(key, { ...cached, indexedSeq: projection.state.indexedSeq });
+        }
         return cached.window;
       }
     }
   }
   const window = findLatestResetMessageWindow(projection, scope);
-  cacheResetMessageWindow(key, {
+  const entry = {
     database: projection.database.db,
     generation,
     indexedSeq: projection.state.indexedSeq,
     window,
-  });
+  };
+  if (!uncommitted) {
+    cacheResetMessageWindow(key, entry);
+  } else {
+    stageSqliteTransactionState(projection.database.db, {
+      commit: () => cacheResetMessageWindow(key, entry),
+    });
+  }
   return window;
 }
 
@@ -597,6 +634,7 @@ export function* iterateVisibleMessageMetadata(
   endExclusive: number,
   direction: "asc" | "desc" = "asc",
 ): IterableIterator<{
+  active_position: number;
   event_seq: number;
   message_position: number;
   serialized_bytes: number;
@@ -623,11 +661,42 @@ export function* iterateVisibleMessageMetadata(
           });
     for (const row of rows) {
       yield {
+        active_position: row.active_position,
         event_seq: row.event_seq,
         message_position: row.message_position,
         serialized_bytes: row.serialized_bytes,
         logicalPosition: range.logicalPosition(row.message_position),
       };
+    }
+  }
+}
+
+export function* iterateBoundedVisibleMessageMetadata(
+  projection: CurrentTranscriptProjection,
+  start: number,
+  endExclusive: number,
+  maxBytes: number,
+) {
+  const { database, resolved } = projection;
+  const maxRowBytes = Math.floor(maxBytes / (endExclusive - start));
+  for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
+    const rows =
+      "positions" in range
+        ? iterateSqliteQuerySync(
+            database.db,
+            selectMessageMetadataWithBoundedPayload(
+              selectMessageRows(database, resolved.sessionId, range),
+              maxRowBytes,
+            ),
+          )
+        : getMessageRangeReaders(database).boundedMetadata({
+            sessionId: resolved.sessionId,
+            start: range.start,
+            endExclusive: range.endExclusive,
+            maxBytes: maxRowBytes,
+          });
+    for (const row of rows) {
+      yield { ...row, needsPayload: row.serialized_bytes > maxRowBytes };
     }
   }
 }

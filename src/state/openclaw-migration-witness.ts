@@ -54,7 +54,9 @@ const ADDITIVE_AGENT_TABLES = new Map([
   ["agent_tool_usage", AGENT_TOOL_USAGE_SCHEMA_VERSION],
   ["trajectory_archive_runs", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
   ["trajectory_archive_state", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
+  ["session_transcript_cold_cleanup_marks", AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION],
 ]);
+const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]);
 
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
   Object.entries({
@@ -122,7 +124,10 @@ function parseOpenClawMigrationWitness(value: unknown): OpenClawMigrationWitness
           "session_key_contract",
           "session_canonical_validation_pending",
           ...[...ADDITIVE_AGENT_TABLES]
-            .filter(([, version]) => witness.schemaVersion >= version)
+            .filter(
+              ([table, version]) =>
+                witness.schemaVersion >= version && !FIRST_USE_AGENT_TABLES.has(table),
+            )
             .map(([table]) => table),
         ]
       : witness.role === "global"

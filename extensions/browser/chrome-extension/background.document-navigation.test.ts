@@ -24,10 +24,8 @@ async function setup(complete = () => blankResult) {
   expectType(await request({ type: "attach", tabId: 7 }));
   const emit = (method: string, params: unknown) =>
     h.debuggerEventListener?.({ tabId: 7 }, method, params);
+  h.debuggerGetFrameTree.mockResolvedValue({ frameTree: frame(originalUrl, "original") });
   h.debuggerSendCommand.mockImplementation(async (_source, method) => {
-    if (method === "Page.getFrameTree") {
-      return { frameTree: frame(originalUrl, "original") };
-    }
     if (method !== "Page.navigate") {
       return {};
     }

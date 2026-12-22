@@ -120,36 +120,34 @@ struct ChatInlineVideo<Fallback: View>: View {
     var body: some View {
         let image = self.source.local?.preview ?? self.poster
         let active = self.videos?.activeRow == self.row ? self.videos?.player : nil
-        let shape = RoundedRectangle(cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous)
-        return ChatImageBox(pixelSize: self.source.size, maxWidth: self.maxWidth) {
-            ZStack {
-                if self.failed || active?.isUnavailable == true {
-                    self.fallback()
-                } else {
-                    shape.fill(OpenClawChatTheme.assistantText.opacity(0.07))
-                    if let active {
-                        ChatInlineSystemPlayer(player: active.player)
-                        if active.isPlaybackBlocked {
-                            Text(String(localized: "Pause Talk mode before playing this attachment."))
-                                .font(OpenClawChatTypography.caption)
-                                .padding(6)
-                                .background(.regularMaterial)
+        let allowed = self.playbackAllowed()
+        return Group {
+            if self.failed || active?.isUnavailable == true {
+                self.fallback()
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ChatImageBox(pixelSize: self.source.size, maxWidth: self.maxWidth) {
+                        ZStack {
+                            OpenClawChatTheme.assistantText.opacity(0.07)
+                            if let active, allowed {
+                                ChatInlineSystemPlayer(player: active.player)
+                            } else if let image {
+                                self.poster(image, allowed: allowed)
+                            }
                         }
-                    } else if let image {
-                        Button {
-                            self.playIntent = ChatMediaPlaybackCoordinator.shared.claimPlaybackIntent()
-                        } label: {
-                            Image(uiImage: image).resizable().scaledToFill()
-                                .overlay(alignment: .bottomTrailing) { self.durationLabel }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(String(localized: "Play video"))
-                        .accessibilityValue(self.clock ?? "")
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous))
+                    }
+                    if !allowed {
+                        Text(String(localized: "Available after Talk mode or voice input finishes."))
+                            .font(OpenClawChatTypography.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipShape(shape)
+        }
+        .onChange(of: allowed) { _, allowed in
+            if !allowed { self.stop() }
         }
         .task(id: self.resolverReady) { await self.preparePoster() }
         .task(id: self.playIntent) { await self.startPlayback() }
@@ -172,21 +170,47 @@ struct ChatInlineVideo<Fallback: View>: View {
             .time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
     }
 
-    @ViewBuilder private var durationLabel: some View {
+    /// While Talk owns audio the poster stays at full strength but is not a control.
+    @ViewBuilder
+    private func poster(_ image: UIImage, allowed: Bool) -> some View {
+        let still = Color.clear
+            .overlay { Image(uiImage: image).resizable().scaledToFill() }
+            .clipped()
+            .overlay(alignment: .bottomTrailing) { self.durationBadge }
+        if allowed {
+            Button {
+                self.playIntent = ChatMediaPlaybackCoordinator.shared.claimPlaybackIntent()
+            } label: {
+                still.overlay {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(OpenClawChatTheme.assistantText)
+                        .frame(width: 44, height: 44)
+                        .modifier(ChatImageViewerGlass())
+                        .accessibilityHidden(true)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Play video"))
+            .accessibilityValue(self.clock ?? "")
+        } else {
+            still
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: self.title))
+                .accessibilityValue(self.clock ?? "")
+        }
+    }
+
+    @ViewBuilder private var durationBadge: some View {
         if let clock {
             Text(verbatim: clock)
-                .font(OpenClawChatTypography.caption2.weight(.semibold))
+                .font(OpenClawChatTypography.footnote.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.9), radius: 1, y: 0.5)
-                .padding(7)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: "play.fill")
-                .font(.caption2)
-                .foregroundStyle(.white)
-                .shadow(color: .black, radius: 1)
-                .padding(7)
+                .padding(.horizontal, 9)
+                .frame(minHeight: 24)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(8)
                 .accessibilityHidden(true)
         }
     }

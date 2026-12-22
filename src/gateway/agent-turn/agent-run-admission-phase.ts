@@ -328,6 +328,14 @@ export async function prepareAgentRunDispatch(
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
+        const profileId = params.client?.internal?.agentToolCaller?.workerMessageOwner;
+        if (profileId && !delivery.sandboxed) {
+          activeRunAbort.entry.adapter.workerAssignment = {
+            profileId,
+            source: delivery.source,
+            target: delivery.target,
+          };
+        }
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
@@ -444,11 +452,9 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
-    const listing = waitForPendingAgentModel(
-      params,
-      resolvedRuntime,
-      activeRunAbort.controller.signal,
-    );
+    const listing =
+      resolvedRuntime &&
+      waitForPendingAgentModel(params, resolvedRuntime, activeRunAbort.controller.signal);
     if (listing) {
       await listing;
     }
@@ -480,7 +486,7 @@ export async function prepareAgentRunDispatch(
             agentDir: replyDispatchRuntime.agentDir,
             allowGatewaySubagentBinding: true,
             workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
-            runtimePluginSelections: [
+            runtimePluginSelections: resolvedRuntime && [
               {
                 provider: resolvedRuntime.provider,
                 modelId: resolvedRuntime.model,
@@ -676,7 +682,7 @@ export async function prepareAgentRunDispatch(
     agentId: params.activeSessionAgentId,
     status: "accepted" as const,
     acceptedAt: Date.now(),
-    ...(pluginSubagent ? { runtime: resolvedRuntime } : {}),
+    ...(pluginSubagent && resolvedRuntime ? { runtime: resolvedRuntime } : {}),
     ...(parentResume ? { taskRunId: parentResume.taskRunId } : {}),
   };
   const completedInput = reconcileAgentRunUserTurnCompletion(
@@ -707,11 +713,13 @@ export async function prepareAgentRunDispatch(
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
   }
   try {
-    const trustedInternalHandoff = consumeGatewaySubagentCompletionToolHandoff(
-      params,
-      userTurn.inputProvenance,
-      resolvedRuntime,
-    );
+    const trustedInternalHandoff =
+      resolvedRuntime &&
+      consumeGatewaySubagentCompletionToolHandoff(
+        params,
+        userTurn.inputProvenance,
+        resolvedRuntime,
+      );
     if (followupCompletion) {
       assertInputOwnerCurrent();
       params.assertGatewayWorkAdmissionAllowed();

@@ -10,6 +10,7 @@ import type {
   ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
 import {
+  COMPUTER_ACT_V1_ACTION_NAMES,
   COMPUTER_CONTRACT_MISMATCH,
   COMPUTER_STALE_OBSERVATION,
   parseComputerActResult,
@@ -39,6 +40,7 @@ import type {
 import {
   COMPUTER_ACT_COMMAND,
   computerHostKey,
+  isComputerObservationAction,
   SCREENSHOT_QUALITY,
   SCREEN_SNAPSHOT_COMMAND,
 } from "./computer-tool-shared.js";
@@ -54,6 +56,11 @@ const DANGEROUS_DENY_HINT = "blocked by gateway.nodes.commands.deny";
 const PLATFORM_ALLOWLIST_HINT = "is not in the allowlist for platform";
 const BUTTON_NOT_HELD_HINT = "left button is not held by computer control";
 const COMPUTER_CLOSE_WAIT_MS = 5_000;
+const GATEWAY_PRE_EFFECT_STALE_ERRORS = new Set([
+  `${COMPUTER_STALE_OBSERVATION}: refresh the Gateway computer before acting`,
+  `${COMPUTER_STALE_OBSERVATION}: Gateway computer is unavailable`,
+  `${COMPUTER_STALE_OBSERVATION}: Gateway computer generation changed`,
+]);
 const cleanupLog = createSubsystemLogger("agents/computer/cleanup");
 const DEFINITIVE_NODE_COMMAND_REASONS = new Set([
   "command required",
@@ -173,6 +180,17 @@ export class ComputerToolSession {
     if (this.options.contextEpoch) {
       delete this.options.contextEpoch.frameToolCallId;
       delete this.options.contextEpoch.frameImageIdentity;
+    }
+  }
+
+  retainFrame(target: ComputerTarget): void {
+    const state = this.computerState;
+    if (
+      state.kind !== "frame" ||
+      computerHostKey(state.target) !== computerHostKey(target) ||
+      state.target.screenIndex !== target.screenIndex
+    ) {
+      this.setTarget(target);
     }
   }
 
@@ -343,13 +361,6 @@ export class ComputerToolSession {
       capabilities?.actions ?? COMPUTER_TOOL_ACTIONS,
       this.options.registerRunCleanup !== undefined,
     );
-    if (
-      params.action === "take_control" &&
-      !this.options.transport &&
-      !(binding.host.host === "node" && binding.host.environmentId)
-    ) {
-      throw new Error("take_control is only available for an attached or session desktop");
-    }
     const providerAction = params.action === "take_control" ? "screenshot" : params.action;
     if (!advertisedActions.includes(providerAction)) {
       return { unavailableAction: params.action, availableActions: advertisedActions };
@@ -413,7 +424,12 @@ export class ComputerToolSession {
       this.heldButtonTarget?.screenIndex ??
       targetForHost?.screenIndex ??
       0;
-    return { target: { ...binding.host, screenIndex }, frame, capabilities };
+    // Only native screen coordinates are bound to the validated desktop frame.
+    return {
+      target: { ...binding.host, screenIndex },
+      frame: needsFrame ? frame : undefined,
+      capabilities,
+    };
   }
 
   async takeControl(
@@ -426,7 +442,7 @@ export class ComputerToolSession {
     this.setTarget(resolved.target);
     this.observationState = undefined;
     const binding = this.executionTargets.get(computerHostKey(resolved.target))!;
-    await binding.invoke({
+    const request: Parameters<ComputerBinding["invoke"]>[0] = {
       command: COMPUTER_ACT_COMMAND,
       commandParams: { action: "__take_control", executionId: this.options.executionId },
       idempotencyKey: nodeToolIdempotencyKey({
@@ -435,8 +451,47 @@ export class ComputerToolSession {
         toolCallId,
       }),
       signal,
-    });
+    };
+    try {
+      await binding.invoke(request);
+    } catch (error) {
+      if (
+        binding.host.host !== "gateway" ||
+        !(error instanceof Error) ||
+        !GATEWAY_PRE_EFFECT_STALE_ERRORS.has(error.message.replace(/^Error: /u, ""))
+      ) {
+        throw error;
+      }
+      const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
+      await refreshed.invoke(request);
+    }
     signal?.throwIfAborted();
+  }
+
+  private async refreshGatewayBinding(
+    binding: ComputerBinding,
+    target: ComputerTarget,
+    signal?: AbortSignal,
+  ): Promise<ComputerBinding> {
+    this.setTarget(target);
+    this.observationState = undefined;
+    this.assertOpen();
+    signal?.throwIfAborted();
+    const refreshed = await resolveComputerBinding({
+      executionId: this.options.executionId,
+      target: "gateway",
+      gatewayOpts: binding.gatewayOpts,
+      signal,
+    });
+    this.cleanupBindings.add(binding);
+    this.executionTargets.set(computerHostKey(target), refreshed);
+    this.assertOpen();
+    signal?.throwIfAborted();
+    this.bindCapabilities(refreshed);
+    if (binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation) {
+      this.heldButtonTarget = undefined;
+    }
+    return refreshed;
   }
 
   async captureScreenshot(
@@ -473,26 +528,7 @@ export class ComputerToolSession {
         ) {
           throw error;
         }
-        this.setTarget(resolved.target);
-        this.observationState = undefined;
-        this.assertOpen();
-        signal?.throwIfAborted();
-        const refreshed = await resolveComputerBinding({
-          executionId: this.options.executionId,
-          target: "gateway",
-          gatewayOpts: binding.gatewayOpts,
-          signal,
-        });
-        this.cleanupBindings.add(binding);
-        this.executionTargets.set(targetKey, refreshed);
-        this.assertOpen();
-        signal?.throwIfAborted();
-        this.bindCapabilities(refreshed);
-        if (
-          binding.capabilities?.provider.generation !== refreshed.capabilities?.provider.generation
-        ) {
-          this.heldButtonTarget = undefined;
-        }
+        const refreshed = await this.refreshGatewayBinding(binding, resolved.target, signal);
         payload = await capture(refreshed);
       }
       const parsed = parseScreenSnapshotResult(payload);
@@ -527,6 +563,12 @@ export class ComputerToolSession {
     const invokeTimeoutMs = durationMs ? durationMs + 10_000 : undefined;
     params.signal?.throwIfAborted();
     const commandParams: Record<string, unknown> = { ...params.wireParams };
+    if (COMPUTER_ACT_V1_ACTION_NAMES.includes(params.wireParams.action)) {
+      commandParams.screenIndex = params.resolved.target.screenIndex;
+      if (params.resolved.frame?.displayFrameId) {
+        commandParams.displayFrameId = params.resolved.frame.displayFrameId;
+      }
+    }
     const imageCoordinates =
       commandParams.windowRef &&
       commandParams.observationId === this.observationState?.observationId
@@ -550,7 +592,13 @@ export class ComputerToolSession {
         }
       }
     }
-    this.prepareScreenshotTarget(params.resolved.target);
+    const dialogAction =
+      "dialogAction" in params.wireParams ? params.wireParams.dialogAction : undefined;
+    if (isComputerObservationAction(params.wireParams.action, dialogAction)) {
+      this.retainFrame(params.resolved.target);
+    } else {
+      this.prepareScreenshotTarget(params.resolved.target);
+    }
     if (params.purpose === "follow-up-observation") {
       this.observationState = undefined;
     }

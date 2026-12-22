@@ -267,15 +267,12 @@ export function createAgentRunEventHandler(params: {
       if (!noticePhase) {
         return;
       }
-      if (
-        noticePhase === "degraded" ||
-        noticePhase === "context_bounded" ||
-        params.notifyUserAboutCompaction
-      ) {
+      if (noticePhase === "context_bounded" || params.notifyUserAboutCompaction) {
         await deliverCompactionNoticePayload(
           createCompactionNoticePayload({
             phase: noticePhase,
             summaryRefused: evt.data.summaryRefused === true,
+            historyDropped: evt.data.historyDropped === true,
             currentMessageId,
             applyReplyToMode: params.turn.applyReplyToMode,
           }),

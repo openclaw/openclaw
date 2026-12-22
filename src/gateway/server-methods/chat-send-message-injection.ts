@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -99,7 +100,7 @@ export function createChatSendMessageInjectionStarter(params: {
   abortSignal: AbortSignal;
   request: Pick<
     NormalizedChatSendRequest,
-    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer"
+    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo"
   >;
   session: Pick<
     PreparedChatSendSession,
@@ -127,7 +128,18 @@ export function createChatSendMessageInjectionStarter(params: {
     : "chat steering rejected; falling back to follow-up dispatch";
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId } = params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
-  params.sourceRef.input.steer = {
+  const input = params.sourceRef.input;
+  const chatInput =
+    isControlUiClient(params.request.clientInfo) &&
+    !activeSteer &&
+    !isInternalTextSlashCommandTurn &&
+    (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user");
+  input.steer = {
+    timing: chatInput ? "after-tool" : undefined,
+    requestedAtSequence:
+      chatInput && input.policy.mode === "steer" && p.queueMode === "steer"
+        ? input.sequence
+        : undefined,
     retry: async (target, assertCurrent) => {
       const followup = params.sourceRef.input.source;
       return followup ? start(assertCurrent, target, followup) : undefined;
@@ -309,6 +321,8 @@ export function createChatSendMessageInjectionStarter(params: {
         phase?.mark("detail.run_admission.steer_attachments");
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
         await stageReplyMedia({
+          run: params,
+          sourceInput: params.sourceRef.input,
           ctx,
           sessionCtx: ctx,
           cfg,
@@ -373,8 +387,10 @@ export function createChatSendMessageInjectionStarter(params: {
               },
             }),
           ),
+          orchestratorProfileId: params.sourceRef.adapter.createSessionsAsUser?.profileId,
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
+          steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }

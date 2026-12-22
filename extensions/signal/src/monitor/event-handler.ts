@@ -63,6 +63,7 @@ import type { SignalSseEvent } from "../client-types.js";
 import {
   formatSignalPairingIdLine,
   formatSignalSenderDisplay,
+  formatSignalSenderAliasIds,
   formatSignalSenderId,
   normalizeSignalAllowRecipient,
   resolveSignalPeerId,
@@ -196,6 +197,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : `signal:${entry.senderRecipient}`,
       sender: {
         id: entry.senderDisplay,
+        aliases: formatSignalSenderAliasIds(entry.sender),
         name: entry.senderName,
       },
       conversation: {
@@ -586,7 +588,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     entries: SignalInboundEntry[],
     createFlush: SignalInboundFlushFactory,
   ): SignalInboundFlush => {
-    const { lifecycle, settle } = fanInChannelIngressLifecycles(
+    const { lifecycle, settle, cancel } = fanInChannelIngressLifecycles(
       entries.map((entry) => entry.turnAdoptionLifecycle),
     );
     return createFlush({
@@ -594,6 +596,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       dispatch: async (admissionLifecycle) => {
         const hasActiveEnqueue = entries.some((entry) => activeEnqueueEntries.has(entry));
         if (!hasActiveEnqueue && deps.abortSignal?.aborted) {
+          await cancel();
           return;
         }
         try {
@@ -627,6 +630,12 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     channel: "signal",
     resolveDebounceMs: (entry) => resolveInboundDebounceMs({ cfg: entry.cfg, channel: "signal" }),
     buildKey: (entry) => resolveSignalInboundDebounceKey(deps.accountId, entry),
+    // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
+    // Every accepted append shares one id set, so the first entry stands for the batch.
+    canAppend: (entry, [first]) =>
+      !first ||
+      formatSignalSenderAliasIds(first.sender)?.join(",") ===
+        formatSignalSenderAliasIds(entry.sender)?.join(","),
     shouldDebounce: (entry) =>
       shouldDebounceTextInbound({
         text: entry.commandBody,
@@ -635,7 +644,16 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       }),
     onFlush: flushNormalSignalInboundEntries,
     onError: reportSignalInboundFlushError,
-    onCancel: pendingInboundRegistry.cancelled,
+    onCancel: (entries) => {
+      pendingInboundRegistry.cancelled(entries);
+      const { settle, cancel } = fanInChannelIngressLifecycles(
+        entries.map((entry) => entry.turnAdoptionLifecycle),
+      );
+      const settlement = (deps.abortSignal?.aborted ? cancel() : settle()).catch((err: unknown) => {
+        deps.runtime.error?.(`signal ingress cancellation failed: ${String(err)}`);
+      });
+      deps.runTrackedTask?.(() => settlement);
+    },
   });
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,

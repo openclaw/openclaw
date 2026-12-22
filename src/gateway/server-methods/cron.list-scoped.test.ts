@@ -22,6 +22,7 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { withLocalGatewayRequestScope } from "../local-request-context.js";
 import { callCron, createReadService } from "./cron-read.test-support.js";
 import { createCronCallerClient, createCronJob } from "./cron.validation.test-support.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -372,11 +373,7 @@ describe("cron.list scoped SQLite snapshots", () => {
             return listScoped(context, index, undefined, null);
           }
           const respond = await callCron(context, "cron.status", {});
-          expect(respond).toHaveBeenCalledWith(
-            true,
-            expect.objectContaining({ jobs: 300 }),
-            undefined,
-          );
+          expectRpcResult(respond, expect.objectContaining({ jobs: 300 }));
           return undefined;
         }),
       );

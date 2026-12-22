@@ -136,16 +136,11 @@ async function searchFixture(
   return { requests, result: await search(tool, params), tool };
 }
 
-function expectSearch(
-  requests: CallGatewayRequest[],
-  agentId: string,
-  sessionKeys: string[],
-  query = "text",
-) {
+function expectSearch(requests: CallGatewayRequest[], agentId: string, sessionKeys: string[]) {
   expect(requests).toContainEqual(
     expect.objectContaining({
       method: "sessions.search",
-      params: { agentId, query, limit: 25, sessionKeys },
+      params: { agentId, query: "text", limit: 25, sessionKeys },
     }),
   );
 }

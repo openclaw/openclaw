@@ -5,12 +5,13 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQueueItem[] };
 
-const parkedRows = new Map<string, ReadonlySet<string>>();
+const parkedRows = new Map<string, Set<string>>();
 const IN_FLIGHT = new Set<ChatQueueItem["sendState"]>([
   "submitting",
   "sending",
@@ -22,19 +23,28 @@ function pauseKey(host: ChatComposerScope, scope: StoredChatOutboxScope): string
 }
 
 function paneScope(host: Host): StoredChatOutboxScope {
-  return resolveUiConversationIdentity(host, host.sessionKey);
+  return resolveStoredUiConversationIdentity(host, host.sessionKey);
 }
 
 export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {
   const key = pauseKey(host, scope);
-  const ids = paused
-    ? (host.chatQueue ?? []).filter((item) => !item.sendAttempts && !IN_FLIGHT.has(item.sendState))
-    : [];
-  if (!ids.length && !parkedRows.has(key)) {
-    return;
+  const retained = new Set([
+    ...chatOutboxOwner(host).retainedQueueIds(host, scope),
+    ...(host.chatQueue ?? []).map((item) => item.id),
+  ]);
+  const rows = new Set([...(parkedRows.get(key) ?? [])].filter((id) => retained.has(id)));
+  // One folded bucket can contain several live destinations. Pause/resume changes only this pane's rows.
+  for (const item of host.chatQueue ?? []) {
+    if (!retained.has(item.id) || !chatOutboxItemMatchesPane(host, scope, item)) {
+      continue;
+    }
+    rows.delete(item.id);
+    if (paused && !item.sendAttempts && !IN_FLIGHT.has(item.sendState)) {
+      rows.add(item.id);
+    }
   }
-  if (ids.length) {
-    parkedRows.set(key, new Set(ids.map((item) => item.id)));
+  if (rows.size) {
+    parkedRows.set(key, rows);
   } else {
     parkedRows.delete(key);
   }
@@ -48,7 +58,39 @@ export function parkedChatQueueRows(
   return parkedRows.get(pauseKey(host, scope));
 }
 
-export function isChatQueuePaused(host: Host): boolean {
-  const parked = parkedChatQueueRows(host);
-  return Boolean(parked && host.chatQueue?.some((item) => parked.has(item.id)));
+export function chatOutboxRequiresIdle(item: ChatQueueItem): boolean {
+  return !item.sendAttempts && item.sendRequestStartedAtMs === undefined && !item.queueMode;
+}
+
+export function chatOutboxHead(
+  host: Host,
+  queue: readonly ChatQueueItem[],
+  eligible: (entry: ChatQueueItem) => boolean,
+  scope = paneScope(host),
+  fresh?: ReadonlySet<string>,
+) {
+  const parked = parkedChatQueueRows(host, scope);
+  return queue.find(
+    (entry) =>
+      (fresh?.has(entry.id) ||
+        (!parked?.has(entry.id) &&
+          (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))) &&
+      eligible(entry),
+  );
+}
+
+export function resumeParkedChatQueueItem(
+  host: Host,
+  scope: StoredChatOutboxScope,
+  id: string,
+): void {
+  const key = pauseKey(host, scope);
+  const rows = parkedRows.get(key);
+  if (!rows?.delete(id)) {
+    return;
+  }
+  if (!rows.size) {
+    parkedRows.delete(key);
+  }
+  chatOutboxOwner(host).publish();
 }

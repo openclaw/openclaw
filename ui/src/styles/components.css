@@ -635,6 +635,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .btn--sm {
   padding: 6px 10px;
   font-size: 12px;
+  word-spacing: 1px;
 }
 
 .btn--xs {
@@ -736,11 +737,13 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
   right: var(--app-toast-right);
 
   @supports (right: anchor(--openclaw-chat-details left, 0px)) {
-    right: clamp(
-      var(--app-toast-right),
-      calc(anchor(--openclaw-chat-details left, 0px) + 8px),
-      calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
-    );
+    &:where(:has(> .app-toast--progress[data-depth="0"])) {
+      right: clamp(
+        var(--app-toast-right),
+        calc(anchor(--openclaw-chat-details left, 0px) + 8px),
+        calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
+      );
+    }
   }
 }
 
@@ -3010,16 +3013,6 @@ openclaw-tooltip:last-child > .refresh-button,
   opacity: 1;
 }
 
-.cmd-palette__empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 8px 18px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 @media (max-width: 768px) {
   .exec-approval-card {
     padding: 16px;
@@ -3381,7 +3374,6 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .settings-status__dot,
-  .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
     background: CanvasText !important;

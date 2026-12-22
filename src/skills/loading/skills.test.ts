@@ -20,7 +20,7 @@ import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import {
   applySkillEnvOverrides,
   applySkillEnvOverridesFromSnapshot,
-  getActiveSkillEnvKeysCore,
+  getActiveSkillEnvOverlay,
 } from "../runtime/env-overrides.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
@@ -104,9 +104,14 @@ function checkOverrides(
   }
 }
 
+function effectiveEnv(): Record<string, string | undefined> {
+  return { ...process.env, ...getActiveSkillEnvOverlay() };
+}
+
 function expectEnv(expected: Record<string, string | undefined>) {
+  const env = effectiveEnv();
   for (const [key, value] of Object.entries(expected)) {
-    expect(process.env[key], key).toBe(value);
+    expect(env[key], key).toBe(value);
   }
 }
 
@@ -331,16 +336,16 @@ describe("applySkillEnvOverrides", () => {
       const restoreSecond = applySkillEnvOverrides({ skills: entries, config });
 
       try {
-        expect(process.env.ENV_KEY).toBe("injected");
-        expect(getActiveSkillEnvKeysCore().has("ENV_KEY")).toBe(true);
+        expect(effectiveEnv().ENV_KEY).toBe("injected");
+        expect(Object.hasOwn(getActiveSkillEnvOverlay(), "ENV_KEY")).toBe(true);
 
         restoreFirst();
-        expect(process.env.ENV_KEY).toBe("injected");
-        expect(getActiveSkillEnvKeysCore().has("ENV_KEY")).toBe(true);
+        expect(effectiveEnv().ENV_KEY).toBe("injected");
+        expect(Object.hasOwn(getActiveSkillEnvOverlay(), "ENV_KEY")).toBe(true);
       } finally {
         restoreSecond();
-        expect(process.env.ENV_KEY).toBeUndefined();
-        expect(getActiveSkillEnvKeysCore().has("ENV_KEY")).toBe(false);
+        expect(effectiveEnv().ENV_KEY).toBeUndefined();
+        expect(Object.hasOwn(getActiveSkillEnvOverlay(), "ENV_KEY")).toBe(false);
       }
     });
   });
@@ -357,8 +362,8 @@ describe("applySkillEnvOverrides", () => {
 
     withClearedEnv(["ENV_KEY", "GITHUB_PAT"], () => {
       const check = () => {
-        expect(process.env.ENV_KEY).toBeUndefined();
-        expect(process.env.GITHUB_PAT).toBeUndefined();
+        expect(effectiveEnv().ENV_KEY).toBeUndefined();
+        expect(effectiveEnv().GITHUB_PAT).toBeUndefined();
       };
       checkOverrides(applySkillEnvOverridesFromSnapshot({ snapshot, config }), check, check);
     });
@@ -380,8 +385,8 @@ describe("applySkillEnvOverrides", () => {
             skills: entries,
             config: resolved === "runtime" ? sourceConfig : resolvedConfig,
           }),
-          () => expect(process.env.ENV_KEY).toBe("resolved-key"),
-          () => expect(process.env.ENV_KEY).toBeUndefined(),
+          () => expect(effectiveEnv().ENV_KEY).toBe("resolved-key"),
+          () => expect(effectiveEnv().ENV_KEY).toBeUndefined(),
         );
       });
     },
@@ -397,7 +402,7 @@ describe("applySkillEnvOverrides", () => {
         }),
       });
 
-      const check = () => expect(process.env.ENV_KEY).toBe("host-key");
+      const check = () => expect(effectiveEnv().ENV_KEY).toBe("host-key");
       checkOverrides(restore, check, check);
     });
   });

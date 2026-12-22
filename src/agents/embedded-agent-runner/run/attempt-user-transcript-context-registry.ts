@@ -15,7 +15,10 @@ export function createUserTranscriptContextRegistry() {
     );
     if (existingIndex === -1) {
       contexts.push(context);
-    } else {
+    } else if (
+      contexts[existingIndex]!.transcriptMessage !== transcriptMessage ||
+      contexts[existingIndex]!.recorder !== recorder
+    ) {
       contexts[existingIndex] = context;
     }
   };

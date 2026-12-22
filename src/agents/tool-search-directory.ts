@@ -3,7 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { isCoreCodingSurfaceToolName, isRunGrantedCoreToolId } from "./core-tool-facts.js";
-import { compactCompleteToolInputHint } from "./tool-schema-hints.js";
+import { readCompleteToolInputHint } from "./published-tool-schema-hints.js";
 import {
   applyToolCatalogCompaction,
   collectUniqueCatalogToolNames,
@@ -124,7 +124,10 @@ export function buildToolSchemaDirectoryPrompt(
 }
 
 function isRunGrantedDirectoryEntry(entry: ToolSearchCatalogEntry): boolean {
-  return entry.source === "openclaw" && isRunGrantedCoreToolId(entry.name);
+  return (
+    entry.source === "openclaw" &&
+    (entry.deferredByPin === true || isRunGrantedCoreToolId(entry.name))
+  );
 }
 
 export const RUN_GRANTED_TOOLS_HEADING =
@@ -300,11 +303,12 @@ type McpDirectoryLayout = {
 };
 
 function mcpDirectoryInputSignature(entry: ToolSearchCatalogEntry): string | undefined {
-  const hint = compactCompleteToolInputHint(entry.parameters);
+  const hint = readCompleteToolInputHint(entry.parameters);
   const unsafe =
     hint === undefined ||
     (entry.listedMcpInputSchema !== undefined &&
-      compactCompleteToolInputHint(entry.listedMcpInputSchema) !== hint) ||
+      entry.listedMcpInputSchema !== entry.parameters &&
+      readCompleteToolInputHint(entry.listedMcpInputSchema) !== hint) ||
     hint !== hint.normalize("NFKC") ||
     /[\p{Cc}\p{Cf}\p{Co}\p{Cs}]|[^\S ]| {2}|`|(?<!\w)<[A-Za-z/!?]/u.test(hint);
   return unsafe ? undefined : hint;
@@ -362,7 +366,7 @@ function renderMcpToolDirectory(
         more += 1;
         continue;
       }
-      const input = row.input && layout.signed?.(row) ? row.input : undefined;
+      const input = layout.signed?.(row) ? row.input : undefined;
       if (row.label.endsWith(MCP_INSTRUCTIONS_ROW_MARK)) {
         guided = true;
       } else if (input) {
@@ -423,11 +427,17 @@ function formatMcpToolDirectory(
       server.unlisted += 1;
       continue;
     }
+    let input: string | null | undefined;
     server.rows.push({
       id: entry.id,
       label: `- ${label}${entry.mcp?.instructions ? ` ${MCP_INSTRUCTIONS_ROW_MARK}` : ""}`,
       description: sanitizeMcpToolDirectoryDescription(entry.description),
-      ...(entry.mcp?.instructions ? {} : { input: mcpDirectoryInputSignature(entry) }),
+      get input() {
+        if (input === undefined) {
+          input = (entry.mcp?.instructions ? undefined : mcpDirectoryInputSignature(entry)) ?? null;
+        }
+        return input ?? undefined;
+      },
     });
   }
   if (byServer.size === 0) {
@@ -438,9 +448,15 @@ function formatMcpToolDirectory(
     ...server,
     rows: server.rows.toSorted((a, b) => compare(a.label, b.label)),
   })).toSorted((a, b) => compare(a.name, b.name));
-  const full = renderMcpToolDirectory(servers, { expanded: all, signed: all, described: all });
-  if (fitsMcpToolDirectory(full)) {
-    return full;
+  const unsigned = renderMcpToolDirectory(servers, { expanded: all, described: all });
+  if (
+    Buffer.byteLength(unsigned) - MCP_TOOL_DIRECTORY_DESCRIBE_FIRST.length <=
+    MAX_MCP_TOOL_DIRECTORY_BYTES
+  ) {
+    const full = renderMcpToolDirectory(servers, { expanded: all, signed: all, described: all });
+    if (fitsMcpToolDirectory(full)) {
+      return full;
+    }
   }
   const names = renderMcpToolDirectory(servers, { expanded: all, described: none });
   const ranked = usageRanking

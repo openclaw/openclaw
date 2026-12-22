@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   buildConfiguredAgentSystemPromptMock,
   loadCompactHooksHarness,
@@ -141,16 +141,14 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
     throw new Error("Expected the existing external machine-name harness boundary");
   }
   const { buildInfo } = reporting;
-  const reached = createDeferred();
-  const released = createDeferred();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const reason = new Error("synthetic cancellation before compaction sandbox metadata");
   const owner = new AsyncWorkScope();
   let pending: ReturnType<typeof compactEmbeddedAgentSessionDirect> | undefined;
   machineName.mockImplementationOnce(async () => {
     const value = await originalMachineName();
-    reached.resolve();
-    await released.promise;
+    await gate.hold();
     return value;
   });
   try {
@@ -161,20 +159,19 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
         abortSignal: controller.signal,
       }),
     );
-    await awaitGateBeforeSettlement(
-      reached.promise,
+    await gate.waitForEntry(
       pending,
       "Compaction finished before reaching the machine-name barrier",
     );
     controller.abort(reason);
-    released.resolve();
+    gate.release();
     const result = await pending;
     await owner.drain();
     expect(buildInfo).not.toHaveBeenCalled();
     expect(buildConfiguredAgentSystemPromptMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: false, compacted: false, reason: reason.message });
   } finally {
-    released.resolve();
+    gate.release();
     await Promise.allSettled(pending ? [pending] : []);
     await owner.drain();
     machineName.mockReset().mockImplementation(originalMachineName);

@@ -4,7 +4,9 @@ import {
   publicationSessionParticipationSchema,
   sessionParticipationTargetSchema,
 } from "../config/sessions/session-participation-source.js";
-import { openClawIdRecoveryPrincipalSchema } from "../gateway/openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "../gateway/openclaw-id/tunnel-principal-schema.js";
+import type { OpenClawIdTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 
 const participationSchema = z.strictObject({
   ceiling: publicationSessionParticipationSchema,
@@ -20,7 +22,7 @@ const requesterSchema = z
     ]),
     scopes: z.array(z.string().min(1)),
     authenticationSource: z.enum(["openclaw-id-member", "non-member"]).optional(),
-    openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
+    openclawIdPrincipal: operatorRecoveryPrincipalSchema.optional(),
     grant: z
       .strictObject({
         pluginId: z.string().min(1).max(128),
@@ -69,8 +71,12 @@ export type GitHubPublicationParticipation = Readonly<{
   target: Readonly<ParticipationData["target"]>;
 }>;
 export type GitHubPublicationRequesterSnapshot = Readonly<
-  Omit<RequesterData, "actor" | "scopes" | "grant" | "origin" | "participation"> & {
+  Omit<
+    RequesterData,
+    "actor" | "scopes" | "openclawIdPrincipal" | "grant" | "origin" | "participation"
+  > & {
     actor: Readonly<RequesterData["actor"]>;
+    openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
     scopes: readonly string[];
     grant: Readonly<
       Omit<NonNullable<RequesterData["grant"]>, "aliasBindingIds"> & {
@@ -142,10 +148,9 @@ function immutableRequester(
     ...(value.authenticationSource ? { authenticationSource: value.authenticationSource } : {}),
     ...(value.openclawIdPrincipal
       ? {
-          openclawIdPrincipal: Object.freeze({
-            ...value.openclawIdPrincipal,
-            authority: Object.freeze({ ...value.openclawIdPrincipal.authority }),
-          }),
+          openclawIdPrincipal: freezeJsonSnapshot(
+            operatorRecoveryPrincipalSchema.parse(value.openclawIdPrincipal),
+          ),
         }
       : {}),
     grant: value.grant

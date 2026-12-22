@@ -193,10 +193,12 @@ export function listResidentPluginStateEntries(
   let selected = [...rows.values()].filter((row) => livePluginStateRow(row, now));
   const compareKeys = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
   if (range) {
+    const lowerBound = toUSVString(range.keyStartInclusive);
+    const upperBound = toUSVString(range.keyEndExclusive);
     selected = selected.filter(
       (row) =>
-        compareKeys(row.entry_key, toUSVString(range.keyStartInclusive)) >= 0 &&
-        compareKeys(row.entry_key, toUSVString(range.keyEndExclusive)) < 0,
+        compareKeys(row.entry_key, lowerBound) >= (range.exclusiveStart ? 1 : 0) &&
+        compareKeys(row.entry_key, upperBound) < 0,
     );
     selected.sort(
       (a, b) => compareKeys(a.entry_key, b.entry_key) * (range.order === "desc" ? -1 : 1),

@@ -80,3 +80,25 @@ it.each(["entering", "resizing"] as const)(
     expect((view.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value).toBe("Qa");
   },
 );
+
+it("retains the measured attachment menu height after the hidden resize", async () => {
+  const [open, setOpen] = createSignal(false);
+  const view = render(() => (
+    <ChatComposerPlusMenu menu={makeMenu({ open: open(), onOpenChange: setOpen })} />
+  ));
+  const trigger = view.getByRole("button", { name: "Add attachment" });
+  const surface = view.container.querySelector<HTMLElement>("[popover]")!;
+  await userEvent.click(trigger);
+  await expect.poll(() => surface.dataset.phase).toBe("open");
+  await expect.poll(() => surface.style.height).toMatch(/px$/);
+  const measured = surface.style.height;
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => surface.dataset.phase).toBe("hidden");
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  expect(surface.style.height).toBe(measured);
+  await userEvent.click(trigger);
+  await expect.poll(() => surface.dataset.phase).toBe("open");
+  expect(surface.style.height).toBe(measured);
+});

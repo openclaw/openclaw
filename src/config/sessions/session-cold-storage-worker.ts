@@ -4,6 +4,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   readSqliteDatabaseScopedWriteTokenForPath,
   readSqliteDatabaseWriteTokenForPath,
@@ -22,8 +23,10 @@ import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { ensureSessionTranscriptColdCleanupMarksSchema } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import type {
   SessionColdArchive,
+  SessionColdCleanupMarkVerdict,
   SessionColdExternalization,
   SessionColdPlan,
   SessionColdPrepared,
@@ -57,7 +60,10 @@ import {
 } from "./session-cold-storage-records.js";
 import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
-import { readSessionAdmissionProtectionKeys } from "./session-cold-storage-selection.js";
+import {
+  readSessionAdmissionProtectionKeys,
+  SESSION_COLD_CLEANUP_RULE_VERSION,
+} from "./session-cold-storage-selection.js";
 import {
   readSessionColdLockedValidation,
   type prepareSessionColdSourceGuard,
@@ -85,7 +91,10 @@ import { resolveSessionWorkStartError } from "./session-work-start.js";
 import { prepareTranscriptPayloadForReuse } from "./transcript-payload.js";
 
 export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databaseOptions"] } & (
-  | { kind: "cold-maintain" }
+  | {
+      kind: "cold-maintain";
+      cleanupMarks?: { install: boolean; verdicts: SessionColdCleanupMarkVerdict[] };
+    }
   | {
       kind: "cold-detach";
       storePath: string;
@@ -231,7 +240,7 @@ export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
   preparedNavigation?: PreparedColdNavigationSlice,
-): { rows: number; afterSeq?: number } {
+): { rows: number; afterSeq?: number; phaseComplete?: true } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
   }
@@ -251,7 +260,7 @@ export function sweepSessionColdInTransaction(
       const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
         maxRows: input.maxRows,
       });
-      if (rows > 0) {
+      if (rows >= input.maxRows) {
         return { rows };
       }
       const db = getNodeSqliteKysely<DB>(database.db);
@@ -266,7 +275,10 @@ export function sweepSessionColdInTransaction(
           .limit(1),
       );
       if (!chunk) {
-        return { rows: 0 };
+        return rows === 0 ? { rows } : { rows, phaseComplete: true };
+      }
+      if (rows > 0) {
+        return { rows };
       }
       executeSqliteQuerySync(
         database.db,
@@ -279,6 +291,70 @@ export function sweepSessionColdInTransaction(
       return { rows: 1 };
     },
   );
+}
+
+function writeSessionColdCleanupMarksInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  verdicts: readonly SessionColdCleanupMarkVerdict[],
+): void {
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  ensureSessionTranscriptColdCleanupMarksSchema(database.db);
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const verifiedAt = Date.now();
+  for (const verdict of verdicts) {
+    const verified = {
+      verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+      verified_at: verifiedAt,
+      verified_max_seq: verdict.maxSeq,
+    };
+    const archive = db
+      .selectFrom("session_transcript_cold_archives")
+      .where("session_id", "=", verdict.sessionId)
+      .where("storage", "=", "file")
+      .where("archive_sha256", "=", verdict.archiveSha256)
+      .where("archived_at", "=", verdict.archivedAt);
+    withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(verdict.sessionId)], () =>
+      executeSqliteQuerySync(
+        database.db,
+        verdict.observedEpoch === null
+          ? db
+              .insertInto("session_transcript_cold_cleanup_marks")
+              .columns([
+                "session_id",
+                "archive_sha256",
+                "archived_at",
+                "epoch",
+                "verified_rule",
+                "verified_at",
+                "verified_max_seq",
+              ])
+              .expression(
+                archive.select((eb) => [
+                  "session_id",
+                  "archive_sha256",
+                  "archived_at",
+                  eb.val(0).as("epoch"),
+                  eb.val(verified.verified_rule).as("verified_rule"),
+                  eb.val(verified.verified_at).as("verified_at"),
+                  eb.val(verified.verified_max_seq).as("verified_max_seq"),
+                ]),
+              )
+              .onConflict((conflict) => conflict.column("session_id").doNothing())
+          : db
+              .updateTable("session_transcript_cold_cleanup_marks")
+              .set({
+                ...verified,
+                archive_sha256: verdict.archiveSha256,
+                archived_at: verdict.archivedAt,
+              })
+              .where("session_id", "=", verdict.sessionId)
+              .where("epoch", "=", verdict.observedEpoch)
+              .where((eb) => eb.exists(archive.select("session_id"))),
+      ),
+    );
+  }
 }
 
 type ColdBatch = Extract<SessionColdMutationPlan, { kind: "cold-batch" }>;
@@ -424,6 +500,9 @@ export function mutateSessionColdTranscriptInWorker(
       };
       let sourceValidation: SessionSourceValidation | undefined;
       if (plan.kind === "cold-maintain") {
+        if (plan.cleanupMarks) {
+          writeSessionColdCleanupMarksInTransaction(database, plan.cleanupMarks.verdicts);
+        }
         onCommit(database);
         return result;
       }

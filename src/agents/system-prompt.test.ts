@@ -15,7 +15,7 @@ type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
   "<available_skills>\n  <skill>\n    <name>demo</name>\n    <location>/skills/demo/SKILL.md</location>\n  </skill>\n</available_skills>";
 
-function renderPrompt(params: Partial<PromptParams> = {}) {
+function renderPrompt(params: Partial<PromptParams>) {
   return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", ...params });
 }
 
@@ -624,8 +624,12 @@ describe("buildAgentSystemPrompt", () => {
   it("gates sub-agent orchestration guidance on available tools", () => {
     const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
     const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });
-    expect(msg).not.toContain("delegate bounded independent work via `sessions_spawn`");
-    expect(spawn).toContain("delegate bounded independent work via `sessions_spawn`");
+    expect(msg).not.toContain(
+      "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool",
+    );
+    expect(spawn).toContain(
+      "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool",
+    );
   });
 
   it("keeps prefer delegation out of minimal prompts and conditions follow-up guidance", () => {
@@ -639,6 +643,20 @@ describe("buildAgentSystemPrompt", () => {
     expect(withSend).toContain("follow up via `sessions_send`");
     expect(withoutSend).not.toContain("follow up via `sessions_send`");
     expect(minimal).not.toContain("## Delegation");
+  });
+
+  it("lets a prefer session without exec delegate work it cannot run", () => {
+    const prompt = renderPrompt({
+      toolNames: ["sessions_spawn"],
+      subagentDelegationMode: "prefer",
+    });
+    const delegation = prompt.split("## Delegation\n")[1]?.split("\n## ")[0];
+    expect(prompt).not.toContain("- exec:");
+    expect(delegation).toContain(
+      "Only delegate via `sessions_spawn` when asked, for independent parallel work, or if you lack the tool;",
+    );
+    expect(delegation).toContain("Otherwise run your own builds, tests, and sequential work;");
+    expect(delegation).not.toContain("Run your own builds and tests;");
   });
 
   it("requires in-turn child collection for isolated automation with sessions_yield", () => {
@@ -974,13 +992,13 @@ describe("system prompt memory and runtime cache boundary", () => {
       },
       { proactiveSubagentOrchestration: true },
       [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
-      [["## Care", "## Delegation", "Execute work directly by default;"], ["Ultra active"]],
+      [["## Care", "## Delegation", "Use `sessions_spawn` only when asked"], ["Ultra active"]],
       [
         [
           "## Care",
           "## Proactive Sub-Agent Orchestration",
           "Ultra active",
-          "Execute work directly by default;",
+          "Use `sessions_spawn` only when asked",
         ],
         ["## Delegation"],
       ],
@@ -1027,4 +1045,59 @@ describe("system prompt memory and runtime cache boundary", () => {
       expectPromptText(next.suffix, ...nextSuffix);
     },
   );
+
+  it("omits channel, control, UI, and task-suggestion sections for headless local runs", () => {
+    const headless = renderPrompt({
+      toolNames: ["read", "write", "edit", "apply_patch", "ls", "exec", "process"],
+      runtimeInfo: { agentId: "main" },
+    });
+
+    expectPromptText(
+      headless,
+      ["## Tooling", "## Care", "## Exec Approvals", "## Runtime"],
+      [
+        "## OpenClaw Control",
+        "## Messaging",
+        "## Assistant Output Directives",
+        "## UI Presentation",
+        "## Session routing",
+        "suggest_task",
+        "Group login or pairing",
+        "openclaw channels add",
+      ],
+    );
+  });
+
+  it.each(["webchat", "telegram", "discord"] as const)(
+    "preserves channel sections for interactive %s sessions",
+    (channel) => {
+      const prompt = renderPrompt({
+        toolNames: ["read", "exec", "message", "openclaw", "sessions_spawn"],
+        runtimeInfo: { agentId: "main", channel },
+      });
+
+      expectPromptText(prompt, [
+        "## OpenClaw Control",
+        "## Messaging",
+        "## Assistant Output Directives",
+        "## Session routing",
+        "suggest_task",
+        "Group login or pairing",
+      ]);
+    },
+  );
+
+  it("preserves group pairing safety and control recovery for restricted interactive channel sessions", () => {
+    const restrictedGroup = renderPrompt({
+      toolNames: ["read", "exec"],
+      runtimeInfo: { agentId: "main", channel: "discord", chatType: "group" },
+    });
+
+    expectPromptText(restrictedGroup, [
+      "## OpenClaw Control",
+      "Config recovery:",
+      "Group login or pairing:",
+      "openclaw channels add <channel>",
+    ]);
+  });
 });

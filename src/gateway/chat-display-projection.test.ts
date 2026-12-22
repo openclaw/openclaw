@@ -11,6 +11,7 @@ import {
   sanitizeSessionRunError,
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -111,6 +112,31 @@ it("projects visible history without changing stored input", () => {
   );
 });
 
+it("projects only the saved task destination and waiting state, not private reports", () => {
+  const childSessionKey = "agent:main:subagent:sample-result";
+  const message = {
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    content: "Task update saved.",
+    details: {
+      waiting: false,
+      childSessionKey,
+      runId: "internal",
+      task: "PRIVATE_TASK",
+      result: "PRIVATE_RESULT",
+    },
+  };
+  expect(projectStable([message])).toEqual([
+    { ...message, details: { waiting: false, childSessionKey } },
+  ]);
+  const [waiting] = projectStable([
+    { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
+  ]);
+  expect(waiting).toMatchObject({ details: { waiting: true } });
+  expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
+});
+
 it("preserves model-change labels without exposing other custom-message details", () => {
   const message = {
     role: "custom",
@@ -138,6 +164,25 @@ it("preserves catalog text that resembles an OpenClaw reply-control token", () =
       },
     ]),
   ).toEqual([expect.objectContaining({ content: [text("NO_REPLY")] })]);
+});
+
+it("keeps the internal provenance of a visible plugin event in history", () => {
+  const event = (sourceTool: string, messageText: string) =>
+    buildPersistedUserTurnMessage({
+      text: messageText,
+      timestamp: 2,
+      provenance: { kind: "internal_system", sourceTool },
+    });
+  const synced = "The observatory plugin finished syncing its schedule.";
+  expect(
+    projectChatDisplayMessages([event("plugin", synced), event("tool_handoff", "Private handoff")]),
+  ).toMatchObject([
+    {
+      role: "user",
+      content: synced,
+      provenance: { kind: "internal_system", sourceTool: "plugin" },
+    },
+  ]);
 });
 
 const phasedText = (value: string, phase: string) => ({
@@ -296,6 +341,23 @@ it("normalizes context markers independently from assistant billing", () => {
     usage,
     usage,
     { ...usage, contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 } },
+  ]);
+});
+
+it("sends canonical counters for replies saved with provider usage names", () => {
+  const usage = {
+    inputTokens: 1_200,
+    outputTokens: 340,
+    cache_read_input_tokens: 500,
+    cache_creation_input_tokens: 60,
+  };
+  const projected = sanitizeChatHistoryMessages([
+    assistant("done", { usage }),
+    assistant("done", { api: "cli", usage }),
+  ]) as Array<{ usage?: Record<string, unknown> }>;
+  expect(projected.map((entry) => entry.usage)).toMatchObject([
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
   ]);
 });
 
@@ -562,11 +624,49 @@ it.each([
   );
 });
 
-const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
+it("keeps the local exec destination through history projection but not for pending approval", () => {
+  const row = (status: string) => ({
+    role: "toolResult",
+    toolName: "exec",
+    toolCallId: status,
+    content: [text("output")],
+    details: { status, host: "gateway" },
+  });
+  const [failed, pending, bound] = projectStable([
+    row("failed"),
+    row("approval-pending"),
+    {
+      ...row("completed"),
+      toolName: "node_exec",
+      details: { status: "completed", nodeId: "ssh:Lab" },
+    },
+  ]);
+  expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
+  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(pending?.details).toBeUndefined();
+});
+
+const execStatus = {
+  exitCode: 7,
+  durationMs: 12.5,
+  cwd: "/workspace",
+  ok: false,
+  bridgeDispatchStarted: true,
+};
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],
   ["exec", {}, { exitCode: Number.NaN, durationMs: Infinity, sessionKey: " padded ", ok: "true" }],
-  ["exec", {}, { exitCode: "0", durationMs: -Infinity, sessionKey: "s".repeat(33), ok: 1 }],
+  [
+    "exec",
+    {},
+    {
+      exitCode: "0",
+      durationMs: -Infinity,
+      sessionKey: "s".repeat(33),
+      ok: 1,
+      bridgeDispatchStarted: "true",
+    },
+  ],
 ] as const)(
   "preserves valid %s status and strips malformed fields (%j, %j)",
   (toolName, valid, invalid) => {
@@ -706,6 +806,26 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   },
 );
 
+it("restores the Ollama startup guidance over a saved model-unavailable card", () => {
+  const [row] = projectStable([
+    {
+      ...terminal(),
+      content: "Ollama isn’t responding. Check that it’s running.",
+      details: {
+        runId: "run-a",
+        summaryAsTitle: true,
+        cause: { provider: "ollama", failoverReason: "route_unavailable" },
+        presentation: { title: "Model unavailable", recoveries: ["choose_model"] },
+      },
+    },
+  ]);
+  expect(readRunFailureNotice(row)?.presentation).toEqual({
+    title: "Ollama isn’t responding.",
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  });
+});
+
 describe("recoverable oversized workspace receipts", () => {
   const fallback = "Your request couldn't be completed.";
   const archivePath = `private-fixture/${"archive-".repeat(40)}.tgz`;
@@ -739,6 +859,11 @@ describe("recoverable oversized workspace receipts", () => {
         "A workspace file exceeds the 64 MiB limit.\n" +
         "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
       summaryAsTitle: true,
+      presentation: {
+        title: "A workspace file exceeds the 64 MiB limit.",
+        description:
+          "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      },
     });
     expect(JSON.stringify(row)).not.toMatch(/private-fixture|openclaw sandbox|fixture-session/);
   });

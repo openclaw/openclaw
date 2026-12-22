@@ -27,7 +27,7 @@ const unavailable = () =>
     "Knowledge identity checkpoint unavailable; preserve the database and resolve recovery before reading.",
   );
 
-const stateSchema = (empty = false): KnowledgeSchema => ({
+export const stateSchema = (empty = false): KnowledgeSchema => ({
   store: "state",
   steps: [
     {

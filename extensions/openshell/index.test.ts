@@ -98,13 +98,22 @@ it("routes only the bound agent using the current File Transfer binding", async 
       policyVersion: 2,
       workspaces: { main: { nodeId, remoteRoot: "/agent/canonical" } },
     };
-    setRuntimeConfigSnapshot({
-      plugins: { entries: { "file-transfer": { enabled: true, config } } },
-    });
-    expect(await prompt("other")).toBeUndefined();
-    const context = (await prompt())?.appendSystemContext;
-    for (const part of [nodeId, "/agent/canonical", "file_fetch", "file_write"]) {
-      expect(context).toContain(part);
+    for (const enabled of [true, false]) {
+      setRuntimeConfigSnapshot({
+        plugins: { entries: { "file-transfer": { enabled, config } } },
+      });
+      expect(await prompt("other")).toBeUndefined();
+      const context = (await prompt())?.appendSystemContext;
+      expect(context).toContain(nodeId);
+      expect(context).toContain("/agent/canonical");
+      expect(context).toContain("absolute document path");
+      expect(context).toContain("authorized file transfer");
+      expect(context).toContain("file policy");
+      expect(context).toContain("If access is unavailable");
+      expect(context).toContain("task workspace is separate");
+      expect(context).toContain("or fall back to Gateway files");
+      expect(context).toContain("Do not create a local shadow");
+      expect(context).not.toMatch(/\b(?:file_fetch|file_write|exec)\b/);
     }
   }
   setRuntimeConfigSnapshot({});

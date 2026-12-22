@@ -78,7 +78,12 @@ export function refreshSessionPlannerStatisticsInDatabase(database: OpenClawAgen
     | undefined;
   const previousLimit = Number(row?.analysis_limit ?? 0);
   try {
-    database.db.exec("PRAGMA analysis_limit = 1000; ANALYZE main;");
+    // Scope statistics refresh to the session tables mutated by maintenance so a
+    // BEGIN IMMEDIATE maintenance transaction does not ANALYZE multi-gigabyte
+    // transcript, trajectory, or FTS5 shadow tables across the entire database.
+    database.db.exec(
+      "PRAGMA analysis_limit = 1000; ANALYZE main.session_nodes; ANALYZE main.session_windows;",
+    );
   } finally {
     database.db.exec(`PRAGMA analysis_limit = ${previousLimit};`);
   }
@@ -414,6 +419,7 @@ export function prepareSessionEntryMaintenanceInDatabase(
     for (const sessionId of removedSessionIds) {
       const plan = planSessionStateDeleteIfUnreferenced({
         archiveTranscript: true,
+        reclaimCold: true,
         archiveDirectory: params.archiveDirectory,
         database,
         referencedSessionIds,

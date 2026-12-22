@@ -30,7 +30,7 @@ describe("resolveAuthProfileDisplayLabel", () => {
   it("does not synthesize bogus labels when no human metadata exists", () => {
     const label = resolveAuthProfileDisplayLabel({
       store: createAuthProfileStoreFixture({
-        "openai:id-abc": createOAuthRefreshCredential({ access: "token" }),
+        "openai:id-abc": createOAuthRefreshCredential(),
       }),
       profileId: "openai:id-abc",
     });

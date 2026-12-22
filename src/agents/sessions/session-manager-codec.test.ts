@@ -49,6 +49,44 @@ it("shares checkpoint prefixes and releases prepared transcript history", async 
 });
 
 describe("session manager codec compatibility", () => {
+  it("projects sealed transcript entries while keeping the SDK's writable view isolated", () => {
+    const question = messageEntry(userMessage("inspect"), "question");
+    const tool = Object.assign(makeToolResult("visible"), {
+      details: { toolEvidence: ["retained"] },
+      __openclaw: { upstreamUserText: "stored only", retained: { source: "fixture" } },
+    });
+    const result = messageEntry(tool, "result", question.id);
+    const events = [sessionHeader("sealed-projection"), question, result];
+    const stored = JSON.stringify(events);
+    freezeTranscriptSnapshot({
+      events,
+      version: { generation: "fixture", rawSeq: events.length, updatedAt: 1 },
+    });
+    const { fileEntries, pendingWritableTranscriptEntries } = prepareSessionManagerEntries(events);
+    const branch = fileEntries.filter(isIndexedSessionEntry);
+    const project = () =>
+      projectSessionModelContextEntries(branch, pendingWritableTranscriptEntries);
+    const [projectedQuestion, projectedResult] = project();
+    expect(projectedQuestion).toBe(question);
+    assert(projectedQuestion?.type === "message" && projectedQuestion.message.role === "user");
+    assert(projectedResult?.type === "message" && projectedResult.message.role === "toolResult");
+    expect(projectedResult).not.toBe(result);
+    expect(projectedResult.message.content).toBe(tool.content);
+    expect(projectedResult.message).not.toHaveProperty("details");
+    expect(projectedResult.message).not.toHaveProperty("__openclaw.upstreamUserText");
+    const metadata = asOptionalRecord(Reflect.get(projectedResult.message, "__openclaw"));
+    assert(metadata);
+    expect(Reflect.set(metadata, "retained", "changed")).toBe(false);
+
+    ownSessionTranscriptEntries(branch, pendingWritableTranscriptEntries);
+    const writable = branch[0];
+    assert(writable?.type === "message" && writable.message.role === "user");
+    writable.message.content = "SDK change";
+    expect(projectedQuestion.message.content).toBe("inspect");
+    expect(project()[0]).toMatchObject({ message: { content: "SDK change" } });
+    expect(JSON.stringify(events)).toBe(stored);
+  });
+
   it.each([true, false])(
     "probes a frozen history root once, not once per entry (owner-sealed=%s)",
     (owned) => {
@@ -359,9 +397,16 @@ describe("model context projection isolation", () => {
       }
       const bytes = JSON.stringify(incoming);
       const prepared = prepareSessionManagerEntries([sessionHeader("reload"), incoming]);
-      reuseResidentSessionEntryStrings(prepared.fileEntries, new Map([[resident.id, resident]]));
+      const pending = prepared.pendingWritableTranscriptEntries;
+      reuseResidentSessionEntryStrings(
+        prepared.fileEntries,
+        new Map([[resident.id, resident]]),
+        pending,
+      );
       const adopted = prepared.fileEntries[1];
       assert(adopted?.type === "message");
+      expect(pending.has(adopted)).toBe(true);
+      expect(pending.get(adopted)).toBeUndefined();
       expect(JSON.stringify(adopted)).toBe(bytes);
       expect(adopted.message === resident.message).toBe(kind === "equal");
       const context = projectSessionModelContextEntries([adopted]);

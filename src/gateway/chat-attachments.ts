@@ -1,6 +1,11 @@
 import { MIMEType } from "node:util";
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
-import { MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
+import {
+  isNativeAudioMime,
+  MAX_AUDIO_BYTES,
+  MAX_IMAGE_BYTES,
+  type MediaKind,
+} from "@openclaw/media-core/constants";
 import {
   extensionForMime,
   getFileExtension,
@@ -9,9 +14,6 @@ import {
   kindFromMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
-import type { Static } from "typebox";
-import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
-import type { ChatAttachmentSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { ImageContent } from "../llm/types.js";
@@ -20,6 +22,7 @@ import { AttachmentTooLargeError, prepareMediaAttachment } from "../media/attach
 import {
   ATTACHMENT_OFFLOAD_THRESHOLD_BYTES,
   isGenericContainerMime,
+  type AttachmentInput,
 } from "../media/attachment-processor.runtime.js";
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
@@ -27,12 +30,15 @@ import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
 import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
+import {
+  type ChatAttachment,
+  isAudioInputCandidate,
+  normalizeAttachmentBase64,
+} from "./server-methods/attachment-normalize.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { formatForLog } from "./ws-log.js";
 
-export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
-  origin?: MediaFact["origin"];
-};
+export type { ChatAttachment } from "./server-methods/attachment-normalize.js";
 
 export type ChatImageContent = ImageContent;
 
@@ -52,6 +58,8 @@ export type OffloadedRef = {
   kind: MediaKind;
   mimeType: string;
   label: string;
+  nativeAudio?: true;
+  audioUpload?: true;
   origin?: MediaFact["origin"];
   sizeBytes: number;
   sourceIndex: number;
@@ -67,6 +75,8 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
     contentType: ref.mimeType,
     kind: ref.kind,
     fileName: ref.label,
+    ...(ref.nativeAudio ? { nativeAudio: true } : {}),
+    ...(ref.audioUpload ? { audioUpload: true } : {}),
     ...(ref.origin ? { origin: ref.origin } : {}),
     sizeBytes: ref.sizeBytes,
   };
@@ -160,9 +170,16 @@ export function logAttachmentFailure(
 }
 
 export function stripImageMediaMarkers(message: string, refs: readonly OffloadedRef[]): string {
+  return stripAttachmentMarkers(
+    message,
+    refs.filter((ref) => ref.mimeType.startsWith("image/")),
+  );
+}
+
+export function stripAttachmentMarkers(message: string, refs: readonly OffloadedRef[]): string {
   return refs.reduce((projected, ref) => {
-    const marker = ref.mimeType.startsWith("image/") ? `\n[media attached: ${ref.mediaRef}]` : "";
-    const index = marker ? projected.lastIndexOf(marker) : -1;
+    const marker = `\n[media attached: ${ref.mediaRef}]`;
+    const index = projected.lastIndexOf(marker);
     return index < 0
       ? projected
       : projected.slice(0, index) + projected.slice(index + marker.length);
@@ -290,12 +307,70 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
   if (typeof content !== "string") {
     throw new Error(`attachment ${label}: content must be base64 string`);
   }
-  let base64 = content.trim();
-  const commaIndex = base64.startsWith("data:") ? base64.indexOf(",") : -1;
-  if (commaIndex >= 0 && /^data:[^;,]+;base64$/.test(base64.slice(0, commaIndex))) {
-    base64 = base64.slice(commaIndex + 1);
-  }
+  const base64 = normalizeAttachmentBase64(content);
   return { label, mime, base64 };
+}
+
+class RecordingInputError extends Error {}
+
+function createAttachmentPreparer(
+  attachments: readonly ChatAttachment[],
+  maxBytes: number,
+  signal?: AbortSignal,
+) {
+  const hasRecording = attachments.some((item) => item?.type === "native-audio");
+  let remainingAudio = MAX_AUDIO_BYTES;
+  const prepare = async (attachment: ChatAttachment, input: AttachmentInput) => {
+    const recording = attachment.type === "native-audio";
+    try {
+      const prepared = await prepareMediaAttachment(
+        input,
+        recording ? Math.min(maxBytes, remainingAudio) : maxBytes,
+        signal,
+      );
+      const audioInput = isAudioInputCandidate(attachment) && isNativeAudioMime(prepared.byteMime);
+      if (recording && !audioInput) {
+        throw new RecordingInputError("Recordings must be WAV or MP3 audio.");
+      }
+      if (audioInput) {
+        remainingAudio -= prepared.sizeBytes;
+        if (hasRecording && remainingAudio < 0) {
+          throw new RecordingInputError(
+            "The audio exceeds the size limit. Send shorter clips or fewer files together.",
+          );
+        }
+      }
+      return { prepared, recording, audioInput };
+    } catch (error) {
+      if (recording && error instanceof AttachmentTooLargeError) {
+        throw new RecordingInputError(
+          "The recording exceeds the size limit. Send a shorter clip or fewer recordings together.",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  };
+  return { prepare, canSendAudio: () => remainingAudio >= 0 && remainingAudio < MAX_AUDIO_BYTES };
+}
+
+export async function initialRecordingError(
+  attachments: readonly ChatAttachment[],
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const { prepare } = createAttachmentPreparer(attachments, maxBytes, signal);
+  try {
+    for (const [index, attachment] of attachments.entries()) {
+      await prepare(attachment, { ...normalizeAttachment(attachment, index), inspectOnly: true });
+    }
+  } catch (error) {
+    if (error instanceof RecordingInputError || error instanceof AttachmentTooLargeError) {
+      return error.message;
+    }
+    throw error;
+  }
+  return undefined;
 }
 
 export async function parseMessageWithAttachments(
@@ -305,6 +380,7 @@ export async function parseMessageWithAttachments(
     maxBytes?: number;
     log?: AttachmentLog;
     supportsImages?: boolean | (() => Promise<boolean>);
+    supportsAudio?: () => Promise<boolean>;
     claimVideo?: (id: string) => Promise<SavedMedia & { contentType: string }>;
     supportsInlineImages?: boolean;
     acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
@@ -351,8 +427,9 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
+  const { prepare, canSendAudio } = createAttachmentPreparer(attachments, maxBytes, opts?.signal);
   const savedMediaIds: string[] = [];
-  const commits: (() => Promise<void>)[] = [];
+  const commits: ((sendAudio: boolean) => Promise<void>)[] = [];
 
   try {
     opts?.assertCurrent?.();
@@ -387,16 +464,16 @@ export async function parseMessageWithAttachments(
         });
         continue;
       }
-      const { base64: b64, label, mime } = normalizeAttachment(att, idx);
+      const input = normalizeAttachment(att, idx);
+      const { base64: b64, label, mime } = input;
 
       if (b64.length === 0) {
         throw new UnsupportedAttachmentError("empty-payload", `attachment ${label}: empty payload`);
       }
-      const prepared = await prepareMediaAttachment(
-        { base64: b64, label, mime, imageStorage: opts?.imageStorage },
-        maxBytes,
-        opts?.signal,
-      );
+      const { prepared, recording, audioInput } = await prepare(att, {
+        ...input,
+        imageStorage: opts?.imageStorage,
+      });
       const { sizeBytes, mime: finalMime } = prepared;
       if (
         opts?.imagesForModelOnly &&
@@ -505,7 +582,8 @@ export async function parseMessageWithAttachments(
         continue;
       }
 
-      commits.push(async () => {
+      commits.push(async (sendAudio) => {
+        const nativeAudio = audioInput && sendAudio;
         const bytes = prepared.buffer;
         const buffer = bytes
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -557,7 +635,11 @@ export async function parseMessageWithAttachments(
           label,
           sizeBytes,
           sourceIndex: idx,
-          ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
+          ...(nativeAudio ? { nativeAudio: true as const } : {}),
+          ...(nativeAudio && !recording ? { audioUpload: true as const } : {}),
+          ...(!recording && (att.origin === "paste" || att.origin === "file")
+            ? { origin: att.origin }
+            : {}),
         };
         for (const field of ["durationMs", "width", "height"] as const) {
           const value = isImage && field !== "durationMs" ? prepared[field] : att[field];
@@ -571,8 +653,11 @@ export async function parseMessageWithAttachments(
         }
       });
     }
+    const sendAudio = canSendAudio() && (await opts?.supportsAudio?.()) === true;
+    opts?.signal?.throwIfAborted();
+    opts?.assertCurrent?.();
     for (const commit of commits) {
-      await commit();
+      await commit(sendAudio);
     }
     await enrichOffloadedMediaMetadata(offloadedRefs);
     opts?.assertCurrent?.();

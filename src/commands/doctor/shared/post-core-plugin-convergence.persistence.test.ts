@@ -42,7 +42,7 @@ type Layout = "managed" | "registered";
 
 function createPeerPlugin(
   state: OpenClawTestState,
-  layout: Layout = "managed",
+  layout: Layout,
   contents: "missing-modules" | "stale-link" | "package-copy" = "stale-link",
 ) {
   const packageDir =
@@ -379,3 +379,192 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
     expect(fs.realpathSync(linkPath)).not.toBe(fs.realpathSync(state.root));
   },
 );
+
+it("preserves settings without reporting plugin load failures when a configured path disappears", async ({
+  state,
+}) => {
+  const installPath = writeManagedNpmPlugin({
+    stateDir: state.stateDir,
+    packageName: "@acme/updated",
+    pluginId: "updated",
+    version: "2.0.0",
+  });
+  fs.writeFileSync(
+    path.join(installPath, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "updated",
+      doctorContract: { configRepair: true },
+      configSchema: { type: "object" },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(installPath, "doctor-contract-api.mjs"),
+    `export function normalizeCompatibilityConfig() { throw new Error("must not run with incomplete discovery"); }`,
+  );
+  const missing = state.path("unavailable");
+  const cfg = {
+    plugins: {
+      load: { paths: [missing] },
+      allow: ["updated", "unavailable"],
+      entries: {
+        updated: { enabled: true, config: { oldSetting: 1 } },
+        unavailable: { enabled: true, config: { retained: 7 } },
+      },
+    },
+  };
+  const record: PluginInstallRecord = {
+    source: "npm",
+    spec: "@acme/updated",
+    installPath,
+    version: "2.0.0",
+  };
+  await state.writeConfig(cfg);
+  await seedInstalledPluginIndex(
+    { updated: { ...record, version: "1.0.0" } },
+    { config: cfg, env: state.env },
+  );
+  const result = await runPostCorePluginConvergence({
+    cfg,
+    env: state.env,
+    baselineInstallRecords: { updated: record },
+    configPersistence: "caller",
+  });
+  expect(result.config).toEqual(cfg);
+  expect(result.configChanges).toEqual([]);
+  expect(result.warnings).toEqual([]);
+  expect(result.notices).toContainEqual(
+    expect.objectContaining({
+      reason: "configured-plugin-path-unavailable",
+      message: expect.stringContaining(missing),
+    }),
+  );
+  expect(result.errored).toBe(false);
+});
+
+it.for([
+  ["all succeed", undefined],
+  ["one throws", "throws"],
+  ["one cannot load", "cannot-load"],
+] as const)("applies the settings migrations of updated plugins when %s", async ([, failure]) => {
+  await withOpenClawTestState(
+    {
+      label: "convergence-settings-migration",
+      env: {
+        PROBE_TOKEN: "resolved-token",
+        PROBE_PATH: "/resolved-path",
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      },
+    },
+    async (state) => {
+      const installPlugin = (
+        pluginId: string,
+        normalizer: string,
+      ): PluginInstallRecord & { installPath: string } => {
+        const packageName = `@acme/${pluginId}`;
+        const installPath = writeManagedNpmPlugin({
+          stateDir: state.stateDir,
+          packageName,
+          pluginId,
+          version: "2.0.0",
+        });
+        fs.writeFileSync(
+          path.join(installPath, "doctor-contract-api.mjs"),
+          `export function normalizeCompatibilityConfig({ cfg }) { ${normalizer} }`,
+        );
+        return { source: "npm", spec: packageName, installPath, version: "2.0.0" };
+      };
+      const moveToken = (pluginId: string) => `
+        const config = structuredClone(cfg);
+        const settings = config.plugins.entries["${pluginId}"].config;
+        if (settings.oldToken === undefined) return { config, changes: [] };
+        settings.token = settings.oldToken;
+        if (!settings.path.startsWith("/")) settings.path = "/" + settings.path;
+        delete settings.oldToken;
+        return { config, changes: ["Moved the token."] };`;
+      const records = {
+        broken: installPlugin(
+          "broken",
+          failure === "throws"
+            ? 'throw new Error("fixture migration refused");'
+            : moveToken("broken"),
+        ),
+        current: installPlugin("current", moveToken("current")),
+        renamed: installPlugin("renamed", moveToken("renamed")),
+        updated: installPlugin("updated", moveToken("updated")),
+      };
+      if (failure === "cannot-load") {
+        fs.writeFileSync(
+          path.join(records.broken.installPath, "openclaw.plugin.json"),
+          JSON.stringify({
+            id: "broken",
+            doctorContract: { configRepair: true },
+            configSchema: { type: "object" },
+          }),
+        );
+        fs.writeFileSync(
+          path.join(records.broken.installPath, "doctor-contract-api.mjs"),
+          'throw new Error("fixture module refused");',
+        );
+      }
+      const config = (oldToken: string, webPath: string) => ({
+        plugins: {
+          allow: Object.keys(records),
+          entries: Object.fromEntries(
+            Object.keys(records).map((id) => [
+              id,
+              { enabled: true, config: { oldToken, path: webPath } },
+            ]),
+          ),
+        },
+      });
+      const cfg = config("resolved-token", "/resolved-path");
+      await state.writeConfig(config("${PROBE_TOKEN}", "${PROBE_PATH}"));
+      await seedInstalledPluginIndex(
+        {
+          broken: { ...records.broken, version: "1.0.0" },
+          // Same artifact with an older install timestamp is not an update.
+          current: { ...records.current, installedAt: "2026-01-01T00:00:00.000Z" },
+          renamed: { ...records.renamed, version: "1.0.0" },
+          updated: { ...records.updated, version: "1.0.0" },
+        },
+        { config: cfg, env: state.env },
+      );
+
+      const result = await runPostCorePluginConvergence({
+        cfg,
+        env: state.env,
+        baselineInstallRecords: records,
+        configPersistence: "caller",
+      });
+
+      // The first plugin's failed migration keeps its settings; the others still migrate.
+      const migrated = { token: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
+      const kept = { oldToken: "${PROBE_TOKEN}", path: "${PROBE_PATH}" };
+      expect(result.config.plugins?.entries).toEqual({
+        broken: { enabled: true, config: failure ? kept : migrated },
+        current: { enabled: true, config: kept },
+        renamed: { enabled: true, config: migrated },
+        updated: { enabled: true, config: migrated },
+      });
+      expect(result.configChanges).toEqual([
+        "Updated plugin settings for the new plugin versions.",
+      ]);
+      expect(result.warnings).toEqual(
+        failure
+          ? [
+              expect.objectContaining({
+                kind: "load",
+                pluginId: "broken",
+                message: expect.stringMatching(
+                  failure === "throws"
+                    ? /Plugin "broken" config repair failed: fixture migration refused.*openclaw doctor --fix/
+                    : /Plugin "broken" config repair could not be loaded.*openclaw doctor --fix/,
+                ),
+              }),
+            ]
+          : [],
+      );
+      expect(result.errored).toBe(false);
+    },
+  );
+});

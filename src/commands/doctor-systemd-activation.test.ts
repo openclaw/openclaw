@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,12 +11,18 @@ import { testApi as configGuardTestApi } from "../cli/program/config-guard.js";
 import * as serviceInstallation from "../cli/run-main-service-installation.js";
 import { createGatewayDispatchStartupTrace } from "../cli/startup-trace.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import { runDoctorHealthFlow } from "../flows/doctor-health.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import * as snapshotSource from "../infra/sqlite-snapshot-source.js";
+import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
+import { recordOpenClawDatabaseQuarantine } from "../state/openclaw-quarantine-store.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import * as schemaMigrations from "./doctor-schema-migrations.js";
@@ -37,7 +44,7 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-async function fixture(run: (pathname: string, home: string) => Promise<void>) {
+async function fixture(run: (pathname: string, home: string) => Promise<void>, version = 24) {
   await withDoctorConfigPreflightHome(async (home) => {
     const stateDir = path.join(home, ".openclaw");
     await writeOpenClawConfig(home, {
@@ -52,10 +59,12 @@ async function fixture(run: (pathname: string, home: string) => Promise<void>) {
     await fs.mkdir(path.dirname(pathname), { recursive: true });
     {
       using db = new DatabaseSync(pathname);
-      db.exec(OPENCLAW_AGENT_SCHEMA_V24_SQL);
-      db.exec(`PRAGMA user_version=24;
+      db.exec(
+        version === 24 ? OPENCLAW_AGENT_SCHEMA_V24_SQL : getOpenClawAgentMigrationSchema(version),
+      );
+      db.exec(`PRAGMA user_version=${version};
         INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
-        VALUES ('primary', 'agent', 24, 'openclaw', 1, 1);
+        VALUES ('primary', 'agent', ${version}, 'openclaw', 1, 1);
         INSERT INTO cache_entries (scope, key, value_json, updated_at)
         VALUES ('activation', 'canary', '"retained"', 1);`);
     }
@@ -75,6 +84,43 @@ const runtime = {
     throw new Error(`unexpected exit ${code}`);
   },
 };
+
+/** Records the database file of every integrity PRAGMA, on the main thread and in SQLite workers. */
+async function recordIntegrityScans(dir: string): Promise<() => Promise<string[]>> {
+  const log = path.join(dir, "integrity-scans.log");
+  const preload = path.join(dir, "record-integrity-scans.cjs");
+  const pattern = /PRAGMA\s+(?:\w+\.)?(?:integrity|quick)_check/i;
+  await fs.writeFile(log, "");
+  await fs.writeFile(
+    preload,
+    `const fs = require("node:fs");
+const { DatabaseSync } = require("node:sqlite");
+for (const method of ["prepare", "exec"]) {
+  const run = DatabaseSync.prototype[method];
+  DatabaseSync.prototype[method] = function (sql, ...args) {
+    if (${pattern}.test(String(sql))) fs.appendFileSync(${JSON.stringify(log)}, this.location() + "\\n");
+    return run.call(this, sql, ...args);
+  };
+}`,
+  );
+  for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
+    vi.stubEnv(key, value);
+  }
+  const sqlite = requireNodeSqlite().DatabaseSync;
+  for (const method of ["prepare", "exec"] as const) {
+    const run = sqlite.prototype[method] as (this: DatabaseSync, ...args: unknown[]) => unknown;
+    vi.spyOn(sqlite.prototype, method).mockImplementation(function (
+      this: DatabaseSync,
+      ...args: unknown[]
+    ) {
+      if (pattern.test(String(args[0]))) {
+        appendFileSync(log, `${this.location()}\n`);
+      }
+      return run.apply(this, args);
+    } as never);
+  }
+  return async () => (await fs.readFile(log, "utf8")).split("\n");
+}
 
 async function bootstrap() {
   configGuardTestApi.resetConfigGuardStateForTests();
@@ -99,7 +145,8 @@ async function bootstrap() {
 }
 
 test("backs up and migrates a managed activation, preserving data and skipping repair on healthy restart", async () => {
-  await fixture(async (pathname) => {
+  await fixture(async (pathname, home) => {
+    const scans = await recordIntegrityScans(home);
     const migrate = schemaMigrations.prepareDoctorDatabaseMigrations;
     vi.spyOn(schemaMigrations, "prepareDoctorDatabaseMigrations").mockImplementationOnce(
       async (params) => {
@@ -111,6 +158,13 @@ test("backs up and migrates a managed activation, preserving data and skipping r
       },
     );
     await bootstrap();
+    // Automatic activation never scans live databases; Doctor may verify its backup copies.
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
     expect(runtime.error).toHaveBeenCalledWith("synthetic completion receipt warning");
     {
       using db = new DatabaseSync(pathname, { readOnly: true });
@@ -141,6 +195,117 @@ test("backs up and migrates a managed activation, preserving data and skipping r
       runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Systemd activation:")),
     ).toHaveLength(1);
   });
+});
+
+// The whole update Doctor pass is the contract: any owner on it could reintroduce a live scan.
+// It runs for about a minute and longer under load, so it gets its own budget.
+test("an update's Doctor pass migrates live stores without scanning them", async () => {
+  await fixture(async (pathname, home) => {
+    const scans = await recordIntegrityScans(home);
+    // The options update-command-migrate and the migrated-finalize worker pass.
+    await runDoctorHealthFlow(runtime, {
+      repair: true,
+      nonInteractive: true,
+      workspaceSuggestions: false,
+    });
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+  });
+}, 300_000);
+
+test("keeps an unrelated orphan session window through an automatic version migration without scanning", async () => {
+  const version = OPENCLAW_AGENT_SCHEMA_VERSION - 2;
+  await fixture(async (pathname, home) => {
+    {
+      using db = new DatabaseSync(pathname);
+      db.exec(`PRAGMA foreign_keys=OFF;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+        VALUES ('orphan', 'orphan', 1, 1);`);
+    }
+    const scans = await recordIntegrityScans(home);
+    await bootstrap();
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+    expect(db.prepare("SELECT session_id FROM session_windows").all()).toEqual([
+      { session_id: "orphan" },
+    ]);
+  }, version);
+});
+
+test("preserves and removes an orphan session window its automatic migration validates, without scanning", async () => {
+  await fixture(async (pathname, home) => {
+    {
+      using db = new DatabaseSync(pathname);
+      db.exec(`PRAGMA foreign_keys=OFF;
+        INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+        VALUES ('orphan', 'orphan', 1, 1);`);
+    }
+    const scans = await recordIntegrityScans(home);
+    await bootstrap();
+    const live = [pathname, resolveDatabasePath({ env: process.env })];
+    const liveLocations = new Set([
+      ...live,
+      ...(await Promise.all(live.map((file) => fs.realpath(file)))),
+    ]);
+    expect((await scans()).filter((location) => liveLocations.has(location))).toEqual([]);
+    {
+      using db = new DatabaseSync(pathname, { readOnly: true });
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
+      expect(db.prepare("SELECT session_id FROM session_windows").all()).toEqual([]);
+    }
+    const recovery = (await fs.readdir(path.dirname(pathname))).find((file) =>
+      file.startsWith("openclaw-session-window-recovery-"),
+    );
+    expect(recovery).toBeDefined();
+    using backup = new DatabaseSync(
+      path.join(path.dirname(pathname), recovery!, "database.sqlite"),
+      { readOnly: true },
+    );
+    expect(backup.prepare("SELECT session_id FROM session_windows").all()).toEqual([
+      { session_id: "orphan" },
+    ]);
+  });
+});
+
+test("leaves a quarantined older store unmigrated for checked Doctor recovery", async () => {
+  await fixture(async (pathname) => {
+    recordOpenClawDatabaseQuarantine(pathname, "corrupt index", {
+      env: process.env,
+      assertCurrent() {},
+    });
+    // Activation refuses or exits; either way the store must not be rewritten.
+    await bootstrap().catch(() => undefined);
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 24 });
+  });
+});
+
+test("migrates a store that predates session windows on activation", async () => {
+  await fixture(async (pathname) => {
+    await bootstrap();
+    using db = new DatabaseSync(pathname, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+    });
+  }, 13);
 });
 
 test("reads a healthy, cleanly closed agent store in place on activation instead of copying it", async () => {
@@ -183,7 +348,11 @@ it.each(["ordinary", "child", "newer", "corrupt", "foreign"])(
         );
       }
       const before = await fs.readFile(pathname);
-      await expect(bootstrap()).rejects.toThrow();
+      if (kind === "corrupt") {
+        await expect(bootstrap()).resolves.toBeUndefined();
+      } else {
+        await expect(bootstrap()).rejects.toThrow();
+      }
       expectBytesEqual(await fs.readFile(pathname), before, pathname);
       expect((await fs.readdir(path.dirname(pathname))).some((file) => file.includes(".bak"))).toBe(
         false,

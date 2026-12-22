@@ -57,6 +57,16 @@ async function writeSqliteMessages(
 }
 
 describe("session transcript title hydration", () => {
+  test("keeps working context out of the opening preview", async () => {
+    const scope = await writeSqliteMessages("reader-title-work-context", [
+      user("Review this\n\nAttached page details", {
+        __openclaw: { workContext: { text: "Review this", snapshot: { page: "sessions" } } },
+      }),
+      assistant("Release notes"),
+    ]);
+    expectTitle(scope, "Review this", "Release notes");
+  });
+
   test("selects usable tasks without contaminating the list cache with command metadata", async () => {
     const scope = await writeSqliteMessages("reader-title-command-source", [
       user("/status"),

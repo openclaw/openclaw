@@ -67,7 +67,7 @@ export default defineSingleProviderPluginEntry({
                   throw result.error;
                 }
                 const models = buildOpenAICompatibleLiveModels(
-                  result.rows.map(({ model }) => model),
+                  result.catalogRows.map(({ model }) => model),
                   { baseUrl, api: "openai-completions", models: [] },
                 );
                 for (const model of models) {

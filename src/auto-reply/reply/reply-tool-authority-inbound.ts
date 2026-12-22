@@ -16,6 +16,7 @@ import {
 import {
   captureRequesterOrigin,
   resolveRequesterPrincipalKey,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
@@ -35,6 +36,7 @@ import type {
   ReplyToolAuthorityRequester,
 } from "../../sessions/session-controller.contracts.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { internalSessionConversationId } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -68,6 +70,8 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId,
   channelOwner,
   inputChannel,
+  wakeRequesterOrigin,
+  wakeSteerEligible,
 }: {
   snapshot: ReplyToolAuthorityInput;
   caller: ReplyToolAuthorityCaller | undefined;
@@ -75,6 +79,8 @@ export function captureReplyToolAuthorityContinuation({
   requesterProfileId: string | undefined;
   channelOwner: ReturnType<typeof getCommandOwnerAuthority>;
   inputChannel: string | undefined;
+  wakeRequesterOrigin?: RequesterOrigin;
+  wakeSteerEligible?: true;
 }): Pick<
   ReplyToolAuthorityCallerBinding,
   "continuationKind" | "allowPendingUserInputAnswer" | "assertCurrent"
@@ -144,11 +150,16 @@ export function captureReplyToolAuthorityContinuation({
       return () => assertIssuedOperatorAuthority(shared);
     })();
   const ingressChannel = continuation && readReplyInputChannel(continuation.caller);
-  const origin = snapshot.run.requesterOrigin;
+  const origin = wakeRequesterOrigin ?? snapshot.run.requesterOrigin;
+  const completionPrincipalKey = wakeRequesterOrigin
+    ? resolveRequesterPrincipalKey({ requesterOrigin: wakeRequesterOrigin })
+    : requesterPrincipalKey;
   const completionRequester =
     continuation &&
     ingressChannel &&
-    isSubagentCompletion &&
+    !snapshot.disableTools &&
+    !snapshot.run.scheduledToolPolicy &&
+    (isSubagentCompletion || (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {
@@ -164,8 +175,8 @@ export function captureReplyToolAuthorityContinuation({
         : snapshot,
       { ...continuation.caller, messageProvider: ingressChannel },
     ) &&
-    requesterPrincipalKey &&
-    requesterPrincipalKey ===
+    completionPrincipalKey &&
+    completionPrincipalKey ===
       resolveRequesterPrincipalKey({
         ...continuation.caller,
         messageChannel: continuation.caller.originatingChannel,
@@ -214,6 +225,7 @@ export function projectReplyToolAuthorityInput(
   caller: ReplyToolAuthorityCaller | undefined,
   requesterPrincipalKey: string | undefined,
   preserveIncumbentAuthority = false,
+  hasWakeRequesterOrigin = false,
 ): ReplyToolAuthorityInput {
   const continuation = caller && "kind" in caller ? caller : undefined;
   const participant: ReplyToolAuthorityOverlay | ReplyToolAuthorityRequester | undefined =
@@ -235,6 +247,7 @@ export function projectReplyToolAuthorityInput(
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
     !isSubagentCompletionTurn(snapshot) &&
+    !hasWakeRequesterOrigin &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&
@@ -275,11 +288,6 @@ export function projectReplyToolAuthorityInput(
           ...incoming.run,
           config: captureRuntimeConfig(continuation.config),
           traceAuthorized: snapshot.run.traceAuthorized,
-          clientCaps: (snapshot.run.clientCaps ?? []).every((cap) =>
-            incoming.run.clientCaps?.includes(cap),
-          )
-            ? snapshot.run.clientCaps
-            : incoming.run.clientCaps,
           gatewayUiCommandTarget: snapshot.run.gatewayUiCommandTarget
             ? incoming.run.gatewayUiCommandTarget
             : undefined,
@@ -362,7 +370,9 @@ function applyReplyToolAuthorityCaller(
       gitContributorProfileId: overlay.gitContributorProfileId,
       traceAuthorized: overlay.traceAuthorized,
       approvalReviewerDeviceId: overlay.approvalReviewerDeviceId,
-      clientCaps: overlay.clientCaps,
+      clientCaps: (snapshot.run.clientCaps ?? []).every((cap) => overlay.clientCaps?.includes(cap))
+        ? snapshot.run.clientCaps
+        : overlay.clientCaps,
       gatewayUiCommandTarget: overlay.gatewayUiCommandTarget,
       toolBindings: overlay.toolBindings,
     },
@@ -374,7 +384,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
   sessionEntry?: Pick<SessionEntry, "permissionMode" | "spawnedBy" | "toolOverrides">;
   senderIsOwner: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
 }): ReplyToolAuthorityOverlay {
   const { ctx } = params;
@@ -396,6 +406,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     conversationId: normalizeOptionalString(ctx.ChatId),
     messageThreadId: ctx.MessageThreadId,
     groupId: resolveGroupSessionKey(ctx)?.id,
+    groupParentId: normalizeOptionalString(ctx.ThreadParentId),
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
@@ -406,6 +417,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
       (!senderE164 && shouldUseFromAsSenderFallback({ from: ctx.From, chatType: ctx.ChatType })
         ? normalizeOptionalString(ctx.From)
         : undefined),
+    senderAliases: ctx.SenderAliases,
     senderName: normalizeOptionalString(ctx.SenderName),
     senderUsername: normalizeOptionalString(ctx.SenderUsername),
     senderE164,

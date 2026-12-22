@@ -1,3 +1,7 @@
+import {
+  asDateTimestampMs,
+  MAX_DATE_TIMESTAMP_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
@@ -353,6 +357,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
@@ -417,6 +422,8 @@ export const ChatSendParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
+  requireIdle: Type.Optional(Type.Literal(true)),
+  retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
   appContext: Type.Optional(
@@ -563,6 +570,9 @@ const ChatErrorDetailSchema = closedObject({
   provider: ChatErrorDetailTextSchema,
   model: ChatErrorDetailTextSchema,
   failoverReason: ChatErrorDetailTextSchema,
+  rateLimitResetAt: Type.Optional(
+    Type.Number({ exclusiveMinimum: 0, maximum: MAX_DATE_TIMESTAMP_MS }),
+  ),
   providerRuntimeFailureKind: ChatErrorDetailTextSchema,
   providerErrorCode: ChatErrorDetailTextSchema,
   providerErrorType: ChatErrorDetailTextSchema,
@@ -582,10 +592,16 @@ export function projectChatErrorDetail(observation: unknown): ChatErrorDetail | 
       ? truncateUtf16Safe(value.trim(), CHAT_ERROR_DETAIL_MAX_CHARS)
       : undefined;
   const httpStatus = typeof source.httpStatus === "number" ? source.httpStatus : undefined;
+  const failoverReason = readText(source.failoverReason);
+  const rateLimitResetAt = asDateTimestampMs(source.rateLimitResetAt);
   const detail: ChatErrorDetail = {
     provider: readText(source.provider),
     model: readText(source.model),
-    failoverReason: readText(source.failoverReason),
+    failoverReason,
+    rateLimitResetAt:
+      failoverReason === "rate_limit" && rateLimitResetAt !== undefined && rateLimitResetAt > 0
+        ? rateLimitResetAt
+        : undefined,
     providerRuntimeFailureKind: readText(source.providerRuntimeFailureKind),
     providerErrorCode: readText(source.providerErrorCode),
     providerErrorType: readText(source.providerErrorType),

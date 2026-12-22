@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { resolveLegacyAuthProfilesPath as resolveAuthStorePath } from "../../commands/doctor-auth-legacy-paths.js";
 import { AuthStorage } from "../../plugin-sdk/agent-sessions.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import * as agentDb from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -14,6 +12,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -96,8 +95,7 @@ it("does not invoke a withdrawn model build after its display worker read", asyn
   await state.writeAuthProfiles({ version: 1, profiles: {} });
   await agentDb.closeOpenClawAgentDatabasesAsync(state.stateDir);
   closeAuthProfileReadPool();
-  const entered = createDeferredCore();
-  const resume = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const original = sqliteRead.prepareAgentAuthProfileRowsRead;
   using _ = vi
     .spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead")
@@ -107,8 +105,7 @@ it("does not invoke a withdrawn model build after its display worker read", asyn
         ...reader,
         async read() {
           const rows = await reader.read();
-          entered.resolve();
-          await resume.promise;
+          await enteredGate.hold();
           return rows;
         },
       };
@@ -128,13 +125,13 @@ it("does not invoke a withdrawn model build after its display worker read", asyn
   );
   const rejected = expect(reading).rejects.toBe(withdrawn);
   try {
-    await awaitGateBeforeSettlement(entered.promise, rejected, "Read gate bypassed");
+    await enteredGate.waitForEntry(rejected, "Read gate bypassed");
     current = false;
-    resume.resolve();
+    enteredGate.release();
     await rejected;
     expect(consume).not.toHaveBeenCalled();
   } finally {
-    resume.resolve();
+    enteredGate.release();
     await reading.catch(() => {});
   }
 });

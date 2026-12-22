@@ -121,22 +121,20 @@ function resolveConfiguredPromptCacheLifetimeMs(params: {
 }
 
 /** The lifetime the route's provider plugin declares for an implicit cache, after observed tiers. */
-function resolveDeclaredPromptCacheLifetimeMs(params: {
-  model: Model;
-  retention: "none" | "short" | "long" | undefined;
-}): number | undefined {
-  return params.retention === "none"
-    ? undefined
-    : resolveProviderPromptCacheLifetimeMs({
-        provider: params.model.provider,
-        context: {
-          provider: params.model.provider,
-          modelId: params.model.id,
-          modelApi: params.model.api,
-          baseUrl: params.model.baseUrl,
-          ...(params.retention ? { cacheRetention: params.retention } : {}),
-        },
-      });
+function resolveDeclaredPromptCacheLifetimeMs(
+  model: Model,
+  retention: "short" | "long" | undefined,
+): number | undefined {
+  return resolveProviderPromptCacheLifetimeMs({
+    provider: model.provider,
+    context: {
+      provider: model.provider,
+      modelId: model.id,
+      modelApi: model.api,
+      baseUrl: model.baseUrl,
+      ...(retention ? { cacheRetention: retention } : {}),
+    },
+  });
 }
 
 /**
@@ -168,11 +166,14 @@ export function resolveReplayCacheLifetimeMs(params: {
     }
     const observed = observeReplyCacheTtl(message, params.route);
     if (observed !== "unwritten") {
-      return observed ?? (served ? resolveDeclaredPromptCacheLifetimeMs(params) : undefined);
+      return (
+        observed ??
+        (served ? resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention) : undefined)
+      );
     }
     served = true;
   }
-  return served ? resolveDeclaredPromptCacheLifetimeMs(params) : undefined;
+  return served ? resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention) : undefined;
 }
 
 /**
@@ -187,9 +188,12 @@ export function resolvePromptCacheLifetimeMs(params: {
   retention: "none" | "short" | "long" | undefined;
   promptCacheTtl: unknown;
 }): number | undefined {
+  if (params.retention === "none") {
+    return undefined;
+  }
   return (
     resolveConfiguredPromptCacheLifetimeMs(params) ??
     readObservedPromptCacheTtlMs(params.readBranch(), params.route) ??
-    resolveDeclaredPromptCacheLifetimeMs(params)
+    resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention)
   );
 }
