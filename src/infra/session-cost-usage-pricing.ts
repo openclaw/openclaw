@@ -8,6 +8,7 @@ import {
   COMPACTION_ATTEMPT_CUSTOM_TYPE,
   hasRecordedUsageCost,
   normalizeUsage,
+  unmeasuredCacheInput,
 } from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
@@ -259,6 +260,7 @@ export const computeUsageTokenTotals = (usage: NormalizedUsage) => {
     output,
     cacheRead,
     cacheWrite,
+    cacheUnmeasuredInput: unmeasuredCacheInput(usage),
     totalTokens: usage.total ?? componentTotal,
   };
 };

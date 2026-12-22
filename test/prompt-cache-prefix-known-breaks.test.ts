@@ -5,10 +5,10 @@ import {
   hasAutomationsGuidance,
   historyChange,
   instructionChange,
-  isSilentTurnMerge,
   isAutomaticFixtureInput,
   isHumanFixtureInput,
   prefixChange,
+  silentTurnAdditions,
   webFetchDirectoryChange,
 } from "./prompt-cache-prefix-randomized.test-support.js";
 
@@ -39,18 +39,17 @@ describe("prefix changes", () => {
     ).toMatch(/^message 0:/);
   });
 
-  it("lets an instruction refresh replace the system prompt but preserves tools and history", () => {
+  it("keeps the system prompt, tools and earlier messages pinned across instruction updates", () => {
     const previous = request(["u1", "a1"]);
-    const changed = { ...request(["u1", "a1", "u2"]), system: "updated rules" };
-    expect(instructionChange(previous, changed).change).toBeUndefined();
+    const changed = request(["u1", "a1", "System prompt update. Updated rules", "u2"]);
+    expect(prefixChange(previous, changed)).toBeUndefined();
+    expect(prefixChange(previous, { ...changed, system: "updated rules" })).toMatch(/^system /);
+    expect(prefixChange(previous, { ...changed, tools: request([], ["write"]).tools })).toMatch(
+      /^tools /,
+    );
     expect(
-      instructionChange(previous, { ...changed, tools: request([], ["write"]).tools }).change,
-    ).toMatch(/^tools /);
-    expect(
-      instructionChange(previous, { ...changed, messages: request(["rewritten", "a1"]).messages })
-        .change,
+      prefixChange(previous, { ...changed, messages: request(["rewritten", "a1"]).messages }),
     ).toMatch(/^message 0:/);
-    expect(prefixChange(previous, changed)).toMatch(/^system /);
   });
 
   it.each([false, true])("accepts only the web_fetch directory and docs toggle (%s)", (remove) => {
@@ -95,6 +94,28 @@ describe("prefix changes", () => {
         messages: request(["rewritten", "a1"]).messages,
       }).change,
     ).toMatch(/^message 0:/);
+  });
+
+  it("finds the latest human text before a runtime update without crossing a reply", () => {
+    const update =
+      "OpenClaw runtime context:\nSystem prompt update.\nNew skill\nEnd OpenClaw runtime context.";
+    const human = "TARGET after skill 2";
+    const coalesced = request([
+      JSON.stringify({
+        role: "user",
+        content: [human, update].map((text) => ({ type: "text", text })),
+      }),
+    ]);
+    expect(isHumanFixtureInput(coalesced, human)).toBe(true);
+    expect(isHumanFixtureInput(request([human, update]), human)).toBe(true);
+    expect(isHumanFixtureInput(request([human, "newer input", update]), human)).toBe(false);
+    expect(
+      isHumanFixtureInput(
+        request([human, JSON.stringify({ role: "assistant", content: "ok" }), update]),
+        human,
+      ),
+    ).toBe(false);
+    expect(isHumanFixtureInput(request([update]), update)).toBe(false);
   });
 
   it("distinguishes automatic fixture inputs from initial requests and tool results", () => {
@@ -245,33 +266,48 @@ describe("prefix changes", () => {
     ).toBe(false);
   });
 
+  const userBlocks = (...text: string[]) =>
+    JSON.stringify({ role: "user", content: text.map((value) => ({ type: "text", text: value })) });
+
+  it("returns only new blocks and messages when a silent turn coalesces user inputs", () => {
+    const marker = "System prompt update. Rule added at step 2.";
+    const previous = request([userBlocks("silent"), userBlocks("earlier")]);
+    const update = userBlocks(marker);
+    expect(
+      silentTurnAdditions(previous, request([userBlocks("silent", "earlier", marker)])),
+    ).toEqual([JSON.stringify({ type: "text", text: marker })]);
+    expect(
+      silentTurnAdditions(previous, request([userBlocks("silent", "earlier"), update])),
+    ).toEqual([update]);
+    expect(
+      silentTurnAdditions(previous, request([userBlocks("silent", "rewritten", marker)])),
+    ).toBeUndefined();
+  });
+
   it("composes a validated instruction refresh with a silent-turn merge", () => {
-    const message = (...text: string[]) =>
-      JSON.stringify({
-        role: "user",
-        content: text.map((value) => ({ type: "text", text: value })),
-      });
-    const previous = { ...request([]), messages: [message("silent")] };
+    const previous = { ...request([]), messages: [userBlocks("silent")] };
     const current = {
       ...previous,
       system: "updated instructions",
-      messages: [message("silent", "next turn")],
+      messages: [userBlocks("silent", "next turn")],
     };
     const comparison = instructionChange(previous, current);
     expect(comparison.change).toMatch(/^message 0:/);
-    expect(isSilentTurnMerge(previous, comparison.request)).toBe(true);
-    expect(isSilentTurnMerge(previous, current)).toBe(false);
+    expect(silentTurnAdditions(previous, comparison.request)).toEqual([
+      JSON.stringify({ type: "text", text: "next turn" }),
+    ]);
+    expect(silentTurnAdditions(previous, current)).toBeUndefined();
     expect(
-      isSilentTurnMerge(previous, {
+      silentTurnAdditions(previous, {
         ...comparison.request,
         tools: request([], ["write"]).tools,
       }),
-    ).toBe(false);
+    ).toBeUndefined();
     expect(
-      isSilentTurnMerge(previous, {
+      silentTurnAdditions(previous, {
         ...comparison.request,
-        messages: [message("rewritten", "next turn")],
+        messages: [userBlocks("rewritten", "next turn")],
       }),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 });

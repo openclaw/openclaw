@@ -349,7 +349,7 @@ export function fixtureFileBeforeSettlement(
   return Promise.race([receipts.waitFor(filename, expected ?? "written"), settled]);
 }
 
-function writeWorkerProbe(
+export function writeWorkerProbe(
   directory: string,
   source: string,
   provide = "",

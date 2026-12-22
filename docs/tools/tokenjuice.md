@@ -58,7 +58,7 @@ If you prefer editing config directly:
 - Keeps the original command execution untouched.
 - Applies a safe-inventory policy: exact file-content reads stay raw, standalone repository-inventory commands can compact, and unsafe mixed command sequences stay raw.
 - Keeps timeout and spilled-output results unchanged so OpenClaw's retry guidance and full-output links remain available.
-- Keeps oversized output and output with long runs of whitespace on one line unchanged.
+- Keeps oversized output and whitespace-heavy output unchanged, including runs of whitespace separated only by terminal escape sequences.
 - Keeps the original result if Tokenjuice fails to compact it, for example because a local rule file is malformed.
 - Stays opt-in: disable the plugin if you want verbatim output everywhere.
 

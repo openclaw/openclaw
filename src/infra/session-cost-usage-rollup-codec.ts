@@ -23,12 +23,14 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
+  archivePrefix?: string;
   undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   maxSeq: number;
   eventCount: number;
   size: number;

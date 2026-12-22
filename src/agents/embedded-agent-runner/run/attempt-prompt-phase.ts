@@ -183,6 +183,7 @@ export async function runEmbeddedAttemptPromptPhase(
       : await appendWorkspaceDependencyNotice(attempt.currentInboundContext, sandbox);
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      sandboxAvailable: sandbox?.enabled === true,
       supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt:
@@ -212,7 +213,7 @@ export async function runEmbeddedAttemptPromptPhase(
       throw createAbortableError(runAbortController.signal);
     }
     promptAssembly.assertHostActive?.();
-    const { hookMessagesForCurrentPrompt, promptForModel, systemPromptForHook } = promptContext;
+    const { promptForModel, systemPromptForHook } = promptContext;
     sessionRuntimeState.prePromptMessageCount = promptContext.prePromptMessageCount;
     setCurrentUserTimestampOverride(promptContext.currentUserTimestampOverride);
     const imageResult = await prepareEmbeddedAttemptPromptExecution({
@@ -236,7 +237,7 @@ export async function runEmbeddedAttemptPromptPhase(
           prompt: promptForModel,
           images: imageResult.images,
           systemPrompt: systemPromptForHook,
-          messages: hookMessagesForCurrentPrompt,
+          messages: promptContext.hookMessagesForCurrentPrompt,
           channelId: hookCtx.channelId,
           accountId: attempt.agentAccountId,
           senderId: attempt.senderId ?? undefined,
@@ -403,7 +404,10 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      if (preparedStreamRuntime.history.explicitChatFork) {
+      if (
+        preparedStreamRuntime.history.explicitChatFork ||
+        attempt.sessionForkRequest?.recentHistory
+      ) {
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
@@ -445,6 +449,7 @@ export async function runEmbeddedAttemptPromptPhase(
         ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
         : undefined,
     });
+    promptContext.hookMessagesForCurrentPrompt = [];
     input.setup.prepStages.mark("compaction-preflight");
     publishDispatchState(state);
 
@@ -556,6 +561,9 @@ export async function runEmbeddedAttemptPromptPhase(
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        measureRequestBoundaryCompaction: preparedStreamRuntime.measureRequestBoundaryCompaction,
+        recordPrepWait: input.setup.recordPrepWait,
+        startProviderRequestPreparation: preparedStreamRuntime.startProviderRequestPreparation,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
         modelPrompt: promptContext.promptForModel,
@@ -565,7 +573,12 @@ export async function runEmbeddedAttemptPromptPhase(
         assertHostActive: promptAssembly.assertHostActive,
         withTranscriptWrite,
         getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
-        contextHandoff: preparedStreamRuntime.history.handoffRecord,
+        ...(preparedStreamRuntime.history.handoffRecord && {
+          contextHandoff: {
+            record: preparedStreamRuntime.history.handoffRecord,
+            runId: attempt.runId,
+          },
+        }),
         persistToolResultProjections: async () => {
           if (
             !isRawModelRun &&

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -164,6 +165,150 @@ it.for([
       }
     }),
 );
+
+it.each([
+  { evidence: "consumed", delivered: true },
+  { evidence: "linked correction", delivered: true },
+  { evidence: "committed input", delivered: true },
+  { evidence: "private successor", delivered: true },
+  { evidence: "public successor", delivered: true },
+  { evidence: "empty successor", delivered: false },
+  { evidence: "different child", delivered: false },
+  { evidence: "waiting", delivered: false },
+])(
+  "reports a missing requester source only for results still owed ($evidence)",
+  ({ evidence, delivered }) =>
+    withState(async () => {
+      const original = openChat("settled-before-restart");
+      const child = owedChild(original, "settled-child", Date.now());
+      child.spawnMode = "run";
+      if (evidence === "public successor") {
+        delete child.completionTarget;
+      }
+      const chat = evidence.endsWith("successor")
+        ? { ...original, sessionId: "successor", lifecycleRevision: "successor-rev" }
+        : original;
+      if (chat !== original) {
+        replaceSessionEntrySync(
+          { ...target(), sessionKey: chat.sessionKey },
+          {
+            sessionId: chat.sessionId,
+            lifecycleRevision: chat.lifecycleRevision,
+            updatedAt: Date.now(),
+          },
+        );
+      }
+      const runId = `announce:requester-settle:main:${chat.sessionKey}:${child.runId}`;
+      child.requesterSettleWake = {
+        status: "dispatching",
+        attemptCount: 1,
+        batchRunIds: [child.runId],
+      };
+      const consumed = evidence === "consumed" || evidence === "linked correction";
+      child.delivery = {
+        status: "pending",
+        requesterDelivery: { state: consumed ? "consumed" : "waiting", runId },
+      };
+      if (evidence === "linked correction") {
+        child.watchdogStopped = true;
+        child.execution.outcome = { status: "error", error: "run stalled" };
+        child.lateExecCompletion = { runId: "late-command" };
+      }
+      if (
+        evidence === "committed input" ||
+        evidence === "private successor" ||
+        evidence === "public successor" ||
+        evidence === "different child"
+      ) {
+        await sessionAccessor.appendTranscriptMessage(
+          { ...target(), ...chat },
+          {
+            message: {
+              role: "user",
+              content: "Captured child result",
+              timestamp: Date.now(),
+              idempotencyKey: `${runId}:user`,
+              provenance: {
+                kind: "inter_session",
+                sourceTool: "subagent_settle",
+                sourceSessionKey:
+                  evidence === "different child"
+                    ? "agent:main:subagent:other"
+                    : child.childSessionKey,
+              },
+            },
+          },
+        );
+      }
+      saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+      restore.mockRejectedValue(new OperatorRefusalError("requester-source-unavailable"));
+
+      await restartRecovery();
+      await restartRecovery();
+
+      const settled = subagentRuns.get(child.runId);
+      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(delivered ? 0 : 1);
+      expect(settled?.delivery?.status).toBe(delivered ? "delivered" : "discarded");
+      if (delivered) {
+        expect(settled?.delivery?.requesterDelivery).toMatchObject({ state: "consumed", runId });
+      }
+      expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
+      expect(settled?.requesterSettleWake).toBeUndefined();
+    }),
+);
+
+it("retains a committed batch across an interruption between child recoveries", () =>
+  withState(async () => {
+    const chat = openChat("committed-batch");
+    const first = owedChild(chat, "alpha", Date.now());
+    const second = owedChild(chat, "beta", Date.now());
+    const batchRunIds = [first.runId, second.runId];
+    const runId = `announce:requester-settle:main:${chat.sessionKey}:alpha,beta`;
+    for (const child of [first, second]) {
+      child.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+      child.delivery = { status: "pending", requesterDelivery: { state: "waiting", runId } };
+    }
+    saveSubagentRegistryChangesToSqlite(subagentRuns, batchRunIds);
+    await sessionAccessor.appendTranscriptMessage(
+      { ...target(), ...chat },
+      {
+        message: {
+          role: "user",
+          content: "Both results",
+          timestamp: Date.now(),
+          idempotencyKey: runId + ":user",
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_settle",
+            sourceSessionKey: first.childSessionKey,
+          },
+        },
+      },
+    );
+    const unavailable = new OperatorRefusalError("requester-source-unavailable");
+    restore
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError())
+      .mockRejectedValue(unavailable);
+    await restartRecovery();
+    for (const id of batchRunIds) {
+      subagentRuns.delete(id);
+    }
+    clearSubagentRunsReadCacheForTest();
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    expect(subagentRuns.get(second.runId)?.delivery).toMatchObject({
+      status: "pending",
+      requesterDelivery: { state: "consumed", runId },
+    });
+    await restartRecovery();
+    expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(0);
+    for (const id of batchRunIds) {
+      expect(subagentRuns.get(id)?.delivery).toMatchObject({
+        status: "delivered",
+        requesterDelivery: { state: "consumed", runId },
+      });
+    }
+  }));
 
 it("settles a refused result older than 7 days without a chat notice", () =>
   withState(async () => {

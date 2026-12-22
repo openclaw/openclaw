@@ -16,6 +16,7 @@ import {
   markChannelSourceEffectsCommitted,
   registerChannelSourceUncommittedClaimRelease,
 } from "../../shared/channel-source-settlement.js";
+import { createExactToolMatcher } from "../../shared/tool-grant.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   isExplicitCommandTurnContext,
@@ -219,15 +220,18 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     config: cfg,
     sessionKey: acpDispatchSessionKey,
   });
-  const messageToolAvailable = await withPreparedSessionCapabilityRead(() =>
-    resolveReplyMessageToolAvailability({
-      cfg,
-      sessionAgentId,
-      sessionKey: acpDispatchSessionKey,
-      groupPolicy,
-      prefersMessageToolDelivery,
-    }),
-  );
+  const grant = params.replyOptions?.exactToolGrant;
+  const messageToolAvailable =
+    (!grant || createExactToolMatcher(grant)("message")) &&
+    (await withPreparedSessionCapabilityRead(() =>
+      resolveReplyMessageToolAvailability({
+        cfg,
+        sessionAgentId,
+        sessionKey: acpDispatchSessionKey,
+        groupPolicy,
+        prefersMessageToolDelivery,
+      }),
+    ));
   const sessionStableMessageToolAvailable =
     effectiveVisibleReplies === "message_tool"
       ? await withPreparedSessionCapabilityRead(() =>

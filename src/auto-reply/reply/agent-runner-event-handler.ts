@@ -279,6 +279,7 @@ export function createAgentRunEventHandler(params: {
           createCompactionNoticePayload({
             phase: noticePhase,
             summaryRefused: evt.data.summaryRefused === true,
+            historyDropped: evt.data.historyDropped === true,
             currentMessageId,
             applyReplyToMode: params.turn.applyReplyToMode,
           }),

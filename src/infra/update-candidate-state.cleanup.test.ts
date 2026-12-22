@@ -6,8 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive } from "../../test/helpers/process-wait.js";
 import { withinTest } from "../../test/helpers/promise.js";
@@ -36,13 +35,7 @@ import {
 } from "./update-candidate-state.test-support.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function fixtureEventBeforeSettlement(
   file: string,
@@ -60,7 +53,7 @@ async function fixtureEventBeforeSettlement(
       throw error;
     });
   });
-  await Promise.race([receipts.waitFor(file, "ready"), settled]);
+  await Promise.race([getReceipts().waitFor(file, "ready"), settled]);
 }
 
 let root: string;
@@ -75,7 +68,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-async function createDatabase(file: string, sql = ""): Promise<void> {
+async function createDatabase(file: string, sql: string): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const db = openNodeSqliteDatabase(file);
   try {
@@ -529,7 +522,7 @@ it.runIf(process.platform !== "win32")(
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 // Metadata probes use the real core program; only the schema worker should hang.
 if (process.argv.some((arg) => path.basename(arg) === ${JSON.stringify(runtimeProcessScriptEntrypoints.updateStateSizes.fileName)})) {
   process.exit(spawnSync(process.execPath, process.argv.slice(2), { stdio: "inherit" }).status ?? 1);
@@ -604,7 +597,7 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
       `
       import fs from "node:fs";
       import sqlite from "node:sqlite";
-      ${fixtureReceiptClientSource(receipts.endpoint)}
+      ${fixtureReceiptClientSource(getReceipts().endpoint)}
       if (${JSON.stringify(failure)} !== "cooperative-cancel") process.on("SIGTERM", () => {});
       sqlite.backup = async function(source, destination) {
         fs.writeFileSync(destination, "partial private backup");

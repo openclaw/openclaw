@@ -276,7 +276,6 @@ openclaw-chat-detail-panel,
   > :is(
     .chat,
     .chat-workspace-rail,
-    openclaw-chat-session-rail,
     openclaw-session-discussion,
     openclaw-terminal-panel,
     openclaw-browser-panel,

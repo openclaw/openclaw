@@ -188,11 +188,13 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     const missingChunks = missingCandidates.map((candidate) => candidate.chunk);
     const batchResult = this.batch.enabled
       ? await runMemoryEmbeddingBatchTimeoutRetry({
+          signal: this.cliSignal,
           onRetry: () =>
             log.warn(`memory embeddings: ${provider.id} batch timed out; retrying once`),
           run: () =>
             batchEmbed({
               agentId: this.agentId,
+              ...(this.cliSignal ? { signal: this.cliSignal } : {}),
               chunks: formatMemoryEmbeddingChunks(
                 missingChunks,
                 provider.model,
@@ -208,6 +210,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             }),
         })
       : null;
+    this.cliSignal?.throwIfAborted();
     if (batchResult?.kind === "success") {
       if (this.batchFailure.count > 0) {
         log.debug("memory embeddings: batch recovered; resetting failure count");
@@ -255,7 +258,11 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
     const structured = inputs.some((input) => typeof input !== "string");
     const label = structured ? "structured batch" : "batch";
-    const signal = this.backgroundEmbeddingController?.signal;
+    const backgroundSignal = this.backgroundEmbeddingController?.signal;
+    const signal =
+      this.cliSignal && backgroundSignal
+        ? AbortSignal.any([this.cliSignal, backgroundSignal])
+        : (this.cliSignal ?? backgroundSignal);
     const requestItems = inputs.map((input, index) => ({
       input,
       cacheCandidate: cacheCandidates?.[index],
@@ -478,6 +485,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     const database = this.database;
     const sourceDatabase = generation?.database ?? this.publishedDatabase;
     await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+      this.cliSignal?.throwIfAborted();
       const assertCurrent = () => {
         this.memoryFiles?.assertCurrent();
         if (
@@ -555,14 +563,18 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<PreparedMemoryIndexEntry | null> {
+    const signal = this.cliSignal;
+    signal?.throwIfAborted();
     const kind = entry.kind;
     const prepare = async (): Promise<PreparedMemoryIndexEntry | null> => {
+      signal?.throwIfAborted();
       if (kind === "multimodal") {
         const multimodalChunk: Awaited<
           ReturnType<NonNullable<typeof this.memoryFiles>["buildMultimodalChunk"]>
         > = await (this.memoryFiles?.buildMultimodalChunk ?? buildMultimodalChunkForIndexing)(
           entry,
         );
+        signal?.throwIfAborted();
         if (!multimodalChunk) {
           this.dirty = true;
           await this.deleteIndexedFile(entry.path, source);
@@ -604,7 +616,13 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         hardMaxInputTokens: EMBEDDING_BATCH_MAX_TOKENS,
       };
       if (source === "sessions" && entry.streamSessionExport) {
-        const prepared = await prepareSessionIndexSource(entry, settings, this.workspaceDir);
+        const prepared = await prepareSessionIndexSource(
+          entry,
+          settings,
+          this.workspaceDir,
+          signal,
+        );
+        signal?.throwIfAborted();
         this.dirty ||= !prepared;
         return prepared && { entry, source, chunks: prepared.chunks };
       }
@@ -614,16 +632,20 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         source,
         memoryFiles: this.memoryFiles,
       });
+      signal?.throwIfAborted();
       if (!read) {
         this.dirty = true;
         return null;
       }
-      const prepared = await prepareMemoryIndexInWorker({
-        ...settings,
-        source,
-        content: read.content,
-        pathClassification: read.pathClassification,
-      });
+      const prepared = await prepareMemoryIndexInWorker(
+        {
+          ...settings,
+          source,
+          content: read.content,
+          pathClassification: read.pathClassification,
+        },
+        signal,
+      );
       return {
         entry:
           prepared.contentHash !== undefined ? { ...entry, hash: prepared.contentHash } : entry,
@@ -635,6 +657,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       source === "sessions" && kind !== "multimodal" && entry.streamSessionExport
         ? await withMemoryWorkspacePreparation(this.workspaceDir, prepare)
         : await withMemoryWorkspaceLock(this.workspaceDir, prepare);
+    signal?.throwIfAborted();
     if (!preparedEntry || !retain) {
       return preparedEntry;
     }
@@ -818,10 +841,12 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     if (generation?.kind !== "semantic" && entry.kind === "multimodal") {
       return;
     }
     const prepared = await this.prepareIndexEntry(entry, source, generation, retain);
+    this.cliSignal?.throwIfAborted();
     if (!prepared) {
       return;
     }

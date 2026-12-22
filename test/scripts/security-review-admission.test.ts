@@ -89,6 +89,9 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
       status: "ahead",
     }),
     [`${prefix}/collaborators/contributor/permission`]: () => ({ role_name: "write" }),
+    [`${prefix}/contents/pnpm-lock.yaml?ref=${baseSha}`]: () => {
+      throw Object.assign(new Error("No base lockfile"), { status: 404 });
+    },
     [`${prefix}/collaborators/maintainer/permission`]: () => {
       state.afterPermission();
       return { role_name: state.role };
@@ -288,35 +291,93 @@ it("revalidates Maintain dependency updates from the pinned diff without workflo
   await expect(f.run()).rejects.toThrow("approval is no longer current");
 });
 
-it("revalidates Maintain patch removals without workflow analysis", async () => {
-  const f = fixture();
-  f.dependency.description = "PR #7: Dependency review requirements satisfied.";
-  f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
-    role_name: "maintain",
-  });
-  f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
-    { filename: "pnpm-workspace.yaml", status: "modified" },
-  ];
-  const workspace = (value: object) => ({
-    type: "file",
-    content: Buffer.from(JSON.stringify(value)).toString("base64"),
-  });
-  f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${baseSha}`] = () =>
-    workspace({
-      minimumReleaseAge: 10080,
-      patchedDependencies: { "example@1": "patches/a.patch" },
+it.each([
+  { before: "1.0.0", after: "2.0.0" },
+  { before: "workspace:*", after: "workspace:*" },
+  { before: "1.0.0", after: "2.0.0", added: true },
+])(
+  "revalidates Maintain dependency reuse ($before to $after, added=$added) without workflow analysis",
+  async ({ before, after, added }) => {
+    const f = fixture();
+    f.dependency.description = "PR #7: Dependency review requirements satisfied.";
+    f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
+      role_name: "maintain",
     });
-  f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
-    workspace({ minimumReleaseAge: 10080 });
-  await expect(f.run()).resolves.toMatchObject({
-    approvals: [
-      { context: "openclaw/dependency-review", kind: "author", role: "maintain", sha: head },
-    ],
-  });
-  f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
-    workspace({ minimumReleaseAge: 0 });
-  await expect(f.run()).rejects.toThrow("approval is no longer current");
-});
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      { filename: "package.json", status: added ? "added" : "modified" },
+    ];
+    const content = (value: object) => ({
+      type: "file",
+      encoding: "base64",
+      content: Buffer.from(JSON.stringify(value)).toString("base64"),
+    });
+    const prefix = "/repos/openclaw/openclaw/contents";
+    f.routes[`${prefix}/package.json?ref=${baseSha}`] = () => {
+      if (added) {
+        throw Object.assign(new Error("No base manifest"), { status: 404 });
+      }
+      return content({});
+    };
+    f.routes[`${prefix}/package.json?ref=${head}`] = () =>
+      content({
+        ...(added ? { name: "test-runtime", version: "1.0.0", private: true } : {}),
+        dependencies: { example: after },
+      });
+    f.routes[`${prefix}/pnpm-lock.yaml?ref=${baseSha}`] = () =>
+      content({ importers: { ui: { devDependencies: { example: { specifier: before } } } } });
+    f.routes[`${prefix}/ui/package.json?ref=${baseSha}`] = () =>
+      content({ devDependencies: { example: before } });
+    await expect(f.run()).resolves.toMatchObject({
+      approvals: [
+        { context: "openclaw/dependency-review", kind: "author", role: "maintain", sha: head },
+      ],
+    });
+    f.routes[`${prefix}/ui/package.json?ref=${baseSha}`] = () => content({});
+    await expect(f.run()).rejects.toThrow("approval is no longer current");
+  },
+);
+
+it.each(["registration", "patch file"])(
+  "revalidates Maintain patch changes (%s) without workflow analysis",
+  async (change) => {
+    const f = fixture();
+    f.dependency.description = "PR #7: Dependency review requirements satisfied.";
+    f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
+      role_name: "maintain",
+    });
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      {
+        filename: change === "registration" ? "pnpm-workspace.yaml" : "patches/a.patch",
+        status: "modified",
+      },
+    ];
+    const workspace = (value: object) => ({
+      type: "file",
+      content: Buffer.from(JSON.stringify(value)).toString("base64"),
+    });
+    f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${baseSha}`] = () =>
+      workspace({
+        minimumReleaseAge: 10080,
+        patchedDependencies: { "example@1": "patches/a.patch" },
+      });
+    f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
+      workspace({
+        minimumReleaseAge: 10080,
+        patchedDependencies: { "example@2": "patches/a.patch" },
+      });
+    await expect(f.run()).resolves.toMatchObject({
+      approvals: [
+        { context: "openclaw/dependency-review", kind: "author", role: "maintain", sha: head },
+      ],
+    });
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      { filename: "pnpm-workspace.yaml", status: "modified" },
+    ];
+    f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
+      workspace({ minimumReleaseAge: 0 });
+    await expect(f.run()).rejects.toThrow("approval is no longer current");
+  },
+);
 
 it("revalidates Maintain override version updates without workflow analysis", async () => {
   const f = fixture();

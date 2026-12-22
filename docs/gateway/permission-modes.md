@@ -16,7 +16,7 @@ Session permission modes set one session's filesystem boundary and exec escalati
 | `workspace` | **Auto-review**  | Reads and writes under `sessionRoot`                      | LLM review: allow, deny, or ask a human |
 | `full`      | **Full access**  | Unrestricted filesystem access                            | None                                    |
 
-These tool-visibility and exec rules describe OpenClaw-managed tools. Native harnesses can retain their own tool surface under their permission controls; see [Codex runtime policy](/plugins/codex-harness-runtime). Plugin tools that run their own commands, such as [Lobster](/tools/lobster#safety), are not covered by the exec rules; leave them out of an agent's tool allowlist when it must not run commands.
+These tool-visibility and exec rules describe OpenClaw-managed tools. Native harnesses can retain their own tool surface under their permission controls; see [Codex runtime policy](/plugins/codex-harness/runtime-behavior). Plugin tools that run their own commands, such as [Lobster](/tools/lobster#safety), are not covered by the exec rules; leave them out of an agent's tool allowlist when it must not run commands.
 
 Whoever runs a tool enforces the mode for it. The Gateway runs OpenClaw's own tools, so it applies the session's boundary to them on every runtime, including OpenClaw tools a CLI backend such as `claude-cli` calls through the Gateway. A runtime enforces the mode for its own native tools when it has a real sandbox for them (Codex maps the mode onto its sandbox and approval policy). Harnesses that run on the Gateway host with their own tools, such as Muse and ACP agents, need **Full access**. A CLI backend's own native tools follow that CLI's permission controls, not the session mode: for example Gemini CLI's file tools, or Claude's own tools in a Claude CLI chat placed on a node.
 
@@ -28,7 +28,7 @@ Control UI file previews follow this filesystem boundary; opening files outside 
 
 In `workspace` mode, an exec reviewer denial returns a reason to the agent without creating a human approval card. The agent must choose a materially safer alternative or ask the user; it must not work around the denial. Reviewer `ask` verdicts and review failures request human approval. Repeated reviewer denials do not create a human approval card. Existing command-binding checks and explicit human-approval requirements remain in force; see [Exec modes](/tools/exec#modes).
 
-Gateway approval-backed commands bind every resolved command-segment executable before review and re-check it before launch: protected executables use resolved real-path identity only, while writable executables also use a content hash. Node identity checks cover local policy evaluation through dispatch, with a [remote shell-wrapper approval limitation](/tools/exec-approvals-advanced#interpreter%2Fruntime-commands). POSIX login or interactive shell wrappers skip auto-review and require human approval when binding succeeds; existing binding rejections remain denied. Their implicit startup files are outside operand binding.
+Gateway approval-backed commands bind every resolved command-segment executable before review and re-check it before launch: protected executables use resolved real-path identity only, while writable executables also use a content hash. Node identity checks cover local policy evaluation through dispatch, with a [remote shell-wrapper approval limitation](/tools/exec-approvals#interpreter%2Fruntime-commands). POSIX login or interactive shell wrappers skip auto-review and require human approval when binding succeeds; existing binding rejections remain denied. Their implicit startup files are outside operand binding.
 
 `full` requires `operator.admin`. The other modes require `operator.write`.
 In an existing session, a noncreator collaborator whose role has
@@ -193,7 +193,7 @@ Choose a mode from the chat composer's **Permissions** menu. On wider web compos
 
 For the OpenClaw native runtime, pending approvals from the old permissions are canceled, not granted. Changing permissions does not undo completed writes or other side effects. Commands and background processes that have already started are not rolled back.
 
-Active CLI-backed runs also keep their old permissions until they finish. OpenClaw saves the change, and the next turn uses it. Runs whose entire agent executes on a worker (`worker-turn`) do not support permission changes while active: OpenClaw rejects the change before saving it. Stop the task, change permissions, then continue in the same session. Worker placements that run only remote commands (`remote-exec`) follow the behavior of their locally running agent runtime.
+Active CLI-backed runs also keep their old permissions until they finish. OpenClaw saves the change, and the next turn uses it. Sessions placed on a paired device or cloud worker follow the behavior of their agent runtime, because the turn runs on the Gateway.
 
 `/codex permissions default` and `/codex permissions yolo` use the same session
 permission-change owner as the Control UI. The reply says that the change applies

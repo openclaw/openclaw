@@ -110,7 +110,7 @@ const entry = definePluginEntry({
             registered.prepareArguments = (args) => {
               if (isRecord(args) && typeof args.id === "string" && !Check(recordId, args.id)) {
                 throw new ToolArgumentValidationError(
-                  "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its id, revision and hash into id, expectedRevision and expectedHash. If the search returned writeFences, use them from that same result. If you cannot verify one match, ask which record to change.",
+                  "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its correctionRef alone, or supply id, expectedRevision and expectedHash from the hit plus expectedVaultId and expectedOntologyFingerprint from the same result’s writeFences. If you cannot verify one match, ask which record to change.",
                 );
               }
               return args;

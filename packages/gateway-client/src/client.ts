@@ -12,7 +12,13 @@ import {
   readGatewayOperatorAccessClose,
   readPairingConnectErrorDetails,
 } from "@openclaw/gateway-protocol/connect-error-details";
-import type { ConnectParams, EventFrame, HelloOk } from "@openclaw/gateway-protocol/frame-guards";
+import {
+  GATEWAY_SERVER_CAPS,
+  computerUseForGateway,
+  type ConnectParams,
+  type EventFrame,
+  type HelloOk,
+} from "@openclaw/gateway-protocol/frame-guards";
 import { resolveGatewayStartupRetryAfterMs } from "@openclaw/gateway-protocol/startup-unavailable";
 import {
   MIN_CLIENT_PROTOCOL_VERSION,
@@ -345,7 +351,10 @@ export class GatewayClient {
             computerUse:
               useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
                 ? undefined
-                : this.opts.computerUse,
+                : computerUseForGateway(
+                    this.opts.computerUse,
+                    serverCapabilities.includes(GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS),
+                  ),
             workerRuns: useLegacyNodeProtocolEnvelope ? undefined : this.opts.workerRuns,
             permissions:
               this.opts.permissions && typeof this.opts.permissions === "object"

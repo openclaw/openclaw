@@ -11,6 +11,7 @@ import type {
   PreparedModelRuntimeLease,
   PreparedReplyDispatchRuntime,
 } from "../../agents/prepared-model-runtime.types.js";
+import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { normalizeExplicitSessionKey } from "../../config/sessions/explicit-session-key-normalization.js";
 import {
   deriveInboundMessageHookContext,
@@ -191,6 +192,7 @@ export async function gatherDispatchRequest(
     const reason = aborted ? "reply_operation_aborted" : refusal.code;
     noteDispatchProcessedOutcome({ outcome, reason });
     messageAuditTerminal?.note(outcome, { reason });
+    throwAgentRunRestartAbortReason(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
@@ -307,6 +309,7 @@ export async function gatherDispatchRequest(
   };
   const finishReplyOperationAborted = () => {
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
+    throwAgentRunRestartAbortReason(params.replyOptions?.abortSignal?.reason);
     return {
       status: "complete" as const,
       result: {

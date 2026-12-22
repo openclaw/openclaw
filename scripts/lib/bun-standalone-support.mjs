@@ -130,7 +130,13 @@ function stampStandaloneBuild(entries, buildInfo) {
   };
 }
 
-function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDirs }) {
+function stageSupportRuntime({
+  runtimeRoot,
+  outputRoot,
+  bunExecutable,
+  omittedDirs,
+  prunedSourceDirs,
+}) {
   const debugRoot = path.join(outputRoot, "debug");
   const runtime = path.join(debugRoot, "runtime");
   fs.cpSync(runtimeRoot, runtime, {
@@ -144,6 +150,14 @@ function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDi
       const target = path.resolve(path.dirname(source), fs.readlinkSync(source));
       const relative = path.relative(runtimeRoot, target).split(path.sep).join("/");
       if (
+        (path.relative(runtimeRoot, source).split(path.sep).join("/").startsWith("node_modules/") &&
+          (relative.startsWith("examples/") ||
+            relative === "tools/solid-lint" ||
+            relative === "ui")) ||
+        prunedSourceDirs.some(
+          (dir) =>
+            relative === "extensions/" + dir || relative.startsWith("extensions/" + dir + "/"),
+        ) ||
         omittedDirs.some((directory) =>
           ["extensions/", "dist/extensions/"].some(
             (parent) =>
@@ -168,7 +182,7 @@ function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDi
  * aotCompileOptions?: import("./bun-standalone-contract.mjs").StandaloneAotCompileOptions,
  * compileRoot: string, compileCwd: string, mainEntry: string, compiledEntries: string[], compileEntries: Set<string>, external: string[],
  * bunExecutable: string, bun: BuildInfo["bun"], openclaw: BuildInfo["openclaw"], plugins: NonNullable<BuildInfo["plugins"]> & {omittedDirs: string[]},
- * nativeModules: NativeModules, sqlite: {path?: string},
+ * prunedSourceDirs?: string[], nativeModules: NativeModules, sqlite: {path?: string},
  * resourcePlan: {files: {source: string, destination: string}[], directories: Iterable<string>}, sourceGraphSha256?: string,
  * compileAot?: (options: {outfile: string, buildInfo: object}) => Promise<void>}} options
  * @returns {Promise<CompiledArtifact[]>}
@@ -191,6 +205,7 @@ export async function compileStandaloneArtifacts({
   bun,
   openclaw,
   plugins,
+  prunedSourceDirs = [],
   nativeModules,
   sqlite,
   resourcePlan,
@@ -253,6 +268,7 @@ export async function compileStandaloneArtifacts({
       outputRoot: path.join(outputRoot, "support-artifact"),
       bunExecutable,
       omittedDirs: plugins.omittedDirs,
+      prunedSourceDirs,
     });
   }
   /** @type {CompiledArtifact[]} */

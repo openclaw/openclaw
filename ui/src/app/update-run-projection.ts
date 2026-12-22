@@ -4,11 +4,12 @@ import {
   formatDurationCompact,
   formatDurationPrecise,
 } from "../../../src/infra/format-time/format-duration.ts";
+import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import {
-  projectUpdateRunHistory,
-  type UpdateRunServingIdentity,
-} from "../../../src/infra/update-run-history-projection.ts";
-import { renderUpdateRunSummary } from "../../../src/infra/update-run-notice.ts";
+  renderUpdateRunSummary,
+  UPDATE_RUN_DETAILS,
+  UPDATE_RUN_HEADLINES,
+} from "../../../src/infra/update-run-notice.ts";
 import {
   formatUpdateOwedStep,
   listUpdateOwedSteps,
@@ -19,10 +20,19 @@ import {
   type UpdateRunRecord,
   type UpdateRunStep,
 } from "../../../src/infra/update-run-record.ts";
-import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
 import { isReleaseUpdateRun } from "../../../src/infra/update-run-timing.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { historicalUpdateHeadline, resolveKnownUpdateGuidance } from "./update-guidance.ts";
+import {
+  describeUpdateFailure,
+  hasFailedUpdateFollowUp,
+  pluginRetryMessage,
+  updateAdvisories,
+  updateCompletionGuidance,
+  updateDiagnostics,
+  visibleUpdateSteps,
+} from "./update-run-report.ts";
 
 registerUpdateActionsEnglish();
 
@@ -76,34 +86,97 @@ export function projectUpdateRun(
   serving?: UpdateRunServingIdentity,
 ) {
   const terminal = run.status !== "running";
-  const visibleSteps = run.steps.filter(
-    ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
-  );
+  const visibleSteps = visibleUpdateSteps(run);
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
   const releaseRun = isReleaseUpdateRun(run);
-  const historical = connected ? projectUpdateRunHistory(run, serving) : null;
+  const historical = connected ? historicalUpdateHeadline(run, serving) : null;
   const targetNote =
     historical && serving && isServingUpdateTarget(run, serving)
       ? t("updates.run.servingTarget")
       : null;
-  const summary = historical
-    ? targetNote
-      ? `${historical}\n\n${targetNote}`
-      : historical
-    : renderUpdateRunSummary(run);
-  const [headline = summary, ...summaryLines] = summary.split("\n");
+  const reconciled = isAcknowledgedAbandonedUpdateRun(run);
+  const failure =
+    !reconciled && (run.status === "failed" || run.status === "rolled-back")
+      ? describeUpdateFailure(run)
+      : null;
+  const partial = !reconciled && hasFailedUpdateFollowUp(run);
+  const rollback =
+    !historical &&
+    failure?.phase === "restarting" &&
+    run.verification.rollbackOutcome?.status === "succeeded";
+  const next = failure?.next ?? (partial ? pluginRetryMessage(run) : undefined);
+  const diagnosticText = terminal
+    ? updateDiagnostics(run, visibleSteps, historical ? undefined : next)
+    : "";
+  const summary =
+    historical ??
+    (failure
+      ? repairRun
+        ? `⚠️ ${t("updates.run.repairFailed")}`
+        : UPDATE_RUN_HEADLINES.get("failed")!
+      : renderUpdateRunSummary({
+          ...run,
+          origin: {},
+          steps: visibleSteps.filter(
+            (step) => step.status !== "failed" && step.step !== "finalize:repaired-run",
+          ),
+        }));
+  const [title = summary, ...summaryLines] = summary.split("\n");
+  const headline = partial ? title.replace(/^(?:✅|ℹ️)/u, "⚠️") : title;
+  const reportLines: string[] = [];
+  if (historical) {
+    if (targetNote) {
+      reportLines.push(targetNote);
+    }
+  } else if (failure) {
+    reportLines.push(
+      rollback
+        ? [failure.explanation, failure.recovery].filter(Boolean).join(" ")
+        : failure.summary,
+    );
+    if (next) {
+      reportLines.push(next);
+    } else if (diagnosticText && (!failure.explanation || run.origin.nextAction)) {
+      reportLines.push(t("updates.run.inspect"));
+    }
+  } else {
+    const completion = updateCompletionGuidance(run);
+    const skippedGuidance =
+      run.status === "skipped"
+        ? run.reason === "update-running"
+          ? t("updates.run.waitForUpdate")
+          : (resolveKnownUpdateGuidance(run.reason) ??
+            (run.origin.nextAction ? t("updates.run.inspect") : undefined))
+        : undefined;
+    const customGuidance = completion || partial || managedByOcm || skippedGuidance;
+    reportLines.push(
+      ...summaryLines.filter((line) => line && !(customGuidance && line === UPDATE_RUN_DETAILS)),
+    );
+    if (completion) {
+      reportLines.push(completion);
+    }
+    if (partial) {
+      reportLines.push(next ?? t("updates.run.followUp"));
+    } else if (managedByOcm) {
+      reportLines.push(t("updates.run.ocm"));
+    } else if (skippedGuidance) {
+      reportLines.push(skippedGuidance);
+    }
+  }
+  if (!historical) {
+    for (const step of listUpdateOwedSteps(run)) {
+      reportLines.push(formatUpdateOwedStep({ ...step, reason: t("updates.run.step.skipped") }));
+    }
+  }
+  if (run.downtimeMs != null) {
+    reportLines.push(`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`);
+  }
   const report = {
-    headline,
-    lines: [
-      ...summaryLines.filter(Boolean),
-      ...(historical ? [] : updateRunWarningMessages(visibleSteps)),
-      ...(historical ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
-      ...(run.downtimeMs == null
-        ? []
-        : [`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`]),
-    ],
-    markdown: summary,
+    startupRollback: rollback,
+    headline: rollback ? `× ${t("updates.run.restartFailed")}` : headline,
+    lines: reportLines,
+    advisories: terminal ? updateAdvisories(visibleSteps, Boolean(historical)) : [],
   };
   const currentIndex = UPDATE_RUN_PHASES.indexOf(run.phase);
   const phases = UPDATE_RUN_PHASES.flatMap((phase, index) => {
@@ -147,6 +220,10 @@ export function projectUpdateRun(
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );
   const detailStep =
+    (diagnosticText
+      ? (visibleSteps.find((step) => step.step === "diagnostic:startup") ??
+        visibleSteps.find((step) => step.status === "failed"))
+      : undefined) ??
     steps.findLast((step) => step.status === "in_progress") ??
     visibleSteps.findLast((step) => step.status === "in_progress" && step.detail) ??
     visibleSteps.findLast((step) => step.detail);
@@ -166,7 +243,9 @@ export function projectUpdateRun(
       sliceUtf16Safe(lines.join("\n"), -4096).split(/\r?\n/u).slice(-80).join("\n"),
     ]),
   );
-  const details = detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "";
+  const details =
+    diagnosticText ||
+    (detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "");
   const facts = run.verification;
   const identityMismatch =
     Boolean(
@@ -209,13 +288,13 @@ export function projectUpdateRun(
   return {
     report,
     terminal,
-    reconciled: isAcknowledgedAbandonedUpdateRun(run),
+    reconciled,
     headline:
       !connected &&
       !terminal &&
       (run.phase === "activating" || run.phase === "restarting" || run.phase === "verifying")
         ? t("updates.run.restarting")
-        : report.headline,
+        : headline,
     compactLabel: managedByOcm
       ? ""
       : t("updates.run.progress", { completed: String(completed), total: String(total) }),

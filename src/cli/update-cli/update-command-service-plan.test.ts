@@ -192,7 +192,7 @@ describe("package runtime compatibility guidance", () => {
   it("does not offer the current Bun as a fallback for a managed Node service", async () => {
     stubRuntime({ bun: "1.4.4" }, { execPath: path.resolve("/fixture/app-runtime") });
     vi.mocked(resolveNodeRuntimeInfo).mockImplementation(async (node) =>
-      node === "/recovered/node" ? runtimeFixture("24.22.1") : unsupportedServiceRuntimeFixture,
+      node === "/recovered/node" ? runtimeFixture("24.24.0") : unsupportedServiceRuntimeFixture,
     );
     vi.mocked(resolveTargetNodeRuntime).mockResolvedValue("/recovered/node");
     const result = await preflight({
@@ -437,8 +437,8 @@ describe("package runtime compatibility guidance", () => {
   );
 
   it.each([
-    ["26.12.1", false, "detected: Node 24.22.1 at /old/node"],
-    ["26.12.1", true, null],
+    ["26.15.1", false, "detected: Node 24.22.1 at /old/node"],
+    ["26.15.1", true, null],
     ["24.15.0+vendor.1", true, "Node >=24.22.1 <25 || >=26.12.1"],
   ] as const)(
     "admits only a lossless compatible fallback %s when restart=%s",
@@ -573,7 +573,7 @@ describe("package runtime compatibility guidance", () => {
         }
         return allowance < startupMs
           ? { status: "probe-failed", error: new Error("runtime startup timed out") }
-          : runtimeFixture("24.22.1");
+          : runtimeFixture("24.24.0");
       });
       const result = await preflight({
         nodeRunner: "/fixture/bin/node",

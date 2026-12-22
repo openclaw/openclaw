@@ -12,6 +12,7 @@ import type {
   SourceReplyDeliveryMode,
 } from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
+import type { createReplyTurnRotationEvidence } from "../reply-turn-rotation.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -98,7 +99,17 @@ export type QueuedSteeringContext = SteeringInboundContext & {
   >;
 };
 
+export type QueuedThreadStarter = {
+  body: string;
+  label?: string;
+  read: (signal: AbortSignal) => Promise<{ body: string | null; label?: string } | undefined>;
+};
+
 export type InternalFollowupRun = FollowupRun & {
+  turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
+    queuedThreadStarter?: QueuedThreadStarter;
+  };
+  queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };

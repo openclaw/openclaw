@@ -153,6 +153,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         websiteDataStore: WKWebsiteDataStore,
         isolatesReadingTabs: Bool = false,
         cookieRule: WKContentRuleList? = nil,
+        membershipSigner: DashboardMembershipSigner? = nil,
         updater: UpdaterProviding? = nil,
         updateBridgeEnabled: Bool = true,
         tlsParams: GatewayTLSParams? = nil,
@@ -175,6 +176,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.messageHandler = messageHandler
         let openClawIDSignIn = DashboardOpenClawIDSignIn()
         self.openClawIDSignIn = openClawIDSignIn
+        let membershipHandler = membershipSigner.map { DashboardMembershipMessageHandler(url: url, sign: $0) }
         let appLinkMessageHandler = DashboardAppLinkMessageHandler()
         let deviceSettingsMessageHandler = DashboardDeviceSettingsMessageHandler()
         self.deviceSettingsMessageHandler = deviceSettingsMessageHandler
@@ -187,6 +189,10 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
             browserSessionLease: browserSessionLease)
         { controller in
             if let cookieRule { controller.add(cookieRule) }
+            if let membershipHandler, cookieRule != nil, auth.usesBrowserIdentity {
+                controller.addScriptMessageHandler(
+                    membershipHandler, contentWorld: .page, name: DashboardMembershipMessageHandler.name)
+            }
             for name in [
                 Self.linkMessageHandlerName,
                 Self.notificationsMessageHandlerName,
@@ -256,6 +262,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         }
         messageHandler.owner = self
         openClawIDSignIn.owner = self
+        membershipHandler?.owner = self
         appLinkMessageHandler.owner = self
         deviceSettingsMessageHandler.owner = self
         browserMessageHandler.owner = self
@@ -664,7 +671,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     func refreshNativeScripts() {
         let controller = self.webView.configuration.userContentController
         controller.removeAllUserScripts()
-        self.documentHost.installWindowChromeScript()
+        self.documentHost.installDocumentScripts()
         Self.installNativeChromeScript(into: controller, url: self.currentURL)
         Self.installNativeAppLinkScript(into: controller, url: self.currentURL)
         Self.installNativeGatewaysScript(into: controller, url: self.currentURL, snapshot: self.gatewaySnapshot)
@@ -1096,7 +1103,7 @@ extension DashboardWindowController {
         ControlUIDocumentHost.isTrustedLinkSource(self.webView.url, dashboardURL: self.currentURL)
     }
 
-    fileprivate var canDispatchNativeCommands: Bool {
+    var canDispatchNativeCommands: Bool {
         self.documentHost.hasLiveContent && self.pendingGatewaySwitch == nil && self.isTrustedDashboardDocument &&
             self.nativeCommandsReady
     }

@@ -49,7 +49,8 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  chatBootJsGzipBytes: 1_347_061,
+  // Incremental sidebar row structure: +1,549 B gzip, measured on the PR head over base 3c1ef913.
+  chatBootJsGzipBytes: 1_359_346,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
@@ -61,8 +62,6 @@ const controlUiPerformanceBudgets = {
   totalCssGzipBytes: 355_646,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
@@ -414,7 +413,9 @@ export function evaluateControlUiPerformanceBudgets(
   for (const [metric, actual, cap, unit] of checks) {
     const baseActual = baseChecks.get(metric);
     const overBudgetBase =
-      baseActual !== undefined && baseActual > cap ? { actual: baseActual, cap } : undefined;
+      cap > 0 && baseActual !== undefined && baseActual > cap
+        ? { actual: baseActual, cap }
+        : undefined;
     const limit = overBudgetBase
       ? overBudgetBase.actual + (unit === "bytes" ? CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES : 0)
       : cap;

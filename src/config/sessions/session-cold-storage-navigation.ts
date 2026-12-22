@@ -28,6 +28,7 @@ type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 export type PreparedColdNavigationSlice = {
   rows: number;
   lastSeq: number;
+  phaseComplete?: true;
   hasNavigatedPayloads: boolean;
   payloads: readonly (TranscriptPayloadRecord & { seq: number })[];
 };
@@ -104,7 +105,15 @@ export function prepareSessionColdNavigationSlice(
       ...prepareColdTranscriptPayload(database.db, readTranscriptPayload(row)),
     });
   }
-  return { rows: rows.length, lastSeq, hasNavigatedPayloads, payloads };
+  return {
+    rows: rows.length,
+    lastSeq,
+    hasNavigatedPayloads,
+    payloads,
+    ...(rows.length < maxRows && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES
+      ? { phaseComplete: true as const }
+      : {}),
+  };
 }
 
 export function retainSessionColdNavigationInTransaction(
@@ -113,7 +122,7 @@ export function retainSessionColdNavigationInTransaction(
   afterSeq: number,
   maxRows: number,
   prepared?: PreparedColdNavigationSlice,
-): { rows: number; afterSeq: number } {
+): { rows: number; afterSeq: number; phaseComplete?: true } {
   const slice =
     prepared ?? prepareSessionColdNavigationSlice(database, sessionId, afterSeq, maxRows);
   if (slice.rows === 0) {
@@ -171,7 +180,9 @@ export function retainSessionColdNavigationInTransaction(
       update(payload);
     }
   }
-  return { rows: slice.rows, afterSeq: slice.lastSeq };
+  return slice.phaseComplete
+    ? { rows: slice.rows, afterSeq: slice.lastSeq, phaseComplete: true }
+    : { rows: slice.rows, afterSeq: slice.lastSeq };
 }
 
 export function backfillSessionColdNavigationInTransaction(

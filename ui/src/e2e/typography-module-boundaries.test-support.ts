@@ -18,7 +18,7 @@ export function defineTypographyModuleBoundaryTests(
     it.each(["MacIntel", "Linux x86_64"])(
       "keeps shortcut letters aligned on the system UI stack on %s",
       async (platform) => {
-        const { page } = await openThemedChat("phosphor", "dark");
+        const { page, gateway } = await openThemedChat("phosphor", "dark");
         await page.addInitScript((value) => {
           Object.defineProperty(navigator, "platform", { get: () => value });
         }, platform);
@@ -126,7 +126,13 @@ export function defineTypographyModuleBoundaryTests(
         }
 
         await page.keyboard.press(`${applePlatform ? "Meta" : "Control"}+Shift+S`);
-        await page.locator('[data-panel-slot="companion"]:not([hidden])').waitFor();
+        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+          fork: true,
+          surface: "side-chat",
+        });
+        await expect
+          .poll(() => page.getByRole("textbox", { name: "Chat composer", exact: true }).count())
+          .toBe(2);
 
         const genericFonts = await page.evaluate(() => {
           const fixture = document.createElement("div");

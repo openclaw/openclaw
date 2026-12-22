@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as withdrawal from "../../config/sessions/session-pending-input-withdrawal.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { isRpcSourceQueued } from "../../sessions/session-controller.rpc-sources.js";
@@ -91,8 +91,7 @@ describe("chat.abort exact controller input withdrawal", () => {
   it.each(["rejected", "committed and revoked"] as const)(
     "retains atomic input custody when the write is %s",
     async (outcome) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const { source: input, context } = queuedRun(" source ");
       let current = true;
       const discard = vi
@@ -100,8 +99,7 @@ describe("chat.abort exact controller input withdrawal", () => {
         .mockImplementation(async (_scope, runId, assertCurrent) => {
           expect(runId).toBe(" source ");
           assertCurrent();
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           assertCurrent();
           if (outcome === "rejected") {
             throw new Error("write refused");
@@ -116,9 +114,9 @@ describe("chat.abort exact controller input withdrawal", () => {
         }),
       );
       try {
-        await entered.promise;
+        await gate.entered;
         expect(input.input).toMatchObject({ withdrawalHolds: 1, abortSignal: { aborted: false } });
-        release.resolve();
+        gate.release();
         if (outcome === "rejected") {
           await expect(stopping).rejects.toThrow("write refused");
           expect(isRpcSourceQueued(input)).toBe(true);
@@ -134,7 +132,7 @@ describe("chat.abort exact controller input withdrawal", () => {
         }
         expect(input.input.withdrawalHolds).toBe(0);
       } finally {
-        release.resolve();
+        gate.release();
         await stopping.catch(() => {});
         discard.mockRestore();
       }

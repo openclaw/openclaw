@@ -26,6 +26,7 @@ import {
 import {
   resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
+  type SessionStoreTarget,
 } from "./targets.js";
 
 export function assertSessionStoreMigrationComplete(params: {
@@ -37,9 +38,14 @@ export function assertSessionStoreMigrationComplete(params: {
 }): void {
   const env = params.env ?? process.env;
   const readOptions = { env, registeredDatabases: params.registeredDatabases };
-  const targets = (
-    params.targets ?? resolveAllAgentSessionStoreTargetsSync(params.cfg, readOptions)
-  ).filter(
+  const legacyOnly: SessionStoreTarget[] = [];
+  const selected =
+    params.targets ??
+    resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+      ...readOptions,
+      onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    });
+  const targets = [...selected, ...legacyOnly].filter(
     (target) => !target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
   );
   const sourcesByPath = new Map<string, typeof targets>();

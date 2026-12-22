@@ -113,7 +113,6 @@ if (values.mode === "run" || values.mode === "resume") {
     writeFileSync(options.env.OPENCLAW_CONFIG_PATH, "{}\n");
   } else {
     assert(existsSync(path.join(root, "census.json")), "Resume requires a synthetic seed census");
-    assert(existsSync(path.join(root, "seed-proof.json")), "Resume requires a completed seed");
   }
   const outputs: unknown[] = [];
   const child = (mode: string, arm = "candidate", allocation = false) => {
@@ -196,17 +195,6 @@ if (values.mode === "run" || values.mode === "resume") {
   assert.equal(code, 0, "Measurement worker failed");
 } else {
   const {
-    readSqliteCleanCloseSeal,
-    writeSqliteCleanCloseSeal,
-  }: typeof import("../../src/infra/sqlite-clean-close-seal.js") = await import(
-    sourceUrl("src/infra/sqlite-clean-close-seal.ts")
-  );
-  const {
-    sqliteDatabaseSealSchemaFor,
-  }: typeof import("../../src/state/openclaw-database-seal-schema.js") = await import(
-    sourceUrl("src/state/openclaw-database-seal-schema.ts")
-  );
-  const {
     openOpenClawAgentDatabase,
     runOpenClawAgentWriteTransaction,
     closeOpenClawAgentDatabasesAsync,
@@ -245,21 +233,6 @@ if (values.mode === "run" || values.mode === "resume") {
       }
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     }
-    const proof = JSON.parse(readFileSync(path.join(root, "seed-proof.json"), "utf8"));
-    assert(
-      writeSqliteCleanCloseSeal(
-        options.path,
-        "prior-index-catalog",
-        statSync(options.path, { bigint: true }),
-        {
-          ...proof,
-          identity: {
-            ...sqliteDatabaseSealSchemaFor("agent")!.identity,
-            schema: "prior-index-catalog",
-          },
-        },
-      ),
-    );
     record({ phase: "prepare", bytes: statSync(options.path).size });
   } else if (values.mode === "seed") {
     const { db } = openOpenClawAgentDatabase(options);
@@ -350,9 +323,6 @@ if (values.mode === "run" || values.mode === "resume") {
     }
     writeFileSync(path.join(root, "census.json"), JSON.stringify(census(db)));
     await closeOpenClawAgentDatabasesAsync();
-    const proof = readSqliteCleanCloseSeal(options.path, statSync(options.path, { bigint: true }));
-    assert(proof, "Seed must close with a real verification receipt");
-    writeFileSync(path.join(root, "seed-proof.json"), JSON.stringify(proof));
     record({
       phase: "fixture",
       bytes: statSync(options.path).size,

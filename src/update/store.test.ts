@@ -9,10 +9,12 @@ import * as processIdentity from "../shared/pid-alive.js";
 import {
   acquireUpdateLock,
   allocateStaging,
+  collectReleases,
   createTrialPending,
   publishStaging,
   readUpdateLock,
   retireDeadUpdateLock,
+  switchLink,
   writeTrial,
   type UpdateLock,
 } from "./store.js";
@@ -206,6 +208,54 @@ it.each([
       await next.release();
     }
   }
+});
+
+it("shortens grace only for preparation with a v2 trial and protects both trial roots", async () => {
+  const dir = await fs.realpath(await prefix());
+  const env = { OPENCLAW_STATE_DIR: path.join(dir, "state") };
+  const root = (id: string) => path.join(dir, "releases", id, "openclaw");
+  for (const id of ["selected", "target", "previous", "running", "surplus"]) {
+    await fs.mkdir(root(id), { recursive: true });
+    await fs.writeFile(
+      path.join(root(id), "package.json"),
+      '{"name":"openclaw","openclaw":{"releaseLeaseProtocol":1}}',
+    );
+  }
+  await switchLink(root("selected"), dir);
+  const prepare = () =>
+    collectReleases(dir, { env, keep: [root("running")], reclaimSurplus: true });
+  expect(await prepare()).toEqual({ removed: [], warnings: [] });
+  await createTrialPending(
+    {
+      runId: "trial",
+      target: path.relative(dir, root("target")),
+      previous: path.relative(dir, root("previous")),
+      version: "2.0.0",
+    },
+    dir,
+  );
+  expect(await collectReleases(dir)).toEqual({ removed: [], warnings: [] });
+  expect(await prepare()).toEqual({ removed: [path.dirname(root("surplus"))], warnings: [] });
+  expect((await fs.readdir(path.join(dir, "releases"))).toSorted()).toEqual([
+    ".trial",
+    "previous",
+    "running",
+    "selected",
+    "target",
+  ]);
+  const external = path.join(dir, "external-checkout");
+  await fs.mkdir(external);
+  await fs.writeFile(path.join(external, "package.json"), '{"name":"openclaw"}');
+  await switchLink(external, dir);
+  expect(await collectReleases(dir, { env })).toEqual({ removed: [], warnings: [] });
+  expect(await prepare()).toEqual({ removed: [path.dirname(root("selected"))], warnings: [] });
+  expect(await fs.realpath(path.join(dir, "openclaw"))).toBe(external);
+  expect((await fs.readdir(path.join(dir, "releases"))).toSorted()).toEqual([
+    ".trial",
+    "previous",
+    "running",
+    "target",
+  ]);
 });
 
 it("publishes the prepared tree by rename and replaces only an unstarted trial", async () => {

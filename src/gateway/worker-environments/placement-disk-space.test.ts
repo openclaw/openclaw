@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -15,6 +19,7 @@ import type { WorkerTunnelRequest, WorkerWorkspaceCommand } from "./tunnel-contr
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
 function activePlacement(
@@ -127,6 +132,38 @@ function createHarness(
     },
   };
 }
+
+it("measures a container session's device folder with the host runtime even without Node on PATH", async () => {
+  const home = tempDirs.make("placement-disk-");
+  const folder = path.join(home, "project");
+  fs.mkdirSync(folder);
+  const runtime = new NodeWorkerWorkspaceRuntime({
+    root: path.join(home, "state"),
+    env: { HOME: home, PATH: home },
+    containerIsolation: true,
+  });
+  const placement = activePlacement({ remoteWorkspaceDir: folder });
+  const harness = createHarness(({ argv, timeoutMs, signal }) =>
+    runtime.exec(
+      {
+        gatewayNamespace: "gateway",
+        environmentId: placement.environmentId,
+        sessionId: placement.sessionId,
+        generation: placement.activeOwnerEpoch,
+        deviceFolder: folder,
+        argv: [...argv],
+        timeoutMs,
+        nativeProcessOwner: true,
+      },
+      signal,
+    ),
+  );
+  harness.setPlacement(placement);
+  await harness.sweep();
+  expect(harness.warn).not.toHaveBeenCalled();
+  const stats = fs.statfsSync(folder);
+  expect(harness.snapshot()?.totalBytes).toBe(stats.blocks * stats.bsize);
+});
 
 it("cancels an optional probe without publishing a late sample", async ({ signal }) => {
   const controller = new AbortController();

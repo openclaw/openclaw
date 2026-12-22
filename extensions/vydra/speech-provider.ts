@@ -103,6 +103,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
           voice_id: normalizeOptionalString(overrides?.voiceId) ?? config.voiceId,
         },
         timeoutMs: req.timeoutMs,
+        signal: req.signal,
         fetchFn,
         allowPrivateNetwork,
         dispatcherPolicy,
@@ -117,6 +118,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
         url: audioUrl,
         kind: "audio",
         timeoutMs: req.timeoutMs,
+        signal: req.signal,
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
         requestPolicy: {
           allowPrivateNetwork,

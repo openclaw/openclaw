@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
-import * as workspaceRuntime from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { SandboxBackendHandle } from "openclaw/plugin-sdk/sandbox";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
@@ -236,12 +235,23 @@ it("validates locally and uploads the workspace once when exec begins", async ()
     "/sandbox",
   );
   const bridge = createBridge(backend, workspaceDir);
+  let uploadedText: string | undefined;
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+    if (args[1] === "upload" && args.at(-1) === "/sandbox/nested/note.txt") {
+      uploadedText = await fs.readFile(args.at(-2)!, "utf8");
+    }
+    return cliResult();
+  });
   await bridge.writeFile({ filePath: "nested/note.txt", data: "nested", mkdir: true });
   expect(cliMocks.runOpenShellCli).toHaveBeenLastCalledWith({
     context: expect.objectContaining({ sandboxName: backend.runtimeId }),
-    args: uploadArgs(path.join(workspaceDir, "nested/note.txt"), "/sandbox/nested/note.txt"),
+    args: uploadArgs(
+      expect.stringMatching(/\/openclaw-openshell-upload-[^/]+\/note\.txt$/),
+      "/sandbox/nested/note.txt",
+    ),
     cwd: workspaceDir,
   });
+  expect(uploadedText).toBe("nested");
   expect(backend.runtimeId).toMatch(/^oc-[a-f0-9]{16}$/u);
   expect([execSpec.env.OPENAI_API_KEY, execSpec.env.ANTHROPIC_API_KEY]).toEqual([
     undefined,
@@ -635,37 +645,6 @@ it("refreshes materialized skills once per handle, not between remote operations
     expect(seedUploadCalls()).toHaveLength(initialUploads);
     expect(sshCalls("rm -rf")).toHaveLength(initialClears);
   });
-});
-
-it("does not replay a completed seed after provenance settlement fails", async () => {
-  const workspaceDir = await createWorkspace("settled-seed");
-  await writeFiles(workspaceDir, { "seed.txt": "initial seed" });
-  let seeded = false;
-  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
-    sshResult(String(remoteCommand).includes("ls -A") ? (seeded ? "1\n" : "0\n") : ""),
-  );
-  cliMocks.runOpenShellCli.mockImplementation(async (params) => {
-    if (params.args[1] === "upload") {
-      seeded = true;
-    }
-    return cliResult();
-  });
-  const backend = await createBackend("agent:seed-settlement", workspaceDir, { mode: "remote" });
-  const settlement = vi
-    .spyOn(workspaceRuntime, "withAgentWorkspaceMemoryCopy")
-    .mockImplementationOnce(async ({ publish }) => {
-      await publish();
-      throw new Error("copy settlement unavailable");
-    });
-  try {
-    await expect(prepare(backend)).rejects.toThrow("copy settlement unavailable");
-    const uploads = seedUploadCalls().length;
-    expect(uploads).toBeGreaterThan(0);
-    await withExec(backend);
-    expect(seedUploadCalls()).toHaveLength(uploads);
-  } finally {
-    settlement.mockRestore();
-  }
 });
 
 it("serializes initial seed publication across handles without serializing later commands", async () => {

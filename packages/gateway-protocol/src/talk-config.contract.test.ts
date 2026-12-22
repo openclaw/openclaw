@@ -39,11 +39,7 @@ describe("talk.config contract fixtures", () => {
     it(fixture.id, () => {
       const normalizedTalk = normalizeTalkSection(fixture.talk as TalkConfig);
       const payload = { config: { talk: buildTalkConfigResponse(normalizedTalk) } };
-      if (fixture.payloadValid) {
-        expect(validateTalkConfigResult(payload)).toBe(true);
-      } else {
-        expect(validateTalkConfigResult(payload)).toBe(false);
-      }
+      expect(validateTalkConfigResult(payload)).toBe(fixture.payloadValid);
 
       if (!fixture.expectedSelection) {
         expect(payload.config.talk?.resolved).toBeUndefined();

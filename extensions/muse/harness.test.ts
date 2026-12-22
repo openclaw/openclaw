@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Session } from "@muse-code/sdk";
-import type {
-  AgentHarnessAttemptParamsV2,
-  AgentHarnessAttemptResult,
+import {
+  buildAgentRuntimePlan,
+  type AgentHarnessAttemptParamsV2,
+  type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
@@ -388,6 +389,64 @@ describe("Muse native MSP harness", () => {
       expect(turns[2].params.input[0].text).toContain("What is its codename?");
     },
   );
+
+  it("seeds profile guidance once and rebinds only when the effective instructions change", async () => {
+    const { bindings, params, run, log } = setup(true);
+    const attempt = (modelProfile: string, prompt: string) => {
+      const config = { agents: { defaults: { modelProfile } } };
+      return run({
+        config,
+        runtimePlan: buildAgentRuntimePlan({
+          config,
+          provider: params.provider,
+          modelId: params.modelId,
+          model: params.model,
+          harnessRuntime: "muse",
+        }),
+        prompt,
+        extraSystemPrompt: "Current overlay.",
+      });
+    };
+    expect(terminal(await run({ prompt: "Remember Cedar." })).kind).toBe("ok");
+    const original = bindings.get(params.sessionId);
+    expect(JSON.parse(original?.compatibility ?? "[]")).toHaveLength(5);
+    expect(terminal(await attempt("auto", "resume")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(original);
+
+    const retained = SessionManager.inMemory();
+    await retained.appendMessageAsync({ role: "user", content: "Remember Cedar.", timestamp: 1 });
+    readHistory.mockResolvedValueOnce(retained);
+    expect(terminal(await attempt("openclaw/gpt-5", "one")).kind).toBe("ok");
+    const first = bindings.get(params.sessionId);
+    expect(first?.sessionId).not.toBe(original?.sessionId);
+    expect(first?.compatibility).not.toContain("<persona_latch>");
+    expect(terminal(await attempt("openclaw/gpt-5", "two")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(first);
+    expect(terminal(await attempt("openclaw/base", "three")).kind).toBe("ok");
+    const reset = bindings.get(params.sessionId);
+    expect(terminal(await attempt("auto", "four")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(reset);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    const turns = requests.filter((request) => request.method === "turn/start");
+    expect(turns).toHaveLength(6);
+    expect(turns[1].params.input[0].text).toBe("Current overlay.\n\nresume");
+    const seeded = turns[2].params.input[0].text;
+    expect(seeded.match(/Remember Cedar\./gu)).toHaveLength(1);
+    expect(seeded.match(/<persona_latch>/gu)).toHaveLength(1);
+    expect(seeded).toMatch(/Current overlay\.\n\none$/u);
+    expect(turns.slice(3).map((turn) => turn.params.input[0].text)).toEqual([
+      "Current overlay.\n\ntwo",
+      "Current overlay.\n\nthree",
+      "Current overlay.\n\nfour",
+    ]);
+    expect(starts).toHaveLength(3);
+    expect(reset?.sessionId).not.toBe(first?.sessionId);
+    for (const start of starts) {
+      expect(start.params).not.toHaveProperty("developerPrompt");
+    }
+  });
 
   it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
     const { bindings, params, run, log } = setup(true);
@@ -982,9 +1041,29 @@ describe("Muse native MSP harness", () => {
         expect(choices).toEqual([]);
         expect(requests).toContainEqual(expect.objectContaining({ method: "turn/interrupt" }));
         expect(requests).toContainEqual({ event: "terminal", terminal: "cancelled" });
+        // Approval display fields must never carry a lone surrogate when the
+        // length bound falls inside an astral pair; keep short values verbatim.
+        const truncated = vi.fn<typeof params.hostCapabilities.requestApproval>(async () => ({
+          decision,
+        }));
+        params.hostCapabilities = { ...params.hostCapabilities, requestApproval: truncated };
+        await run({ prompt: "approval" });
+        const display = truncated.mock.calls[0]![0];
+        expect(display.title).toBe("Muse: shell");
+        expect(display.description).toBe("pwd");
+        expect(display.detail).toBe('{"command":"pwd"}');
       } else {
         expectFailure(result, "denied");
         expect(choices).toEqual(["server-only"]);
+        // The fixture's approval-settle tool name puts the 80-UTF-16-unit title cut
+        // inside an astral pair; the approval display must never carry a lone surrogate.
+        await run({ prompt: "approval-settle" });
+        const display = requestApproval.mock.calls.at(-1)![0];
+        expect(display.title.endsWith("...")).toBe(true);
+        expect(display.title.length).toBeLessThanOrEqual(80);
+        expect(display.title.isWellFormed()).toBe(true);
+        expect(display.description.isWellFormed()).toBe(true);
+        expect(display.detail!.isWellFormed()).toBe(true);
       }
     },
   );

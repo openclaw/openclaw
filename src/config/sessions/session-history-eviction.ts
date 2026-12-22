@@ -437,6 +437,8 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   const databaseOptions = toDatabaseOptions(resolved);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);
   const budgetState = getBudgetKickState(params.storePath, params.maintenance);
+  // Share one delay allowance across all archive removals and evictions in this sweep.
+  const checkpointRetry = { remainingMs: 1_000 };
   const checkpointGate = (budgetState.checkpointGate ??= {
     databasePath: sqliteReaderDatabasePathKey(databasePath),
     afterNs: process.hrtime.bigint(),
@@ -454,6 +456,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       databaseOptions,
       diagnostics: archivePruning,
       checkpointGate,
+      checkpointRetry,
       highWaterBytes,
       storePath: params.storePath,
       onCheckpointIncomplete: (checkpoint) =>
@@ -675,6 +678,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
               return await reclaimSqliteFreePages(preparedOptions, pageDiagnostics, {
                 reclaimPages,
                 checkpointGate,
+                checkpointRetry,
                 assertCurrent,
                 onCheckpointIncomplete: (checkpoint) =>
                   deferPhysicalBudgetForCheckpoint(params, databasePath, checkpoint),

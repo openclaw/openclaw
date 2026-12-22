@@ -503,6 +503,9 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
     if (doctorStep) {
       sectionTiming.annotate(doctorStep);
       doctorStep.deferredInspectionCheckIds = doctorResult?.deferredInspectionCheckIds ?? null;
+      if (doctorResult?.configChanges?.length) {
+        doctorStep.configChanges = doctorResult.configChanges;
+      }
       params.onDoctorStep?.(doctorStep);
     }
     if (databaseReceipt) {
