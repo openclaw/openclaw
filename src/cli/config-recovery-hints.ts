@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { findJsonRootSuffix } from "../config/io.recovery.js";
 import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/recovery-policy.js";
@@ -19,6 +20,14 @@ export function formatConfigSourceRepairHint(
     return `Try ${formatCliCommand("openclaw doctor --fix")} to remove the extra text before the config.`;
   }
   return formatUnparseableConfigNextSteps(recoveryFailed);
+}
+
+export function formatLastGoodCopyHint({ path, raw, issues }: ConfigFileSnapshot) {
+  return issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID" && issue.source === path) &&
+    !(raw && findJsonRootSuffix(raw)) &&
+    fs.existsSync(`${path}.last-good`)
+    ? `Save a copy of the broken file, then fix it or copy ${path}.last-good over it.`
+    : undefined;
 }
 
 export function formatUnparseableConfigNextSteps(recoveryFailed: boolean): string {

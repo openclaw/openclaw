@@ -263,7 +263,7 @@ export async function ensureConfigReady(params: {
     { shortenHomePath },
     { formatCliCommand },
     { isPluginPackagingRuntimeOutputInvalidConfigSnapshot },
-    { formatPluginPackagingRuntimeOutputRecoveryHint },
+    { formatLastGoodCopyHint, formatPluginPackagingRuntimeOutputRecoveryHint },
   ] = await Promise.all([
     import("../../config/issue-format.js"),
     import("../../config/issue-location.js"),
@@ -311,8 +311,10 @@ export async function ensureConfigReady(params: {
       subcommandName === "start" ||
       subcommandName === "restart");
   const mustBlockInvalid = !allowInvalid || (isGatewayStartup && params.allowInvalid !== true);
+  const lastGoodCopyHint = formatLastGoodCopyHint(snapshot);
   const shouldOfferRecovery =
     mustBlockInvalid &&
+    !lastGoodCopyHint &&
     !readFailure &&
     !params.suppressDoctorStdout &&
     !isReadOnlyConfig &&
@@ -326,7 +328,7 @@ export async function ensureConfigReady(params: {
         ? (await import("../../config/config-write-guard.js")).createConfigMutationError({
             configPath: snapshot.path,
           }).message
-        : commandText(formatCliCommand("openclaw doctor --fix"));
+        : lastGoodCopyHint ?? commandText(formatCliCommand("openclaw doctor --fix"));
     report(`${muted("Fix:")} ${fixHint}`);
   }
   if (!isReadOnlyConfig) {
