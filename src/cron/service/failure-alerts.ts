@@ -29,6 +29,7 @@ import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
+  supportsCronFailureDestination,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
@@ -386,21 +387,24 @@ export function prepareDeclaredFailureAlert(
   previous: CronStoredJob,
   next: CronStoredJob,
 ) {
-  if (!next.failureAlert || !next.delivery) {
+  if (!next.failureAlert) {
     return undefined;
   }
   const candidate = { ...next, failureAlert: { ...next.failureAlert } };
   const change = retargetFailureDelivery(state, previous, candidate, { delivery: next.delivery });
   const prior = previous.delivery?.failureDestination;
   const direct =
-    !next.delivery.failureDestination &&
     hasFailureRepairOwner(next) &&
-    (hasDirectAlertTopic(candidate) ||
+    !hasJobFailureDestination({ ...next, failureAlert: candidate.failureAlert }, "announce") &&
+    (hasJobFailureDestination(next, "announce") ||
       (hasDirectAlertTopic(previous) &&
         prior?.threadId === undefined &&
         !prior?.channel &&
         !prior?.to &&
         !prior?.accountId));
+  if (direct && (!next.delivery || !supportsCronFailureDestination(next))) {
+    return undefined;
+  }
   return change.failureAlert || direct ? { policy: candidate.failureAlert, direct } : undefined;
 }
 

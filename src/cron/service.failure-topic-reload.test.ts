@@ -418,9 +418,10 @@ it("does not create report delivery when clearing an owned alert account", async
 });
 
 it.each([
-  ["an inherited topic", inherited],
-  ["an owned account-only alert", alertAccount],
-] as const)("retargets %s when a declaration moves the report", async (_name, initial) => {
+  ["an inherited topic", inherited, {}],
+  ["an owned account-only alert", alertAccount, {}],
+  ["a mode-only failure destination", alertAccount, { failureDestination: { mode: "announce" } }],
+] as const)("re-declaring a report retargets %s", async (_name, initial, extra) => {
   const { storePath } = await makeStorePath();
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
   const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
@@ -444,7 +445,7 @@ it.each([
     const job = await cron.add(input);
     const replacement = cronTestInput({
       declarationKey: input.declarationKey,
-      delivery: { mode: "announce", ...move.delivery },
+      delivery: { mode: "announce", ...move.delivery, ...extra },
     });
     let preview: CronStoredJob | undefined;
     const result = await cron.add(replacement, {
@@ -477,7 +478,7 @@ it.each([
     await cron.start();
     const reloaded = expectDefined(await cron.readJob(job.id), "reloaded job");
     const planned = expectDefined(preview, "declaration preview");
-    if (initial === alertAccount) {
+    if ("owner" in initial) {
       const destination = expectDefined(planned.delivery?.failureDestination, "direct marker");
       expect(Object.hasOwn(destination, "threadId")).toBe(true);
       expect(destination.threadId).toBeUndefined();
@@ -491,6 +492,69 @@ it.each([
     }
     expect(reloaded.state.lastFailureAlertAtMs).toBeUndefined();
     await expectDirectAlert();
+  } finally {
+    cron.stop();
+  }
+});
+
+it.each([
+  {
+    name: "keeps a muted system event editable",
+    initial: { ...owned, delivery: { ...slack, mode: "none" } },
+    replacement: { delivery: { mode: "none", ...move.delivery } },
+    defaults: {},
+    expected: ["last", undefined, account.accountId],
+  },
+  {
+    name: "drops the old account when a system event removes its webhook and Slack destination",
+    initial: {
+      delivery: {
+        mode: "webhook",
+        to: "https://example.com/report",
+        failureDestination: slack,
+      },
+    },
+    replacement: {},
+    defaults: { channel: "telegram", to: b },
+    expected: ["telegram", b, undefined],
+  },
+] as const)("re-declaration $name", async ({ initial, replacement, defaults, expected }) => {
+  const { storePath } = await makeStorePath();
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
+  const service = () =>
+    new CronService(
+      cronTestDeps({
+        storePath,
+        cronConfig: { failureAlert: { enabled: true, after: 1, ...defaults } },
+        runSessionEvent: async () => ({ status: "error", error: "timeout" }),
+        sendCronFailureAlert: send,
+      }),
+    );
+  const event = {
+    declarationKey: "report",
+    sessionTarget: "main",
+    payload: { kind: "systemEvent", text: "Run the report." },
+  } as const;
+  let cron = service();
+  try {
+    await cron.start();
+    const job = await cron.add(
+      cronTestInput({ ...event, ...initial, failureAlert: { after: 1, ...account } }),
+    );
+    const saved = await cron.add(cronTestInput({ ...event, ...replacement }));
+    expect(saved.id).toBe(job.id);
+    cron.stop();
+    cron = service();
+    await cron.start();
+    const reloaded = expectDefined(await cron.readJob(job.id), "reloaded event");
+    expect.soft(reloaded.delivery?.failureDestination).toBeUndefined();
+    await cron.run(job.id, "force");
+    expect(send).toHaveBeenCalledTimes(1);
+    const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
+    expect.soft([alert.channel, alert.to, alert.accountId]).toEqual(expected);
+    await expect(cron.update(job.id, { name: "renamed" })).resolves.toMatchObject({
+      name: "renamed",
+    });
   } finally {
     cron.stop();
   }

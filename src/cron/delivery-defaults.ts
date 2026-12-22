@@ -56,6 +56,13 @@ export function cronDeliveryUsesDefaultDestination(
   );
 }
 
+export function supportsCronFailureDestination(
+  job: Pick<CronJob, "sessionTarget" | "payload" | "delivery">,
+) {
+  const { sessionTarget, payload, delivery } = job;
+  return sessionTarget !== "main" || payload.kind === "agentTurn" || delivery?.mode === "webhook";
+}
+
 export function shouldDefaultCronDeliveryToAnnounce(params: {
   payloadKind: unknown;
   sessionTarget: unknown;

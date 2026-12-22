@@ -5,7 +5,11 @@ import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
+import {
+  resolveCronDeliveryDefaultsScope,
+  resolveCronDeliveryMode,
+  supportsCronFailureDestination,
+} from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
@@ -465,11 +469,7 @@ export function applyJobPatch(
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
   }
-  if (
-    job.sessionTarget === "main" &&
-    job.payload.kind !== "agentTurn" &&
-    job.delivery?.mode !== "webhook"
-  ) {
+  if (!supportsCronFailureDestination(job)) {
     assertFailureDestinationSupport(job);
     const authoredDelivery =
       patch.delivery && mergeCronDelivery(undefined, patch.delivery, "announce");
