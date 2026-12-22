@@ -526,12 +526,23 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         info.detailCode !== null && NODE_HOST_EXIT_ON_RECONNECT_PAUSE_CODES.has(info.detailCode);
       const detail = info.detailCode ? ` detail=${info.detailCode}` : "";
       const reason = info.reason.trim() || "no close reason";
-      const action = shouldExit ? "exiting for supervisor restart" : "waiting for operator action";
+      // The Gateway no longer speaks this node's protocol; only a newer release can reconnect.
+      const updating =
+        info.detailCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH && canAutoUpdate();
+      const action = shouldExit
+        ? "exiting for supervisor restart"
+        : updating
+          ? "checking for a compatible release"
+          : "waiting for operator action";
       writeStderrLine(
         `node host gateway reconnect paused after close (${info.code}): ${reason}${detail}; ${action}`,
       );
       if (shouldExit) {
         void finish(1).finally(() => requestExitAfterOneShotOutput(undefined, 1));
+      } else if (updating) {
+        void startAutoUpdate().catch((error: unknown) => {
+          writeStderrLine(`node host update check failed: ${String(error)}`);
+        });
       }
     },
     onClose: (code, reason) => {
@@ -550,8 +561,17 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     },
   });
 
+  function canAutoUpdate(): boolean {
+    return (
+      isNodeHostLauncherChild() &&
+      !opts.ephemeral &&
+      !opts.stopAfterFirstConnect &&
+      !autoUpdateAbort.signal.aborted
+    );
+  }
+
   async function announceLauncherReady(url: string, tlsFingerprint?: string) {
-    if (!isNodeHostLauncherChild() || opts.ephemeral || autoUpdateAbort.signal.aborted) {
+    if (!canAutoUpdate()) {
       return;
     }
     const endpoint = tunnel ? undefined : new URL(url);
@@ -599,6 +619,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       return;
     }
     await notifyNodeHostLauncherReady(VERSION);
+    await startAutoUpdate();
+  }
+
+  async function startAutoUpdate(): Promise<void> {
     autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({

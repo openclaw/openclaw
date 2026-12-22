@@ -220,6 +220,25 @@ describe("node runner auto-update handoff", () => {
     });
   });
 
+  it("updates a node whose protocol the Gateway refuses", async () => {
+    await withRunningNodeHost({}, async () => {
+      mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+        code: 1002,
+        reason: "protocol mismatch",
+        detailCode: "PROTOCOL_MISMATCH",
+      });
+      await vi.waitFor(() =>
+        expect(updateMocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "openclaw.node.restart", version: candidate.version }),
+          expect.any(Function),
+        ),
+      );
+      expect(updateMocks.send.mock.calls.map(([message]) => message)).not.toContainEqual(
+        expect.objectContaining({ type: "openclaw.node.ready" }),
+      );
+    });
+  });
+
   it("does not schedule updates for service enrollment", async () => {
     await withRunningNodeHost({ stopAfterFirstConnect: true }, async ({ running, stop }) => {
       receiveHello(undefined, 1);
