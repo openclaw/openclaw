@@ -997,6 +997,20 @@ describe("sidebar projection memo", () => {
     await vi.waitFor(() => expect(mounted.row(rows[29]!.key)).not.toBeNull());
   });
 
+  it("does not page a collapsed group absent from the live roster", async () => {
+    const { sidebar, sessions } = await mount([session("other")]);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 1 },
+    });
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const id = "category:Archived";
+    owner.sessionOrganizer.collapsedSessionSections = new Set([id]);
+    owner.setVisibleSessionLimit(id, 30);
+    sessions.refresh.mockClear();
+    await owner.loadMoreSidebarSessions(new Set([id]));
+    expect(sessions.refresh).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "fulfills a cached disclosure across a smaller live window (stale collapse: %s)",
     async (stale) => {

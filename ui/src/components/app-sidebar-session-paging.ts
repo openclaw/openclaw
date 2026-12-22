@@ -56,8 +56,9 @@ export async function loadMoreSidebarSessions(
       const limit =
         host.sessionData.visibleSessionLimits.get(sidebarSessionPagination(grouping, id).key) ?? 0;
       const section = sections.find((candidate) => candidate.id === id);
+      const headerlessOther = id === "ungrouped" && section?.renderHeader === false;
       return (
-        (section?.renderHeader && host.collapsedSessionSections.has(id)) ||
+        (!headerlessOther && host.collapsedSessionSections.has(id)) ||
         (section?.visibleRowCount ?? 0) >= limit
       );
     });
