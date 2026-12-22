@@ -255,6 +255,7 @@ export async function hydrateChatHistory(
     }
     const cursorReset = isHistoryCursor(response) && response.kind === "reset";
     if (cursorReset) {
+      delete requests.sendTarget;
       if (receipt && beforeCursorRead) {
         const prior = rejectedCursors.get(receipt);
         if (prior?.client === client && prior.connectionEpoch === connectionEpoch) {
@@ -273,6 +274,20 @@ export async function hydrateChatHistory(
     }
     const runResponse = response;
     const run = runResponse.inFlightRun;
+    const physical = historySessionId(runResponse);
+    if (
+      run ||
+      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
+      (physical !== state.currentSessionId &&
+        (physical !== null || !isHistoryCursor(runResponse))) ||
+      (!state.chatDisplayedLeafEntryId &&
+        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
+      runResponse.pendingInputs?.total ||
+      runResponse.pendingInputs?.queuedCount ||
+      (!isHistoryCursor(runResponse) && runResponse.windowReset)
+    ) {
+      delete requests.sendTarget;
+    }
     let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
     if (run) {
       const { prepareHistoryStream } =

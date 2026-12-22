@@ -270,7 +270,10 @@ export async function executePreparedCliRun(
       });
   prompt = imagePayload.prompt;
   let sentImages: LiveCliForkRequester["sentImages"] =
-    preparedFresh && usePluginOwnedExecution && isClaudeCli ? [] : undefined;
+    preparedFresh &&
+    (context.forkImageSources || context.cliHistoryAdmission?.liveForkRequester?.sentImages)
+      ? []
+      : undefined;
   const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
   if (sentForkHandoff && forkImages) {
     const current = imagePayload.images ?? options?.promptImages ?? [];

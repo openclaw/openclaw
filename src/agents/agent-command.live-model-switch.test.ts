@@ -1361,6 +1361,50 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expectAttempt({ providerOverride: "anthropic", configuredAuthProfileId: "anthropic:backup" });
   });
 
+  it.each(["model", "login", "runtime"])(
+    "drops launch backups on a worker %s switch",
+    async (change) => {
+      const sessionKey = "agent:main:subagent:worker";
+      const fallbacks = ["anthropic/claude"];
+      state.runtimeConfigMock = {
+        agents: {
+          defaults: {
+            ...state.defaultRuntimeConfig.agents.defaults,
+            model: "anthropic/claude",
+            subagents: { model: { fallbacks } },
+          },
+        },
+      };
+      state.resolvedSessionKeyMock = sessionKey;
+      setupStoredSession(
+        {
+          spawnDepth: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-5.4",
+          modelOverrideSource: "user",
+          modelOverrideFallbackOriginProvider: "openai",
+          modelOverrideFallbackOriginModel: "gpt-5.4",
+        },
+        commandPaths.sessions,
+        sessionKey,
+      );
+      const model = change === "model" ? "claude" : "gpt-5.4";
+      setupModelSwitchRetry({
+        provider: "openai",
+        model,
+        agentRuntimeOverride: change === "runtime" ? "codex" : undefined,
+        authProfileId: change === "login" ? "openai:work" : undefined,
+        authProfileIdSource: change === "login" ? "user" : undefined,
+      });
+      mockSuccessfulModelAttempts();
+      await runBasicAgentCommand({ sessionKey, lane: "subagent" });
+
+      const [launch, retry] = state.runWithModelFallbackMock.mock.calls;
+      expect(launch?.[0]).toMatchObject({ model: "gpt-5.4", fallbacksOverride: fallbacks });
+      expect(retry?.[0]).toMatchObject({ model, fallbacksOverride: [] });
+    },
+  );
+
   it("rejects live model switches for locked sessions without retrying", async () => {
     setupModelSwitchRetry({
       provider: "openai",

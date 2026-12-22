@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
@@ -418,6 +419,7 @@ describe("ordinary session event execution", () => {
   it.each([
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
+    { delivery: "progress" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -439,8 +441,17 @@ describe("ordinary session event execution", () => {
         messageProvider: "telegram",
         inputProvenance: { kind: "external_user" },
       });
+      const progress =
+        delivery === "progress"
+          ? [{ text: "Started the build.", sourceReplyFinal: false }]
+          : undefined;
+      const payloads = progress
+        ? buildSourceReplyPayloadState({ payloads: progress, sessionKey: "agent:main:main" })
+            .replyItems
+        : [{ text: "Started the build." }];
       state.runEmbeddedAgentMock.mockResolvedValueOnce({
-        payloads: [{ text: "Started the build." }],
+        payloads,
+        messagingToolSourceReplyPayloads: progress,
         meta: {
           terminalReply: { disposition: "visible" as const, text: "Started the build." },
         },
@@ -468,9 +479,14 @@ describe("ordinary session event execution", () => {
           { ok: true, delivered: false, reason: "cancelled_by_reply_payload_sending_hook" },
         );
       } else {
-        ledger.sendQueued("final", { text: "Started the build." });
+        for (const payload of payloads) {
+          ledger.sendQueued("final", payload);
+        }
         dispatcher.markComplete();
         await ledger.settleQueued();
+        if (delivery === "progress") {
+          expect(ledger.hasObservedDelivery()).toBe(true);
+        }
       }
 
       let wakePrompt = "";

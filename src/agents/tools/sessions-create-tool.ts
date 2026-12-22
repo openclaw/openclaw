@@ -81,7 +81,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         throw new ToolInputError("message must not be blank");
       }
       const caller = getGatewayToolCallerIdentity();
-      if (asUser ?? (params.user === undefined && grant?.isOriginalInput())) {
+      if (asUser ?? (params.user === undefined && grant?.isEligibleInput())) {
         const run = caller?.operationalRunInstance;
         if (!grant || !opts || !run || !grant.matchesCaller(caller) || params.user !== undefined) {
           return jsonResult({ status: "forbidden", error: asUserRefusal });

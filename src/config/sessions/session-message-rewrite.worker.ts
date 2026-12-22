@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
@@ -93,6 +92,7 @@ import type {
   SessionTranscriptCorrectionInput,
 } from "./session-transcript-mutation.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
+import { sameExactTranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
@@ -553,7 +553,7 @@ function assertMessageRewriteAllowed(
         });
     if (
       target.active === "exact"
-        ? !isDeepStrictEqual(active, target.anchor)
+        ? !sameExactTranscriptEntryAnchor(active, target.anchor)
         : active?.rawSeq !== target.anchor.rawSeq
     ) {
       throw new SessionTranscriptWriterClaimReboundError();
