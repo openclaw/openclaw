@@ -147,7 +147,11 @@ describe("scheduled tool policy provenance", () => {
       { ...jobInput, enabled: false, agentId: "main" },
       { captureRuntimeAuthority: () => original },
     );
-    const pending = { ...created, ownerProfileId: "recipient", ownerTransferPending: true };
+    const pending = {
+      ...created,
+      ownerProfileId: "recipient",
+      ownerTransferPending: true as const,
+    };
     await writeCronStoreSnapshot({ storePath, jobs: [pending] });
     const replacement = { ...original, payload: { account: "recipient-account" } };
     const captureRuntimeAuthority = vi.fn(() => replacement);
