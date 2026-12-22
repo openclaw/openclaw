@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
@@ -96,9 +97,9 @@ export async function detectGatewayAuthHealth(
         path: "gateway.auth.token",
         fixHint:
           redacted && gatewayTokenRef.source === "store"
-            ? `Run \`openclaw doctor --fix\` to regenerate secret store entry "${gatewayTokenRef.id}", then restart the Gateway and reconnect or re-pair devices with the new token.`
+            ? `Run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` to regenerate secret store entry "${gatewayTokenRef.id}", then restart the Gateway and reconnect or re-pair devices with the new token.`
             : gatewayTokenRef.source === "exec"
-              ? "Run `openclaw doctor --allow-exec` to verify exec SecretRefs during doctor, or `openclaw secrets audit --allow-exec` to audit all exec SecretRefs."
+              ? `Run \`${formatRecoveryCommand("openclaw doctor --allow-exec", ctx.env)}\` to verify exec SecretRefs during doctor, or \`${formatRecoveryCommand("openclaw secrets audit --allow-exec", ctx.env)}\` to audit all exec SecretRefs.`
               : "Resolve or rotate the external secret source, then rerun doctor.",
       },
     ];
@@ -117,8 +118,7 @@ export async function detectGatewayAuthHealth(
           ? "Gateway token is blank or the literal string undefined/null, not a usable secret."
           : "Gateway auth is off or missing a token.",
       path: "gateway.auth.token",
-      fixHint:
-        "Run `openclaw doctor --fix --generate-gateway-token` to generate a token, then restart the Gateway.",
+      fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix --generate-gateway-token", ctx.env)}\` to generate a token, then restart the Gateway.`,
     },
   ];
 }

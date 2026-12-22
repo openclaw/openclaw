@@ -14,10 +14,13 @@ export function formatCliCommand(
   return formatCommand(command, env, normalizeProfileName(env.OPENCLAW_PROFILE));
 }
 
-export function formatRecoveryCommand(command: string): string {
-  const profile = process.env.OPENCLAW_PROFILE?.trim();
+export function formatRecoveryCommand(
+  command: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const profile = env.OPENCLAW_PROFILE?.trim();
   const selected = profile && isValidProfileName(profile) ? profile : null;
-  return formatCommand(command, process.env, selected);
+  return formatCommand(command, env, selected);
 }
 
 function formatCommand(

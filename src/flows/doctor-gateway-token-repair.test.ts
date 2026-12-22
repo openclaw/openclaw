@@ -85,6 +85,37 @@ afterEach(async () => {
 });
 
 it.each([
+  { env: { OPENCLAW_PROFILE: "work" }, selector: "--profile work" },
+  { env: { OPENCLAW_PROFILE: "default" }, selector: "--profile default" },
+  { env: { OPENCLAW_PROFILE: "dev" }, selector: "--profile dev" },
+  { env: { OPENCLAW_CONTAINER_HINT: "demo" }, selector: "--container demo" },
+])("targets $selector when suggesting token generation", async ({ env, selector }) => {
+  const [finding] = await detectGatewayAuthHealth({ cfg: {}, env });
+  expect(finding?.fixHint).toContain(
+    `\`openclaw ${selector} doctor --fix --generate-gateway-token\``,
+  );
+});
+
+it("targets the active profile when suggesting a redacted store token repair", async () => {
+  const { ctx } = await createFixture(REDACTED_SENTINEL, {});
+  const [finding] = await detectGatewayAuthHealth({
+    cfg: ctx.cfg,
+    env: { ...ctx.env, OPENCLAW_PROFILE: "work" },
+  });
+  expect(finding?.fixHint).toContain("`openclaw --profile work doctor --fix`");
+});
+
+it("targets the active profile in both exec SecretRef commands", async () => {
+  const token = { ...tokenRef, source: "exec" } as const;
+  const [finding] = await detectGatewayAuthHealth({
+    cfg: { gateway: { auth: { mode: "token", token } } },
+    env: { OPENCLAW_PROFILE: "work" },
+  });
+  expect(finding?.fixHint).toContain("`openclaw --profile work doctor --allow-exec`");
+  expect(finding?.fixHint).toContain("`openclaw --profile work secrets audit --allow-exec`");
+});
+
+it.each([
   ["config", true],
   ["environment", true],
   ["token", false],
