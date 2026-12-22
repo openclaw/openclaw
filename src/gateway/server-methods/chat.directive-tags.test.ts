@@ -2923,6 +2923,32 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
+  it("keeps the text of a speech-only reply when its summary was blocked", async () => {
+    await createTranscriptFixture("openclaw-chat-blocked-speech-");
+    const text = "The full spoken reply.";
+    setAgentRunReplies([
+      {
+        kind: "final",
+        payload: setReplyPayloadMetadata(
+          { text },
+          { assistantMessageIndex: 1, ttsTextFallback: true },
+        ),
+      },
+    ]);
+    await createChatRequestFixture().send({
+      idempotencyKey: "blocked-speech",
+      expectBroadcast: false,
+      waitFor: "dedupe",
+    });
+    expect(await readActiveAssistantTranscriptMessages()).toMatchObject([
+      { content: [{ type: "text", text }] },
+    ]);
+    expect((await readRawActiveAssistantTranscriptMessages())[0]?.content).not.toContainEqual({
+      type: "text",
+      text,
+    });
+  });
+
   it("persists auto-TTS final media as audio-only so webchat does not duplicate assistant text", async () => {
     const { audioPath } = await createAudioTranscriptFixture("openclaw-chat-send-agent-tts-final-");
     setAgentRunReplies([

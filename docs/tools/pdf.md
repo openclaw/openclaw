@@ -7,21 +7,21 @@ read_when:
   - You are debugging native PDF mode vs extraction fallback
 ---
 
-`pdf` analyzes one or more PDF documents and returns text. It uses native document input on Anthropic and Google models, and falls back to text/image extraction for every other provider.
+`pdf` analyzes one or more PDF documents and returns text. Anthropic and Google models read the PDF directly. For other providers, OpenClaw extracts text and page images first.
 
 ## Availability
 
-The agent can register the tool before automatic model selection completes. On execution, model resolution follows this order:
+OpenClaw chooses the model in this order:
 
-1. `agents.defaults.pdfModel` (explicit primary/fallbacks)
-2. `agents.defaults.imageModel` (explicit primary/fallbacks)
-3. A vision model from the default model's provider, if that provider supports native PDF input (Anthropic, Google)
-4. Automatic candidates with usable auth: native-PDF providers first, then image/vision-capable providers and providers declaring PDF text-extraction support. A default provider's declared text-extraction model takes precedence over generic image candidates.
-5. The active session model, if no earlier candidate resolves, it supports images, its provider has usable auth, and its provider does not disable PDF image extraction (`documentModels.pdf.image: false`). This includes vision-capable OpenRouter models without separate `pdfModel` or `imageModel` configuration.
+1. `agents.defaults.pdfModel`
+2. `agents.defaults.imageModel`
+3. A vision model from your default provider, if that provider reads PDFs directly
+4. Other providers with usable auth, starting with those that read PDFs directly
+5. The session model, if it supports images
 
-Automatic candidates are auth-checked before selection. Explicit PDF/image settings retain their configured precedence and are authenticated at execution. If deferred resolution finds no usable model, the call fails with `No PDF model configured.` before opening the PDF.
+If no model is usable, the call fails with `No PDF model configured.`
 
-PDF analysis uses the selected model's configured provider credentials or connected account. It does not require a separate PDF API key. Native Anthropic requests use bearer authentication and the maintained OAuth client identity for saved setup-token/OAuth credentials; API-key credentials continue to use API-key authentication. Native Claude CLI login alone does not supply an HTTP credential for PDF analysis.
+PDF analysis uses the model provider's own credentials or connected account. A Claude CLI login alone is not enough for PDF analysis.
 
 ## Input reference
 
@@ -53,10 +53,7 @@ Optional model override in `provider/model` form.
 Per-PDF size cap in MB. Defaults to `agents.defaults.pdfMaxMb`, or `10` if unset.
 </ParamField>
 
-Notes:
-
-- `pdf` and `pdfs` are merged and deduplicated before loading; at least one is required.
-- `pages` is parsed as 1-based page numbers, deduped, and sorted. `agents.defaults.pdfMaxPages` (default `20`) limits the number of selected pages, not their page numbers; if a larger selection is shortened, both the PDF model and the calling model receive a partial-document notice.
+Set `pdf`, `pdfs`, or both. If `pages` selects more pages than `agents.defaults.pdfMaxPages` (default `20`), OpenClaw analyzes only the first ones and reports that the document is partial.
 
 ## Supported PDF references
 
@@ -65,42 +62,27 @@ Notes:
 - `http://` and `https://` URL
 - OpenClaw-managed inbound refs such as `media://inbound/<id>`
 
-Other URI schemes (for example `ftp://`) return `details.error = "unsupported_pdf_reference"`. Remote `http(s)` URLs are rejected when the tool runs sandboxed. With workspace-only file policy enabled, local paths outside allowed roots are rejected; managed inbound refs and replayed paths under OpenClaw's inbound media store are still allowed.
+Other URI schemes, including `data:` and `ftp://`, are not supported. Files that are not PDFs, such as plain text or JSON, are rejected.
 
-`data:` URLs are unsupported. Files identified as other document types, such as
-plain text or JSON, are rejected before model dispatch.
-
-Relative paths resolve from the task's working directory, including selected Git
-worktrees. Local reads use the session's approved filesystem root; see
-[Local media files](/tools/media-overview#local-media-files).
+- Sandboxed runs cannot use `http(s)` URLs.
+- With workspace-only file policy, local paths outside the allowed roots are rejected. Inbound media is still allowed.
+- Relative paths start from the task's working directory. See [Local media files](/tools/media-overview#local-media-files).
 
 ## Execution modes
 
 ### Native provider mode
 
-Used for provider `anthropic` and `google` (the only providers that currently declare native PDF document support). Raw PDF bytes go directly to the provider API as a native document/inline-PDF part per file.
+Used for `anthropic` and `google`. OpenClaw sends the PDF itself to the provider.
 
-Limits:
-
-- `pages` is not supported; if set, the tool throws `pages is not supported with native PDF providers`.
-- `password` is not supported; if set, the tool throws `password is not supported with native PDF providers`. Use a non-native model for encrypted PDFs.
+`pages` and `password` do not work in this mode and cause an error. For encrypted PDFs, use a model from another provider.
 
 ### Extraction fallback mode
 
-Used for every other provider.
+Used for every other provider. OpenClaw extracts text from the selected pages. It also sends page images for pages with fewer than 200 characters of text, if the model accepts images.
 
-1. Extract text from the selected pages (up to `agents.defaults.pdfMaxPages`, default `20`) via the bundled `document-extract` plugin, which uses the `clawpdf` package (PDFium WebAssembly) for text and image extraction.
-2. For each selected page with fewer than `200` characters of extracted text, render that page to a PNG image. A text-rich page does not suppress image fallback for other selected pages. The render budget is `4,000,000` pixels total, shared across all pages needing images (allocated proportionally per remaining page, not per page), so text pages that already have enough text skip rendering entirely.
-3. Send the extracted text (and any rendered images) plus the prompt to the selected model.
-
-Details:
-
-- Local extraction runs in a reusable worker so PDF text and image processing do not block the Gateway. Cancelling the agent run stops queued or active extraction.
-- Encrypted PDFs open with the top-level `password` parameter.
-- If the model has no image input and there is no extractable text, the tool errors.
-- If image rendering fails, OpenClaw drops the images and continues with the extracted text.
-- If the target model is text-only and extraction produced images, OpenClaw drops the images and sends text only.
-- If page, text, or image limits make extraction partial, OpenClaw includes a short partial-document notice in the analysis context and tool result.
+- Encrypted PDFs open with the `password` parameter.
+- If the model has no image input and the PDF has no extractable text, the tool fails.
+- If limits cut the document short, the result says that it is partial.
 
 ## Config
 
@@ -121,7 +103,7 @@ Details:
 
 | Key                           | Default | Meaning                                                                                   |
 | ----------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| `agents.defaults.pdfModel`    | unset   | Explicit primary/fallback PDF models; falls back to `imageModel`, then the session model. |
+| `agents.defaults.pdfModel`    | unset   | PDF model with `primary` and `fallbacks`. See [Availability](#availability) for defaults. |
 | `agents.defaults.pdfMaxMb`    | `10`    | Per-PDF size cap in MB.                                                                   |
 | `agents.defaults.pdfMaxPages` | `20`    | Max pages processed per PDF.                                                              |
 
@@ -129,20 +111,15 @@ See [Configuration Reference](/gateway/config-agents#agent-defaults) for full fi
 
 ## Output details
 
-The tool returns analysis in both `content[0].text` and `details.text`, so [Code Mode](/tools/code-mode) and [Tool Search](/tools/tool-search) can read the same result.
+The analysis is in `content[0].text` and `details.text`. Other `details` fields:
 
-Common `details` fields:
-
-- `text`: the analysis text
-- `model`: resolved model ref (`provider/model`)
-- `native`: `true` for native provider mode, `false` for fallback
-- `attempts`: fallback attempts that failed before success
-
-Path fields:
-
-- Single PDF input: `details.pdf`
-- Multiple PDF inputs: `details.pdfs[]` with `pdf` entries
-- Sandbox path rewrite metadata (when applicable): `rewrittenFrom`
+| Field               | Meaning                                                 |
+| ------------------- | ------------------------------------------------------- |
+| `model`             | Model used (`provider/model`)                           |
+| `native`            | `true` for native provider mode, `false` for extraction |
+| `attempts`          | Failed attempts before success                          |
+| `pdf`, `pdfs[].pdf` | Input path or URL, for one or several PDFs              |
+| `rewrittenFrom`     | Original path, when a sandbox path was rewritten        |
 
 ## Error behavior
 
@@ -174,7 +151,7 @@ Multiple PDFs:
 }
 ```
 
-Page-filtered fallback model:
+Selected pages, with a model that uses extraction:
 
 ```json
 {
@@ -185,7 +162,7 @@ Page-filtered fallback model:
 }
 ```
 
-Encrypted PDF with extraction fallback:
+Encrypted PDF:
 
 ```json
 {

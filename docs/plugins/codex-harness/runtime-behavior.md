@@ -28,7 +28,6 @@ A turn uses either Codex's hosted `web_search` or OpenClaw's managed `web_search
 - A custom provider can use Codex's `web.run` when it is the app-server's configured provider, `model_providers.<id>.supports_standalone_web_search` is `true`, and it implements the standalone search endpoint.
 - `"cached"` search uses live access on unrestricted turns.
 - A supervised chat has no hosted search until its model is selected. Retry after that.
-- If the native model changes while `/btw` starts, the side question fails. Retry it.
 
 ## Inspecting tool output
 
@@ -36,8 +35,7 @@ The Control UI shows a short preview of long tool results. **Show full output**,
 
 - Tool results are not secret-masked.
 - The saved text isn't always what the model saw, because Codex can shorten its history later.
-- Calls from a Code Mode script appear once, with the script in their Execution details. A failed script keeps its own row. If two scripts run at once, calls may not be linked to a script.
-- Older records can say `OpenClaw truncated Codex native tool output`. The missing text can't be recovered.
+- Calls from a Code Mode script appear once, with the script in their Execution details. A failed script keeps its own row.
 
 ## Background text completions
 
@@ -84,7 +82,7 @@ The retry runs only when:
 Separate chats run at the same time on one Codex app-server, and stopping one doesn't stop the others.
 
 - If subagents are still running when their parent stops or yields, their results still arrive, and you can send another message once the parent turn ends. If a result can't be delivered, OpenClaw writes a note with the child, status, and session key to the parent chat.
-- One managed connection runs up to 64 turns at once; extra turns wait in order. It also allows 16 uploads at once with 16 waiting, and 80 connections. When a queue is full, you get a retryable busy error. An upstream connection failure returns HTTP `502`, and a timeout `504`.
+- One managed connection runs up to 64 turns at once; extra turns wait in order. It also allows 80 connections, and 16 uploads at once with 16 waiting. When a queue is full, you get a retryable busy error.
 - After a provider failure, continue in the same chat or use `/codex resume`.
 - Don't change one thread's configuration from several clients at the same time.
 
@@ -95,4 +93,4 @@ Separate chats run at the same time on one Codex app-server, and stopping one do
 | Model loop, thread resume, compaction   | Channels, delivery, media, session files, transcript |
 | Native shell, patch, MCP, and app tools | OpenClaw tools and approvals                         |
 
-OpenClaw can watch or block native tools through [hooks](/plugins/codex-harness/hooks). `gateway_exec` and `gateway_process` run on the Gateway with Secret Store values; those values never reach the native shell. For what plugins can rely on, see the [v1 support contract](/plugins/codex-harness/v1-support-contract).
+OpenClaw can watch or block native tools through [hooks](/plugins/codex-harness/hooks). For what plugins can rely on, see the [v1 support contract](/plugins/codex-harness/v1-support-contract).

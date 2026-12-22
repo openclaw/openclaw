@@ -2,9 +2,8 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
-import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
-import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -54,62 +53,6 @@ export function resolveLegacyCompactionMatch(
 const workingProgressBySession = new Map<string, WorkingProgress>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
-
-export function buildGuardianNoticeItem(
-  notice: ChatGuardianNotice,
-): Extract<ChatItem, { kind: "notice" }> {
-  const action = notice.command ?? t("chat.systemNotice.guardian.requestedAction");
-  const item = {
-    kind: "notice" as const,
-    key: notice.key,
-    icon: "shieldCheck" as const,
-    timestamp: notice.timestamp,
-  };
-  if (notice.permissionMissing) {
-    return { ...item, text: "", permissionMissing: notice.permissionMissing };
-  }
-  if (notice.source === "system") {
-    return {
-      kind: "notice",
-      key: notice.key,
-      timestamp: notice.timestamp,
-      ...readNoticeContent().liveNotice(notice.message ?? ""),
-    };
-  }
-  if (notice.kind === "approved") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.approvedSummary", { action }),
-      text: "",
-    };
-  }
-  if (notice.kind === "warning") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.warningLabel"),
-      text: notice.message ?? t("chat.systemNotice.guardian.warningFallback"),
-      tone: "danger",
-    };
-  }
-  if (notice.kind === "reviewing" || notice.kind === "strict-review-required") {
-    return {
-      ...item,
-      label: t("chat.systemNotice.guardian.strictReviewRequiredLabel"),
-      text: t("chat.systemNotice.guardian.strictReviewRequiredSummary"),
-      tone: "danger",
-    };
-  }
-  return {
-    ...item,
-    label: t("chat.systemNotice.guardian.deniedLabel"),
-    text: t("chat.systemNotice.guardian.deniedSummary", {
-      action,
-      risk: notice.riskLevel ?? t("chat.systemNotice.guardian.unknownRisk"),
-      rationale: notice.rationale ?? t("chat.systemNotice.guardian.noRationale"),
-    }),
-    tone: "danger",
-  };
-}
 
 function compactionOperationKey(runId: unknown, itemId: unknown): string | undefined {
   return typeof runId === "string" && runId && typeof itemId === "string" && itemId

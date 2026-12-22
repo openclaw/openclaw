@@ -81,6 +81,7 @@ export function projectGoogleMessages(params: {
   const activeUser = params.historicalAudio
     ? transformedMessages.findLast(isMediaUserMessage)
     : undefined;
+  const requiresCallId = requiresGoogleToolCallId(model.id);
   const managed = params.replay === "managed";
   const sanitizeText = managed ? sanitizeTransportPayloadText : sanitizeSurrogates;
   const signature = managed ? sanitizeGeminiThoughtSignature : resolveThoughtSignature;
@@ -203,7 +204,7 @@ export function projectGoogleMessages(params: {
               name: block.name,
               args,
               ...((managed ? isSameProviderAndModel : sameRouteToolCallIds.has(block.id)) ||
-              requiresGoogleToolCallId(model.id)
+              requiresCallId
                 ? { id: block.id }
                 : {}),
             },
@@ -248,8 +249,7 @@ export function projectGoogleMessages(params: {
         },
       }));
 
-      const includeId =
-        sameRouteToolCallIds.has(msg.toolCallId) || requiresGoogleToolCallId(model.id);
+      const includeId = sameRouteToolCallIds.has(msg.toolCallId) || requiresCallId;
       const functionResponsePart: GoogleContentPart = {
         functionResponse: {
           name: msg.toolName,
