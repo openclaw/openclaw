@@ -17,12 +17,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
-import {
-  OutboundDeliveryError,
-  PlatformMessageNotDispatchedError,
-  type OutboundPayloadDeliveryOutcome,
-  type OutboundDeliveryResult,
-} from "./deliver-types.js";
+import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { attachOutboundDeliveryCommitHook } from "./delivery-commit-hooks.js";
 import { pruneOrphanedDeliveryQueueMedia } from "./delivery-queue-media-spool.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
@@ -35,6 +30,12 @@ import {
   markDeliveryPlatformSendAttemptStarted,
   reserveDeliveryAttempt,
 } from "./delivery-queue-storage.js";
+import {
+  payloadFailure,
+  reportPayloadFailure,
+  deliveryFailure,
+  reconciledSent,
+} from "./delivery-queue.recovery.test-support.js";
 import {
   RECOVERY_SUMMARY,
   loadPendingDeliveries,
@@ -92,52 +93,8 @@ function expectPayloadAudits(
     }),
   );
 }
-type PayloadOutcomeSink = Pick<Parameters<DeliverFn>[0], "onPayloadDeliveryOutcome">;
 type SendParams = Parameters<DeliverFn>[0];
 type EnqueueParams = Partial<Parameters<typeof enqueueDelivery>[0]>;
-type FailedOutcome = Extract<OutboundPayloadDeliveryOutcome, { status: "failed" }>;
-function payloadFailure(error: Error, overrides: Partial<FailedOutcome> = {}): FailedOutcome {
-  return {
-    index: 0,
-    status: "failed",
-    error,
-    sentBeforeError: false,
-    stage: "platform_send",
-    ...overrides,
-  };
-}
-function reportPayloadFailure(
-  params: PayloadOutcomeSink,
-  error: Error,
-  overrides: Partial<FailedOutcome> = {},
-) {
-  params.onPayloadDeliveryOutcome?.(payloadFailure(error, overrides));
-}
-function deliveryFailure(
-  message: string,
-  error: Error,
-  outcomes: OutboundPayloadDeliveryOutcome[] = [payloadFailure(error)],
-  results: OutboundDeliveryResult[] = [],
-) {
-  return new OutboundDeliveryError(message, {
-    cause: error,
-    payloadOutcomes: outcomes,
-    results,
-    stage: "platform_send",
-  });
-}
-function reconciledSent(messageId: string, sentAt = Date.now()) {
-  return {
-    status: "sent",
-    messageId,
-    receipt: {
-      primaryPlatformMessageId: messageId,
-      platformMessageIds: [messageId],
-      parts: [{ platformMessageId: messageId, kind: "text", index: 0 }],
-      sentAt,
-    },
-  };
-}
 async function closeConversationAgentDatabases() {
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -800,6 +757,42 @@ describe("delivery-queue recovery", () => {
       deliveryProducerClaimId: expect.any(String),
     });
     expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
+  });
+  it("does not replay a confirmed final text when acknowledgment fails and the next lookup is inconclusive", async () => {
+    const id = await enqueue({ retryAmbiguousFinalText: true, requiresProducerClaim: true });
+    const claimId = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+    await reserveDeliveryAttempt(id, 5, tmpDir(), claimId);
+    await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claimId);
+    setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() - 1 });
+    const reconcile = vi
+      .fn()
+      .mockResolvedValueOnce(reconciledSent("original"))
+      .mockResolvedValue({ status: "unresolved", retryable: true });
+    installReconciler(reconcile);
+    const { summary } = await recoverWithFaults({
+      deliver,
+      markerFails: false,
+      ack: async () => {
+        throw new Error("ack unavailable");
+      },
+    });
+    expect(summary).toEqual(RECOVERY_SUMMARY.failed);
+    await expectPending({
+      id,
+      retryCount: 1,
+      lastError: expect.stringContaining("ack unavailable"),
+    });
+
+    await closeStateDatabaseForTest();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      await recover({ deliver });
+      expect(reconcile).toHaveBeenCalledTimes(2);
+      expect(deliver).not.toHaveBeenCalled();
+      await expectPending({ id, recoveryState: "unknown_after_send" });
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("acks unknown-after-send entries reconciled as already sent before commit hooks", async () => {
     const { auditEvents, unsubscribe } = captureAuditEvents();
