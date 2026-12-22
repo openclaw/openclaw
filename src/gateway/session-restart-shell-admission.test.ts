@@ -1,5 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { assert, expect, it } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
 import { getSession, waitForExecSession } from "../agents/bash-process-registry.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
@@ -17,6 +19,7 @@ import {
   shellCallReceipt,
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
+import { runExec } from "../process/exec.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
@@ -51,6 +54,225 @@ function seedShellSession(runId: string) {
       ?.pendingShellCalls;
   return { db, target, seed, attempt, admit, pendingShellCalls };
 }
+
+it.skipIf(process.platform === "win32")(
+  "admits more than 64 unpolled ordinary completions without clearing an unresolved sibling",
+  async () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const runId = "unpolled-owner";
+      const { target, admit, pendingShellCalls } = seedShellSession(runId);
+      const sibling = await admit("unresolved");
+      const shell = createLazyExecTool({
+        host: "gateway",
+        ask: "off",
+        security: "full",
+        notifyOnExit: false,
+        admitShellCall: admit,
+        runId,
+        sessionKey: target.sessionKey,
+      });
+      const gate = state.statePath("exit-gate");
+      await runExec("/usr/bin/mkfifo", [gate]);
+      const release = await open(gate, constants.O_RDWR | constants.O_NONBLOCK);
+      try {
+        for (let index = 0; index < 65; index++) {
+          const exitCode = [0, 7, 126, 127][index % 4]!;
+          const result = await shell.execute(`unpolled-${index}`, {
+            command: `read release < '${gate}'; printf observed; exit ${exitCode}`,
+            yieldMs: 10,
+          });
+          expect(result.details).toMatchObject({ status: "running" });
+          const session = getSession((result.details as { sessionId: string }).sessionId);
+          assert(session);
+          try {
+            expect(session).toMatchObject({ backgrounded: true, exited: false });
+            expect(session.independentService).toBeUndefined();
+            if (index === 0) {
+              expect((await pendingShellCalls())?.calls).toHaveLength(2);
+            }
+          } finally {
+            await release.write("go\n");
+            await waitForExecSession(session);
+          }
+          expect(session.exitCode).toBe(exitCode);
+          expect(session.aggregated).toBe("observed");
+        }
+        expect((await pendingShellCalls())?.calls).toEqual([
+          { callId: "unresolved", key: sibling.key },
+        ]);
+        const outcomes = loadTranscriptEventsSync(target)
+          .map(readTranscriptEventMessage)
+          .filter((message) => message?.customType === "openclaw:shell-approval-outcome")
+          .map((message) => message?.details);
+        expect(outcomes).toEqual(
+          Array.from({ length: 65 }, (_, index) => ({
+            kind: "exited",
+            exitCode: [0, 7, 126, 127][index % 4],
+            toolCallId: `unpolled-${index}`,
+          })),
+        );
+        for (let index = 0; index < 63; index++) {
+          await admit(`still-unresolved-${index}`);
+        }
+        const forbidden = state.statePath("must-not-launch");
+        await expect(
+          shell.execute("overflow", { command: `printf unexpected > '${forbidden}'` }),
+        ).rejects.toThrow("Too many shell commands are awaiting a saved result");
+        expect(existsSync(forbidden)).toBe(false);
+        expect((await pendingShellCalls())?.calls).toHaveLength(64);
+      } finally {
+        await release.close();
+      }
+    }),
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["poll-first", "receipt-first", "lifecycle", "replacement", "write-failure"] as const)(
+  "preserves the original receipt fence during %s",
+  async (scenario) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const runId = "racing-owner";
+      const { db, target, seed, admit, pendingShellCalls } = seedShellSession(runId);
+      const sibling = await admit("sibling");
+      const entered = createDeferred();
+      const commit = createDeferred();
+      let attempts = 0;
+      const shell = createLazyExecTool({
+        host: "gateway",
+        ask: "off",
+        security: "full",
+        notifyOnExit: false,
+        runId,
+        sessionKey: target.sessionKey,
+        admitShellCall: async (callId) => {
+          const receipt = await admit(callId);
+          return {
+            ...receipt,
+            recordDeferredOutcome: async (outcome) => {
+              attempts++;
+              entered.resolve();
+              await commit.promise;
+              await receipt.recordDeferredOutcome(outcome);
+            },
+          };
+        },
+      });
+      const gate = state.statePath("exit-gate");
+      await runExec("/usr/bin/mkfifo", [gate]);
+      const release = await open(gate, constants.O_RDWR | constants.O_NONBLOCK);
+      let session: ReturnType<typeof getSession>;
+      try {
+        const running = await shell.execute("command", {
+          command: `read release < '${gate}'; printf observed; exit 7`,
+          yieldMs: 10,
+        });
+        expect(running.details).toMatchObject({ status: "running" });
+        session = getSession((running.details as { sessionId: string }).sessionId);
+        assert(session);
+        const sessionId = session.id;
+        expect((await pendingShellCalls())?.calls).toHaveLength(2);
+        let before = (await pendingShellCalls())?.calls;
+        if (scenario === "lifecycle") {
+          writeSessionEntry(db, target.sessionKey, { ...seed, lifecycleRevision: "replacement" });
+          await applySessionEntryOperation(target, {
+            kind: "shell-call",
+            runId,
+            call: { callId: "new-lifecycle-call", key: "new-lifecycle-key" },
+          });
+          before = (await pendingShellCalls())?.calls;
+        } else if (scenario === "replacement") {
+          writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
+          await applySessionEntryOperation(target, {
+            kind: "shell-call",
+            runId: "replacement",
+            call: { callId: "new-call", key: "replacement-key" },
+          });
+          before = (await pendingShellCalls())?.calls;
+        } else if (scenario === "write-failure") {
+          db.db.exec(
+            "CREATE TRIGGER reject_shell_observation BEFORE INSERT ON transcript_events BEGIN SELECT RAISE(ABORT, 'synthetic receipt write failure'); END",
+          );
+        }
+        await release.write("go\n");
+        expect(
+          await Promise.race([
+            entered.promise.then(() => "recording"),
+            waitForExecSession(session).then(() => "released"),
+          ]),
+        ).toBe("recording");
+        const savePoll = async () => {
+          const result = await createProcessTool({
+            agentId: "main",
+            sessionKey: target.sessionKey,
+          }).execute("poll", {
+            action: "poll",
+            sessionId,
+          });
+          expect(result.details).toMatchObject({ status: "completed", exitCode: 7 });
+          const observation = shellCallResultKey(result, runId, "poll");
+          expect(observation).toEqual(expect.any(String));
+          await appendTranscriptMessage(target, {
+            message: {
+              role: "toolResult",
+              toolName: "process",
+              toolCallId: "poll",
+              content: result.content,
+              details: result.details,
+              idempotencyKey: observation,
+              timestamp: Date.now(),
+            },
+          });
+        };
+        if (scenario === "poll-first") {
+          await savePoll();
+          expect((await pendingShellCalls())?.calls).toEqual([
+            { callId: "sibling", key: sibling.key },
+          ]);
+        }
+        commit.resolve();
+        await waitForExecSession(session);
+        expect(attempts).toBe(1);
+        expect(session).toMatchObject({ exitCode: 7, finalizing: false });
+        expect(session.finalizationFailed).toBeUndefined();
+        if (scenario === "write-failure") {
+          db.db.exec("DROP TRIGGER reject_shell_observation");
+        }
+        if (scenario === "receipt-first") {
+          await savePoll();
+        }
+        const observations = loadTranscriptEventsSync(target)
+          .map(readTranscriptEventMessage)
+          .filter((message) => message?.customType === "openclaw:shell-approval-outcome");
+        expect(observations).toHaveLength(scenario === "receipt-first" ? 1 : 0);
+        expect((await pendingShellCalls())?.calls).toEqual(
+          scenario === "poll-first" || scenario === "receipt-first"
+            ? [{ callId: "sibling", key: sibling.key }]
+            : before,
+        );
+        if (scenario === "write-failure") {
+          expect((await pendingShellCalls())?.calls).toEqual(before);
+          await savePoll();
+          expect((await pendingShellCalls())?.calls).toEqual([
+            { callId: "sibling", key: sibling.key },
+          ]);
+          expect(attempts).toBe(1);
+        }
+      } finally {
+        commit.resolve();
+        if (session && !session.exited) {
+          await release.write("go\n");
+        }
+        if (session) {
+          await waitForExecSession(session);
+        }
+        await release.close();
+        if (scenario === "write-failure") {
+          db.db.exec("DROP TRIGGER IF EXISTS reject_shell_observation");
+        }
+      }
+    }),
+);
 
 it.each([
   "manual-cancel",
