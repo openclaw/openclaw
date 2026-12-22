@@ -396,7 +396,6 @@ export async function auditSystemdUnit(
       hostTimeout > 0 &&
       hostTimeout < SYSTEMD_DEFAULT_STOP_TIMEOUT_MS
     ) {
-      // WSL forces the power-off on its own timer, however long systemd may wait.
       const wslAdvice = (await isWSL())
         ? " On WSL, also set initTimeout under [boot] in /etc/wsl.conf to at least the same time in milliseconds (default 10000); WSL powers off the distro when it expires."
         : "";
