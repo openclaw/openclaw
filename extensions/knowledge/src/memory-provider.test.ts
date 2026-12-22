@@ -647,6 +647,65 @@ it("advertises storeFields and enforces host excerpt verification and contradict
   expect(
     search.hits.some((hit: { excerpt: string }) => hit.excerpt.includes("Prefer concise replies")),
   ).toBe(true);
+  expect((await f.service.recent({}, f.tool)).items[0]?.change).toBe("created");
+  const workspaceDir = tempDirs.make("knowledge-quoted-file-");
+  const document = "The handbook asks for concise replies.";
+  await writeFile(path.join(workspaceDir, "handbook.txt"), document);
+  const imported = await f.service.remember(
+    {
+      requestId: randomUUID(),
+      attribution: { filePath: "handbook.txt", start_line: 1, end_line: 1 },
+      excerpt: document,
+      items: [{ kind: "fact", text: document }],
+    },
+    { ...f.tool, tool: { ...f.tool.tool, workspaceDir } },
+  );
+  const query = "concise replies";
+  expect((await provider.search({ query })).hits).toHaveLength(2);
+  const recall = (message: string) => provider.candidates!({ kind: "trigger", message });
+  expect((await recall(query)).hits).toMatchObject([{ excerpt: "I prefer concise replies." }]);
+  const belief = "I believe roses will bloom in spring.";
+  const saved = await f.service.remember(
+    {
+      attribution: "Owner",
+      excerpt: belief,
+      items: [{ kind: "belief", origin: "user_belief", text: belief }],
+    },
+    {
+      ...f.tool,
+      tool: {
+        ...f.tool.tool,
+        resolveUserMessageExcerpt: (q: string) => (q === belief ? q : undefined),
+      },
+    },
+  );
+  await f.recall({ id: saved.items[0]!.id! }, { summary: "My garden", triggers: ["roses"] });
+  expect((await recall("roses")).hits).toMatchObject([{ excerpt: belief }]);
+  const id = imported.items[0]!.id;
+  const current = await f.current(id);
+  const fences = (await f.service.grep({ query: "handbook" }, f.tool)).writeFences!;
+  const userExcerpt = "The handbook now asks for longer replies.";
+  const corrected = await f.service.correct(
+    {
+      ...f.fence(current),
+      ...fences,
+      reason: "Owner updated the handbook rule",
+      replacement: { kind: "claim", userExcerpt },
+    },
+    {
+      ...f.tool,
+      tool: {
+        ...f.tool.tool,
+        resolveUserMessageExcerpt: (q: string) => (q === userExcerpt ? q : undefined),
+      },
+    },
+  );
+  const revised = await recall("longer");
+  expect(revised.hits).toMatchObject([{ reference: { id: corrected.id } }]);
+  const raw = await f.current(corrected.id!, { view: "raw" });
+  await writeFile(path.join(f.root, "private", raw.path), raw.raw!.replaceAll("longer", "verbose"));
+  expect((await provider.search({ query: "verbose" })).hits).toHaveLength(1);
+  expect((await recall("verbose")).hits).toHaveLength(0);
 });
 
 it("blocks subsequent private writes when a conversation grant is downgraded to read-only", async () => {
@@ -684,6 +743,14 @@ it("blocks subsequent private writes when a conversation grant is downgraded to 
   };
   const { provider } = await f.open(ctx);
   expect(provider.capabilities.store).toBe(true);
+  await expect(
+    provider.store!({ text: quote, excerpt: quote, kind: "decision", attribution: "User" }),
+  ).resolves.toMatchObject({ status: "stored" });
+  const owner = (await f.open()).provider;
+  expect((await owner.search({ query: "deploy window" })).hits).toHaveLength(1);
+  expect((await owner.candidates({ kind: "trigger", message: "deploy window" })).hits).toHaveLength(
+    0,
+  );
   const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
   await f.service.stores_grant(
     { sessionKey, access: "read", expectedRevision: snap2.grants.revision },

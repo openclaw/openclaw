@@ -10,6 +10,7 @@ import type { Receipt } from "./mutation-contract.js";
 import type { StoreConfig } from "./real-vault.js";
 import { withinBudget } from "./response-budget.js";
 import { eligible } from "./retrieval.js";
+import { digest } from "./scan-primitives.js";
 import { AUTHORITY_REVOKED, type HostMessage, type WorkerMessage } from "./storage-protocol.js";
 import { PageBudgetError } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -96,12 +97,19 @@ export const operations = {
       value: In<Storage["remember"]>;
       legacyFlushRequestId?: string;
       authoredExcerpt?: string | null;
+      ownerPrivate?: boolean;
       workspace?: string;
     },
   ) =>
     s.remember(
       input.value,
-      a,
+      {
+        ...a,
+        ownerExcerptHash:
+          input.ownerPrivate && input.authoredExcerpt && typeof input.value.attribution === "string"
+            ? digest(input.authoredExcerpt)
+            : undefined,
+      },
       "agent",
       input.legacyFlushRequestId,
       input.authoredExcerpt,
@@ -114,8 +122,20 @@ export const operations = {
   correct: (
     s: Storage,
     a: Access,
-    input: { value: In<Storage["correct"]>; authoredExcerpt?: string },
-  ) => s.correct(input.value, a, "agent", input.authoredExcerpt),
+    input: { value: In<Storage["correct"]>; authoredExcerpt?: string; ownerPrivate?: boolean },
+  ) =>
+    s.correct(
+      input.value,
+      {
+        ...a,
+        ownerExcerptHash:
+          input.ownerPrivate && input.authoredExcerpt && "userExcerpt" in input.value.replacement
+            ? digest(input.authoredExcerpt)
+            : undefined,
+      },
+      "agent",
+      input.authoredExcerpt,
+    ),
   withdraw: (s: Storage, a: Access, input: In<Storage["withdraw"]>) =>
     s.withdraw(input, a, "agent"),
   supersede: (s: Storage, a: Access, input: In<Storage["supersede"]>) =>
@@ -228,6 +248,8 @@ export const operations = {
       }
       return result;
     }),
+  messageCandidates: (s: Storage, a: Access, input: In<Storage["messageCandidates"]>) =>
+    s.messageCandidates(input, a),
   memoryCandidates: (
     s: Storage,
     a: Access,

@@ -657,6 +657,7 @@ export class StoragePublication extends StorageJournal {
         source: prepared.batch?.source,
         conversationWindow: prepared.batch?.conversationWindow,
         rememberPlan: prepared.batch?.rememberPlan,
+        ownerExcerptHash: scope === "private" ? access.ownerExcerptHash : undefined,
         record: prepared.record,
         records: changed,
         ...(prepared.supersede?.operation === "unsupersede"

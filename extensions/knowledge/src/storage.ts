@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -11,9 +12,11 @@ import {
 } from "./chronicle.js";
 import type { ConnectionsInput } from "./connections-contract.js";
 import { connections } from "./connections.js";
+import { EvidenceInspector } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
-import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
+import { buildGateEntries, buildMemoryIndex, promptLabel } from "./memory-index.js";
+import { verifiedMessageHash } from "./model.js";
 import { GateCandidatesInput } from "./recall-gate.js";
 import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
@@ -187,6 +190,46 @@ export class KnowledgeStorage extends StorageConversations {
       return this.store.withDatabase((db) =>
         connections(data, input, withdrawnIds(db, this.retrievalBinding(access))),
       );
+    });
+  }
+  async messageCandidates(input: { query: string; limit: number }, access: VaultAccess) {
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const records = this.store
+        .withDatabase((db) =>
+          eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+        )
+        .filter(
+          (r) =>
+            r.kind === "claim" &&
+            r.lifecycle === "active" &&
+            r.writtenByAgentId === access.agentId &&
+            r[verifiedMessageHash] === r.hash,
+        );
+      const byId = new Map(records.map((r) => [r.id, r]));
+      const matches = keywordCandidates(
+        input.query,
+        records.map(({ id, body }) => ({ entry: { id, label: "", line: "" }, body })),
+        input.limit,
+        { excerpts: 1, excerptChars: 500, pageChars: 500 },
+      );
+      const inspector = new EvidenceInspector(path.join(this.config.root, scopeKey(access.scope)));
+      const seen = new Set<string>();
+      const hits = matches.flatMap(({ id }) => {
+        const record = byId.get(id)!;
+        const evidence = record.metadata.evidence?.[0];
+        if (!evidence || seen.has(evidence.sha256)) {
+          return [];
+        }
+        const quote = inspector.inspect(evidence, 700);
+        if (quote.excerptTruncated || !promptLabel(quote.excerpt, 700)) {
+          return [];
+        }
+        seen.add(evidence.sha256);
+        return [{ id, hash: record.hash, revision: record.revision, excerpt: quote.excerpt }];
+      });
+      access.assertCurrent();
+      return hits;
     });
   }
   async memoryCandidates(

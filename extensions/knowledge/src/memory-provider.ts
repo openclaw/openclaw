@@ -73,6 +73,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
   let retiring = false;
   const generations = new Map<string, number>();
   return {
+    supportsMessageRecall: true,
     async open({ agentId, context, purpose }) {
       const incarnation = stores.incarnation;
       const resolvePrincipal = memoryPrincipal(
@@ -252,6 +253,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   ],
                 },
                 authoredExcerpt,
+                ownerPrivate:
+                  context.authority.kind === "session" &&
+                  context.authority.audience?.kind === "owner-private" &&
+                  (!request.origin || request.origin === "tool"),
               });
             } catch (error) {
               if (error instanceof Error && error.message.startsWith("Nothing was saved.")) {
@@ -472,6 +477,26 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 if (request.activeProjectKeys?.length) {
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
                 }
+                if (request.message !== undefined) {
+                  if (
+                    request.kind !== "trigger" ||
+                    context.authority.kind !== "session" ||
+                    context.authority.audience?.kind !== "owner-private"
+                  ) {
+                    return { hits: [] };
+                  }
+                  const records = await runtime.client.call("messageCandidates", guarded, {
+                    query: request.message,
+                    limit: integer(request.limit, 10, 10),
+                  });
+                  return {
+                    hits: records.map((r) => ({
+                      reference: reference(r, runtime.vaultId),
+                      excerpt: r.excerpt,
+                      automaticRecall: { eligible: true },
+                    })),
+                  };
+                }
                 const limit = integer(request.limit, 48, 200);
                 const candidates = await stores.recallRead(
                   runtime.vaultId,
@@ -522,7 +547,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 warning: "No approved private candidates in this unprovisioned store.",
               }),
               true,
-              false,
+              request.message !== undefined,
             ),
           health: async () => {
             const healthOnly = pinned.principal.healthOnly;

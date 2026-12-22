@@ -26,6 +26,7 @@ export type VaultAccess = Principal & {
   signal?: AbortSignal;
   onWorkerCheck?: () => void;
   activity?: import("./session-activity.js").ActivityOrigin;
+  ownerExcerptHash?: string;
 };
 type MemoryAudience = NonNullable<
   Extract<MemoryCallerContext["authority"], { kind: "session" }>["audience"]

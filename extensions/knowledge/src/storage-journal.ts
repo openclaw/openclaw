@@ -21,6 +21,7 @@ import { StorageBase } from "./storage-base.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
   scopeKey,
+  VERIFIED_OWNER_MESSAGE,
   type DuplicateRememberPlan,
   type JournalPlan,
   type Plan,
@@ -240,7 +241,25 @@ export class StorageJournal extends StorageBase {
             const records = plan.records ?? [plan.record];
             observeWithdrawals(db, records, this.retrievalBinding(access));
             releaseSupersessionGuards(db, plan.restored ?? [], this.retrievalBinding(access));
-            this.recordObservations(db, plan.scope, records, plan.actor, plan.agentId);
+            const verified = new Set(
+              records
+                .filter(
+                  (r) =>
+                    plan.ownerExcerptHash &&
+                    r.kind === "claim" &&
+                    r.lifecycle === "active" &&
+                    r.metadata.evidence?.length === 1 &&
+                    r.metadata.evidence[0]?.sha256 === plan.ownerExcerptHash,
+                )
+                .map((r) => r.id),
+            );
+            this.recordObservations(
+              db,
+              plan.scope,
+              records,
+              (id) => (verified.has(id) ? VERIFIED_OWNER_MESSAGE : plan.actor),
+              plan.agentId,
+            );
             if (plan.activity && plan.agentId) {
               appendActivity(db, plan.scope, plan.agentId, plan.activity, "write", records);
             }
@@ -376,7 +395,13 @@ export class StorageJournal extends StorageBase {
       access.assertCurrent();
       return {
         git: this.gitStatus(db, scope),
-        entries: rows.slice(0, limit),
+        entries: rows
+          .slice(0, limit)
+          .map((row) =>
+            row.provenance === VERIFIED_OWNER_MESSAGE
+              ? Object.assign({}, row, { provenance: "agent" })
+              : row,
+          ),
         mutations: mutations.slice(0, limit),
         nextOffset: rows.length > limit || mutations.length > limit ? offset + limit : null,
       };
