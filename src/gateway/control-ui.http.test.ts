@@ -1257,6 +1257,18 @@ it("serves hashed assets from the other trial release after a switch or rollback
   });
 });
 
+it("serves .mjs modules as JavaScript and never falls back to HTML for missing modules", async () => {
+  const tmp = await createControlUiRoot();
+  await writeFile(tmp, "app.mjs", "export default 42;");
+
+  for (const method of ["GET", "HEAD"] as const) {
+    const reply = await runControlUiRequest(tmp, "/app.mjs", { method });
+    expectStatus(reply);
+    expect(reply.headers["Content-Type"]).toBe("application/javascript; charset=utf-8");
+    expectStatus(await runControlUiRequest(tmp, "/missing.mjs", { method }), 404);
+  }
+});
+
 it("clamps future filesystem mtimes so validators cannot postdate the response", async () => {
   const tmp = await createControlUiRoot();
   const fontPath = await writeFile(tmp, "fonts/lora-latin.woff2", "wOF2-mock-bytes");
