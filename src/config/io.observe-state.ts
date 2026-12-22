@@ -48,7 +48,7 @@ function createConfigFingerprintFromRead(params: {
   stat: fs.Stats | null;
 }): ConfigHealthFingerprint | null {
   const parsed = parseConfigJson5(params.raw);
-  return parsed.ok
+  return parsed.ok && isRecord(parsed.parsed)
     ? createConfigHealthFingerprint({ raw: params.raw, parsed: parsed.parsed, stat: params.stat })
     : null;
 }

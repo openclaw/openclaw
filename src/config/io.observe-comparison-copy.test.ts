@@ -79,9 +79,12 @@ describe("config comparison copy without recorded history", () => {
   it.each([
     ["empty", ""],
     ["damaged", largeRaw.slice(0, -20)],
+    ["null", "null\n"],
+    ["a list", "[]\n"],
   ])("compares with .bak when .last-good is %s", async (_name, lastGood) => {
-    const { configPath, io } = fixture({ lastGood, bak: largeRaw });
+    const { configPath, io, anomalies } = fixture({ lastGood, bak: largeRaw });
     const notice = await io.readConfigShrinkNotice(await io.readConfigFileSnapshot());
+    expect(anomalies()).toHaveLength(1);
     expect(notice).toContain(`${configPath}.bak`);
     expect(notice).not.toContain(".last-good");
   });
