@@ -142,7 +142,7 @@
     "@anthropic-ai/sdk": "0.137.0",
     "@google/genai": "2.32.0",
     "@opentelemetry/semantic-conventions": "1.44.0",
-    "openai": "7.47.0",
+    "openai": "7.68.0",
     "partial-json": "0.1.7",
     "proxy-from-env": "2.1.0",
     "typebox": "1.4.3",
