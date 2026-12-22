@@ -425,7 +425,7 @@ async function resolveMutableFileOperand(
   cwd: string | undefined,
   env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text" | "startup" | "unknown-option"> {
+): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text" | "startup" | "unknown-option" | "additional-load"> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -876,13 +876,15 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
   }
   const operand = await resolveMutableFileOperand(params.argv, params.cwd, params.env, unwrapped);
-  if (operand === "unknown-option") {
+  if (operand === "additional-load" || operand === "unknown-option") {
     return {
       ok: false,
       requiresReview: true,
       reason: "unsupported-command-shape",
       message:
-        "SYSTEM_RUN_DENIED: approval cannot safely identify the Node script. Retry with node and the script path without unknown options.",
+        operand === "additional-load"
+          ? "SYSTEM_RUN_DENIED: approval cannot safely bind additional Node code. Retry with the script alone."
+          : "SYSTEM_RUN_DENIED: approval cannot safely identify the Node script. Retry with node and the script path without unknown options.",
     };
   }
   if (operand === "startup") {

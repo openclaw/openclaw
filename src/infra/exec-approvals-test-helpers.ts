@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach } from "vitest";
+import { afterEach, onTestFinished, vi } from "vitest";
 import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -38,6 +38,18 @@ export function makeExecutable(dir: string, name: string): string {
   fs.writeFileSync(exe, "");
   fs.chmodSync(exe, 0o755);
   return exe;
+}
+
+export function simulateInstalledShell(...receivers: string[]) {
+  const realpath = fs.promises.realpath;
+  const spy = vi.spyOn(fs.promises, "realpath").mockImplementation(async (file, options) => {
+    if (typeof file !== "string" || !receivers.includes(file)) {
+      return realpath(file, options);
+    }
+    const name = path.basename(file);
+    return name === "pwsh" ? "/opt/microsoft/powershell/7/pwsh" : "/bin/" + name;
+  });
+  onTestFinished(() => spy.mockRestore());
 }
 
 export function makeMockExecutableResolution(

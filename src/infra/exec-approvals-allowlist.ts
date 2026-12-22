@@ -38,7 +38,7 @@ import {
 } from "./exec-approvals-analysis.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
-  canDelegatePosixShell,
+  canDelegateShell,
   canUseReusableWrapperPayloadCandidates,
   effectiveExpansionIndex,
   isPathScopedExecutableToken,
@@ -405,9 +405,27 @@ function powerShellFileInvocation(argv: string[]) {
     : null;
 }
 
-export function isPowerShellFileTransport(argv: string[]): boolean {
-  const transport = resolveShellWrapperTransportArgv(argv);
-  return Boolean(transport && powerShellFileInvocation(transport));
+export async function requiresShellArgvAuthorization(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  remote?: boolean;
+}): Promise<boolean> {
+  const transport = resolveShellWrapperTransportArgv(params.argv);
+  if (!transport || powerShellFileInvocation(transport)) {
+    return true;
+  }
+  if (params.remote) {
+    return false;
+  }
+  const resolution = await resolveCommandResolutionFromArgv(
+    transport,
+    params.cwd,
+    params.env,
+    process.platform,
+    { useCache: false },
+  );
+  return !canDelegateShell(transport, resolution?.execution.resolvedRealPath);
 }
 
 function resolvePowerShellFileScriptArgv(params: {
@@ -419,7 +437,10 @@ function resolvePowerShellFileScriptArgv(params: {
   const file = powerShellFileInvocation(argv);
   if (
     !file ||
-    ((file.changesDirectory || file.hasStartup) && !isWindowsPlatform(params.platform)) ||
+    (!isWindowsPlatform(params.platform) &&
+      (file.changesDirectory ||
+        file.hasStartup ||
+        !canDelegateShell(argv, params.segment.resolution?.execution.resolvedRealPath))) ||
     !isLiteralShellWrapperExecutable(argv[0] ?? "", params.platform ?? process.platform)
   ) {
     return null;
@@ -488,7 +509,7 @@ export function preparedShellIdentity(
   }
   const argPattern = buildCwdBoundHashedArgPattern(segment.argv, cwd, platform);
   return patterns.find(
-    (entry) => entry.argPattern === argPattern && canDelegatePosixShell(segment, entry.pattern),
+    (entry) => entry.argPattern === argPattern && canDelegateShell(segment.argv, entry.pattern),
   );
 }
 
@@ -553,11 +574,13 @@ async function resolveSegmentAllowlistMatch(params: {
       : executableResolution;
   const inlineCommand = extractBindableShellWrapperInlineCommand(allowlistSegment.argv);
   const opaquePosixShellWrapper = isOpaquePosixShellWrapperSegment(allowlistSegment);
-  const powerShellFileScriptArgv = resolvePowerShellFileScriptArgv({
-    platform: params.context.platform,
-    segment: allowlistSegment,
-    cwd: params.context.cwd,
-  });
+  const powerShellFileScriptArgv = !remote
+    ? resolvePowerShellFileScriptArgv({
+        platform: params.context.platform,
+        segment: allowlistSegment,
+        cwd: params.context.cwd,
+      })
+    : null;
   const carrier = inlineCommand && parseShellPositionalCarrier(inlineCommand);
   const allowlistTargetIsExecutionTarget = executableResolutionsReferToSameTarget(
     executableResolution,
@@ -607,7 +630,7 @@ async function resolveSegmentAllowlistMatch(params: {
           params.context.cwd,
           params.context.platform,
         )
-      : canDelegatePosixShell(allowlistSegment));
+      : canDelegateShell(allowlistSegment.argv, resolution?.execution.resolvedRealPath));
   const shellPositionalArgvCandidate =
     carrier && delegate
       ? await resolveShellWrapperPositionalArgvCandidate({
@@ -1450,8 +1473,8 @@ async function collectAllowAlwaysPatterns(
     cwd: params.cwd,
   });
   if (
-    POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(segment.argv[0] ?? "")) &&
-    !canDelegatePosixShell(segment)
+    !isWindowsPlatform(params.platform) &&
+    !canDelegateShell(segment.argv, segment.resolution?.execution.resolvedRealPath)
   ) {
     return;
   }
@@ -1541,16 +1564,22 @@ export async function evaluateShellAllowlistWithAuthorization(
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {
   const windows = isWindowsPlatform(params.platform);
-  const fileArgv =
-    !windows && params.shellArgv && isPowerShellFileTransport(params.shellArgv)
-      ? params.shellArgv
-      : undefined;
-  if (windows || fileArgv) {
-    const analysis = fileArgv
-      ? await analyzeArgvCommand({ argv: fileArgv, cwd: params.cwd, env: params.env })
-      : hasShellLineContinuation(params.command)
-        ? undefined
-        : await analyzeWindowsShellCommand(params);
+  const authorizeArgv =
+    !windows &&
+    params.shellArgv &&
+    (await requiresShellArgvAuthorization({
+      argv: params.shellArgv,
+      cwd: params.cwd,
+      env: params.env,
+      remote: params.remotePaths !== undefined,
+    }));
+  if (windows || authorizeArgv) {
+    const analysis =
+      authorizeArgv && params.shellArgv
+        ? await analyzeArgvCommand({ argv: params.shellArgv, cwd: params.cwd, env: params.env })
+        : hasShellLineContinuation(params.command)
+          ? undefined
+          : await analyzeWindowsShellCommand(params);
     if (!analysis?.ok) {
       return { analysisOk: false, ...emptyExecAllowlistEvaluation(), segments: [] };
     }

@@ -13,6 +13,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
+import { simulateInstalledShell } from "../infra/exec-approvals-test-helpers.js";
 import type { ExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import { logWarn } from "../logger.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
@@ -630,6 +631,14 @@ describe("node host invoke", () => {
       fs.writeFileSync(script, "");
       const config = path.join(cwd, "extra.pssc");
       fs.writeFileSync(config, "");
+      const local = await invokeCommand("system.run.prepare", {
+        command: [pwsh, "-NoProfile", "-File", script, "tail"],
+        cwd,
+      });
+      expect(JSON.parse(local.result?.payloadJSON ?? "{}")).toMatchObject({
+        allowAlwaysCoverage: { complete: false, patterns: [] },
+      });
+      simulateInstalledShell(pwsh);
       for (const options of [[], ["-NoProfile", "-ConfigurationFile", config]]) {
         const { result } = await invokeCommand("system.run.prepare", {
           command: [pwsh, ...options, "-File", script, "tail"],

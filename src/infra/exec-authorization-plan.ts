@@ -41,6 +41,8 @@ import {
 import {
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
+  POWERSHELL_WRAPPERS,
+  resolveShellWrapperTransportArgv,
 } from "./shell-wrapper-resolution.js";
 import { hasPosixShellCodeLoadingOption, resolvePosixShellScriptOperand } from "./system-run-shell-file-operand.js";
 
@@ -389,23 +391,30 @@ function isShellExecutable(argv: readonly string[]): boolean {
   return POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable);
 }
 
-export function canDelegatePosixShell(
-  segment: ExecCommandSegment,
-  target = segment.resolution?.execution.resolvedRealPath,
-): boolean {
-  const shell = normalizeExecutableToken(segment.argv[0] ?? "");
+export function canDelegateShell(argv: string[], target: string | undefined): boolean {
+  const token = argv[0] ?? "";
+  const shell = normalizeExecutableToken(token);
   if (
     !target ||
-    !POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) ||
-    hasPosixShellCodeLoadingOption(segment.argv, shell)
+    path.posix.basename(token) !== shell ||
+    (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && !POWERSHELL_WRAPPERS.has(shell)) ||
+    hasPosixShellCodeLoadingOption(argv, shell)
   ) {
     return false;
   }
   const actual = path.posix.basename(target);
-  return (
-    (actual === shell || (shell === "sh" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(actual))) &&
-    (target === "/bin/" + actual || target === "/usr/bin/" + actual)
-  );
+  if (actual !== shell && !(shell === "sh" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(actual))) {
+    return false;
+  }
+  if (target === "/bin/" + actual || target === "/usr/bin/" + actual) {
+    return true;
+  }
+  if (actual === "pwsh") {
+    return /^\/(?:opt|usr\/local)\/microsoft\/powershell\/7(?:-preview)?\/pwsh$/u.test(target);
+  }
+  const installed =
+    /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/([^/]+)\/[0-9][^/]*\/bin\/[^/]+$/u.exec(target);
+  return installed?.[1] === actual;
 }
 
 function canUseWrapperShellInvocation(
@@ -426,7 +435,7 @@ function canUseWrapperShellInvocation(
   return (
     POSIX_PARSEABLE_SHELL_WRAPPERS.has(argv[0] ?? "") &&
     extractBindableShellWrapperInlineCommand(argv) !== null &&
-    canDelegatePosixShell(segment)
+    canDelegateShell(segment.argv, segment.resolution?.execution.resolvedRealPath)
   );
 }
 

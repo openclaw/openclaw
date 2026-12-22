@@ -22,6 +22,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { deleteExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import * as approvalsStore from "../infra/exec-approvals-store.test-support.js";
+import { makeExecutable, simulateInstalledShell } from "../infra/exec-approvals-test-helpers.js";
 import * as execApprovals from "../infra/exec-approvals.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/exec-approvals.js";
@@ -911,10 +912,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   it.runIf(process.platform !== "win32")(
     "does not apply POSIX safe-bin shell rewrites to PowerShell wrappers",
     async () => {
-      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+      const dir = fixtureDir("power-shell-");
+      const receiver = makeExecutable(dir, "pwsh");
+      await withEnvAsync({ PATH: dir + ":/usr/bin:/bin" }, async () => {
+        const command = ["pwsh", "-Command", "head -c 16"];
+        const local = await runLocal({ security: "allowlist", command });
+        expect(local.runCommand).not.toHaveBeenCalled();
+        simulateInstalledShell(receiver);
         const { runCommand, sendInvokeResult } = await runLocal({
           security: "allowlist",
-          command: ["pwsh", "-Command", "head -c 16"],
+          command,
         });
 
         expect(runArgv(runCommand)).toEqual(["pwsh", "-Command", "head -c 16"]);

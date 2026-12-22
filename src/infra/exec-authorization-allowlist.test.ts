@@ -7,6 +7,7 @@ import {
   makeExecutable,
   makePathEnv,
   makeExecApprovalsTempDir,
+  simulateInstalledShell,
 } from "./exec-approvals-test-helpers.js";
 import {
   buildCwdBoundHashedArgPattern,
@@ -141,14 +142,39 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(false);
   });
 
-  it("requires a literal PowerShell name for POSIX file delegation", async () => {
+  it("requires the actual shell for transport and file grants", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const script = makeExecutable(cwd, "job.ps1");
-    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern: script }] };
-    for (const name of ["pwsh", "pwsh "]) {
-      makeExecutable(cwd, name);
-      const result = await evaluate(`'${name}' -NoProfile -File ./job.ps1`, options);
-      expect(result.allowlistSatisfied, name).toBe(name === "pwsh");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: script, argPattern: "^tail$" }],
+    };
+    for (const name of ["pwsh", "pwsh ", "bash"]) {
+      const shell = makeExecutable(cwd, name);
+      const command = name === "bash" ? "true" : script;
+      const shellArgv =
+        name === "bash"
+          ? [shell, "-c", "--", command]
+          : [shell, "-NoProfile", "-File", script, "tail"];
+      const result = await evaluate(command, { ...options, shellArgv });
+      expect(result.allowlistSatisfied, name).toBe(false);
+      if (name === "pwsh ") {
+        continue;
+      }
+      const allowlist = [
+        {
+          pattern: shell,
+          argPattern: buildCwdBoundHashedArgPattern(shellArgv, cwd, process.platform),
+        },
+      ];
+      expect(
+        (await evaluate(command, { ...options, shellArgv, allowlist })).allowlistSatisfied,
+      ).toBe(true);
+      expect(
+        (await evaluate(command, { ...options, shellArgv: [...shellArgv, "more"], allowlist }))
+          .allowlistSatisfied,
+      ).toBe(false);
     }
   });
 
@@ -330,6 +356,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     makeExecutable(cwd, "job1");
     makeExecutable(cwd, "job[12] ");
     const stable = makeExecutable(cwd, "stable");
+    simulateInstalledShell(makeExecutable(cwd, "pwsh"));
     const script = makeExecutable(cwd, "job[12].ps1");
     const options = {
       cwd,
@@ -375,6 +402,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const local = makeExecutable(literal, "job");
     const other = makeExecutable(home, "job");
     const script = makeExecutable(cwd, "job.ps1");
+    simulateInstalledShell(makeExecutable(cwd, "pwsh"));
     const decoy = makeExecutable(home, "job.ps1");
     fs.symlinkSync("home/subdir", path.join(cwd, "link"));
     const env = { ...shellEnv(cwd), HOME: home };
@@ -486,6 +514,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it("tracks shell expansion at its position in the whole word", async () => {
     const cwd = makeExecApprovalsTempDir();
+    simulateInstalledShell(...["bash", "dash", "zsh"].map((name) => makeExecutable(cwd, name)));
     const pattern = makeExecutable(cwd, "tool");
     for (const [shell, word, literal, allowed] of [
       ["bash", "dest=~/out", "dest=~/out", false],
@@ -620,6 +649,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it.each(["manual", "generated"])("compares %s rules in the executing shell", async (source) => {
     const cwd = makeExecApprovalsTempDir();
+    simulateInstalledShell(...["bash", "dash"].map((name) => makeExecutable(cwd, name)));
     const pattern = makeExecutable(cwd, "tool");
     const allowlist =
       source === "manual"

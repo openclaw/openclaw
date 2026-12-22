@@ -253,7 +253,7 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
     }
   } else if (executable === "node") {
     const entry = resolveNodeEntry(argv);
-    return entry !== "command-text" && (entry === "unknown-option" || !entry?.check);
+    return typeof entry === "string" ? entry !== "command-text" : !entry?.check;
   } else {
     return false;
   }

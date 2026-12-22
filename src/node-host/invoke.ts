@@ -15,7 +15,7 @@ import {
   toLegacyMcpCallToolResult,
 } from "../agents/mcp-sdk-compatibility.js";
 import {
-  isPowerShellFileTransport,
+  requiresShellArgvAuthorization,
   resolveAllowAlwaysPatternEntries,
 } from "../infra/exec-approvals-allowlist.js";
 import { DEFAULT_ASK, DEFAULT_SECURITY } from "../infra/exec-approvals-config.js";
@@ -146,7 +146,8 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   }
   if (
     shellWrapper.command &&
-    (process.platform === "win32" || !isPowerShellFileTransport(params.argv))
+    (process.platform === "win32" ||
+      !(await requiresShellArgvAuthorization({ argv: params.argv, cwd, env: params.env })))
   ) {
     const authorizationPlan = await planShellAuthorization({
       command: shellWrapper.command,

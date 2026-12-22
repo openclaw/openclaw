@@ -1979,6 +1979,7 @@ describe("mutable file operand binding", () => {
           [["bash", "-O", "extglob", "-i", "job.sh"], startup],
           [["bash", "--rcfile", "init.sh", "-c", "echo ok"], startup],
           [["bash", "-i", "job.sh"], startup],
+          [["bash", "-c", "-i", "true"], startup],
           [["bash", "-c", "source loaded.sh"], null],
           [["bash", "-c", "echo ok; source loaded.sh"], null],
           [["env", "BASH_ENV=loaded.sh", "bash", "-c", "echo ok"], environment],

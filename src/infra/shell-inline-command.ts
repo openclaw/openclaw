@@ -186,6 +186,16 @@ function countSeparateValueOptionChars(
   return count;
 }
 
+function shortOptionFlags(token: string, shell: string): string {
+  if (!token.startsWith("-") || token.startsWith("--")) {
+    return "";
+  }
+  const attachedName = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)
+    ? token.indexOf("o")
+    : -1;
+  return token.slice(1, attachedName < 0 ? undefined : attachedName + 1);
+}
+
 function parseCombinedCommandFlag(
   token: string,
   shell: string,
@@ -195,13 +205,7 @@ function parseCombinedCommandFlag(
     return null;
   }
   const optionChars = token.slice(1);
-  const attachedNameIndex = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)
-    ? optionChars.indexOf("o")
-    : -1;
-  const commandFlagIndex =
-    attachedNameIndex === -1
-      ? optionChars.indexOf("c")
-      : optionChars.slice(0, attachedNameIndex + 1).indexOf("c");
+  const commandFlagIndex = shortOptionFlags(token, shell).indexOf("c");
   if (commandFlagIndex === -1 || optionChars.includes("-")) {
     return null;
   }
@@ -279,11 +283,13 @@ function scanInlineCommand(
   valueTokenIndex: number | null;
   startup: PosixStartup;
   positionalIndex?: number;
+  unsafeStartup?: boolean;
   postCommandOptions?: boolean;
   keywordMode?: boolean;
 } {
   let startup: PosixStartup = null;
   let keywordMode = false;
+  let unsafeStartup = false;
   const noteOption = (token: string, index: number) => {
     if (
       (shell === "bash" || shell === "sh") &&
@@ -295,10 +301,18 @@ function scanInlineCommand(
     ) {
       keywordMode = true;
     }
-    if (token === "--interactive" || isPosixShortOption(token, "i")) {
+    const shortFlags = shortOptionFlags(token, shell);
+    if (token === "--interactive" || shortFlags.includes("i") || token === "-ointeractive") {
       startup = "interactive";
-    } else if (!startup && (token === "--login" || isPosixShortOption(token, "l"))) {
+    } else if (!startup && (token === "--login" || shortFlags.includes("l"))) {
       startup = "login";
+    }
+    if (
+      startup === "interactive" ||
+      shortFlags.includes("s") ||
+      /^--(?:stdin|init-file|rcfile|startup-file|startup-script)(?:=|$)/iu.test(token)
+    ) {
+      unsafeStartup = true;
     }
   };
   const shell = normalizeExecutableToken(argv[0] ?? "");
@@ -316,6 +330,15 @@ function scanInlineCommand(
     const lower = normalizeLowercaseStringOrEmpty(token);
     const comparableToken = options.allowCombinedC ? token : lower;
     if (comparableToken === "--") {
+      if (options.allowCombinedC && i + 1 < argv.length && argv[i + 1] !== "-") {
+        return {
+          command: null,
+          valueTokenIndex: null,
+          startup: null,
+          positionalIndex: i + 1,
+          unsafeStartup,
+        };
+      }
       break;
     }
     if (options.allowCombinedC) {
@@ -331,6 +354,7 @@ function scanInlineCommand(
           valueTokenIndex: i,
           keywordMode,
           startup,
+          unsafeStartup,
         };
       }
       const firstValue = i + 1 + (combined?.separateValueCount ?? 0);
@@ -363,6 +387,7 @@ function scanInlineCommand(
         command: command || null,
         valueTokenIndex,
         startup,
+        unsafeStartup,
         postCommandOptions: commandIndex !== firstValue,
         keywordMode,
       };
@@ -377,14 +402,20 @@ function scanInlineCommand(
     const isOptionToken =
       options.isOptionToken?.(token) ?? (token.startsWith("-") || token.startsWith("+"));
     if (options.stopAtFirstNonOption && !isOptionToken) {
-      return { command: null, valueTokenIndex: null, startup: null, positionalIndex: i };
+      return {
+        command: null,
+        valueTokenIndex: null,
+        startup: null,
+        positionalIndex: i,
+        unsafeStartup,
+      };
     }
     if (options.allowCombinedC && !token.startsWith("-") && !token.startsWith("+")) {
       break;
     }
     i += options.allowCombinedC ? advancePosixInlineOptionScan(token, shell) : 1;
   }
-  return { command: null, valueTokenIndex: null, startup: null };
+  return { command: null, valueTokenIndex: null, startup: null, unsafeStartup };
 }
 
 export function resolveInlineCommandMatch(...args: Parameters<typeof scanInlineCommand>) {
@@ -392,8 +423,13 @@ export function resolveInlineCommandMatch(...args: Parameters<typeof scanInlineC
   return { command, valueTokenIndex };
 }
 
-export function resolvePosixInlineCommand(argv: readonly string[]) {
-  return scanInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true });
+export function resolvePosixInlineCommand(argv: readonly string[], supportsPlusOptions = true) {
+  return scanInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+    stopAtFirstNonOption: true,
+    isOptionToken: (token) =>
+      token.startsWith("-") || (supportsPlusOptions && token.startsWith("+")),
+  });
 }
 
 export function parseShellPositionalCarrier(command: string) {

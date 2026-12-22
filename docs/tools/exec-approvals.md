@@ -281,11 +281,11 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Edit each agent's allowlist in the macOS app. Manual globs match paths like `~/.local/bin/*` or bare names.
+Edit agent allowlists in the macOS app. Manual globs match paths like `~/.local/bin/*` or bare names.
 Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
-For `host=node`, the Gateway skips its own `PATH`. Use absolute paths or **Always allow here**.
-The node verifies the forwarding shell.
+For `host=node`, the Gateway skips its own `PATH` and working directory. Use absolute paths or **Always allow here**.
+Script and forwarding rules require verified shells.
 
 Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` or `openclaw update`
 to [migrate saved policies](/gateway/doctor/config-migrations#exec-approval-policy) containing `agents.default` or `commandText`.
@@ -295,7 +295,7 @@ Incomplete parses prevent automatic approval. See [Commands exec rejects](/tools
 ### Restricting arguments with argPattern
 
 Manual `argPattern` rules test parsed arguments after the executable, joined with single spaces.
-Anchor exact matches with `^` and `$`.
+Anchor matches with `^` and `$`.
 
 ```json
 {
@@ -315,7 +315,10 @@ Older rules missing empty arguments can match shorter commands. In the Control U
 and agent, compare entries with your request, remove only affected entries and save.
 Check arguments and directory before reapproving.
 
-POSIX PowerShell script grants require `-NoProfile` without startup or directory switches.
+POSIX PowerShell script rules require `-NoProfile` without startup or directory switches.
+Unverified interpreters or incomplete argument records require fresh approval after upgrades. Rules remain stored.
+Unattended jobs can stop. Approve once if safe, or save a complete rule for a verified installation.
+For portable PowerShell, authorize the exact executable, working directory and arguments.
 
 Approve filenames containing `*` or `?` once. Generated absolute POSIX paths match them literally.
 Manual globs still work.
@@ -373,7 +376,7 @@ If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.
 
 `tools.exec.safeBins` lets stdin-only filters run without allowlist entries. They reject file arguments
 and path-like tokens. POSIX names match exactly. Profile keys ignore case.
-After upgrade failures, check the path and spelling in `safeBins`. Keep restrictive profiles.
+After upgrades, check filter paths and spelling in `safeBins`. Keep restrictive profiles.
 
 <Warning>
 Do **not** add interpreters or runtimes (`python3`, `node`, `ruby`, `bash`,

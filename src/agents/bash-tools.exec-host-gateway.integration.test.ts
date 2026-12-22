@@ -176,6 +176,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
     "echo start && node --trace-uncaught ./main.mjs",
     "echo start && node --trace-gc-nvp ./main.mjs",
+    "echo start && node --inspect-port=9230 ./main.mjs",
+    "echo start && node --inspect-port 9230 ./main.mjs --require",
+    "zsh -oxtrace ./main.mjs",
     "echo start && node --cpu-prof --cpu-prof-dir=. ./main.mjs",
     "echo start && node --cpu-prof --cpu-prof-dir decoy ./main.mjs -r --version",
     "bash -c 'RANDOM=2; sh main.mjs'",
@@ -211,15 +214,18 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  it.each(["--trace-gc-nvp missing.mjs", "--unknown-option main.mjs -c"])(
-    "does not skip required review when the script cannot be pinned for node %s",
-    async (args) => {
-      allowNodeChain();
-      const command = "echo start && node " + args;
-      expect((await makeTool("ask").execute("unsafe", { command })).details.status).toBe("failed");
-      expect(spawn).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "--trace-gc-nvp missing.mjs",
+    "--unknown-option main.mjs -c",
+    "--import=./init.mjs main.mjs",
+  ])("does not skip required review when the script cannot be pinned for node %s", async (args) => {
+    allowNodeChain();
+    fs.writeFileSync(path.join(root, "init.mjs"), "");
+    fs.writeFileSync(path.join(root, "main.mjs"), "");
+    const command = "echo start && node " + args;
+    expect((await makeTool("ask").execute("unsafe", { command })).details.status).toBe("failed");
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);

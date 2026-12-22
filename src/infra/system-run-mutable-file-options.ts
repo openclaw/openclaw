@@ -120,6 +120,8 @@ const NODE_VALUE_OPTIONS = new Set([
   "--heap-prof-interval",
   "--diagnostic-dir",
   "--input-type",
+  "--inspect-port",
+  "--debug-port",
   "--unhandled-rejections",
   "--stack-trace-limit",
   "--max-http-header-size",
@@ -149,7 +151,12 @@ const NODE_SCRIPT_FLAGS = new Set([
 
 export function resolveNodeEntry(
   argv: string[],
-): { argvIndex: number; check: boolean } | "command-text" | "unknown-option" | null {
+):
+  | { argvIndex: number; check: boolean }
+  | "command-text"
+  | "unknown-option"
+  | "additional-load"
+  | null {
   let text = false;
   let check = false;
   for (let i = 1; i < argv.length; i++) {
@@ -171,7 +178,10 @@ export function resolveNodeEntry(
       continue;
     }
     const kind = runtimeOptionKind(option, false);
-    if (kind === "module" || NODE_STARTUP_OPTIONS.has(option)) {
+    if (kind === "module") {
+      return "additional-load";
+    }
+    if (NODE_STARTUP_OPTIONS.has(option)) {
       return null;
     }
     if (["-e", "--eval", "-p", "--print"].includes(option)) {

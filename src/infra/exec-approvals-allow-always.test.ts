@@ -9,6 +9,7 @@ import {
   makeMockExecutableResolution,
   makePathEnv,
   makeExecApprovalsTempDir,
+  simulateInstalledShell,
 } from "./exec-approvals-test-helpers.js";
 import {
   analyzeArgvCommand,
@@ -434,6 +435,8 @@ it.skipIf(process.platform === "win32")(
     const script = fs.realpathSync(f.write("~/job.ps1"));
     const file = ["-File", "~/job.ps1", "tail"];
     const argv = [pwsh, "-NoProfile", ...file];
+    expect(await f.patterns(await f.analyze(argv))).toEqual([]);
+    simulateInstalledShell(pwsh);
     const analysis = await f.analyze(argv);
     const entries = [{ pattern: script, argPattern: f.hash([script, "tail"]) }];
     expect(await f.patterns(analysis)).toEqual(entries);
@@ -446,7 +449,9 @@ it.skipIf(process.platform === "win32")(
       expect(await f.allowed(moved, entries)).toBe(false);
       await f.reject(`pwsh -NoProfile ${flag} /other -File '~/job.ps1' tail`, entries);
       expect(
-        await f.allowed(moved, [{ pattern: fs.realpathSync(pwsh), argPattern: f.hash(switched) }]),
+        await f.allowed(moved, [
+          { pattern: await fs.promises.realpath(pwsh), argPattern: f.hash(switched) },
+        ]),
       ).toBe(true);
     }
   },
