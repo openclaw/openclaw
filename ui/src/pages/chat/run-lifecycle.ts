@@ -42,7 +42,6 @@ import {
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { bindWorkingStart } from "./chat-progress.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -216,7 +215,7 @@ export function adoptStartedChatRun(
   setChatRunOwner(host, runId);
   if (!adoptedStream) {
     host.chatStream = "";
-    host.chatStreamStartedAt = bindWorkingStart(host, runId, startedAt);
+    host.chatStreamStartedAt = startedAt;
   }
 }
 

@@ -52,7 +52,6 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
-import { bindWorkingStart, isSubmitting } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -204,14 +203,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,
     };
-    const sending = state.chatQueue.find(isSubmitting);
-    const row = selectedSession?.status === "running" && selectedSession.endedAt == null && selectedSession.activeRunIds?.length === 1 && selectedSession.startedAt ? selectedSession : null;
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: state.chatRunId ?? sending?.sendRunId ?? sending?.pendingRunId,
+      localRunId: state.chatRunId,
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
-    }) ?? row?.activeRunIds?.[0] ?? null;
-    const start = projectionRunId && !catalog ? bindWorkingStart(state, projectionRunId, undefined, row?.activeRunIds?.[0] === projectionRunId ? row.startedAt : undefined) : null;
+    });
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -516,7 +512,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: start,
+      streamStartedAt: catalog ? null : state.chatStreamStartedAt,
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,

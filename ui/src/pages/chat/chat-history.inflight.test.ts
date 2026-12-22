@@ -733,35 +733,6 @@ it("does not resurrect delayed history after a newer intervening run completes",
   expect(state).toMatchObject({ chatRunId: null, chatStream: null });
 });
 
-it("keeps roster time through a delta until history invalidates or confirms it", async () => {
-  const history = activeHistory("live");
-  history.inFlightRun = undefined;
-  history.sessionInfo!.startedAt = 25_000;
-  const state = createState(history);
-  await loadChatHistory(state);
-  assistant(state, "live", "Checking");
-  expect(state.chatStreamStartedAt).toBe(25_000);
-  delete history.sessionInfo!.startedAt;
-  await loadChatHistory(state);
-  expect(state.chatStreamStartedAt).toBeNull();
-  history.inFlightRun = { runId: "live", text: "", startedAt: 95_000 };
-  await loadChatHistory(state);
-  delete history.inFlightRun.startedAt;
-  await loadChatHistory(state);
-  expect(state.chatStreamStartedAt).toBe(95_000);
-});
-
-it("preserves submission time after dequeue and a later snapshot", async () => {
-  const history = activeHistory("live");
-  const state = createState(history);
-  state.chatQueue = [{ id: "prompt", text: "Check", pendingRunId: "live", createdAt: 100 }];
-  adoptStartedChatRun(state, "live", 200);
-  state.chatQueue = [];
-  history.inFlightRun!.startedAt = 300;
-  await loadChatHistory(state);
-  expect(state.chatStreamStartedAt).toBe(100);
-});
-
 it("retains newer live startup progress through delayed history", async () => {
   const history = activeHistory("run-live");
   history.inFlightRun!.events = [event(2, "run_status", { phase: "naming_worktree" })];

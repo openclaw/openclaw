@@ -21,7 +21,6 @@ import {
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
-import { bindWorkingStart } from "./chat-progress.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -491,7 +490,7 @@ export function handleChatGatewayEvent(
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
-      state.chatStreamStartedAt = bindWorkingStart(state, payload.runId) ?? Date.now();
+      state.chatStreamStartedAt ??= Date.now();
     }
   }
 

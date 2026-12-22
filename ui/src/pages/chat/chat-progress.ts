@@ -2,12 +2,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
-import type {
-  ChatGuardianNotice,
-  ChatItem,
-  ChatQueueItem,
-  ChatStreamSegment,
-} from "../../lib/chat/chat-types.ts";
+import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
@@ -56,38 +51,8 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<
-  string,
-  WorkingProgress & { rowRunId: string | null; observed: boolean }
->();
-const clocks = new Map<string, {runId: string; startedAt: number; provisional: boolean}>();
-
-function validRunStart(...values: unknown[]) {
-  const now = Date.now();
-  const times = values.filter((v): v is number => typeof v === "number" && v > 0 && v <= now);
-  return times.length ? Math.min(...times) : null;
-}
-
-export function bindWorkingStart(
-  host: { sessionKey: string; chatQueue?: readonly ChatQueueItem[] },
-  runId: string, start?: number, roster?: number | null,
-) {
-  const { sessionKey } = host;
-  const cached = clocks.get(sessionKey);
-  const prior = cached?.runId === runId ? cached : undefined;
-  const send = host.chatQueue?.find(item => (item.sendRunId ?? item.pendingRunId) === runId);
-  const owned = validRunStart(start, send?.createdAt, prior?.provisional ? null : prior?.startedAt);
-  const startedAt = owned ?? validRunStart(roster === undefined ? prior?.startedAt : roster);
-  if (startedAt) {
-    setSessionCacheValue(clocks, sessionKey, { runId, startedAt, provisional: !owned });
-  } else {
-    clocks.delete(sessionKey);
-  }
-  return startedAt;
-}
-
+const workingProgressBySession = new Map<string, WorkingProgress>();
 const idleObservedAtBySession = new Map<string, number>();
-
 let anonymousWorkingProgressId = 0;
 
 export function buildGuardianNoticeItem(
@@ -232,7 +197,10 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
     hasInlineSubmission(item) &&
-    (item.sendState === "waiting-model" || isSubmitting(item) || isQueuedSendInlineState(item))
+    (item.sendState === "waiting-model" ||
+      item.sendState === "submitting" ||
+      item.sendState === "sending" ||
+      isQueuedSendInlineState(item))
   );
 }
 
@@ -241,67 +209,77 @@ export function resolveWorkingProgress(
   runId: string | null,
   streamStartedAt: number | null,
   queue: ChatQueueItem[],
-  streamSegments: Omit<ChatStreamSegment, "text">[],
+  streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
-  const submitted = visibleSends.find(isSubmitting);
-  const queued = submitted ?? visibleSends.find((item) => !isQueuedSendInlineState(item));
-  const queuedId = queued?.sendRunId ?? queued?.pendingRunId;
-  const idle = runId ? undefined : getSessionCacheValue(idleObservedAtBySession, sessionKey);
-  const activity = [
-    ...toolMessages.map((message) => {
-      const tool = asRecord(message);
-      return { runId: tool?.runId, ts: tool?.["__openclawToolStreamReceivedAt"], receipt: true };
-    }),
-    ...streamSegments,
-  ].filter(({ ts }) => idle === undefined || (typeof ts === "number" && ts > idle));
-  const last = activity.findLast((item) => typeof item.runId === "string" && item.runId)?.runId;
-  const id =
-    runId ?? (submitted && queuedId) ?? (typeof last === "string" ? last : queuedId) ?? null;
+  const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
+  const queuedProgress =
+    pendingSends.find((item) => item.sendState === "submitting" || item.sendState === "sending") ??
+    pendingSends[0];
+  const queuedRunId = queuedProgress?.sendRunId ?? queuedProgress?.pendingRunId;
+  const idleObservedAt = runId
+    ? undefined
+    : getSessionCacheValue(idleObservedAtBySession, sessionKey);
+  const observedSinceIdle = (at: unknown) =>
+    idleObservedAt === undefined || (typeof at === "number" && at > idleObservedAt);
+  const currentSegments = streamSegments.filter((segment) => observedSinceIdle(segment.ts));
+  const toolProgress = toolMessages
+    .map(asRecord)
+    .filter((message) => observedSinceIdle(message?.["__openclawToolStreamReceivedAt"]));
+  const segmentRunId = currentSegments
+    .map((segment) => segment.runId)
+    .findLast(
+      (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
+    );
+  const toolRunId = toolProgress
+    .map((message) => message?.runId)
+    .findLast(
+      (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
+    );
+  const submittedRunId =
+    queuedProgress?.sendState === "submitting" || queuedProgress?.sendState === "sending"
+      ? queuedRunId
+      : undefined;
+  const explicitRunId = runId ?? submittedRunId ?? segmentRunId ?? toolRunId ?? queuedRunId;
   const cached = workingProgressBySession.get(sessionKey);
-  const rowRunId = id ?? cached?.rowRunId ?? null;
+  const compatibleCached =
+    cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
+  const candidates = [
+    compatibleCached?.startedAt,
+    streamStartedAt,
+    ...visibleSends
+      .filter(
+        (item) =>
+          item.id !== placementTurnId || streamStartedAt === null || isQueuedSendInlineState(item),
+      )
+      .filter((item) =>
+        explicitRunId
+          ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
+          : item === queuedProgress,
+      )
+      .map((item) => item.createdAt),
+    ...currentSegments
+      .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
+      .map((segment) => segment.ts),
+    ...toolProgress
+      .filter((message) => !explicitRunId || message?.runId === explicitRunId)
+      .map((message) => message?.["__openclawToolStreamReceivedAt"]),
+  ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  const startedAt = candidates.length > 0 ? Math.min(...candidates) : Date.now();
   const key =
-    (!cached?.rowRunId || cached.rowRunId === rowRunId ? cached?.key : undefined) ??
+    compatibleCached?.key ??
     `stream-working:${JSON.stringify([
       sessionKey,
-      id ?? `anonymous-${++anonymousWorkingProgressId}`,
+      explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  const clock = clocks.get(sessionKey);
-  const provisional = clock?.runId === id && clock.provisional && clock.startedAt === streamStartedAt;
-  const previous = cached?.runId === id ? cached : undefined;
-  const stream =
-    runId || !id || placementTurnId === queued?.id ? validRunStart(streamStartedAt) : null;
-  const authoritativeStream = provisional ? null : stream;
-  let start = validRunStart(previous?.observed ? null : previous?.startedAt, authoritativeStream);
-  for (const item of visibleSends) {
-    if (item.id === placementTurnId && authoritativeStream && !isQueuedSendInlineState(item)) {
-      continue;
-    }
-    if (id ? (item.sendRunId ?? item.pendingRunId) === id : item === queued) {
-      start = validRunStart(start, item.createdAt);
-    }
-  }
-  let observedAt = previous?.startedAt ?? Date.now();
-  for (const item of activity) {
-    if (id && item.runId !== id) {
-      continue;
-    }
-    if ("receipt" in item || item.toolCallId || item.itemId || item.persisted) {
-      observedAt = Math.min(observedAt, validRunStart(item.ts) ?? observedAt);
-    } else {
-      start = validRunStart(start, item.ts);
-    }
-  }
-  const progress = { key, runId: id, startedAt: start ?? observedAt };
-  const entry = { ...progress, rowRunId, observed: !start };
-  setSessionCacheValue(workingProgressBySession, sessionKey, entry);
-  return { key, runId: id, startedAt: start ?? stream ?? observedAt };
-}
-
-export function isSubmitting(item: ChatQueueItem) {
-  return item.sendState === "submitting" || item.sendState === "sending";
+  setSessionCacheValue(workingProgressBySession, sessionKey, {
+    key,
+    runId: explicitRunId ?? compatibleCached?.runId ?? null,
+    startedAt,
+  });
+  return { key, runId: explicitRunId ?? compatibleCached?.runId ?? null, startedAt };
 }
 
 export function clearWorkingProgress(sessionKey: string): void {
@@ -310,7 +288,6 @@ export function clearWorkingProgress(sessionKey: string): void {
 }
 
 export function resetWorkingProgress(): void {
-  clocks.clear();
   workingProgressBySession.clear();
   idleObservedAtBySession.clear();
   anonymousWorkingProgressId = 0;

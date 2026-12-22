@@ -7,7 +7,7 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
-import { bindWorkingStart, isContextCompactionMessage } from "./chat-progress.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -102,9 +102,13 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const activeRunIds = sessionInfo?.activeRunIds;
+  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
+    ? sessionInfo.activeRunIds
+    : undefined;
   const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
-  const inFlightRunId = run?.runId?.trim() ?? soleActiveRunId;
+  const inFlightRunId =
+    run?.runId?.trim() ??
+    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
   if (!inFlightRunId) {
     if (
       !sessionInfo ||
@@ -229,9 +233,9 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(state, inFlightRunId, run?.startedAt ?? 0);
+    adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
-  if (state.chatRunId !== inFlightRunId) {
+  if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
   const live = runProjectionsBeforeApply[inFlightRunId];
@@ -242,6 +246,4 @@ export function applyHistoryRun(
     replacesOwnedRun || previousRunProjections[inFlightRunId]?.message === live?.message,
     observedRunActivity,
   );
-  const row = soleActiveRunId === inFlightRunId && sessionInfo?.status === "running" && sessionInfo.endedAt == null;
-  state.chatStreamStartedAt = bindWorkingStart(state, inFlightRunId, run?.startedAt, row ? sessionInfo.startedAt ?? null : null);
 }
