@@ -37,6 +37,7 @@ export type InitSessionLifecycleMutation = {
   sessionKey: string;
   lifecycleRevision?: string;
   resetTriggered: boolean;
+  endReason: NonNullable<import("../../agents/harness/types.js").AgentHarnessResetParams["reason"]>;
 };
 export type InitSessionStateAttemptOutcome =
   | { kind: "complete"; result: SessionInitResult }
