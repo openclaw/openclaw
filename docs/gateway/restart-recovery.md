@@ -565,6 +565,7 @@ prove that a reply reached its channel.
 - Deleted or archived sessions, and sessions whose requester cannot be admitted.
 - Gateway terminal PTYs and background OS processes.
 - Legacy inference queue entries or settled old execution-recovery records.
+- Queued `sessions_send` messages can be dropped after `accepted`. The sending chat gets one note naming the target, visible next turn without starting one. If that chat no longer exists, only the Gateway log records the drop.
 - Live `sessions_send` peer exchanges: restart does not restore a peer sender or
   start a model turn from a saved completion. The running root's resume input
   inspects pending child or peer work.
