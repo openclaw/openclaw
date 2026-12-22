@@ -951,8 +951,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     if (!isBtw) {
       unconfirmedSends.add(sendSelection);
     }
+    let returnedToQueue = false;
     const holdQueueAfterFailedSend = () => {
       if (unconfirmedSends.delete(sendSelection)) {
+        returnedToQueue = input?.restoreFailedSend !== undefined;
         input?.restoreFailedSend?.();
         context.pauseMessageQueue?.(sendSelection);
       }
@@ -965,6 +967,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       });
       chatLog.dropPendingUser(failedRunId);
     };
+    let sendFailed = true;
     try {
       if (!isBtw) {
         if (opts.local === true && state.activeChatRunId) {
@@ -1019,9 +1022,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       const rekeyed = acceptedRunId !== runId;
       const terminalAckStatus = normalizeTerminalChatSendAckStatus(sendResult.status);
       const terminalAck = terminalAckStatus !== undefined;
-      const terminalAckFailure = terminalAck && terminalAckStatus !== "ok";
+      sendFailed = terminalAck && terminalAckStatus !== "ok";
       const current = isCurrentSendViewport();
-      if (terminalAckFailure) {
+      if (sendFailed) {
         holdQueueAfterFailedSend();
       }
       unconfirmedSends.delete(sendSelection);
@@ -1035,7 +1038,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           clearPendingSubmit(state, acceptedRunId);
           consumeCompletedRunForPendingSend?.(acceptedRunId);
         } else if (current) {
-          if (terminalAckFailure) {
+          if (sendFailed) {
             chatLog.addSystem(`btw failed: ${TERMINAL_CHAT_SEND_FAILURE_MESSAGE}`);
           }
           tui.requestRender();
@@ -1091,7 +1094,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (terminalAck) {
         clearPendingSubmit(state, acceptedRunId);
         forgetLocalRunId?.(acceptedRunId);
-        if (terminalAckFailure) {
+        if (sendFailed) {
           dropFailedSend(acceptedRunId);
         }
         if (state.activeChatRunId === acceptedRunId) {
@@ -1101,7 +1104,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!isCurrentSendViewport()) {
           return;
         }
-        if (terminalAckFailure) {
+        if (sendFailed) {
           chatLog.addSystem(`send failed: ${TERMINAL_CHAT_SEND_FAILURE_MESSAGE}`);
           setActivityStatus("error");
         } else if (!state.activeChatRunId && !hasPendingSubmit(state)) {
@@ -1144,9 +1147,6 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         clearPendingSubmit(state, runId);
         dropFailedSend(runId);
-        if (pendingAttachments.length > 0 && !input?.restoreFailedSend) {
-          context.restorePendingAttachments?.(pendingAttachments);
-        }
       }
       const canceled = isAbortError(err);
       chatLog.addSystem(
@@ -1158,6 +1158,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         setActivityStatus(canceled ? "aborted" : "error");
       }
       tui.requestRender();
+    } finally {
+      if (
+        sendFailed &&
+        !returnedToQueue &&
+        pendingAttachments.length > 0 &&
+        (isCurrentSendViewport() || !matchesTuiSessionSelection(state, sendSelection))
+      ) {
+        context.restorePendingAttachments?.(pendingAttachments, text, sendSelection);
+      }
     }
   };
 

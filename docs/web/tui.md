@@ -110,22 +110,22 @@ Press Esc to return to the composer. The question stays pending: type your answe
 
 ## Keyboard shortcuts
 
-| Key                               | Action                                                                                                              |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Enter                             | Send the message                                                                                                    |
-| Ctrl+Enter, or Ctrl+X then Ctrl+S | Stop the active run and send the next queued item                                                                   |
-| Up                                | On the first line, edit queued messages; otherwise recall input history                                             |
-| Shift+Enter or Ctrl+J             | Insert a new line                                                                                                   |
-| Ctrl+V or Alt+V                   | Paste an image from the clipboard                                                                                   |
-| Backspace                         | On an empty prompt, remove the last attached image                                                                  |
-| Esc                               | Collapse an open question, or stop the active run and the subagents it started. `/stop` also stops older subagents. |
-| Ctrl+C                            | Clear the input; press twice to exit                                                                                |
-| Ctrl+D                            | Exit                                                                                                                |
-| Ctrl+L                            | Model picker                                                                                                        |
-| Ctrl+G                            | Agent picker                                                                                                        |
-| Ctrl+P                            | Session picker                                                                                                      |
-| Ctrl+O                            | Expand or collapse tool output                                                                                      |
-| Ctrl+T                            | Show or hide thinking                                                                                               |
+| Key                               | Action                                                                                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Enter                             | Send the message                                                                                                                                             |
+| Ctrl+Enter, or Ctrl+X then Ctrl+S | Stop the active run and send the next queued item                                                                                                            |
+| Up                                | In an empty draft after an interrupted send, restore the earlier message and images. On the first line, edit queued messages; otherwise recall input history |
+| Shift+Enter or Ctrl+J             | Insert a new line                                                                                                                                            |
+| Ctrl+V or Alt+V                   | Paste an image from the clipboard                                                                                                                            |
+| Backspace                         | On an empty prompt, remove the last attached image                                                                                                           |
+| Esc                               | Collapse an open question, or stop the active run and the subagents it started. `/stop` also stops older subagents.                                          |
+| Ctrl+C                            | Clear the input; press twice to exit                                                                                                                         |
+| Ctrl+D                            | Exit                                                                                                                                                         |
+| Ctrl+L                            | Model picker                                                                                                                                                 |
+| Ctrl+G                            | Agent picker                                                                                                                                                 |
+| Ctrl+P                            | Session picker                                                                                                                                               |
+| Ctrl+O                            | Expand or collapse tool output                                                                                                                               |
+| Ctrl+T                            | Show or hide thinking                                                                                                                                        |
 
 To attach a local PNG, JPEG, WebP, or GIF, drag it into the terminal, paste its path, or use `/attach <path>`.
 If you press Enter while an image is loading, press Esc to cancel the paste and restore your unsent text.

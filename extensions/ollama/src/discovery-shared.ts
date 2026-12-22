@@ -143,7 +143,7 @@ function readOllamaHostname(baseUrl: string): string | undefined {
   return host?.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
-function hasExplicitRemoteOllamaApiProvider(
+export function hasExplicitRemoteOllamaApiProvider(
   providers: Record<string, Partial<ModelProviderConfig> | undefined> | undefined,
 ): boolean {
   if (!providers) {

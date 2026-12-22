@@ -477,9 +477,24 @@ describe("tui command handlers", () => {
     });
   });
 
+  const pendingImage = {
+    id: "img-1",
+    type: "image" as const,
+    mimeType: "image/png" as const,
+    fileName: "capture.png",
+    content: "aW1hZ2U=",
+    origin: "file" as const,
+    sizeBytes: 5,
+    width: 1,
+    height: 1,
+  };
+
   it.each([false, true])("stale send ACK (rejected=%s)", async (rejected) => {
     const deferred = createDeferred<{ runId: string; status: string }>();
+    const restorePendingAttachments = vi.fn();
     const h = createHarness({
+      takePendingAttachments: () => [pendingImage],
+      restorePendingAttachments,
       currentSessionId: rejected ? null : "old-session",
       sendChat: vi.fn(() => deferred.promise),
     });
@@ -521,7 +536,13 @@ describe("tui command handlers", () => {
     expect(h.forgetLocalRunId).toHaveBeenCalledWith(localRunId);
     if (rejected) {
       expect(h.dropPendingUser).not.toHaveBeenCalled();
+      expectCall(restorePendingAttachments, [
+        [pendingImage],
+        "old prompt",
+        { agentId: "main", sessionKey: "agent:main:main" },
+      ]);
     } else {
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
       expect(h.state.activeChatRunId).toBe("new-active");
       expect(h.loadHistory).not.toHaveBeenCalled();
       expect(h.setActivityStatus).toHaveBeenCalledExactlyOnceWith("sending");
@@ -537,11 +558,18 @@ describe("tui command handlers", () => {
     const loadHistory = vi.fn<() => Promise<void>>(async () => {
       h.addSystem.mockClear();
     });
-    const h = createHarness({ sendChat, loadHistory });
+    const restorePendingAttachments = vi.fn();
+    const h = createHarness({
+      sendChat,
+      loadHistory,
+      takePendingAttachments: () => [pendingImage],
+      restorePendingAttachments,
+    });
     await h.handleCommand("hello");
     expect(h.state.pendingSubmit).toBeNull();
     expect(h.loadHistory).toHaveBeenCalledOnce();
     if (status === "timeout") {
+      expect(restorePendingAttachments).toHaveBeenCalledOnce();
       const sentRunId = (firstMockArg(sendChat, "sendChat") as { runId: string }).runId;
       expect(h.dropPendingUser).toHaveBeenCalledWith("accepted-failed-run");
       expect(h.rekeyPendingUser).toHaveBeenCalledWith(sentRunId, "accepted-failed-run");
@@ -549,6 +577,7 @@ describe("tui command handlers", () => {
       expectCall(h.addSystem, ["send failed: Chat failed before the run started; try again."]);
       expect(h.setActivityStatus).toHaveBeenLastCalledWith("error");
     } else {
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
       expect(h.dropPendingUser).not.toHaveBeenCalled();
       expect(h.state.sessionProjection?.entries).toHaveLength(1);
       expect(h.setActivityStatus).toHaveBeenLastCalledWith("idle", "completed");
@@ -1225,17 +1254,6 @@ describe("tui command handlers", () => {
   });
 
   it("does not consume editor pending attachments for automatic sends or slash commands", async () => {
-    const pendingImage = {
-      id: "img-1",
-      type: "image" as const,
-      mimeType: "image/png" as const,
-      fileName: "capture.png",
-      content: "aW1hZ2U=",
-      origin: "file" as const,
-      sizeBytes: 5,
-      width: 1,
-      height: 1,
-    };
     const takePendingAttachments = vi.fn(() => [pendingImage]);
     const harness = createHarness({
       opts: { message: "delayed startup prompt" },
@@ -1339,6 +1357,24 @@ describe("tui command handlers", () => {
     await sending;
     expect(restoreFailedSend).not.toHaveBeenCalled();
     expect(pauseMessageQueue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the images of a queued message stopped by /stop as a draft", async () => {
+    const restorePendingAttachments = vi.fn();
+    const restoreFailedSend = vi.fn();
+    const image = { fileName: "shot.png", mimeType: "image/png", content: "AA==" } as never;
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({ restorePendingAttachments, sendChat: vi.fn(() => ack.promise) });
+    const sending = h.sendMessage("look", undefined, { attachments: [image], restoreFailedSend });
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+    expect(restorePendingAttachments).toHaveBeenCalledExactlyOnceWith(
+      [image],
+      "look",
+      expect.objectContaining({ sessionKey: h.state.currentSessionKey }),
+    );
   });
 
   it("keeps an unconfirmed message when another session is stopped", async () => {

@@ -844,6 +844,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
           kind,
           type: kind === "page" ? "meeting" : "decision",
           title: "Fictional garden notes",
+          assertionOrigin: kind === "claim" ? "user_belief" : undefined,
           path: "fictional-garden.md",
           hash: "b".repeat(64),
           revision: 1,
@@ -860,6 +861,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     },
   );
   await shows("Fictional garden notes");
+  expect($(".knowledge-content")?.textContent).not.toMatch(/Learned in|Session not recorded/);
   const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";
   const citation = $(".knowledge-evidence .knowledge-source-reference")?.closest("figure");
   expect([

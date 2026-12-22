@@ -392,6 +392,7 @@ export function registerGatewayCli(program: Command) {
               timeoutMs: parseTimeoutMsWithFallback(rpcOpts.timeout, 10_000, {
                 invalidType: "error",
               }),
+              ...(rpcOpts.url ? { url: rpcOpts.url } : {}),
               token: rpcOpts.token,
               password: rpcOpts.password,
               localPortOverride: rpcOpts.localPortOverride,
