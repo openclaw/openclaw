@@ -101,14 +101,13 @@ above the composer. You cannot send messages until the move succeeds.
 
 ## New session names
 
-OpenClaw names a session from your first message, in the language you wrote it in. To
-do this, it sends up to 1,000 characters to the agent's
-[utility model](/gateway/config-agents/models) while you type. It sends no attachments.
-Incognito sessions and slash commands are not named this way.
+While you type, the [utility model](/gateway/config-agents/models) can suggest a title
+in your language from up to 1,000 characters, without attachments. Incognito and
+slash commands skip draft naming.
 
-If naming fails, you see a shortened first message or "New session", and the next
-message tries again. A saved title does not change by itself. To change it, use
-**Rename**.
+For [brief openings](/concepts/session#how-messages-are-routed), the sidebar shows
+your message until the first reply helps name the chat. If naming fails, the next
+message retries. Saved titles change only with **Rename**.
 
 New worktree branches use the session title, or a two-word random name. Names you enter
 yourself are kept.
