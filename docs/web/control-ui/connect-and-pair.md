@@ -29,7 +29,7 @@ old device token does not replace browser pairing.
 
 ## Device pairing (first connection)
 
-After gateway auth succeeds, connecting from a new browser or device usually requires a **one-time pairing approval**, shown as `disconnected (1008): pairing required`. On the Gateway host, `openclaw dashboard` is the preferred owner path: it opens a short-lived, single-use pairing link and leaves that exact signed browser with a durable administrator credential. Opening a fresh link in the same browser also repairs a previously limited credential; another browser profile cannot inherit or replay the grant.
+After authentication, new browsers or devices usually need **one-time pairing approval** (`disconnected (1008): pairing required`). Owners should run `openclaw dashboard` on the Gateway host. Its short-lived, single-use link grants that signed browser a persistent administrator credential or repairs limited access. Other profiles cannot inherit or replay it.
 
 <Steps>
   <Step title="List pending requests">
@@ -46,7 +46,7 @@ After gateway auth succeeds, connecting from a new browser or device usually req
 
 <a id="sign-in-with-the-gateway-secret" />
 
-If the Gateway runs under a named CLI profile, use that profile on the host. For example, for a Gateway started with `--profile work`, run `openclaw --profile work devices approve <requestId>` to approve the browser or `openclaw --profile work gateway auth-token --show` to retrieve its token. Without `--profile`, a fresh shell targets the default profile.
+Match the Gateway’s CLI profile on the host. For `--profile work`, approve with `openclaw --profile work devices approve <requestId>` or retrieve the token with `openclaw --profile work gateway auth-token --show`. Without `--profile`, fresh shells target the default profile.
 
 Keep the page open while approval is pending. It waits for the decision and connects on its own once the request is approved; **Check now** lets you retry immediately.
 
@@ -189,9 +189,9 @@ The Control UI uses these scope-gated Gateway methods to register and test brows
 - `push.web.vapidPublicKey` fetches the active VAPID public key.
 - `push.web.subscribe` registers an `endpoint` plus `keys.p256dh`/`keys.auth`; the Gateway binds it to the authenticated browser device and current user profile.
 - `push.web.unsubscribe` removes a registered endpoint.
-- `push.web.test` sends a test notification to registered browser subscriptions.
+- `push.web.test` sends a test notification to all registered browsers that still have access. Reconnect older browsers to the Control UI to link their subscriptions to a device.
 
-Pending exec and plugin approvals also trigger Web Push. Approval delivery is narrower than `push.web.test`: the Gateway targets only bound subscriptions whose paired device, current operator token, profile role, and approval visibility still authorize the request. Legacy unbound subscriptions stay test-only until the Control UI reconnects and reconciles them. Push payloads contain generic text and an authenticated `/approve/<approvalId>` link, not approval details.
+Pending exec and plugin approvals also trigger Web Push. Approval delivery is narrower than `push.web.test`: the Gateway targets only bound subscriptions whose paired device, current operator token, profile role, and approval visibility still authorize the request. Push payloads contain generic text and an authenticated `/approve/<approvalId>` link, not approval details.
 
 <Note>
 Web Push is independent of the iOS APNS relay path (see [Configuration](/gateway/configuration) for relay-backed push) and the `push.test` method, which targets native mobile pairing.

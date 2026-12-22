@@ -5,6 +5,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { resolveUserPath } from "../utils.js";
 import {
+  createInactiveAdmittedRunError,
   readAdmittedRunOperatorAuthority,
   readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
@@ -126,7 +127,10 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
     ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
     : undefined;
   if (params.admittedRunContext && !assertRunCurrent) {
-    throw new Error("Sandbox preparation requires an active admitted run");
+    throw createInactiveAdmittedRunError(
+      params.admittedRunContext,
+      "Sandbox preparation requires an active admitted run",
+    );
   }
   const assertCurrent = composeSessionSourceAssertion([assertRunCurrent], (assertSource) => {
     params.abortSignal?.throwIfAborted();

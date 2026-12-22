@@ -11,23 +11,26 @@ extension GatewayLaunchAgentManager {
         let isLocalGateway: Bool
         let updateSelection: CLIInstallPolicy.ManagedUpdateSelection
 
-        func currentError() -> String? {
-            guard let current = try? GatewayLaunchAgentManager.serviceDefinitionDigest(
-                plist: self.plist, environment: self.environment, wrapper: self.wrapper),
-                current == self.definition
-            else { return "The Gateway service changed before dispatch; retry." }
-            return nil
+        private var currentDefinition: ServiceDefinitionDigest? {
+            try? GatewayLaunchAgentManager.serviceDefinitionDigest(
+                plist: self.plist, environment: self.environment, wrapper: self.wrapper)
         }
 
-        var afterUninstall: Self {
+        func currentError() -> String? {
+            self.currentDefinition == self.definition ? nil : "The Gateway service changed before dispatch; retry."
+        }
+
+        var afterUninstall: Self? {
+            guard let current = self.currentDefinition,
+                  current.matchesUninstall(of: self.definition) else { return nil }
             var authority = self
-            authority.definition = self.definition.withoutPlist
+            authority.definition = current
             return authority
         }
     }
 
     struct ServiceDefinitionDigest: Equatable, Sendable {
-        private(set) var plist: String?
+        let plist: String?
         let environment: String?
         let wrapper: String?
 
@@ -40,10 +43,11 @@ extension GatewayLaunchAgentManager {
             self.wrapper = wrapper.map(digest)
         }
 
-        var withoutPlist: Self {
-            var definition = self
-            definition.plist = nil
-            return definition
+        func matchesUninstall(of original: Self) -> Bool {
+            guard self.plist == nil else { return false }
+            if self.environment == original.environment, self.wrapper == original.wrapper { return true }
+            return original.plist != nil && original.environment != nil && original.wrapper != nil &&
+                self.environment == nil && self.wrapper == nil
         }
     }
 
@@ -157,13 +161,12 @@ extension GatewayLaunchAgentManager {
         profile: AppProfile = .current) throws -> InstalledServiceCLI
     {
         var cli = retained
-        let authority = try cli.serviceAuthority?.afterUninstall ?? self.gatewayServiceAuthority(
+        let authority = try cli.serviceAuthority ?? self.gatewayServiceAuthority(
             stateDirectory: stateDirectory, profile: profile)
-        guard authority.definition.plist == nil,
-              authority.currentError() == nil,
+        guard let resumed = authority.afterUninstall,
               self.serviceCommandPathError(for: cli) == nil
         else { throw GatewayHostingError(message: "The retained Gateway service changed; retry.") }
-        cli.serviceAuthority = authority
+        cli.serviceAuthority = resumed
         return cli
     }
 }

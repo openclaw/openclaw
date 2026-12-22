@@ -21,6 +21,7 @@ import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
+import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -969,6 +970,23 @@ export async function removeStateAndLinkedPaths(
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
+  const resetLoginItems = async () => {
+    if (process.platform !== "win32" || opts?.preserveInstallation !== "cli") {
+      return [];
+    }
+    const env = { ...(cleanup.env ?? process.env), OPENCLAW_STATE_DIR: requestedStateDir };
+    const scriptPath = resolveTaskScriptPath(env);
+    if (!isPathInside(requestedStateDir, scriptPath)) {
+      return [];
+    }
+    const entries = await managedGatewayStartupEntries(env, scriptPath);
+    if (!entries) {
+      throw new Error(
+        "OpenClaw couldn’t verify the Windows login item. Check the Gateway launcher in your Startup folder before resetting.",
+      );
+    }
+    return entries;
+  };
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
     const stateEntry = await captureCleanupPath(stateDir);
@@ -1009,6 +1027,9 @@ export async function removeStateAndLinkedPaths(
           terminalText`[dry-run] remove completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      runtime.log(terminalText`[dry-run] remove Windows login item ${shortenHomeInString(file)}`);
     }
     const stateRemoval = await removePathPreserving(
       preservePaths.length > 0 || preserveEntries.length > 0 ? stateDir : cleanup.stateDir,
@@ -1127,6 +1148,10 @@ export async function removeStateAndLinkedPaths(
           terminalText`Removed completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      admission.assertCurrent();
+      await fs.unlink(file);
     }
     await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     await assertSelectedCleanupEntriesCurrent(selected);

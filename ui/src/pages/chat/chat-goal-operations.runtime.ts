@@ -9,7 +9,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
-  chatGoalOperations,
   chatGoalPending,
   currentChatGoalSession,
   mutateChatGoal,
@@ -34,7 +33,6 @@ export async function executeChatGoalOperation(
     sessionId: string;
     rowAgentId: string | undefined;
     targetIsCurrent: () => boolean;
-    operations: ReturnType<typeof chatGoalOperations>;
   },
 ): Promise<boolean> {
   const { client, params, sessionKey, sessionId, rowAgentId, targetIsCurrent } = operation;
@@ -90,13 +88,12 @@ export async function executeChatGoalOperation(
     if (rowAgentId) {
       host.sessions.patchRowLocal(
         row.key,
-        { goal: result.goal },
+        { goal: result.goal, ...(result.goal?.status !== "active" && { goalRunState: undefined }) },
         { agentId: rowAgentId, sessionId },
       );
     }
     if (result.status === "started" && result.runId) {
       adoptStartedChatRun(host, result.runId, Date.now());
-      operation.operations.recordStartedExecution(params.goalId, result.runId, targetIsCurrent);
     }
   }
   return true;
