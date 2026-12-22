@@ -546,32 +546,35 @@ describe("models.authStatus", () => {
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
   });
 
-  it("reports a rejected setup key to readers when the working account is outside the order", async () => {
+  it("reports rejection only for the effective setup key without exposing account details", async () => {
     await useRealHealth();
-    const provider = "anthropic";
+    const key = {
+      type: "api_key",
+      provider: "anthropic",
+      key: "rejected",
+      setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
+    } as const;
     setPreparedAuthStore({
       version: 1,
       profiles: {
-        saved: {
-          type: "api_key",
-          provider,
-          key: "rejected",
-          setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
-        },
-        other: { type: "api_key", provider, key: "working" },
+        saved: key,
+        other: { type: "api_key", provider: key.provider, key: "working" },
+        excluded: { ...key, key: "other" },
       },
       order: { anthropic: ["saved"] },
-      usageStats: { saved: { signInRejected: true } },
+      usageStats: { saved: { signInRejected: true }, excluded: { signInRejected: true } },
     });
     const reader = createOptions({ agentId: "main" }, ["operator.read"]);
     await handler(reader);
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
-    const account = result.providers.find((entry) => entry.provider === provider);
-    expect(account).toMatchObject({ status: "missing", effectiveProfileOrder: ["saved"] });
+    const account = result.providers.find((entry) => entry.provider === key.provider);
+    expect(account?.status).toBe("missing");
     const saved = account?.profiles.find((entry) => entry.profileId === "saved");
     expect(saved?.status).toBe("missing");
     expect(saved).not.toHaveProperty("reconnectRequired");
-    expect(account?.profiles.find((entry) => entry.profileId === "other")?.status).toBe("static");
+    expect(account?.profiles.find((entry) => entry.profileId === "excluded")?.status).toBe(
+      "static",
+    );
   });
 
   it("marks externally supplied profiles and configuration-owned priority", async () => {

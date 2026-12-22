@@ -236,6 +236,7 @@ async function listSavedSetupInferenceCandidates(
     if (!modelRef) {
       continue;
     }
+    const rejected = hasRejectedSetupSignIn(store, profileId);
     candidates.push({
       kind: toSavedAuthSetupKind(profileId),
       ...(choice?.modelTarget ? { modelTarget: choice.modelTarget } : {}),
@@ -244,9 +245,11 @@ async function listSavedSetupInferenceCandidates(
       label: `Saved ${choice?.choiceLabel ?? credential.provider} sign-in`,
       detail: saved?.replacement
         ? "Saved but inactive. Test this sign-in again, then choose whether to activate it."
-        : "Verify this saved sign-in to use it.",
+        : rejected
+          ? "Verify this saved sign-in to use it."
+          : "Verify this saved sign-in to use it. No new sign-in is needed.",
       recommended: false,
-      credentials: !hasRejectedSetupSignIn(store, profileId),
+      credentials: !rejected,
       ...(choice?.icon ? { icon: choice.icon } : {}),
       ...(choice?.website ? { website: choice.website } : {}),
     });

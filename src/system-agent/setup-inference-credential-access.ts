@@ -23,6 +23,7 @@ import type {
   PreparedAuthProfileStoreOwner,
 } from "../agents/auth-profiles/types.js";
 import { recordSetupKeyCheck } from "../agents/auth-profiles/usage.js";
+import { isRejectedApiKeyMessage } from "../agents/failover/message-patterns.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
 import {
@@ -37,16 +38,11 @@ export type SetupCredentialActivationReceipt = {
   assertCurrent: () => void;
 };
 
-export type SetupCredentialCheck = {
-  runtimeCredential?: SetupRuntimeCredential;
-  onAuthRejected: () => Promise<void>;
-};
-
 export async function withPreparedSetupCredentialAccess(
   ctx: StageContext,
   staged: StagedCandidate,
   profileId: string,
-  verify: (check: SetupCredentialCheck) => Promise<ActivateSetupInferenceResult>,
+  verify: (runtimeCredential?: SetupRuntimeCredential) => Promise<ActivateSetupInferenceResult>,
   failure: (
     result: Extract<ActivateSetupInferenceResult, { ok: false }>,
   ) => ActivateSetupInferenceResult,
@@ -57,8 +53,17 @@ export async function withPreparedSetupCredentialAccess(
     const credentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
     const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir);
     const credential = store.profiles[profileId];
-    const onAuthRejected = () =>
-      recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
+    const check = async (runtimeCredential?: SetupRuntimeCredential) => {
+      const result = await verify(runtimeCredential);
+      if (
+        !result.ok &&
+        result.status === "auth" &&
+        isRejectedApiKeyMessage(result.error.replace(/x-api-key/gi, "API key"))
+      ) {
+        await recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
+      }
+      return result;
+    };
     const refInput =
       credential?.type === "api_key"
         ? (credential.keyRef ?? credential.key)
@@ -67,7 +72,7 @@ export async function withPreparedSetupCredentialAccess(
           : undefined;
     const ref = parseSecretRef(refInput, staged.config.secrets?.defaults);
     if (!credential || !ref) {
-      return await verify({ onAuthRejected });
+      return await check();
     }
     const source = structuredClone(credential);
     const { prepareSecretsRuntimeSnapshot } = await import("../secrets/runtime.js");
@@ -113,7 +118,7 @@ export async function withPreparedSetupCredentialAccess(
     }
     const runtimeCredential = { source, materialized, credentialsRevision };
     return await withSetupCredentialAccess({ ...access, runtimeCredential }, () =>
-      verify({ runtimeCredential, onAuthRejected }),
+      check(runtimeCredential),
     );
   });
 }

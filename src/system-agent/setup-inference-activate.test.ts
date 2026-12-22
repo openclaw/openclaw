@@ -630,8 +630,9 @@ describe("setup activation credentials and configuration", () => {
             : "401 invalid_api_key: fixture provider rejected the request",
         );
       });
-      const failure = await setup.activate(codex ? "codex-cli" : "provider-auth");
-      assert.ok(!failure.ok);
+      expect(await setup.activate(codex ? "codex-cli" : "provider-auth")).toMatchObject({
+        ok: false,
+      });
       expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
       let kind: Parameters<typeof setup.activate>[0];
       if (codex) {
@@ -645,8 +646,6 @@ describe("setup activation credentials and configuration", () => {
         const saved = (await setup.detect()).candidates.find((candidate) =>
           candidate.kind.startsWith("saved-auth:"),
         );
-        expect(failure.status).toBe("auth");
-        expect(failure.error).not.toContain("Your sign-in is saved");
         expect(saved).toMatchObject({ modelRef, credentials: false, recommended: false });
         expect(saved?.detail).not.toContain("No new sign-in is needed");
         assert.ok(saved, "Setup did not offer the saved sign-in for retry");
@@ -668,11 +667,9 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
-  it("does not mark a saved key rejected when the runtime omits its account binding", async () => {
+  it("does not reject a saved key for a model permission error", async () => {
     const setup = await fixture({ authMethod: "api_key" });
-    setup.run.mockImplementationOnce((params) =>
-      setup.reply({ ...params, onSuccessfulAuthBinding: undefined }),
-    );
+    setup.run.mockRejectedValueOnce(new Error("403 Forbidden: insufficient permissions"));
     expect(await setup.activate()).toMatchObject({ ok: false, status: "auth" });
     const saved = setup.readProfile();
     assert.ok(saved);

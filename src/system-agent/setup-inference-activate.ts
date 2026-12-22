@@ -5,6 +5,7 @@ import {
   resolveNativeModelPrimary,
 } from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
+import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
@@ -61,7 +62,6 @@ import {
   validateSetupModelTarget,
 } from "./setup-inference-core.js";
 import {
-  type SetupCredentialCheck,
   withPreparedSetupCredentialAccess,
   activatePreparedSetupCredential,
 } from "./setup-inference-credential-access.js";
@@ -313,9 +313,7 @@ async function activateCandidate(
   const staged = await stageCandidate(ctx);
   const failure = (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => ({
     ...result,
-    ...(ctx.effects.credentialsSaved && result.status !== "auth"
-      ? { error: `Your sign-in is saved. ${result.error}` }
-      : {}),
+    ...(ctx.effects.credentialsSaved ? { error: `Your sign-in is saved. ${result.error}` } : {}),
     disposition: "rejected-before-promotion" as const,
   });
   if ("error" in staged) {
@@ -324,8 +322,8 @@ async function activateCandidate(
   await using cache = createPluginCache();
   const prepared = await prepareSetupNativeRuntimeConsent(ctx, staged, cache);
   staged.config = prepared.config;
-  const verify = (check?: SetupCredentialCheck) =>
-    verifyAndActivateCandidate(ctx, staged, failure, cache, prepared.generation, check);
+  const verify = (runtimeCredential?: SetupRuntimeCredential) =>
+    verifyAndActivateCandidate(ctx, staged, failure, cache, prepared.generation, runtimeCredential);
   if (!staged.authProfileId) {
     return await verify();
   }
@@ -346,7 +344,7 @@ async function verifyAndActivateCandidate(
   ) => ActivateSetupInferenceResult,
   cache: PluginCache,
   preparedGeneration: SetupInferencePluginGeneration | undefined,
-  check?: SetupCredentialCheck,
+  runtimeCredential?: SetupRuntimeCredential,
 ): Promise<ActivateSetupInferenceResult> {
   const { params, snapshot, cfg, routeAgentId } = ctx;
   const source = snapshot.sourceConfig;
@@ -502,7 +500,6 @@ async function verifyAndActivateCandidate(
       return await runSetupInferenceTurn({
         route,
         requireExecutionOwner: true,
-        onAuthRejected: check?.onAuthRejected,
         signal: params.signal,
         runtime: params.runtime,
       });
@@ -641,7 +638,7 @@ async function verifyAndActivateCandidate(
       ctx,
       profileId,
       savedCredential,
-      check?.runtimeCredential,
+      runtimeCredential,
       async () => {
         const latest = await readSnapshot();
         const current = latest.runtimeConfig ?? latest.config;
