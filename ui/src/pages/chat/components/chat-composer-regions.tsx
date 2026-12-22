@@ -25,22 +25,12 @@ export function ComposerQueue(view: { composer: ChatComposerProps; showAbortable
     >
       <ChatLazyBoundary>
         <ChatQueue
-          queue={view.composer.queue}
-          displayQueue={view.composer.displayQueue}
-          connected={view.composer.connected}
-          offline={view.composer.offline}
+          {...view.composer}
           canAbort={view.showAbortableUi}
           canRemoveServerQueued={canAct()}
           onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
           onQueueSteer={canAct() ? view.composer.onQueueSteer : undefined}
-          onQueueMove={view.composer.onQueueMove}
-          pausedQueueIds={view.composer.pausedQueueIds}
           onQueueResume={canAct() ? view.composer.onQueueResume : undefined}
-          onQueueClear={view.composer.onQueueClear}
-          queuedEdit={view.composer.queuedEdit}
-          sendShortcut={view.composer.sendShortcut}
-          onQueueRemove={view.composer.onQueueRemove}
-          onQueueCopy={view.composer.onQueueCopy}
         />
       </ChatLazyBoundary>
     </Show>

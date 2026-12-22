@@ -535,6 +535,13 @@ it("loads optional chat copy with its view while keeping admission errors synchr
   expect(manager.t("chat.permissions.tryAgain")).toBe("chat.permissions.tryAgain");
   expect(manager.t("chat.composer.menu.addMcpServer")).toBe("chat.composer.menu.addMcpServer");
 
+  expect(manager.t("chat.queue.clearPaused")).toBe("chat.queue.clearPaused");
+  expect(manager.t("chat.privateDraftReload.keep")).toBe("chat.privateDraftReload.keep");
+  await import("../pages/chat/components/chat-composer-queue.tsx");
+  expect(manager.t("chat.queue.clearPaused")).toBe("Clear paused");
+  expect(manager.t("chat.queue.states.waitingToSend")).toBe("Waiting to send");
+  expect(manager.t("chat.privateDraftReload.keep")).toBe("Keep in this tab");
+
   await import("../pages/chat/components/chat-session-workspace-breadcrumb.tsx");
   expect(manager.t("chat.workspaceFiles.search")).toBe("Search files");
   await import("../pages/chat/components/chat-permission-card.tsx");
