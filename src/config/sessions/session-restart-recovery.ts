@@ -79,3 +79,25 @@ export function hasCompletedRestartDelivery(
     ),
   );
 }
+
+/** Once a restart selection has multiple or unknown owners, later observations cannot restore provenance. */
+export function mergeRestartSource(
+  currentRunId: string | undefined,
+  incomingRunId: string | undefined,
+): string | undefined {
+  return currentRunId === incomingRunId ? currentRunId : undefined;
+}
+
+/** A selected completion is conclusive only without a live lifecycle or conflicting writer. */
+export function hasCompletedRestartSelection(
+  entry: InternalSessionEntry,
+  sourceRunId: string | undefined,
+): boolean {
+  return Boolean(
+    sourceRunId &&
+    entry.status === "done" &&
+    entry.lastRunId === sourceRunId &&
+    !entry.lifecycleRunId &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === sourceRunId),
+  );
+}

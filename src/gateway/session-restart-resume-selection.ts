@@ -7,6 +7,7 @@ import {
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { mergeRestartSource } from "../config/sessions/session-restart-recovery.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
@@ -100,9 +101,10 @@ export async function selectRestartSessions(
       });
     } else {
       // A completion for one owner cannot suppress another owner's work.
-      if (root !== start || existing.sourceRunId !== input.sourceRunId) {
-        existing.sourceRunId = undefined;
-      }
+      existing.sourceRunId = mergeRestartSource(
+        existing.sourceRunId,
+        root === start ? input.sourceRunId : undefined,
+      );
       existing.scheduledAutomation ||= root === start && input.scheduledAutomation;
       existing.needsResume =
         !existing.scheduledAutomation &&

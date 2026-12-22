@@ -15,6 +15,7 @@ import { interruptOrphanedSessionPendingInputs } from "../config/sessions/sessio
 import {
   completedRestartMarker,
   hasCompletedRestartDelivery,
+  hasCompletedRestartSelection,
   prepareLiveRestartResumeMarker,
 } from "../config/sessions/session-restart-recovery.js";
 import {
@@ -157,12 +158,7 @@ async function persistRunningSessions(
               ...session,
               sessionId: entry.sessionId,
             });
-            const completedSelectedRun =
-              session.sourceRunId &&
-              entry.status === "done" &&
-              entry.lastRunId === session.sourceRunId &&
-              !entry.lifecycleRunId &&
-              (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
+            const completedSelectedRun = hasCompletedRestartSelection(entry, session.sourceRunId);
             if (
               (!session.needsResume || completedSelectedRun) &&
               queued.queuedInputIds.length === 0
