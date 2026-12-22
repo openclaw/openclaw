@@ -3,6 +3,7 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import * as stateOwner from "../cli/local-state-owner.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -73,6 +74,61 @@ afterEach(() => {
 });
 
 describe("setupCommand", () => {
+  it.each([false, true])(
+    "creates a missing link target only for the first agent (nested: %s)",
+    async (nested) => {
+      await withSetupHome(async (home, { runtime, readConfig }) => {
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const target = path.join(home, "target");
+        const alias = path.join(home, "alias");
+        await fs.symlink(target, alias, linkType);
+        const workspace = nested ? path.join(alias, "child") : alias;
+        await setupCommand({ workspace }, runtime);
+        expect(runtime.exit).not.toHaveBeenCalled();
+        const expected = nested ? path.join(target, "child") : target;
+        expect(await fs.realpath(workspace)).toBe(await fs.realpath(expected));
+        const original = await readConfig();
+        expect(JSON.parse(original)).toMatchObject({ agents: { defaults: { workspace } } });
+
+        const missing = path.join(home, "missing");
+        await fs.symlink(path.join(home, "absent"), missing, linkType);
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await setupCommand({ workspace: nested ? path.join(missing, "child") : missing }, runtime);
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(owner).not.toHaveBeenCalled();
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
+  it.each([
+    { nested: false, json: false },
+    { nested: true, json: true },
+  ])("rejects an impossible workspace before setup (nested: $nested)", async ({ nested, json }) => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const blocker = path.join(home, "blocker");
+      await fs.writeFile(blocker, "");
+      const workspace = nested ? path.join(blocker, "nested") : blocker;
+      const original = await writeConfig({ gateway: { mode: "local" } });
+      const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+
+      await setupCommand({ workspace, json }, runtime);
+
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      const message = expect.stringContaining(`Invalid --workspace: "${blocker}"`);
+      expect(runtime.error).toHaveBeenCalledWith(message);
+      if (json) {
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: false,
+          phase: "options",
+          error: { type: "cli_error", message },
+        });
+      }
+      expect(owner).not.toHaveBeenCalled();
+      expect(await readConfig()).toBe(original);
+    });
+  });
+
   it.each([
     { json: false, skipBootstrap: false },
     { json: true, skipBootstrap: false },
@@ -90,6 +146,8 @@ describe("setupCommand", () => {
           agents: { defaults: { workspace }, entries: { main: {} } },
           gateway: { mode: "local" },
         });
+        expect(raw.agents?.entries?.main).not.toHaveProperty("name");
+        expect(raw.agents?.entries?.main).not.toHaveProperty("identity");
         expect(raw.messages?.queue).toBeUndefined();
         const snapshot = await readConfigFileSnapshot();
         expect(snapshot.valid).toBe(true);
@@ -108,7 +166,6 @@ describe("setupCommand", () => {
             starterFiles: skipBootstrap ? "skipped" : "first-conversation",
           });
         }
-        // The first conversation owns seeding; baseline leaves the workspace empty, with no git repo.
         expect(await fs.readdir(workspace)).toEqual([]);
       });
     },
@@ -272,7 +329,6 @@ describe("setupCommand", () => {
           effects.mkdir.mock.calls.filter(([dir]) => dir === sessionsDir).length;
         const beforeFinalWrite = { workspace: 0, sessions: 0, mkdir: 0 };
         effects.replaceConfigFile.mockImplementationOnce(async (params) => {
-          // The facade export is setup's final replace, not first-agent creation's transform.
           await fs.writeFile(configPath, externalRaw, "utf-8");
           beforeFinalWrite.workspace = effects.ensureAgentWorkspace.mock.calls.length;
           beforeFinalWrite.sessions = effects.resolveSessionTranscriptsDir.mock.calls.length;
@@ -285,7 +341,6 @@ describe("setupCommand", () => {
         );
 
         expect(await fs.readFile(configPath, "utf-8")).toBe(externalRaw);
-        // Fresh creation may already provision files; failure must stop subsequent setup effects.
         expect(effects.ensureAgentWorkspace).toHaveBeenCalledTimes(beforeFinalWrite.workspace);
         expect(effects.resolveSessionTranscriptsDir).toHaveBeenCalledTimes(
           beforeFinalWrite.sessions,

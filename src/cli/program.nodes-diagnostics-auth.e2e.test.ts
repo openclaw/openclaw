@@ -243,7 +243,6 @@ describe("cli program (nodes diagnostics auth)", () => {
         return { nodes: [{ nodeId: "live-node", displayName: "Live Node", connected: true }] };
       }
       if (opts.method === "node.list") {
-        // A plain CLI read is capped by the operator device pairing scopes.
         throw requestError("scope upgrade pending approval", "NOT_PAIRED", "PAIRING_REQUIRED");
       }
       return { ok: true };
@@ -292,7 +291,6 @@ describe("cli program (nodes push)", () => {
       mockPushResult(pushResult());
       const invalidEnvironment = "invalid --environment (use sandbox|production)";
       if (json) {
-        // Match the real runtime exit that the shared JSON failure owner catches.
         runtime.exit.mockImplementationOnce(() => {
           throw new ExitError(1);
         });

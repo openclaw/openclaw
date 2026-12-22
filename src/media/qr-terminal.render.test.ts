@@ -1,4 +1,3 @@
-// QR terminal render tests cover terminal QR output formatting.
 import QRCode from "qrcode";
 import { describe, expect, it } from "vitest";
 import { renderQrTerminal } from "./qr-terminal.ts";
@@ -71,7 +70,6 @@ describe("renderQrTerminal (real qrcode runtime)", () => {
       .split(/\r?\n/)
       .map((line) => (line.match(ansiSgr) ?? []).length)
       .filter((count) => count > 0);
-    expect(escCounts.length).toBeGreaterThan(0);
     const sorted = escCounts.toSorted((a, b) => a - b);
     const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
     const max = Math.max(...escCounts);

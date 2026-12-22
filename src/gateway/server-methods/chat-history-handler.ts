@@ -23,8 +23,9 @@ import {
 } from "../../agents/subagents/registry/subagent-registry-state.js";
 import {
   captureSessionEntryView,
-  pendingSessionFailure,
+  selectBySessionId,
 } from "../../config/sessions/session-entry-view.js";
+import { completedSilentReplyRunId } from "../../config/sessions/terminal-status.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
 import { isTerminalSessionStatus } from "../../config/sessions/types.js";
 import {
@@ -39,6 +40,7 @@ import {
   getMaxChatHistoryMessagesBytes,
   reportOmittedChatHistory,
 } from "../chat-history-budget.js";
+import { createChatHistoryReset } from "../chat-history-diagnostics.js";
 import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
@@ -51,7 +53,7 @@ import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
+import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
@@ -80,7 +82,6 @@ import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-po
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
-/** Internal callers carry schema-validated fields and their resolved session target. */
 export async function handleChatHistoryRequest({
   params,
   respond,
@@ -149,14 +150,8 @@ export async function handleChatHistoryRequest({
     return;
   }
   const readSelectedHistory = async () => {
-    const {
-      selectedSession,
-      entry,
-      queries,
-      readCurrentSharing,
-      readTranscriptOwner,
-      rowProjection,
-    } = selection;
+    const { selectedSession, entry, readCurrentSharing, readTranscriptOwner, rowProjection } =
+      selection;
     const { cfg, agentId: sessionAgentId, storePath, canonicalKey } = selectedSession;
     const readStartupProjection = () =>
       measureDiagnosticsTimelineSpan(
@@ -187,29 +182,31 @@ export async function handleChatHistoryRequest({
       physicalPaths: rowProjection.physicalPaths,
       resolveGatewayContext: context.resolveGatewayContext,
     };
-    const isCurrentSession = sessionId === entry?.sessionId;
+    const describesPage = (candidate: typeof entry) => sessionId === candidate?.sessionId;
+    const isCurrentSession =
+      describesPage(entry) && (!retainedSessionId || describesPage(selection.currentRecord?.entry));
     const historyEntry = isCurrentSession ? entry : undefined;
     const currentFailure = () =>
-      pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
+      selectBySessionId(selection.currentRecord?.facts?.pendingFailure(), sessionId);
     const pendingFailure = currentFailure();
-    const failureView = captureSessionEntryView(selection.currentRecord?.entry, [
-      "lastRunId",
-      "lastRunError",
-    ]);
+    // A retained transcript can outlive the root's rollover. Its successor's terminal
+    // metadata does not describe this page; keep checking the selected failure event.
+    const failureEntry = () => {
+      const current = selection.currentRecord?.entry;
+      return retainedSessionId && !describesPage(current) ? undefined : current;
+    };
+    const failureView = captureSessionEntryView(failureEntry(), ["lastRunId", "lastRunError"]);
     const failureChanged = () =>
-      currentFailure() !== pendingFailure || !failureView.matches(selection.currentRecord?.entry);
+      currentFailure() !== pendingFailure || !failureView.matches(failureEntry());
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });
     const max = limit ?? 200;
-    // Bound default responses independently of recovery lookahead and explicit back-scroll budgets.
     const maxHistoryBytes = Math.min(maxBytes ?? Infinity, getMaxChatHistoryMessagesBytes());
     const maxResponseBytes = Math.min(maxBytes ?? 512 * 1024, maxHistoryBytes);
     const effectiveMaxChars = resolveEffectiveChatHistoryMaxChars(maxChars);
     const projectMentions = createChannelMentionProjector(context, client, canonicalKey);
-    // Internal adapters may inspect message objects before responding.
     const encodeResponse = acceptsSerializedJson === true && method === req.method;
-    // Model projection replaces serialized messages, so their compressed bytes go unused.
     const deflateResponse =
       encodeResponse &&
       acceptsDeflatedSegments &&
@@ -220,6 +217,15 @@ export async function handleChatHistoryRequest({
           encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
           includePluginSteering: controlUi,
+          includeSilentReply:
+            controlUi &&
+            isCurrentSession &&
+            !retainedTranscript &&
+            !pendingFailure &&
+            hasGatewayClientCap(
+              client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.CHAT_HISTORY_SILENT_REPLY,
+            ),
           includeCommentaryLineRanges: hasGatewayClientCap(
             client?.connect.caps,
             GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -266,7 +272,8 @@ export async function handleChatHistoryRequest({
           limit: max,
           maxChars: effectiveMaxChars,
           cronStorePath: context.cronStorePath,
-          isCurrentSession,
+          // Retained pages publish recorded messages, not the root's live input queue.
+          isCurrentSession: isCurrentSession && !retainedTranscript,
           inputRunIds,
           messageId,
           client,
@@ -289,9 +296,18 @@ export async function handleChatHistoryRequest({
       if (knownState === undefined) {
         return projected;
       }
-      // Hash the authorized wire projection: receipts never skip current-state reads or policy.
+      const deferCommands =
+        controlUi &&
+        projected.kind === "delta" &&
+        projected.metadata !== undefined &&
+        knownState.commands === undefined &&
+        hasGatewayClientCap(
+          client?.connect.caps,
+          GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
+        );
       const stateRevision = {
-        commands: startupMetadata ? startupProjection?.commandsRevision : undefined,
+        commands:
+          startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,
         pendingInputs: sha256StableValue(projected.pendingInputs).digest,
         sessionInfo: projected.sessionInfo
           ? sha256StableValue({ ...projected.sessionInfo, snapshotAt: undefined }).digest
@@ -300,7 +316,8 @@ export async function handleChatHistoryRequest({
       return {
         ...projected,
         stateRevision,
-        ...(stateRevision.commands && knownState.commands === stateRevision.commands
+        ...(deferCommands ||
+        (stateRevision.commands && knownState.commands === stateRevision.commands)
           ? { metadata: { ...projected.metadata, commands: undefined } }
           : {}),
         ...(deltaCursor !== undefined && knownState?.pendingInputs === stateRevision.pendingInputs
@@ -320,7 +337,6 @@ export async function handleChatHistoryRequest({
         sessionId,
         ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
         defaultAgentId: compatibilityOwnerAgentId,
-        // History stays active until the terminal row is queryable or its write fails.
         includeTerminalPersistence: true,
       });
     const [unsavedAcpMeta] = entry
@@ -380,7 +396,6 @@ export async function handleChatHistoryRequest({
       if (sessionInfo && Object.hasOwn(historyPage, "activeLeafEntryId")) {
         sessionInfo.activeLeafEntryId = historyPage.activeLeafEntryId ?? null;
       }
-      // Cursor responses publish sessionInfo only; the default-model projection is unused.
       const defaults =
         deltaCursor === undefined
           ? {
@@ -396,8 +411,6 @@ export async function handleChatHistoryRequest({
               }).target,
             }
           : undefined;
-      // Unprepared catalog facts are unknown, not an Off default or a smaller profile.
-      // Omission lets clients retain richer same-identity metadata; authored defaults still apply.
       for (const [projection, catalog] of [
         [sessionInfo, sessionModelCatalog],
         [defaults, defaultModelCatalog],
@@ -411,7 +424,6 @@ export async function handleChatHistoryRequest({
             ? findModelCatalogEntry(catalog, { provider, modelId: model })
             : undefined;
         if (typeof catalogEntry?.reasoning === "boolean" && provider && model) {
-          // Chat metadata carries the selected session auth route's capabilities.
           Object.assign(
             projection,
             resolveGatewayModelThinkingProfile({
@@ -451,7 +463,7 @@ export async function handleChatHistoryRequest({
       if (deltaCursor !== undefined) {
         return async () => {
           if (!supportsDelta) {
-            respond(true, { kind: "reset" });
+            respond(true, createChatHistoryReset("unsupported"));
             return undefined;
           }
           const sessionSnapshot = buildGatewaySessionSnapshot({
@@ -474,6 +486,10 @@ export async function handleChatHistoryRequest({
                 maxChars: effectiveMaxChars,
                 toolResultMaxChars,
                 includePluginSteering: controlUi,
+                omitSessionSnapshot: hasGatewayClientCap(
+                  client?.connect.caps,
+                  GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA,
+                ),
                 agentId: sessionAgentId,
                 cursor: deltaCursor,
                 maxBytes: maxResponseBytes,
@@ -489,12 +505,11 @@ export async function handleChatHistoryRequest({
             respondChatHistoryReadError(method, respond, error);
             return undefined;
           }
-          return withReadySessionRows(rowProjection, queries, (publicationRead) => {
+          return selection.readRows((publicationRead) => {
             const publicationSharing = readCurrentSharing(publicationRead);
             if (!publicationSharing) {
               return undefined;
             }
-            // Delta envelopes already contain budgeted session metadata from before restoration.
             if (
               publicationSharing.visibility !== currentSharing.visibility ||
               publicationSharing.sharingRole !== currentSharing.sharingRole
@@ -521,11 +536,9 @@ export async function handleChatHistoryRequest({
             ) {
               const current = readActiveRun(publicationRead);
               if (current.active) {
-                // The cursor read may have crossed a start or a queued successor.
                 sessionInfo.activeRunIds = current.runIds;
                 applyHistoryActiveRun(sessionInfo, current);
               } else if (sessionInfo.hasActiveRun) {
-                // Read the settled row and its queue receipts together.
                 return "run-changed" as const;
               }
             }
@@ -556,7 +569,9 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      const inFlightRun = readInFlightRun(read.physicalPaths);
+      // A successor can replace its live buffer while the recorded generation is read.
+      // Keep transcript ownership, sharing and run binding checks at publication below.
+      const inFlightRun = retainedTranscript ? undefined : readInFlightRun(read.physicalPaths);
       if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
         return "run-changed" as const;
       }
@@ -590,6 +605,12 @@ export async function handleChatHistoryRequest({
           logDebug: (message) => context.logGateway.debug(message),
         });
       }
+      if (sessionInfo && !inFlightRun && historyPage.silentReply) {
+        const silentReplyRunId = completedSilentReplyRunId(sessionInfo, historyPage.silentReply);
+        if (silentReplyRunId) {
+          Object.assign(sessionInfo, { silentReplyRunId });
+        }
+      }
       const payload = {
         sessionKey,
         sessionId,
@@ -606,7 +627,6 @@ export async function handleChatHistoryRequest({
         sessionInfo,
         thinkingLevel,
         fastMode: prepareSessionFastModePresentation(client)(entry?.fastMode),
-        // Internal adapters own mutable overrides; the selected entry stays an immutable snapshot.
         toolOverrides:
           encodeResponse || !entry?.toolOverrides
             ? entry?.toolOverrides
@@ -626,7 +646,6 @@ export async function handleChatHistoryRequest({
             publish: () => respond(true, presentHistory(payload)),
           });
       }
-      // Hand the authorized live snapshot directly to the replacement socket's event stream.
       if (
         method === "chat.history" &&
         isCurrentSession &&
@@ -653,12 +672,10 @@ export async function handleChatHistoryRequest({
     };
     const presentPage = (page: PreparedPage) =>
       measureDiagnosticsTimelineSpan(`gateway.${method}.projection_final`, () =>
-        withReadySessionRows(rowProjection, queries, (read) => presentRead(read, page)),
+        selection.readRows((read) => presentRead(read, page)),
       );
     let publish = await presentPage(initialPage);
     if (preambleReserve) {
-      // Only a verified prefix that cannot fit beside the normal newest page earns a smaller
-      // page. The same reader owns its back-scroll cursors; resolve the run and row again.
       const page = await readPage(maxResponseBytes - preambleReserve);
       if (!page) {
         return;
@@ -669,7 +686,6 @@ export async function handleChatHistoryRequest({
     return typeof publish === "function" ? publish() : publish;
   };
   try {
-    // Re-read the same selection once so its transcript, live tail and queue receipts agree.
     for (let attempt = 0; attempt < 2; attempt++) {
       signal?.throwIfAborted();
       if ((await readSelectedHistory()) !== "run-changed") {
@@ -700,8 +716,6 @@ export const chatHistoryHandlers: GatewayRequestHandlers = {
     }
     const connId = opts.client?.connId?.trim();
     if (connId) {
-      // This snapshot precedes pane mount. Enroll the connection before any read
-      // so a concurrent sessions.subscribe cannot leave a gap in live delivery.
       opts.context.subscribeSessionEvents(connId);
       if (!opts.context.getSessionEventSubscriberConnIds().has(connId)) {
         opts.respond(

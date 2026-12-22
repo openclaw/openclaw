@@ -14,9 +14,13 @@ export type SandboxRegistryInsert = Insertable<DB["sandbox_registry_entries"]>;
 export type SandboxRegistryPrune = { now: number; idleHours: number; maxAgeDays: number };
 export type SandboxRegistryCleanupOperations = {
   "sandboxRegistry.finishRemoval": { input: SandboxRegistryEntry; output: void };
+  "sandboxRegistry.releaseLock": { input: SandboxRegistryLock; output: void };
 };
+export type SandboxRegistryLock = { containerName: string; owner: string };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
 export type SandboxRegistryOperations = {
+  "sandboxRegistry.acquireLock": { input: SandboxRegistryLock; output: boolean };
+  "sandboxRegistry.releaseLock": SandboxRegistryCleanupOperations["sandboxRegistry.releaseLock"];
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
   "sandboxRegistry.reserve": {
     input: SandboxRegistryEntry & SandboxStatePathGuard;
@@ -86,8 +90,6 @@ export function shouldPruneSandboxRegistryEntry(
   const lastUsed = asDateTimestampMs(entry.lastUsedAtMs) ?? 0;
   const created = asDateTimestampMs(entry.createdAtMs) ?? 0;
   return (
-    // Builders hold runtime-use custody during installation; abandoned builders
-    // must recover even when ordinary idle/age pruning is disabled.
     entry.sessionKey?.startsWith("worktree-dependencies:") === true ||
     (prune.idleHours > 0 && now - lastUsed > prune.idleHours * 60 * 60 * 1000) ||
     (prune.maxAgeDays > 0 && now - created > prune.maxAgeDays * 24 * 60 * 60 * 1000)
@@ -175,7 +177,6 @@ export function assertSandboxRegistryGenerationCurrent(
   }
 }
 
-/** Persistent admission and retirement consume the same durable removal fence. */
 export function assertSandboxRegistryPersistentExecCurrentInDatabase(
   db: EngineConnection,
   containerName: string,
@@ -291,7 +292,6 @@ export function writeSandboxRegistryInDatabase(
   }
 }
 
-// Activity stamps can advance without changing custody; all allocation facts must match.
 export function sameSandboxRegistryGeneration(
   current: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
   expected: SandboxRegistryEntry | SandboxBrowserRegistryEntry,

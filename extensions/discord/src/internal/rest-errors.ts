@@ -6,7 +6,6 @@ import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime"
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseDiscordRetryAfterBodySeconds } from "../retry-after.js";
 
-// Only these public request field names may appear in a caller's validation diagnostic.
 const DISCORD_MESSAGE_FORM_FIELDS = [
   "allowed_mentions",
   "attachments",
@@ -78,8 +77,6 @@ function redactDiscordErrorBody(
   if (!body || typeof body !== "object") {
     return body;
   }
-  // Error bodies are external input; discard over-deep content so malformed
-  // nesting cannot escape redaction or replace DiscordError with a stack overflow.
   if (depth >= DISCORD_ERROR_BODY_MAX_DEPTH) {
     return DISCORD_ERROR_BODY_MAX_DEPTH_MARKER;
   }
@@ -108,7 +105,6 @@ function redactDiscordErrorBody(
       }
       const redactedKey = redactSensitiveFieldValue(sensitiveAncestorKey ?? "", nestedKey);
       const outputKey = reserveRedactedKey(redactedKey, usedKeys, collisionCounts);
-      // An empty value isolates structured key handling from configured value patterns.
       const nestedSensitiveKey =
         redactSensitiveFieldValue(nestedKey, "") !== "" ? nestedKey : sensitiveAncestorKey;
       entries.push([
@@ -123,8 +119,6 @@ function redactDiscordErrorBody(
       ]);
       return true;
     };
-    // Preserve canonical diagnostics before a verbose nested error tree can
-    // consume the shared traversal budget.
     let truncated = false;
     for (const priorityKey of DISCORD_ERROR_BODY_PRIORITY_KEYS) {
       if (Object.hasOwn(body, priorityKey) && !appendEntry(priorityKey)) {
@@ -191,8 +185,6 @@ export function readRetryAfter(body: unknown, response: Response): number {
 
 export function readDiscordRateLimitBucket(response: Response): string | null {
   const value = response.headers.get("X-RateLimit-Bucket")?.trim();
-  // Response headers are untrusted and surface in diagnostics. Hash non-empty
-  // bucket ids while retaining the stable equality Discord routing requires.
   return value ? redactIdentifier(value, { len: 32 }) : null;
 }
 
@@ -210,12 +202,9 @@ export class DiscordError extends Error {
   discordCode?: number;
 
   constructor(response: Response, body: unknown) {
-    // Classification must not depend on depth/node truncation of the sanitized body.
     const discordCode = readDiscordCode(body);
     const isInvalidFormBody = response.status === 400 && discordCode === 50035;
     const payload = asOptionalObjectRecord(body);
-    // Sanitize all user-visible/raw string fields at the shared boundary while
-    // preserving numeric metadata consumed by retry and voice-state handling.
     const fallbackMessage = isInvalidFormBody
       ? "Discord API request failed"
       : `Discord API request failed (${response.status})`;
@@ -235,9 +224,6 @@ export class DiscordError extends Error {
     this.rawBody = redactDiscordErrorBody(body);
     this.discordCode = discordCode;
     this.isInvalidFormBody = isInvalidFormBody;
-    // Non-429 throttles (e.g. DM-open 40003) report their cooldown in the body
-    // or only in the Retry-After header. Keep the parsed seconds without the
-    // readRetryAfter fallback so unrelated errors invent no cooldown.
     this.retryAfterSeconds =
       parseDiscordRetryAfterBodySeconds(payload?.retry_after) ??
       parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));

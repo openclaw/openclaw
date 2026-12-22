@@ -46,7 +46,7 @@ async function verifyCustody(page: Page) {
   await page.locator('[data-test-id="send-shortcut-enter"]').click();
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   const composer = page.locator(".agent-chat__input textarea");
-  const stop = page.getByRole("button", { name: "Stop generating", exact: true });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
   await stop.waitFor();
   await gateway.emitGatewayEvent("chat", {
     sessionKey,
@@ -66,7 +66,6 @@ async function verifyCustody(page: Page) {
   const pendingRunId = (sent.params as { idempotencyKey: string }).idempotencyKey;
   await gateway.resolveDeferred("chat.send", { runId: pendingRunId, status: "started" });
   await expectCount(bubble, 1);
-  // Dispatch settlement exposes follow-up custody without another parent reply.
   await gateway.setMethodResponse("chat.history", {
     ...history,
     inputReceipts: [{ runId: pendingRunId, state: "pending", queued: true }],

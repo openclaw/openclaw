@@ -1,4 +1,6 @@
-import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { engineGreatest } from "../../infra/database-engine/scalar.js";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { carryTranscriptUsageAcrossRewriteInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
@@ -39,7 +41,6 @@ import {
   transcriptSerializedBytes,
 } from "./transcript-payload.js";
 
-/** Rewrite existing transcript rows exactly, without append-time deduplication. */
 export function rewriteSqliteTranscriptEventRowsInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -82,14 +83,11 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
   );
   const run = () =>
     withSqliteDatabaseWriteScope(database.db, [...writeScopes], () => {
-      // Pre-trajectory media repair precedes admission of the current session-row schema.
       const priorWorkspace =
         admissionUnchanged || options.legacyTextStorage
           ? undefined
           : preparePriorWorkspaceRewriteInTransaction(database, resolved);
       const db = getSessionKysely(database.db);
-      // An unbound writer has no validated generation. Capture it from the exact-row
-      // mutation before rotating the watermark, without another statement at commit.
       const captureGeneration =
         options.previousGeneration == null && !admissionUnchanged && !options.legacyTextStorage;
       let previousGeneration = options.previousGeneration;
@@ -157,11 +155,32 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         }
       }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
-      // Correlation and identical prompt captures preserve admitted input; other
-      // payload rewrites still invalidate admissions and cursors.
+      if (admissionUnchanged && !options.legacyTextStorage) {
+        // Metadata edits keep the generation but can change the byte count of any earlier page.
+        executeSqliteQuerySync(
+          database.db,
+          db
+            .updateTable("transcript_rewrite_watermarks")
+            .set((eb) => ({
+              updated_at: engineGreatest(database.db, [
+                eb.val(Date.now()),
+                eb("updated_at", "+", 1),
+              ]),
+            }))
+            .where("session_id", "=", resolved.sessionId),
+        );
+      }
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
+      if (generation && previousGeneration && !options.legacyTextStorage) {
+        carryTranscriptUsageAcrossRewriteInTransaction(
+          database.db,
+          resolved,
+          { previous: previousGeneration, next: generation },
+          rewrites,
+        );
+      }
       if (
         priorWorkspace &&
         generation &&
@@ -175,8 +194,6 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       }
       if (!projectionUnchanged) {
         if (options.legacyTextStorage) {
-          // Media Doctor rebuilds after the physical storage migration; schema-22 readers
-          // cannot inspect an older TEXT-only transcript table during this repair.
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
         } else {
           reconcileRewrittenTranscriptIndex(database, resolved.sessionId, rebuildSynchronously);
@@ -187,7 +204,9 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
           projectionReady: projectionUnchanged || rebuildSynchronously,
+          forwardSearchAppend: projectionUnchanged && admissionUnchanged,
           unchangedPrefix,
+          destructiveRewrite: generation !== undefined,
         });
       } else if (generation && unchangedPrefix) {
         retainSessionActorDeferredRewrite(database, generation, unchangedPrefix);
@@ -211,14 +230,10 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     : run();
 }
 
-// Preserves seq, created_at, session_key, and session activity recency; rotates the transcript
-// generation and rebuilds bounded projections immediately or defers large projections.
-// `indexUnchanged` is for rewrites that keep every indexed fact (searchable text, tree links,
-// active events, context eligibility); the index stays current and is not rebuilt.
 export function updateSqliteTranscriptEventJsonInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
-  updates: ReadonlyArray<{ seq: number; eventJson: string }>,
+  updates: ReadonlyArray<{ seq: number; eventJson: string | (() => string) }>,
   options: { indexUnchanged?: boolean } = {},
 ): void {
   if (updates.length === 0) {
@@ -231,7 +246,8 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
     const update = createTranscriptPayloadUpdater(database.db, sessionId);
     for (const row of updates) {
-      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, row.eventJson) });
+      const eventJson = typeof row.eventJson === "string" ? row.eventJson : row.eventJson();
+      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, eventJson) });
     }
     const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
     priorWorkspace?.commit(generation);
@@ -242,7 +258,7 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       database,
       sessionId,
       readTranscriptMutationStateInTransaction(database, sessionId).updatedAt,
-      rebuildSynchronously,
+      { projectionReady: rebuildSynchronously, destructiveRewrite: true },
     );
   });
 }

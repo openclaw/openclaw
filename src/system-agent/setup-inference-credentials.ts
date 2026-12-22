@@ -24,6 +24,7 @@ import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
@@ -54,7 +55,6 @@ import {
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
 
-// CLI setup stays off the Gateway runtime graph; only Gateway setup loads node access.
 async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
   return surface === "gateway"
     ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
@@ -239,7 +239,6 @@ async function stagePreparedCandidate(
   });
   const agentRuntimeId =
     preparedRuntime.agentRuntimeId ?? (preparedCodexSignIn ? "codex" : "openclaw");
-  // A new sign-in belongs to OpenClaw even when the previous route shared Codex's home.
   let preparedConfig =
     params.credentialState === "new" && agentRuntimeId === "codex"
       ? withCodexHomeScope(preparedRuntime.config, "agent")
@@ -357,8 +356,21 @@ export async function stageSavedAuthCandidate(
           "The saved connection settings are no longer valid. Choose the provider settings again.",
       };
     }
+    const pluginId = choice?.pluginId;
+    const entries = storedConfig?.config.plugins?.entries;
+    if (
+      pluginId &&
+      loaded &&
+      entries?.[pluginId]?.enabled === true &&
+      loaded.config.plugins?.entries?.[pluginId]?.enabled === undefined
+    ) {
+      delete entries[pluginId].enabled;
+      if (Object.keys(entries[pluginId]).length === 0) {
+        delete entries[pluginId];
+      }
+    }
     const config = applyProviderPluginAuthMethodResultConfig({
-      config: storedConfig?.ok ? storedConfig.config : (loaded?.config ?? ctx.cfg),
+      config: storedConfig?.config ?? loaded?.config ?? ctx.cfg,
       result: { profiles: [{ profileId, credential }] },
     });
     if (saved?.apiKeyHeader && credential.type === "api_key") {
@@ -695,6 +707,9 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
+        if (error instanceof WizardCancelledError) {
+          throw error;
+        }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
         }

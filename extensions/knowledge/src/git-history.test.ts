@@ -56,7 +56,6 @@ const edit = (record: any) => ({
 it("default repository, exact grouped content, clean index, actor, and one commit per publication", async () => {
   const f = await fixture(),
     input = { ...draft(), source: { text: "Evidence bytes\n", attribution: "Source" } };
-  // Git must not hold the operational database writer while spawning subprocesses.
   let checkedWriter = false;
   const service = new KnowledgeStorage(f.config, f.store, (stage) => {
     if (stage === "before-git-ref") {
@@ -191,6 +190,32 @@ it("existing repo staging, unrelated dirty files, and same-path staged bytes sur
   expect(git(f.root, "show", `:private/${first.path}`)).toMatch(/Manually staged/);
   expect(await readFile(path.join(f.root, "unrelated.txt"), "utf8")).toBe("unstaged content");
   expect(git(f.root, "ls-tree", "-r", "--name-only", "HEAD")).toBe(`private/${first.path}`);
+});
+
+it("rejects an oversized replacement before copying it into Git scratch", async () => {
+  const f = await fixture();
+  const dir = path.join(f.root, "private/artifacts");
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, "oversized.bin");
+  await writeFile(file, "x");
+  fs.truncateSync(file, 100 * 1024 * 1024 + 1);
+  const writes = vi.spyOn(fs, "writeFileSync");
+  syncBuiltinESMExports();
+  afterTest(() => {
+    writes.mockRestore();
+    syncBuiltinESMExports();
+  });
+  expect(() =>
+    new GitHistory(f.root).checkpoint({
+      token: "b".repeat(64),
+      actor: "agent",
+      at: new Date().toISOString(),
+      changes: [{ path: "private/artifacts/oversized.bin", raw: null, fileHash: "1".repeat(64) }],
+    }),
+  ).toThrow(/scratch limit/);
+  expect(
+    writes.mock.calls.some(([fd, data]) => typeof fd === "number" && data instanceof Uint8Array),
+  ).toBe(false);
 });
 
 it("materializes checkpoint content once while updating both the commit and working index", async () => {
@@ -434,7 +459,6 @@ it("observation re-resolves source descriptors when an external edit adds a reco
       f.access,
       "agent",
     );
-  // Settle every stamp so observation caches this record's dependencies.
   const clock = vi.spyOn(Date, "now").mockImplementation(() => 4102444800000);
   afterTest(() => clock.mockRestore());
   const { source: first, ...origin } = (await f.read(saved.id))!.metadata.evidence![0]!;
@@ -444,7 +468,6 @@ it("observation re-resolves source descriptors when an external edit adds a reco
   await writeFile(path.join(f.root, "private", second.path), second.raw);
   const file = path.join(f.root, "private", saved.path),
     raw = await readFile(file, "utf8");
-  // Add a citation and keep the first, so every cached descriptor stamp still matches.
   expect(raw.includes(`  - source: ${first}\n`)).toBeTruthy();
   await writeFile(
     file,

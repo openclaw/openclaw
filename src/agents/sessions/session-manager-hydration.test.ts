@@ -50,7 +50,7 @@ function canonicalTarget(
 
 async function seedHistory(target: ReturnType<typeof canonicalTarget>, text: string) {
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-  return SessionManager.open(target).appendMessage(makeUserMessage(text, 1));
+  await SessionManager.open(target).appendMessageAsync(makeUserMessage(text, 1));
 }
 
 function expectMessages(manager: SessionManager, ...messages: unknown[]) {
@@ -77,8 +77,6 @@ it("shares physical text strings with active history across reloads without shar
       );
     }
     await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-    // Value equality cannot distinguish physical string copies. Keep V8 diagnostics
-    // in a fresh Node isolate, including when the suite runs under Bun.
     const output = execNodeEvalSync(
       `
       import assert from "node:assert/strict";
@@ -245,7 +243,6 @@ it.each(["canonical", "shared"])(
         expect(detached.buildSessionContext()).toEqual(expectedBounded);
         detached.appendMessage(makeUserMessage("detached only", 20));
         expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
-        // Warm admission must use the requested lane, not the cold reader's reserved-lane fallback.
         const warm = openOpenClawAgentDatabase({ agentId: database.agentId, path: database.path });
         expect(warm.db.isOpen).toBe(true);
         probes.forEach((probe) => probe.mockClear());
@@ -371,6 +368,10 @@ it("pairs current-turn entries with the complete hydrated version and captured p
     await expect(reader.readCurrentTurnEntry(request)).rejects.toThrow(
       "changed before replay admission",
     );
+    const afterAppend = await reader.readCurrentTurnEntry({ ...request, allowLaterAppends: true });
+    expect(afterAppend.anchor).toEqual(current.anchor);
+    expect(afterAppend.event).toEqual(source.getEntry(entryId));
+    expect(afterAppend.event).not.toEqual(source.getEntry(laterEntryId));
     const fencedReader = runWithSessionTranscriptReadFence(
       { ...current.anchor, logicalTurnId: "current-turn-prefix", role: "user" },
       () => prepareSessionTranscriptHydration(target, { maxBytes: 4096, maxEvents: 5 }),
@@ -639,7 +640,6 @@ it.each([
             await manager.appendMessageAsync(added);
             expectMessages(await SessionManager.openAsync(original), initial, added);
           } else {
-            // A boolean prevents a failed environment capture from printing process secrets.
             expect(JSON.stringify(manager.getSessionTarget()).includes(canary)).toBe(false);
             expect(manager.getSessionTarget()?.env?.OPENCLAW_SUPERVISOR_MODE).toBeUndefined();
             await manager.appendThinkingLevelChange("high");

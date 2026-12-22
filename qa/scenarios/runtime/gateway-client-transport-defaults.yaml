@@ -17,7 +17,7 @@ scenario:
     - Inbound ticks keep an unbounded request alive beyond the default request deadline.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/reference/test.md
+    - contributing/reference/test.md
   codeRefs:
     - packages/gateway-client/src/client.ts
     - packages/gateway-client/src/protocol-client.ts

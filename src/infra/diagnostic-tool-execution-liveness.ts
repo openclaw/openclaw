@@ -11,7 +11,6 @@ export type DiagnosticToolExecutionLiveness = Readonly<{
 }>;
 export const TOOL_EXECUTION_LIVENESS_METADATA_KEY = "toolExecutionLiveness";
 
-// Released runtime chunks still call this carrier while their invocations drain.
 type ToolExecutionDeadlineOwner = ((deadlineAtMs: number | undefined) => void) & {
   register?: (deadlineAtMs: number) => () => void;
   awaiting?: (read: () => readonly DiagnosticToolAwaiting[]) => () => void;
@@ -20,7 +19,6 @@ type ToolExecutionDeadlineOwner = ((deadlineAtMs: number | undefined) => void) &
 
 const noop = () => {};
 
-// Socket frames retain this carrier, never the closed invocation's lexical scope.
 function createDeadlineCarrier(record: ToolExecutionDeadlineOwner) {
   let current: ToolExecutionDeadlineOwner | undefined = record;
   const carrier: ToolExecutionDeadlineOwner = (deadline) => current?.(deadline);
@@ -43,7 +41,6 @@ const state = resolveGlobalSingleton(
   }),
 );
 
-/** The invocation owns the reference; only its execution owner supplies a deadline. */
 export function createDiagnosticToolExecutionLiveness(
   signal?: AbortSignal,
   ownedTool?: { attempt: SessionControllerWatchdogAttempt; toolCallId: string; toolName: string },
@@ -55,7 +52,6 @@ export function createDiagnosticToolExecutionLiveness(
   let readAwaiting: (() => readonly DiagnosticToolAwaiting[]) | undefined;
   const view: DiagnosticToolExecutionLiveness = Object.freeze({
     get awaiting() {
-      // An abort can precede the watchdog snapshot; release or close retires the reader.
       return readAwaiting?.();
     },
     get deadlineAtMs() {
@@ -111,14 +107,12 @@ export function createDiagnosticToolExecutionLiveness(
     run<T>(execute: () => T): T {
       return state.context.run(carrier.carrier, execute);
     },
-    close(completed = false) {
-      finishOwnedTool?.(completed && !signal?.aborted);
+    close() {
+      finishOwnedTool?.(!signal?.aborted);
       active = false;
       readAwaiting = undefined;
       carrier.close();
       waits.clear();
-      // The queued terminal retires the marker. Preserve exec's fixed allowance
-      // until then, without letting a retained callback extend it.
     },
   };
 }
@@ -127,20 +121,17 @@ export function recordDiagnosticToolExecutionDeadline(deadlineAtMs: number | und
   state.context.getStore()?.(deadlineAtMs);
 }
 
-/** The execution owner supplies only its current, bounded structural wait state. */
 export function captureDiagnosticToolExecutionAwaiting() {
   const carrier = state.context.getStore();
   return (read: () => readonly DiagnosticToolAwaiting[]) => carrier?.awaiting?.(read);
 }
 
-/** The enforced response wait owns this allowance, independently of overlapping waits. */
 export function registerDiagnosticToolExecutionDeadline(
   deadlineAtMs: number,
 ): (() => void) | undefined {
   return state.context.getStore()?.register?.(deadlineAtMs);
 }
 
-/** Keep the live reference out of the cloned, plugin-facing event payload. */
 export function markToolExecutionLivenessDiagnosticEvent<
   T extends { type: "tool.execution.started" },
 >(event: T, liveness: DiagnosticToolExecutionLiveness): T {

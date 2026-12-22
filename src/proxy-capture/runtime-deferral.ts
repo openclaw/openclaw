@@ -7,7 +7,6 @@ type CaptureDeferral = {
 
 const captureDeferral = new AsyncLocalStorage<CaptureDeferral>();
 
-/** Update entry points share one deferral until their owner preserves the original state. */
 export async function withDeferredDebugProxyCapture<T>(
   run: (resume: () => void) => Promise<T>,
 ): Promise<T> {
@@ -27,7 +26,6 @@ export async function withDeferredDebugProxyCapture<T>(
     try {
       return await run(scope.resume);
     } finally {
-      // Failed or passive updates cannot let detached callbacks enable capture later.
       if (scope.phase === "deferred") {
         scope.phase = "closed";
       }

@@ -21,7 +21,6 @@ export type MessageReactionOptions = {
   reactionPlacement?: MessageReactionPlacement;
 };
 
-/** The message toolbar keeps its picker before and after the first reaction. */
 export function hasActionRowReactionPicker(
   messageId: string | undefined,
   opts: MessageReactionOptions,
@@ -29,7 +28,6 @@ export function hasActionRowReactionPicker(
   return Boolean(messageId && opts.onReact);
 }
 
-/** Pickers under a person's own right-aligned prompt open toward the left. */
 export function messageReactionOptions(
   group: { role: string; sender?: { identity?: { type: string; id: string } } | null },
   opts: MessageReactionOptions,

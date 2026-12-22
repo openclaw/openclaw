@@ -79,7 +79,6 @@ function mockUnavailableBirthtime(
     return receipt;
   };
   const substituteBirthtime = (stat: Stats) => {
-    // Model ctime advancing when the source link is retired, even on coarse clocks.
     stat.birthtimeMs = mode === "zero" ? 0 : stat.ctimeMs + (stat.nlink === 1 ? 1_000 : 0);
     return stat;
   };
@@ -288,7 +287,6 @@ it.each(["native", "isolated", "copy", "zero", "ctime"] as const)(
       userVersion: 0,
       ...snapshotContent(published),
     });
-    // Only a distinct staged copy adds a digest pass to capture and final publication.
     expect(durabilityTestState.hashedBytes).toBe((copy ? 3 : 2) * receipt.sizeBytes);
     if (copy) {
       expect(copy).toHaveBeenCalledOnce();

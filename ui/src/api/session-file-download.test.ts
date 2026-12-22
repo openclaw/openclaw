@@ -1,16 +1,14 @@
 /* @vitest-environment jsdom */
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
 import { registerFilePreviewEnglish } from "../i18n/locales/en-file-preview.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { GatewayBrowserClient } from "./gateway.ts";
 import { downloadSessionFile } from "./session-file-download.ts";
 
 registerFilePreviewEnglish();
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it.each([
   { remote: false, proxy: false, change: "none" },
@@ -65,7 +63,6 @@ it.each([
       expect(request).not.toHaveBeenCalled();
     } else if (change !== "none") {
       await expect(result).resolves.toBeNull();
-      // Scope replacement suppresses the stale grant; only its UI owner aborts transport.
       expect(controller.signal.aborted).toBe(false);
     } else {
       await expect(result).resolves.toEqual({

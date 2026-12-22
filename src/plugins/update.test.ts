@@ -11,7 +11,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { npmCommandArgs } from "../test-utils/npm-command.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
-import { computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { resolvePluginInstallOwnerMigrations } from "./install-transaction.js";
 import {
@@ -73,7 +73,6 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./capability-consent.js")>();
   return {
     ...actual,
-    // Channel routing fixtures stub installers; update-channel.consent.test.ts owns staged proof.
     prepareManagedPluginArtifactConsentHandler: async () => ({
       onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
@@ -90,7 +89,6 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
     preparePluginUpdateCapabilityConsent: (
       params: Parameters<typeof actual.preparePluginUpdateCapabilityConsent>[0],
     ) => {
-      // Routing fixtures stub installers; capability cases below exercise the real staged owner.
       if (capabilityConsentMode.real) {
         return actual.preparePluginUpdateCapabilityConsent(params);
       }
@@ -103,15 +101,15 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./install.js", () => ({
+vi.mock("./install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install.js")>()),
   installPluginFromNpmSpec: (...args: unknown[]) => installPluginFromNpmSpecMock(...args),
+}));
+vi.mock("./install-paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./install-paths.js")>()),
   resolvePluginInstallDir: (pluginId: string, extensionsDir = "/tmp") => {
     const separator = process.platform === "win32" ? "\\" : "/";
     return `${extensionsDir.replace(/[\\/]+$/, "")}${separator}${pluginId}`;
-  },
-  PLUGIN_INSTALL_ERROR_CODE: {
-    NPM_METADATA_FAILURE: "npm_metadata_failure",
-    NPM_PACKAGE_NOT_FOUND: "npm_package_not_found",
   },
 }));
 
@@ -321,8 +319,8 @@ function createEnabledDemoClawHubInstallConfig(): OpenClawConfig {
   return config;
 }
 
-function writeJson(filePath: string, value: Record<string, unknown>, space?: number) {
-  fs.writeFileSync(filePath, JSON.stringify(value, null, space));
+function writeJson(filePath: string, value: Record<string, unknown>) {
+  fs.writeFileSync(filePath, JSON.stringify(value));
 }
 
 const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
@@ -332,51 +330,60 @@ const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
 const createCapabilityConsentPackage =
   createCapabilityConsentPackageFactory(createInstalledPackageDir);
 
-function createOpenClawPeerLinkFixtures(plugins: Array<{ pluginId: string; packageName: string }>) {
+function createPeerUpdateFixture(
+  sibling: { pluginId: string; packageName: string },
+  target: { pluginId: string; packageName: string },
+) {
   const stateDir = makeTrackedTempDir("openclaw-plugin-update-owner", tempDirs);
-  const peerTarget = fs.realpathSync(process.cwd());
-  const installPaths = Object.fromEntries(
-    plugins.map(({ pluginId, packageName }) => [
-      pluginId,
-      createInstalledPackageDir(packageName, "2026.5.4", {
-        peerDependencies: { openclaw: ">=2026.5.4" },
-        installPath: path.join(stateDir, "extensions", pluginId),
-      }),
-    ]),
-  );
+  const extensions = path.join(stateDir, "extensions");
+  const createPeer = (pluginId: string, packageName: string) =>
+    createInstalledPackageDir(packageName, "2026.5.4", {
+      peerDependencies: { openclaw: ">=2026.5.4" },
+      installPath: path.join(extensions, pluginId),
+    });
+  const installs: Record<string, PluginInstallRecord> = {};
+  for (const { pluginId, packageName } of [sibling, target]) {
+    installs[pluginId] = resolvedNpmInstall(packageName, "2026.5.4", {
+      source: "npm",
+      spec: packageName,
+      installPath: createPeer(pluginId, packageName),
+      integrity: "sha512-same",
+      shasum: "same",
+    });
+  }
   const peerLinkPath = (pluginId: string) =>
-    path.join(
-      expectDefined(installPaths[pluginId], "installPaths[pluginId] test invariant"),
-      "node_modules",
-      "openclaw",
-    );
+    path.join(extensions, pluginId, "node_modules", "openclaw");
   const linkPeer = (pluginId: string) => {
     fs.mkdirSync(path.dirname(peerLinkPath(pluginId)), { recursive: true });
-    fs.symlinkSync(peerTarget, peerLinkPath(pluginId), "junction");
+    fs.symlinkSync(fs.realpathSync(process.cwd()), peerLinkPath(pluginId), "junction");
   };
-  return { stateDir, installPaths, peerLinkPath, linkPeer };
-}
-
-function createPeerLinkInstallConfig(params: {
-  plugins: Array<{ pluginId: string; packageName: string }>;
-  installPaths: Record<string, string>;
-  extraInstalls?: Record<string, PluginInstallRecord>;
-}): OpenClawConfig {
-  return pluginConfig({
-    ...params.extraInstalls,
-    ...Object.fromEntries(
-      params.plugins.map(({ pluginId, packageName }) => [
-        pluginId,
-        resolvedNpmInstall(packageName, "2026.5.4", {
-          source: "npm",
-          spec: packageName,
-          installPath: params.installPaths[pluginId],
-          integrity: "sha512-same",
-          shasum: "same",
-        }),
-      ]),
-    ),
+  linkPeer(sibling.pluginId);
+  const version = "2026.5.5";
+  mockNpmViewMetadata({
+    name: target.packageName,
+    version,
+    integrity: "sha512-same",
+    shasum: "same",
   });
+  installPluginFromNpmSpecMock.mockImplementation(async () => {
+    for (const pluginId of Object.keys(installs)) {
+      fs.rmSync(peerLinkPath(pluginId), { recursive: true, force: true });
+    }
+    linkPeer(target.pluginId);
+    return createSuccessfulNpmUpdateResult({
+      ...target,
+      targetDir: path.join(extensions, target.pluginId),
+      version,
+    });
+  });
+  const update = (
+    extraInstalls: Record<string, PluginInstallRecord>,
+    logger?: UpdateInstalledPluginParams["logger"],
+  ) =>
+    withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () =>
+      updatePlugin(pluginConfig({ ...extraInstalls, ...installs }), target.pluginId, { logger }),
+    );
+  return { extensions, createPeer, peerLinkPath, update };
 }
 
 function mockNpmViewMetadata(params: {
@@ -641,7 +648,6 @@ describe("updateNpmInstalledPlugins", () => {
       beforePersistentEffect,
     });
     mockNpmViewMetadata({ name: packageName, version: "2.0.0" });
-    // Exercise the installer boundary with an intrinsic refusal from the managed ownership owner.
     installPluginFromNpmSpecMock.mockImplementationOnce(async () =>
       installPluginDirectoryIntoExtensions({
         sourceDir,
@@ -1030,6 +1036,25 @@ describe("updateNpmInstalledPlugins", () => {
     expect(result).toMatchObject({ config, changed: false, outcomes: [] });
   });
 
+  it("finishes an empty update without discovering bundled plugins", async () => {
+    const config: OpenClawConfig = {
+      plugins: { entries: { demo: { enabled: true } }, installs: {} },
+    };
+    using sourceIds = vi.spyOn(
+      await import("./bundled-sources.js"),
+      "resolveSourceCheckoutBundledPluginIds",
+    );
+
+    const result = await updateNpmInstalledPlugins({ config });
+
+    expect(result).toEqual({ config, changed: false, outcomes: [] });
+    expect(result.config).toBe(config);
+    expect({
+      bundledSources: resolveBundledPluginSourcesMock.mock.calls.length,
+      sourceIds: sourceIds.mock.calls.length,
+    }).toEqual({ bundledSources: 0, sourceIds: 0 });
+  });
+
   it("does not treat inherited prototype names as install records", async () => {
     const config: OpenClawConfig = { plugins: { installs: {} } };
 
@@ -1153,7 +1178,7 @@ describe("updateNpmInstalledPlugins", () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("stable"));
       if (!published) {
         expect(clawHubInstallCall(1)?.spec).toBe(`clawhub:${packageName}@latest`);
-        expect(result.outcomes[0]?.message).toContain("stable channel fallback");
+        expect(result.outcomes[0]?.message).not.toContain("stable channel fallback");
       }
     },
   );
@@ -1504,6 +1529,64 @@ describe("updateNpmInstalledPlugins", () => {
     }
   });
 
+  it.each(["missing", "installed", "optional", "hoisted"] as const)(
+    "repairs only missing required dependencies on a same-version update: %s",
+    async (dependencyState) => {
+      const projectRoot = makeTrackedTempDir("openclaw-plugin-update-deps", tempDirs);
+      const installPath = createInstalledPackageDir("@acme/demo", "1.2.3", {
+        installPath: path.join(
+          projectRoot,
+          dependencyState === "hoisted" ? "node_modules/@acme" : "extensions",
+          "demo",
+        ),
+      });
+      writeJson(path.join(installPath, "package.json"), {
+        name: "@acme/demo",
+        version: "1.2.3",
+        dependencies: { "demo-dependency": "1.0.0" },
+        ...(dependencyState === "optional"
+          ? { optionalDependencies: { "demo-dependency": "1.0.0" } }
+          : {}),
+      });
+      const dependencyPath = path.join(
+        dependencyState === "hoisted" ? projectRoot : installPath,
+        "node_modules/demo-dependency/package.json",
+      );
+      const installDependency = () => {
+        fs.mkdirSync(path.dirname(dependencyPath), { recursive: true });
+        writeJson(dependencyPath, { name: "demo-dependency", version: "1.0.0" });
+      };
+      if (dependencyState === "installed" || dependencyState === "hoisted") {
+        installDependency();
+      }
+      mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.3", integrity: "sha512-same" });
+      const config = createNpmInstallConfig("demo", "@acme/demo", installPath, {
+        resolvedName: "@acme/demo",
+        resolvedVersion: "1.2.3",
+        resolvedSpec: "@acme/demo@1.2.3",
+        integrity: "sha512-same",
+      });
+      installPluginFromNpmSpecMock.mockImplementation(async () => {
+        expect(dependencyState).toBe("missing");
+        installDependency();
+        return createSuccessfulNpmUpdateResult({
+          pluginId: "demo",
+          targetDir: installPath,
+          version: "1.2.3",
+        });
+      });
+
+      const result = await updatePlugin(config, "demo");
+
+      expect(result.outcomes[0]).toMatchObject({ status: "unchanged", currentVersion: "1.2.3" });
+      expect(fs.existsSync(dependencyPath)).toBe(dependencyState !== "optional");
+      if (dependencyState !== "missing") {
+        expect(result.changed).toBe(false);
+        expect(result.config).toEqual(config);
+      }
+    },
+  );
+
   it("repairs every copied stale dependencies host for unchanged npm plugins without reinstalling them", async () => {
     const dependencyField = "dependencies";
     const stateDir = makeTrackedTempDir("openclaw-plugin-update-legacy", tempDirs);
@@ -1570,29 +1653,16 @@ describe("updateNpmInstalledPlugins", () => {
   it.runIf(process.platform !== "win32")(
     "repairs managed ClawHub hosts without traversing external or developer aliases after an npm update",
     async () => {
-      const plugins = [
+      const { extensions, createPeer, peerLinkPath, update } = createPeerUpdateFixture(
         { pluginId: "sibling", packageName: "@acme/sibling" },
         { pluginId: "updated", packageName: "@acme/updated" },
-      ];
-      const { stateDir, installPaths, peerLinkPath, linkPeer } =
-        createOpenClawPeerLinkFixtures(plugins);
-      linkPeer("sibling");
-
+      );
       const outsideInstallPath = createInstalledPackageDir("@acme/outside", "2026.5.4", {
         peerDependencies: { openclaw: ">=2026.5.4" },
       });
-      const developerInstallPath = createInstalledPackageDir("@acme/developer", "2026.5.4", {
-        peerDependencies: { openclaw: ">=2026.5.4" },
-        installPath: path.join(stateDir, "extensions", "developer"),
-      });
-      const marketplaceInstallPath = createInstalledPackageDir("@acme/marketplace", "2026.5.4", {
-        peerDependencies: { openclaw: ">=2026.5.4" },
-        installPath: path.join(stateDir, "extensions", "marketplace"),
-      });
-      const clawhubInstallPath = createInstalledPackageDir("@acme/clawhub", "2026.5.4", {
-        peerDependencies: { openclaw: ">=2026.5.4" },
-        installPath: path.join(stateDir, "extensions", "clawhub"),
-      });
+      const developerInstallPath = createPeer("developer", "@acme/developer");
+      const marketplaceInstallPath = createPeer("marketplace", "@acme/marketplace");
+      const clawhubInstallPath = createPeer("clawhub", "@acme/clawhub");
       const copiedHosts = [
         outsideInstallPath,
         developerInstallPath,
@@ -1607,48 +1677,19 @@ describe("updateNpmInstalledPlugins", () => {
         });
         return copiedHostDir;
       });
-      const outsideAliasPath = path.join(stateDir, "extensions", "outside-alias");
-      const developerAliasPath = path.join(stateDir, "extensions", "developer-alias");
+      const outsideAliasPath = path.join(extensions, "outside-alias");
+      const developerAliasPath = path.join(extensions, "developer-alias");
       fs.symlinkSync(outsideInstallPath, outsideAliasPath, "dir");
       fs.symlinkSync(developerInstallPath, developerAliasPath, "dir");
 
-      mockNpmViewMetadata({
-        name: "@acme/updated",
-        version: "2026.5.5",
-        integrity: "sha512-same",
-        shasum: "same",
+      await update({
+        outside: { source: "npm", installPath: outsideInstallPath },
+        "outside-alias": { source: "npm", installPath: outsideAliasPath },
+        developer: { source: "path", installPath: developerInstallPath },
+        "developer-alias": { source: "npm", installPath: developerAliasPath },
+        marketplace: { source: "marketplace", installPath: marketplaceInstallPath },
+        clawhub: { source: "clawhub", installPath: clawhubInstallPath },
       });
-      installPluginFromNpmSpecMock.mockImplementation(() => {
-        fs.rmSync(peerLinkPath("sibling"), { recursive: true, force: true });
-        fs.rmSync(peerLinkPath("updated"), { recursive: true, force: true });
-        linkPeer("updated");
-        return Promise.resolve(
-          createSuccessfulNpmUpdateResult({
-            pluginId: "updated",
-            targetDir: installPaths.updated,
-            version: "2026.5.5",
-            packageName: "@acme/updated",
-          }),
-        );
-      });
-
-      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () =>
-        updatePlugin(
-          createPeerLinkInstallConfig({
-            plugins,
-            installPaths,
-            extraInstalls: {
-              outside: { source: "npm", installPath: outsideInstallPath },
-              "outside-alias": { source: "npm", installPath: outsideAliasPath },
-              developer: { source: "path", installPath: developerInstallPath },
-              "developer-alias": { source: "npm", installPath: developerAliasPath },
-              marketplace: { source: "marketplace", installPath: marketplaceInstallPath },
-              clawhub: { source: "clawhub", installPath: clawhubInstallPath },
-            },
-          }),
-          "updated",
-        ),
-      );
 
       expect(installPluginFromNpmSpecMock).toHaveBeenCalledTimes(1);
       expect(fs.lstatSync(peerLinkPath("sibling")).isSymbolicLink()).toBe(true);
@@ -1663,65 +1704,26 @@ describe("updateNpmInstalledPlugins", () => {
   );
 
   it("continues repairing sibling openclaw peer links after one recorded npm install cannot be relinked", async () => {
-    const plugins = [
+    const { extensions, createPeer, peerLinkPath, update } = createPeerUpdateFixture(
       { pluginId: "brave", packageName: "@openclaw/brave-plugin" },
       { pluginId: "codex", packageName: "@openclaw/codex" },
-    ];
-    const { stateDir, installPaths, peerLinkPath, linkPeer } =
-      createOpenClawPeerLinkFixtures(plugins);
-    const malformedInstallPath = path.join(stateDir, "extensions", "aardvark");
+    );
+    const malformedInstallPath = path.join(extensions, "aardvark");
     fs.mkdirSync(malformedInstallPath, { recursive: true });
     fs.writeFileSync(path.join(malformedInstallPath, "package.json"), "{ malformed");
-    const brokenInstallPath = createInstalledPackageDir("@openclaw/broken-plugin", "2026.5.4", {
-      peerDependencies: { openclaw: ">=2026.5.4" },
-      installPath: path.join(stateDir, "extensions", "broken"),
-    });
+    const brokenInstallPath = createPeer("broken", "@openclaw/broken-plugin");
     fs.writeFileSync(path.join(brokenInstallPath, "node_modules"), "not a directory");
-    linkPeer("brave");
-    mockNpmViewMetadata({
-      name: "@openclaw/codex",
-      version: "2026.5.5",
-      integrity: "sha512-same",
-      shasum: "same",
-    });
-    installPluginFromNpmSpecMock.mockImplementation(() => {
-      for (const { pluginId } of plugins) {
-        fs.rmSync(peerLinkPath(pluginId), { recursive: true, force: true });
-      }
-      linkPeer("codex");
-      return Promise.resolve(
-        createSuccessfulNpmUpdateResult({
-          pluginId: "codex",
-          targetDir: installPaths.codex,
-          version: "2026.5.5",
-          packageName: "@openclaw/codex",
-        }),
-      );
-    });
     const warnMessages: string[] = [];
-
-    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () =>
-      updatePlugin(
-        createPeerLinkInstallConfig({
-          plugins,
-          installPaths,
-          extraInstalls: {
-            aardvark: { source: "npm", installPath: malformedInstallPath },
-            broken: {
-              source: "npm",
-              spec: "@openclaw/broken-plugin",
-              installPath: brokenInstallPath,
-              resolvedName: "@openclaw/broken-plugin",
-              resolvedVersion: "2026.5.4",
-              resolvedSpec: "@openclaw/broken-plugin@2026.5.4",
-            },
-          },
+    await update(
+      {
+        aardvark: { source: "npm", installPath: malformedInstallPath },
+        broken: resolvedNpmInstall("@openclaw/broken-plugin", "2026.5.4", {
+          source: "npm",
+          spec: "@openclaw/broken-plugin",
+          installPath: brokenInstallPath,
         }),
-        "codex",
-        {
-          logger: { warn: (message) => warnMessages.push(message) },
-        },
-      ),
+      },
+      { warn: (message) => warnMessages.push(message) },
     );
 
     expect(installPluginFromNpmSpecMock).toHaveBeenCalledTimes(1);
@@ -2467,7 +2469,9 @@ describe("updateNpmInstalledPlugins", () => {
     expectDefined(config.plugins?.installs?.[pluginId], "ClawHub install fixture").version =
       "2026.2.9";
     const warnings: string[] = [];
-    const result = await updatePlugin(config, pluginId, {
+    const result = await updateNpmInstalledPlugins({
+      config,
+      pluginIds: [],
       logger: { warn: (message) => warnings.push(message) },
     });
     expect(installPluginFromClawHubMock).not.toHaveBeenCalled();
@@ -3027,11 +3031,11 @@ describe("syncPluginsForUpdateChannel", () => {
         version: "2026.8.0",
       });
       expect(result.config.plugins?.load?.paths).toEqual([]);
-      if (source === "npm") {
-        expect(result.summary.warnings).toEqual([]);
-      } else {
-        expect(result.summary.warnings.join("\n")).toContain(clawhubBetaSpec);
-      }
+      expect(result.summary.warnings).toEqual(
+        source === "source-fallback"
+          ? [`${npmSpec}@2026.8.0 unavailable; using ${clawhubSpec} instead.`]
+          : [],
+      );
     },
   );
 

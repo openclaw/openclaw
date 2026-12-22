@@ -1,4 +1,3 @@
-// Proxy stream wrapper tests cover wrapper selection and provider passthrough.
 import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
@@ -187,7 +186,6 @@ describe("proxy stream wrappers", () => {
       };
       let payload: Record<string, unknown> = {};
       const base: StreamFn = (resolvedModel, context, options) => {
-        // Request building must use this fixture's real endpoint policy, not a prior file's host.
         payload = runWithAiTransportHost(transportHost, () =>
           buildOpenAICompletionsParams(resolvedModel, context, {
             cacheRetention: options?.cacheRetention,

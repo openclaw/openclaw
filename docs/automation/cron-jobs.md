@@ -9,9 +9,11 @@ title: "Automations"
 sidebarTitle: "Automations"
 ---
 
-Automations are OpenClaw's built-in scheduler. The scheduler persists jobs, wakes the agent at the right time, and can deliver output to a chat channel, a webhook, or nowhere.
+Automations are OpenClaw's built-in scheduler. A job wakes the agent at the right time and can deliver its output to a chat channel, a webhook, or nowhere.
 
 Manage automations with the `openclaw automations` CLI; `openclaw cron` remains an alias for the same commands.
+
+In the Control UI, right-click an automation in the sidebar or use its **More actions** button. On a keyboard, press **Shift+F10** or the **Menu** key; on a touchscreen, press and hold the row. **Clone** opens a draft, and **Delete** asks for confirmation.
 
 ## Quick start
 
@@ -22,7 +24,6 @@ Manage automations with the `openclaw automations` CLI; `openclaw cron` remains 
       --name "Reminder" \
       --session main \
       --system-event "Reminder: check the automations docs draft" \
-      --wake now \
       --delete-after-run
     ```
   </Step>
@@ -40,9 +41,9 @@ Manage automations with the `openclaw automations` CLI; `openclaw cron` remains 
   </Step>
 </Steps>
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-This page is an index. Each section below moved to a child page, and every anchor from the single-page version still resolves here.
+## In this guide
 
 ### Runtime model and promotion
 
@@ -156,6 +157,21 @@ This page is an index. Each section below moved to a child page, and every ancho
 - <a id="automations-or-heartbeat-appear-to-prevent-new-style-rollover"></a>[Automations or heartbeat appear to prevent /new-style rollover](/automation/cron-jobs/troubleshooting#automations-or-heartbeat-appear-to-prevent-new-style-rollover)
 - <a id="timezone-gotchas"></a>[Timezone gotchas](/automation/cron-jobs/troubleshooting#timezone-gotchas)
 
+## Per-job Access
+
+Agent-turn jobs accept an optional `cyberAccessProgram`: `standard`, `daybreak_blue`, or `daybreak_red`.
+
+```bash
+openclaw automations edit <jobId> --access daybreak_blue
+openclaw automations edit <jobId> --clear-access
+```
+
+`--access` also works on `automations add`. `--clear-access`, or `cyberAccessProgram: null` in an update patch, removes the override. The choice does not grant access: the current role, account, model, and runtime grants still apply when the job runs. It does not change the conversation's saved Access.
+
+OpenAI CLI runtimes reject explicit Daybreak. Select Standard, or use the OpenClaw or native Codex runtime.
+
+If you downgrade to a version without this feature, jobs with explicit Access are quarantined and do not run. Upgrade again to recover them.
+
 ## Related
 
 - [Automation](/automation) — all automation mechanisms at a glance
@@ -163,27 +179,3 @@ This page is an index. Each section below moved to a child page, and every ancho
 - [Standing intents](/concepts/standing-intents) — event-triggered work instead of a schedule
 - [Standing orders](/automation/standing-orders) — the operating authority a scheduled run acts under
 - [Timezone](/concepts/timezone) — timezone configuration
-
-### Per-job Access
-
-Agent-turn jobs accept optional `cyberAccessProgram`: `standard`, `daybreak_blue`,
-or `daybreak_red`. Use `openclaw automations add --access standard` to pin a job
-to Standard, or `openclaw automations edit <jobId> --access daybreak_blue`.
-`--clear-access` (or an update patch with `cyberAccessProgram: null`) removes
-the override. Jobs without the field keep their existing selection behavior.
-The choice is reported in full and compact job reads and does not change the
-conversation's saved Access. Current role, account, model, and runtime grants
-still apply when the job runs; saving a choice does not grant access.
-OpenAI CLI runtimes reject explicit Daybreak because they cannot honor that choice;
-select Standard or use the OpenClaw or native Codex runtime.
-
-Jobs with explicit Access persist with a private `accessAgentTurn` payload kind.
-Readers from before this feature reject that unknown kind and quarantine the job
-instead of silently inheriting a different Access selection. Clearing the override
-writes the ordinary `agentTurn` form again. Jobs without Access keep their stored
-shape. This follows the existing command-schedule envelope and adds no SQL migration.
-
-After a downgrade, restore a supporting version to recover quarantined definitions;
-older versions cannot run or edit them as ordinary agent turns. This guard covers
-stores written by this version. It cannot protect exported definitions manually
-rewritten as `agentTurn`, or copies written before this safeguard was introduced.

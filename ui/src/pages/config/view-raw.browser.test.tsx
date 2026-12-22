@@ -287,7 +287,7 @@ describe("config raw editing and redaction", () => {
       "View pending changes",
     );
     expect(details.querySelector(".config-diff__item")?.textContent?.trim()).toBe(
-      "Changes detected (JSON diff not available)",
+      "Your draft text changed. No comparison is available.",
     );
     details.open = true;
     details.dispatchEvent(new Event("toggle"));

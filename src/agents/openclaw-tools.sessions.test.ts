@@ -1,6 +1,5 @@
 import "./openclaw-tools.sessions.mocks.test-support.js";
 import "./test-helpers/fast-openclaw-tools-sessions.js";
-// Verifies sessions list/history/send behavior across gateway and channel targets.
 import path from "node:path";
 import type { Static } from "typebox";
 import { Value } from "typebox/value";
@@ -25,6 +24,8 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import { CRON_RUN_ENDED_ERROR, cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -42,12 +43,13 @@ import { registerSessionsSendResumeTests } from "./openclaw-tools.sessions-resum
 import { registerSessionsSendRejectedSteeringTests } from "./openclaw-tools.sessions-steering.rejection.cases.js";
 import {
   activeRun,
+  createDurableSessionsSendTestRun,
+  setSessionsSendTestActiveRun,
   registerSessionsSendActiveSteeringTests,
   createSessionsSendTestCaller,
 } from "./openclaw-tools.sessions-steering.test-support.js";
 import {
   observeSessionSendContinuations,
-  registerSessionsSendLateReplyTests,
   registerSessionsSendTimeoutTests,
 } from "./openclaw-tools.sessions-timeout.test-support.js";
 import {
@@ -207,6 +209,115 @@ describe("sessions tools", () => {
     expect(followup.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     expect(queueMessage).not.toHaveBeenCalled();
     expect(gatewayCalls("agent")).toHaveLength(1);
+  });
+
+  it.each([
+    "followup",
+    "steering unavailable",
+    "exact destination",
+    "job stopped receiving",
+  ] as const)(
+    "keeps the request identity when sending to a busy automation: %s",
+    async (scenario) => {
+      const exact = scenario === "exact destination";
+      const followup = scenario !== "steering unavailable";
+      const jobKey = "agent:main:cron:weekly";
+      const sessionId = "weekly-run";
+      const runKey = `${jobKey}:run:${sessionId}`;
+      await seedSession(jobKey, sessionId);
+      const steer = await activeSession(runKey, {
+        config: TEST_CONFIG,
+        requesterSessionKey: mainKey,
+        sessionId,
+        streaming: followup,
+      });
+      if (scenario === "job stopped receiving") {
+        await seedSession(jobKey, sessionId, { communication: { receive: "never" } });
+      }
+      mockGatewayResponses({ agent: { runId: "followup-run", status: "accepted" } });
+      const result = await withGatewayToolCallerIdentity(
+        createSessionsSendTestCaller(mainKey),
+        () =>
+          createSessionsSendTool({
+            agentSessionKey: mainKey,
+            config: TEST_CONFIG,
+            callGateway: callGatewayMock,
+            idempotencyKey: "weekly-request",
+            expectedTargetSessionId: exact ? sessionId : undefined,
+          }).execute("weekly-followup", {
+            sessionKey: jobKey,
+            message: "Check the second report next.",
+            ...(followup ? { mode: "followup" } : {}),
+            timeoutSeconds: 0,
+          }),
+      );
+      expect(steer).not.toHaveBeenCalled();
+      const calls = gatewayCalls("agent");
+      if (scenario === "job stopped receiving") {
+        expect(result.details).toMatchObject({
+          status: "forbidden",
+          error: expect.stringContaining("receive is disabled"),
+        });
+        expect(calls).toHaveLength(0);
+        return;
+      }
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+      expect(result.details).toMatchObject({ sessionKey: exact ? jobKey : runKey });
+      expect(calls).toHaveLength(1);
+      expect(agentParams(calls[0] ?? {})).toMatchObject({
+        sessionKey: exact ? jobKey : runKey,
+        expectedExistingSessionId: sessionId,
+        idempotencyKey: "weekly-request",
+      });
+    },
+  );
+
+  it("refuses a followup to a sealed run until cleanup returns its transcript to the job", async () => {
+    const jobKey = "agent:main:cron:digest";
+    const sessionId = "digest-run";
+    const runKey = `${jobKey}:run:${sessionId}`;
+    await seedSession(jobKey, sessionId);
+    await seedSession(runKey, sessionId, {
+      cronRunContinuation: { phase: "ready", basePersisted: true, lifecycleRevision: "digest" },
+    });
+    callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+      if (request.method !== "agent") {
+        return {};
+      }
+      cronRunAcceptance(agentParams(request).sessionKey ?? "", undefined);
+      return { status: "accepted", runId: "digest-followup" };
+    });
+    const send = (id: string) =>
+      withGatewayToolCallerIdentity(createSessionsSendTestCaller(mainKey), () =>
+        sessionSender(mainKey).execute(id, {
+          sessionKey: jobKey,
+          message: "Check the report.",
+          mode: "followup",
+          timeoutSeconds: 0,
+        }),
+      );
+    const close = await setSessionsSendTestActiveRun(
+      sessionId,
+      createDurableSessionsSendTestRun("in-progress").handle,
+      runKey,
+      mainKey,
+      TEST_CONFIG,
+    );
+    try {
+      expect((await send("during")).details).toMatchObject({
+        status: "error",
+        sessionKey: jobKey,
+        error: CRON_RUN_ENDED_ERROR,
+      });
+    } finally {
+      await close();
+    }
+    await removeCronRunContinuationSessionIfIdle(runKey);
+    expect((await send("after")).details).toMatchObject({ status: "accepted", sessionKey: jobKey });
+    expect(gatewayCalls("agent").map((call) => agentParams(call).sessionKey)).toEqual([
+      runKey,
+      jobKey,
+    ]);
   });
 
   it("sessions_send requires canonical message instead of hidden alias text", async () => {
@@ -437,7 +548,7 @@ describe("sessions tools", () => {
     expect(gatewayCalls("chat.history")).toHaveLength(0);
   });
 
-  it("keeps scoped sends from creating post-return work or durable watches", async () => {
+  it("keeps scoped sends from creating post-return work", async () => {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const requesterSessionKey = "agent:main:clickclack:discussion-proof";
     const targetSessionKey = mainKey;
@@ -485,7 +596,6 @@ describe("sessions tools", () => {
             sessionKey: targetSessionKey,
             message: "Please check the main session",
             timeoutSeconds: 0,
-            watch: true,
           }),
       );
 
@@ -493,7 +603,6 @@ describe("sessions tools", () => {
         status: "accepted",
         targetDisposition: "queued",
         delivery: { status: "skipped" },
-        watched: false,
       });
       expect(callGatewayMock.mock.calls.map(([call]) => call.method)).toEqual(["agent"]);
       expect(decisionWork).toHaveLength(1);
@@ -566,13 +675,6 @@ describe("sessions tools", () => {
     });
     expect(params.inputProvenance?.sourceRole).toBeUndefined();
     expect(params.extraSystemPrompt).toBeUndefined();
-  });
-
-  registerSessionsSendLateReplyTests({
-    getSessionTool: (name, options) =>
-      getSessionTool(name, { ...options, config: cloneTestConfig() }),
-    callGatewayMock,
-    settleContinuations: () => continuations.settle(),
   });
 
   registerSessionsSendActiveSteeringTests({

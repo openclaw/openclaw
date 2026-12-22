@@ -1,11 +1,6 @@
-/**
- * Smoke tests for the `openclaw path` CLI handlers.
- *
- * Tests invoke each subcommand through the retained Commander registration.
- * Assertions inspect captured process output and the resulting exit code.
- */
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   constants as fsConstants,
   openSync,
@@ -216,8 +211,6 @@ describe("openclaw path CLI", () => {
     });
 
     it("CLI-R05 keeps reading a file whose undecodable byte is outside the resolved leaf", async () => {
-      // Strict admission is limited to the editing verb, so read-only inspection
-      // keeps its existing contract for files that are not valid UTF-8.
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       const before = Buffer.concat([
         Buffer.from('{ "version": "1.0", "note": "a'),
@@ -240,7 +233,6 @@ describe("openclaw path CLI", () => {
       const unboundedRead = vi
         .spyOn(fs, "readFile")
         .mockRejectedValue(new Error("unbounded file read"));
-      // The loader reads through a descriptor stream; count the bytes it pulls.
       const open = fs.open.bind(fs);
       let opens = 0;
       let bytesRead = 0;
@@ -342,9 +334,46 @@ describe("openclaw path CLI", () => {
         });
       },
     );
+
+    it.each<[string, { json?: boolean; human?: boolean }]>([
+      ["json", { json: true }],
+      ["human", { human: true }],
+    ])("CLI-R06 reports an unreadable file inside the %s error envelope", async (_mode, mode) => {
+      const { workspaceDir } = fileFixture("missing.md");
+      const rt = createTestRuntime();
+      await pathResolveCommand("oc://missing.md/heading", { cwd: workspaceDir, ...mode }, rt);
+      const output = `${stdoutText(rt)}${stderrText(rt)}`;
+      expect(rt.exitCode).toBe(2);
+      expect(output).toContain("OC_PATH_FILE_UNREADABLE");
+      expect(output).toContain("ENOENT");
+      if (mode.json === true) {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_FILE_UNREADABLE" },
+        });
+      }
+    });
   });
 
   describe("set", () => {
+    it.each(["null", "true", "FALSE"])(
+      "preserves the quoted sibling when editing the plain frontmatter key %s",
+      async (key) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const before = `---\n${key}: old # keep\n"${key}": other\n---\nBody\n`;
+        writeFileSync(filePath, before);
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          `oc://note.md/[frontmatter]/${key}`,
+          "new",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+        expect(rt.exitCode, stderrText(rt)).toBe(0);
+        expect(readFileSync(filePath, "utf8")).toBe(before.replace("old", "new"));
+      },
+    );
+
     it("preserves an existing quoted frontmatter value when editing another field", async () => {
       const { workspaceDir, filePath } = fileFixture("AGENTS.md");
       const value = String.raw`C:\Tools\bin`;
@@ -563,6 +592,20 @@ describe("openclaw path CLI", () => {
           detail: "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
         },
       },
+      ...[
+        '"old\nkeep: yes',
+        '"old"  junk',
+        "# keep\n  old",
+        "# keep\n  &anchor",
+        "| # keep\n  old",
+      ].map((source) => ({
+        label: `unsafe YAML ${JSON.stringify(source)}`,
+        file: "note.md",
+        before: `---\nnull: ${source}\nother: yes\n---\nBody\n`,
+        path: "oc://note.md/[frontmatter]/null",
+        value: "new",
+        expected: { ok: false, reason: "unresolved" },
+      })),
       {
         label: "an existing quoted Markdown frontmatter key",
         file: "note.md",
@@ -759,7 +802,6 @@ describe("openclaw path CLI", () => {
 
     it("CLI-S09 refuses an undecodable file instead of rewriting untouchable bytes", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
-      // The invalid byte sits in a leaf the edit never touches.
       const before = Buffer.concat([
         Buffer.from('{ "version": "1.0", "note": "a'),
         Buffer.from([0xff]),
@@ -1002,6 +1044,36 @@ describe("openclaw path CLI", () => {
       expect(out).toMatchObject({ ok: false, reason: "parse-error" });
       expect(readFileSync(filePath, "utf-8")).toBe(before);
     });
+
+    const canDenyWrites = process.getuid?.() !== 0;
+    it.runIf(canDenyWrites).each<[string, { json?: boolean; human?: boolean }]>([
+      ["json", { json: true }],
+      ["human", { human: true }],
+    ])("CLI-S11 reports a failed write inside the %s error envelope", async (_mode, mode) => {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      const before = "---\nname: old\n---\n";
+      writeFileSync(filePath, before, "utf-8");
+      chmodSync(filePath, 0o444);
+      const rt = createTestRuntime();
+      await pathSetCommand(
+        "oc://note.md/[frontmatter]/name",
+        "new",
+        { cwd: workspaceDir, ...mode },
+        rt,
+      );
+      const output = `${stdoutText(rt)}${stderrText(rt)}`;
+      expect(rt.exitCode).toBe(2);
+      expect(output).toContain("OC_PATH_WRITE_FAILED");
+      expect(output).toContain("The file was left unchanged");
+      expect(output).not.toContain("restore it from a backup");
+      expect(readFileSync(filePath, "utf-8")).toBe(before);
+      if (mode.json === true) {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+      }
+    });
   });
 
   describe("find", () => {
@@ -1041,7 +1113,6 @@ describe("openclaw path CLI", () => {
 
     it("CLI-F03 file-slot wildcard rejected with clear error (no ENOENT)", async () => {
       const workspaceDir = tempDirs.make("oc-path-cli-");
-      // File-slot wildcards must fail clearly before filesystem access.
       const rt = createTestRuntime();
       await pathFindCommand("oc://*.jsonc/items", { cwd: workspaceDir, json: true }, rt);
       expect(rt.exitCode).toBe(2);
@@ -1051,9 +1122,29 @@ describe("openclaw path CLI", () => {
   });
 
   describe("emit", () => {
+    it.each(["human", "json"] as const)("refuses a lossy %s round-trip", async (mode) => {
+      const { filePath } = fileFixture("notes.md");
+      const source = Buffer.from("\uFEFF# Meeting notes\r\n", "utf16le");
+      writeFileSync(filePath, source);
+      const rt = createTestRuntime();
+      await pathEmitCommand(filePath, { [mode]: true }, rt);
+      expect(rt.exitCode).toBe(2);
+      if (mode === "json") {
+        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+          ok: false,
+          error: { code: "OC_PATH_INPUT_NOT_UTF8" },
+        });
+      } else {
+        expect(stdoutText(rt)).toBe("");
+        expect(stderrText(rt)).toContain("OC_PATH_INPUT_NOT_UTF8");
+      }
+      expect(readFileSync(filePath)).toEqual(source);
+    });
+
     it.each([
       ["gateway.jsonc", undefined, "jsonc", '// keep this comment\n{\n  "v": 1\n}\n'],
       ["empty.jsonc", undefined, "jsonc", ""],
+      ["notes.md", undefined, "md", "\uFEFF# 東京 �\r\n"],
       ["AGENTS.md", undefined, "md", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"],
       ["snapshot.tmp", "original.json", "jsonc", '{"count":7}\n'],
       ["snapshot.yaml", "original.json", "yaml", '{"count":7}\n'],

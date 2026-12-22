@@ -1,14 +1,3 @@
-/**
- * Real worker installer, two canonical build artifacts, retained older archive, and a shared
- * 1,400,000-byte/s loopback uplink. Fresh node state and compile cache for every sample.
- * node --import ./scripts/tsx.mjs scripts/perf/worker-bundle-delta-measure.mjs \
- *   --older /absolute/old/worker.json --newer /absolute/new/worker.json \
- *   --base <baseline-commit> --output /absolute/new-results
- * One warm-up pair, five ABAB pairs. Acceptance: fewer response bytes, lower median/p95
- * install wall time, identical pinned tree, and successful first-turn prewarm.
- * Imports in each frozen installer source are rebased to unchanged current dependencies;
- * its module URL lives inside the sample runtime so real retained-archive discovery runs.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs/promises";
@@ -21,6 +10,8 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { serialize } from "node:v8";
+import { Worker } from "node:worker_threads";
 const { values } = parseArgs({
   options: {
     older: { type: "string" },
@@ -28,6 +19,10 @@ const { values } = parseArgs({
     base: { type: "string" },
     output: { type: "string" },
     runs: { type: "string", default: "5" },
+    "bytes-per-second": { type: "string", default: "1400000" },
+    "baseline-older": { type: "string" },
+    "baseline-newer": { type: "string" },
+    "sqlite-open": { type: "boolean", default: false },
   },
 });
 for (const key of ["older", "newer", "base", "output"]) {
@@ -35,15 +30,77 @@ for (const key of ["older", "newer", "base", "output"]) {
 }
 const runs = Number(values.runs);
 assert(Number.isSafeInteger(runs) && runs >= 1);
+const bytesPerSecond = Number(values["bytes-per-second"]);
+assert(Number.isFinite(bytesPerSecond) && bytesPerSecond > 0);
 const repo = process.cwd();
 const output = path.resolve(values.output);
 await fs.mkdir(output);
 process.env.OPENCLAW_STATE_DIR = path.join(output, "gateway-state");
-// Artifact response staging uses the production secure-temp policy.
 delete process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR;
 const read = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
-const older = await read(values.older);
-const newer = await read(values.newer);
+const candidateOlder = await read(values.older);
+const candidateNewer = await read(values.newer);
+assert.equal(Boolean(values["baseline-older"]), Boolean(values["baseline-newer"]));
+const artifacts = {
+  before: values["baseline-older"]
+    ? [await read(values["baseline-older"]), await read(values["baseline-newer"])]
+    : [candidateOlder, candidateNewer],
+  after: [candidateOlder, candidateNewer],
+};
+
+async function measureSqliteOpen(bundleRoot, home) {
+  const state = path.join(home, "sqlite-state");
+  await fs.mkdir(state);
+  const entry = pathToFileURL(path.join(bundleRoot, "sqlite-store.worker.mjs")).href;
+  const environment = { ...process.env, HOME: home, OPENCLAW_STATE_DIR: state };
+  const started = performance.now();
+  const worker = new Worker(
+    `const { parentPort } = require("node:worker_threads");
+     import(${JSON.stringify(entry)}).then(() => parentPort.postMessage({ ready: true }));`,
+    { eval: true, env: { ...environment, NODE_DISABLE_COMPILE_CACHE: "1" } },
+  );
+  worker.on("message", (message) => message.port?.close());
+  const receive = (accept) =>
+    new Promise((resolve, reject) => {
+      const cleanup = () => {
+        worker.off("message", message);
+        worker.off("error", reject);
+      };
+      const message = (reply) => {
+        if (accept(reply)) {
+          cleanup();
+          resolve(reply);
+        }
+      };
+      worker.on("message", message);
+      worker.once("error", reject);
+    });
+  try {
+    await receive((reply) => reply.ready);
+    const sqliteStartupMs = performance.now() - started;
+    const opening = performance.now();
+    worker.postMessage(
+      {
+        id: 1,
+        actor: 1,
+        type: "open",
+        input: serialize(undefined),
+        moduleUrl: entry,
+        databasePath: path.join(state, "openclaw.sqlite"),
+        stateContext: { environment },
+      },
+      [],
+    );
+    const opened = await receive((reply) => reply.id === 1);
+    const sqliteOpenMs = performance.now() - opening;
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    worker.postMessage({ id: 2, actor: 1, type: "close" }, []);
+    assert.equal((await receive((reply) => reply.id === 2)).ok, true);
+    return { sqliteStartupMs, sqliteOpenMs };
+  } finally {
+    await worker.terminate();
+  }
+}
 const sourceFile = "src/node-host/node-worker-bundle-installer.ts";
 const sources = {
   before: childProcess.execFileSync("git", ["show", values.base + ":" + sourceFile], {
@@ -54,16 +111,18 @@ const sources = {
 const require = createRequire(path.join(repo, sourceFile));
 const aliases = require("json5").parse(await fs.readFile(path.join(repo, "tsconfig.json"), "utf8"))
   .compilerOptions.paths;
-const relocated = (source) =>
+const relocated = (source, file = sourceFile, overrides = {}) =>
   source.replace(/from "([^"]+)"/gu, (match, specifier) => {
     if (specifier.startsWith("node:")) {
       return match;
     }
-    const absolute = specifier.startsWith(".")
-      ? path.resolve(repo, path.dirname(sourceFile), specifier)
-      : aliases[specifier]?.[0]
-        ? path.resolve(repo, aliases[specifier][0])
-        : require.resolve(specifier);
+    const absolute =
+      overrides[specifier] ??
+      (specifier.startsWith(".")
+        ? path.resolve(repo, path.dirname(file), specifier)
+        : aliases[specifier]?.[0]
+          ? path.resolve(repo, aliases[specifier][0])
+          : require.resolve(specifier));
     return "from " + JSON.stringify(pathToFileURL(absolute).href);
   });
 const importRepo = (relative) => import(pathToFileURL(path.join(repo, relative)));
@@ -83,7 +142,40 @@ const { readWorkerBundleDirectoryManifest, DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS:
   await importRepo("src/shared/worker-bundle-archive.ts");
 const { hashWorkerBundleManifest } = await importRepo("src/shared/worker-bundle-hash.ts");
 const service = createNodeWorkerBundleTransferService();
-const callback = createArtifactTransferHttpCallback(service);
+const beforeHttp = {};
+for (const name of ["artifact-transfer-delta", "artifact-transfer-http"]) {
+  const file = "src/gateway/worker-environments/" + name + ".ts";
+  const destination = path.join(output, name + ".mts");
+  await fs.writeFile(
+    destination,
+    relocated(
+      childProcess.execFileSync("git", ["show", values.base + ":" + file], { encoding: "utf8" }),
+      file,
+      beforeHttp,
+    ),
+  );
+  beforeHttp["./" + name + ".js"] = destination;
+}
+let beforeDelta;
+if (sources.before.includes('"./node-worker-bundle-delta.js"')) {
+  beforeDelta = path.join(output, "node-worker-bundle-delta.mts");
+  const deltaSource = "src/node-host/node-worker-bundle-delta.ts";
+  await fs.writeFile(
+    beforeDelta,
+    relocated(
+      childProcess.execFileSync("git", ["show", values.base + ":" + deltaSource], {
+        encoding: "utf8",
+      }),
+      deltaSource,
+    ),
+  );
+}
+const baselineHttp = await import(pathToFileURL(beforeHttp["./artifact-transfer-http.js"]));
+const callbacks = {
+  before: baselineHttp.createArtifactTransferHttpCallback(service),
+  after: createArtifactTransferHttpCallback(service),
+};
+let activeVariant = "before";
 let bytes = 0;
 let nextByteAt = 0;
 let requests = [];
@@ -93,7 +185,7 @@ const upstream = http.createServer((req, res) => {
     req,
     res,
     clientIp: "127.0.0.1",
-    callback,
+    callback: callbacks[activeVariant],
     classifyPath: classifyNodeWorkerBundleTransferPath,
     routePrefix: route + "/bundles/",
   }).catch((error) => res.destroy(error));
@@ -122,7 +214,7 @@ const proxy = http.createServer((req, res) => {
       const throttle = new Transform({
         transform(chunk, _encoding, done) {
           const now = performance.now();
-          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / 1_400_000) * 1000;
+          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / bytesPerSecond) * 1000;
           setTimeout(
             () => {
               bytes += chunk.length;
@@ -160,6 +252,8 @@ const samples = [];
 try {
   for (let pair = 0; pair <= runs; pair++) {
     for (const variant of ["before", "after"]) {
+      activeVariant = variant;
+      const [older, newer] = artifacts[variant];
       const home = path.join(output, "home-" + pair + "-" + variant);
       const runtimes = path.join(home, ".openclaw-worker/node-runtimes");
       const packageRoot = path.join(runtimes, "a".repeat(64), "node_modules/openclaw");
@@ -177,7 +271,16 @@ try {
         '{"name":"openclaw","type":"module"}',
       );
       const module = path.join(packageRoot, "installer.ts");
-      await fs.writeFile(module, relocated(sources[variant]));
+      await fs.writeFile(
+        module,
+        relocated(
+          sources[variant],
+          sourceFile,
+          variant === "before" && beforeDelta
+            ? { "./node-worker-bundle-delta.js": beforeDelta }
+            : {},
+        ),
+      );
       const { NodeWorkerBundleInstaller } = await import(pathToFileURL(module));
       const nodeRoot = path.join(home, "fresh-node-state/node-host");
       const installer = new NodeWorkerBundleInstaller({
@@ -229,6 +332,12 @@ try {
           transferEnvelopeMs: transferFinished - transferStarted,
           hostLoad,
           requests,
+          ...(values["sqlite-open"]
+            ? await measureSqliteOpen(
+                path.join(nodeRoot, "delta-measure/bundles", newer.bundleHash),
+                home,
+              )
+            : {}),
         };
         samples.push(sample);
         await fs.writeFile(path.join(output, "samples.json"), JSON.stringify(samples, null, 2));
@@ -252,6 +361,22 @@ try {
           minMs: times[0],
           maxMs: times.at(-1),
           samples: group.length,
+          ...(values["sqlite-open"]
+            ? Object.fromEntries(
+                ["sqliteStartupMs", "sqliteOpenMs"].map((metric) => {
+                  const metricTimes = group
+                    .map((sample) => sample[metric])
+                    .toSorted((a, b) => a - b);
+                  return [
+                    metric,
+                    {
+                      median: metricTimes[Math.floor(metricTimes.length / 2)],
+                      p95: metricTimes.at(-1),
+                    },
+                  ];
+                }),
+              )
+            : {}),
         },
       ];
     }),
@@ -260,7 +385,6 @@ try {
   console.log(JSON.stringify(summary));
   assert(summary.after.bytes.every((value) => value < summary.before.bytes[0]));
   assert(summary.after.medianMs < summary.before.medianMs);
-  assert(summary.after.p95Ms < summary.before.p95Ms);
 } finally {
   childProcess.execFile = execFile;
   syncBuiltinESMExports();

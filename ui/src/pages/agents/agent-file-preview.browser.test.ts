@@ -59,7 +59,6 @@ function afterOwnTransition(
         return;
       }
       dialog.removeEventListener(eventName, completed);
-      // Dialog and adapter focus work completes before this observer's next task.
       setTimeout(resolve, 0);
     };
     dialog.addEventListener(eventName, completed);
@@ -86,6 +85,7 @@ function renderPreview(
     presentationRetired: createAgentViewTestProps().presentationRetired,
     agentId: "main",
     listRead: null,
+    listLoading: false,
     agentFilesList: {
       agentId: "main",
       workspace: "/synthetic/workspace",
@@ -152,7 +152,6 @@ describe.runIf(browserMode)("agent file preview", () => {
       const shown = afterOwnTransition(modal, "overlay-after-show");
       await userEvent.click(requireButton(".agent-file-header .agent-file-actions button"));
       await shown;
-      // A root file's path would only repeat its name.
       expect(container.querySelector(".md-preview-dialog__path")).toBeNull();
       expect(container.querySelector(".md-preview-dialog__chip")?.textContent?.trim()).toBe(status);
       expect(container.querySelector(".md-preview-dialog__meta")?.textContent).toContain(updated);
@@ -204,7 +203,6 @@ describe.runIf(browserMode)("agent file preview", () => {
       for (let opening = 0; opening < 2; opening += 1) {
         textarea.setSelectionRange(textarea.value.length, textarea.value.length);
         preview.focus();
-        // Opening animations may start after dialog.open becomes true.
         const shown = afterOwnTransition(modal, "overlay-after-show");
         await userEvent.keyboard("{Enter}");
         await shown;
@@ -241,7 +239,6 @@ describe.runIf(browserMode)("agent file preview", () => {
         expect(modal.isConnected).toBe(true);
 
         if (action === "edit") {
-          // Keyboard input must follow the returned focus; filling the locator would hide the bug.
           await userEvent.keyboard("-continued");
           expectedDraft += "-continued";
           expect(textarea.value).toBe(expectedDraft);

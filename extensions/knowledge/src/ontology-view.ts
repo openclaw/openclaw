@@ -64,7 +64,6 @@ const relationshipGroups: (Category & { names: string[] })[] = [
   },
 ];
 
-/** A human-facing projection of the shared contract; diagnostics remain in agent operations. */
 export function ontologyView(
   data: Ontology,
   openRecord: (id: string) => void,

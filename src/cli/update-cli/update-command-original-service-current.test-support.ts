@@ -115,7 +115,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
             }
             const result = await lock(env, operation);
             if (acquisition === 1) {
-              // Interleave a native writer between restoration and restart.
               holder = lock(env, async () => {
                 held.resolve();
                 await release.promise;
@@ -235,7 +234,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
                 () => readDaemonRuntimePinForInstall(pinScope, null, true).revision,
               );
               if (scenario === "own-compensated-rebind-without-stop") {
-                // Installer compensation restores A without restarting it.
                 serviceState.command = structuredClone(originalCommand);
               }
             });
@@ -545,7 +543,6 @@ export function registerCurrentF3Controls(fixture: () => OriginalServiceFixture)
         },
         () => run.executorFence!.assertCurrent(),
       );
-      // Attach before releasing the probe so an authority refusal cannot be unhandled.
       const outcome = compensation.then(
         (value) => ({ value, error: undefined }),
         (error: unknown) => ({ value: undefined, error }),

@@ -8,6 +8,8 @@ import {
   issueTicket,
   mocks,
   nowMs,
+  policyEntry,
+  policyServer,
   releaseRuntimeLease,
   request,
   resetStandaloneMcpAppTestState,
@@ -332,7 +334,6 @@ describe("MCP App standalone host", () => {
       await vi.waitFor(() => expect(operation.response?.bodyUsed).toBe(true));
       host.emit(cancel);
       expect(operation.signal).toMatchObject({ aborted: true, reason: { name: "AbortError" } });
-      // Native Response consumption rejects from the stream's actual AbortError; drain promise jobs.
       await settle();
       expect(host.frame.remove).not.toHaveBeenCalled();
       expect(host.replaceChildren).toHaveBeenCalledTimes(1);
@@ -431,7 +432,6 @@ describe("MCP App standalone host", () => {
     const host = await createSerializedHost();
     call(host, 0);
     host.emit({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 0 } });
-    // MCP forbids session ID reuse; old completion cleanup must still be harmless.
     call(host, 0);
     host.operations[0]!.result.resolve("retired result");
     await settle();
@@ -446,7 +446,7 @@ describe("MCP App standalone host", () => {
     const invoke = operations(issued.ticket);
 
     expect(await invoke(appCall())).toBe(200);
-    expect(runtime.callTool).toHaveBeenCalledWith("demo", "app-only", {});
+    expect(runtime.callTool).toHaveBeenCalledWith("demo", "app-only", {}, expect.anything());
     expect(await invoke(resourceRead)).toBe(200);
     expect(runtime.readResource).toHaveBeenCalledWith("demo", "ui://demo/state");
 
@@ -457,6 +457,34 @@ describe("MCP App standalone host", () => {
     expect(releaseRuntimeLease).toHaveBeenCalled();
     expect(mocks.completeRetirement).toHaveBeenCalledWith(runtime);
   });
+
+  it.each(["session deny", "approval required", "missing Gateway context"])(
+    "does not let a ticket skip current tool policy (%s)",
+    async (reason) => {
+      if (reason === "session deny") {
+        policyEntry.toolOverrides = { mcpToolsDeny: { demo: ["app-only"] } };
+      } else if (reason === "approval required") {
+        policyServer.codex = { defaultToolsApprovalMode: "prompt" };
+      }
+      const issued = issue();
+      const refused = await appRequest(issued.ticket, {
+        method: "POST",
+        body: appCall(),
+        ...(reason === "missing Gateway context" ? { options: { policyContext: undefined } } : {}),
+      });
+
+      expect(refused.res.statusCode).toBe(403);
+      expect(JSON.parse(String(refused.end.mock.calls[0]?.[0])).error).toBe(
+        reason === "session deny"
+          ? "MCP App tool is denied by current policy"
+          : reason === "approval required"
+            ? "This App tool requires an authenticated request for approval"
+            : "MCP App current session policy is unavailable",
+      );
+      expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
+      expect(runtime.callTool).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["read-only", "unbound", "rejected-authority"])(
     "denies server operations for a %s view",

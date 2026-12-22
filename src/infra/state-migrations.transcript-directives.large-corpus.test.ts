@@ -103,7 +103,6 @@ it("completes compressed history under a 256 MiB heap with long nonmatching and 
   const databasePath = database.path;
   closeOpenClawAgentDatabases();
   closeOpenClawStateDatabase();
-  // Keep tsx's unrelated cache inventory out of the constrained child heap.
   const loaderTempDir = tempDir.make("loader-", stateDir);
   const result = spawnSync(
     resolveTestNodeExecPath(),

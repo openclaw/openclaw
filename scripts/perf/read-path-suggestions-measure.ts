@@ -1,12 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/read-path-suggestions-measure.ts \
- *   --baseline <parent-sha> --workloads read --sizes 100,1024,50000,200000 \
- *   --read-entry-limit 1024 --pairs 5 --mode timing
- * Repeat with --mode allocation (timing under heap sampling is not acceptance evidence).
- * Exact read/edit/distance owner sources, unchanged current dependencies, real files,
- * createReadTool.execute and prepareFileEdit. Not model/Gateway latency.
- * Edit retries are ten calls; a ten-edit batch stops at its first failing entry.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -115,7 +106,6 @@ function syntheticName(index: number): string {
   ][index % 5]!;
 }
 
-// Compare the pinned old implementation directly, including its bounded empty-string contract.
 const filenames = execFileSync("git", ["ls-files", "src/shared", "src/agents/sessions/tools"], {
   cwd: root,
   encoding: "utf8",
@@ -188,7 +178,6 @@ async function measure(operation: () => unknown) {
   };
 }
 async function compare(workload: string, operation: (arm: string) => unknown, sameResult = true) {
-  // Warm both arms through the same profiler/GC path before A/A can warm only the base.
   for (let warmup = 0; warmup < 10; warmup++) {
     for (const arm of ["base", "candidate"]) {
       await measure(() => operation(arm));
@@ -280,7 +269,6 @@ try {
     }
   }
   if (values.workloads.includes("edit")) {
-    // Whole owner outputs include candidate order, scores, hints and Unicode handling.
     const alphabet = "abCD 01._\t🙂é";
     const text = (length: number) =>
       Array.from({ length }, () => alphabet[random() % alphabet.length]).join("");

@@ -5,6 +5,7 @@ import {
   validateChatMetadataParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/index.js";
+import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -31,7 +32,6 @@ import { preparePersonalModelAccountSelection } from "./users-model-account-acce
 import { prepareAuthenticatedProfile } from "./users-profile-access.js";
 import { assertValidParams } from "./validation.js";
 
-/** Resolve saved-session grants or capture a new draft's current human authority. */
 export async function resolveChatMetadataReadParams(
   options: GatewayRequestHandlerOptions,
   params: ChatMetadataParams,
@@ -40,9 +40,7 @@ export async function resolveChatMetadataReadParams(
   const { respond, context, client, signal } = options;
   const cfg = context.getRuntimeConfig();
   draftAccountSelection?.assertCurrent();
-  // The requester is checked once here; a started read publishes with this captured profile.
   const requester = await prepareAuthenticatedProfile(options);
-  // A started read publishes even if config changes meanwhile; the next request sees the change.
   const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
     if (!isRequestCurrent()) {
@@ -64,7 +62,6 @@ export async function resolveChatMetadataReadParams(
       respond(false, undefined, requested.error);
       return undefined;
     }
-    // Persisted session state owns account pins; a caller cannot replace them with a draft id.
     const requesterProfileId = requester.profileId;
     const read = await prepareChatMetadataSessionRead({
       cfg,
@@ -106,6 +103,10 @@ export async function resolveChatMetadataReadParams(
       const workerInference = placement
         ? readWorkerPlacementIdentity(placement, context.workerEnvironmentService)?.inference
         : undefined;
+      const turnModel =
+        params.includeModels === false || !session.entry
+          ? undefined
+          : await read.resolveTurnModel();
       assertVisible();
       assertRequestCurrent();
       read.assertCurrent();
@@ -118,6 +119,7 @@ export async function resolveChatMetadataReadParams(
         sessionKey: session.canonicalKey,
         storePath: session.readSource?.path ?? session.storePath,
         sessionEntry: session.entry,
+        turnModel,
         ...(workerInference ? { workerInference } : {}),
         isCurrent,
         assertCurrent: () => {
@@ -223,12 +225,16 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
       throw error;
     }
   },
-  (error, { respond }) => {
+  (error, { req, respond }) => {
     if (error instanceof ChatMetadataStartingError) {
       respond(
         false,
         undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true, retryAfterMs: 0 }),
+        errorShape(ErrorCodes.UNAVAILABLE, error.message, {
+          retryable: true,
+          retryAfterMs: 0,
+          details: { ...gatewayStartupUnavailableDetails(), method: req.method },
+        }),
       );
       return;
     }

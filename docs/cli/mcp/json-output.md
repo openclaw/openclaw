@@ -1,19 +1,16 @@
 ---
-summary: "JSON output shapes for openclaw mcp status, doctor, and check"
+summary: "JSON output of `openclaw mcp status`, `doctor`, and `probe`"
 title: "JSON output shapes"
 read_when:
   - Scripting or building a dashboard on `openclaw mcp --json` output
   - Checking which fields `status`, `doctor`, or `probe` report
 ---
 
-These are the machine-readable shapes the registry read commands emit, plus the
-saved server config shape they describe.
-
 ## JSON output shapes
 
-Use `--json` for scripts and dashboards. Field sets can grow over time, so consumers should ignore unknown keys.
-
-Read commands report invalid config, unknown servers, and disabled named checks as `{ "ok": false, "error": { "type": "cli_error", "message": "..." } }` with a nonzero exit. Once `doctor` or `probe` produces a report, errors remain in that report rather than producing a second JSON document.
+New fields can appear in later versions, so ignore keys that you do not know. If a
+command cannot run, for example because the server name is unknown, it prints the
+[CLI failure envelope](/cli#json-failures) and exits nonzero.
 
 <AccordionGroup>
   <Accordion title="status --json">
@@ -70,7 +67,7 @@ Read commands report invalid config, unknown servers, and disabled named checks 
     }
     ```
 
-    `doctor --json` exits nonzero when any enabled checked server has an `error`-level issue. `warning` and `info` issues are reported but do not make the command fail by themselves.
+    The command exits nonzero when a server has an issue of level `error`. `warning` and `info` do not change the exit code.
 
   </Accordion>
   <Accordion title="probe --json">
@@ -96,17 +93,15 @@ Read commands report invalid config, unknown servers, and disabled named checks 
     }
     ```
 
-    `probe --json` opens a live MCP client session and prints its result directly; unlike `status`/`doctor`, the output has no top-level `path` field. Each server includes its effective `codexApprovalMode`; `approvalHint` appears when that mode is `auto` and the discovered tools have no safety annotations. The hint describes approval requirements under prompting postures, not the default full-permission posture. `resources` and `prompts` keys are present only when the server actually advertises that capability (a server without prompts omits the `prompts` key rather than reporting `false`). The command prints the complete result before exiting nonzero when diagnostics are present or a selected enabled server did not connect, so automation can inspect partial successes. Use `probe` for reachability and capability proof, not for static config audits.
-
-    The report also waits for session cleanup. If local transport or client closure cannot be confirmed, the optional top-level `cleanupError` string explains the failure and the command exits nonzero. Discovered servers, tools, and catalog diagnostics remain in the same report. `doctor --probe` includes local cleanup failures as error-level issues for the checked server. Connection checks before `add` or `configure --probe` save configuration also fail when local cleanup is uncertain.
-    Failed HTTP POST diagnostics include the status code when available without printing the server response body.
-
-    An unconfirmed Streamable HTTP session DELETE logs a warning but does not fail these commands or prevent saving configuration once local cleanup succeeds. Rerun the command for a local cleanup failure; if it persists, restart the process that owns the MCP connection.
+    - `codexApprovalMode` is the effective [approval mode](/cli/mcp/registry#codex-tool-approvals). `approvalHint` appears when the mode is `auto` and the tools have no safety annotations.
+    - `resources` and `prompts` appear only when the server supports them.
+    - The command exits nonzero when a server did not connect or `diagnostics` is not empty. The output still lists the servers that worked.
+    - `cleanupError` means that a connection did not close properly. Run the command again. If the error stays, restart the process that uses the server.
 
   </Accordion>
 </AccordionGroup>
 
-Example config shape:
+## Example server config
 
 ```json
 {
@@ -141,3 +136,10 @@ Example config shape:
   }
 }
 ```
+
+For the fields, see [Transports and OAuth](/cli/mcp/transports).
+
+## Related
+
+- [`openclaw mcp`](/cli/mcp)
+- [Manage saved MCP servers](/cli/mcp/registry)

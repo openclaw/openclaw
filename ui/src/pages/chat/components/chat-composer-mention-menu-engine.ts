@@ -5,9 +5,9 @@ import {
   GatewayRequestError,
   resolveGatewayErrorDetailCode,
 } from "../../../api/gateway-connect-errors.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
-import { openMentionInviteDialog } from "../../../lib/openclaw-id/mention-invite-availability.ts";
 import {
   findMentionTarget,
   type HumanMentionAccess,
@@ -21,7 +21,8 @@ import {
   type MentionTarget,
 } from "./chat-composer-mention-menu-state.ts";
 
-type MentionEngineOwner = {
+export type MentionEngineOwner = {
+  notifyInvite?: () => void;
   directory: HumanMentionDirectory | undefined;
   readonly generation: number;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -47,7 +48,6 @@ type MentionResultSnapshot = {
   refreshAfter: number;
 };
 
-/** Plain query/insertion engine; store and directory lifetime remain with the entry. */
 export function createHumanMentionEngine(owner: MentionEngineOwner) {
   const results = new Map<string, MentionResultSnapshot>();
   const requests = new Map<string, Promise<UsersMentionableResult>>();
@@ -74,7 +74,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     let request = requests.get(query);
     if (!request) {
       const cached = cachedResult(query);
-      // Failed refreshes do not extend data lifetime or retry on every reopen.
       if (cached) {
         cached.refreshAfter = Date.now() + MENTION_REFRESH_RETRY_MS;
       }
@@ -85,7 +84,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           { timeoutMs: MENTION_REQUEST_TIMEOUT_MS },
         )
         .then((result) => {
-          // Presentation may close; only this directory may inherit the snapshot.
           if (owner.directory === source) {
             results.delete(query);
             if (results.size === MAX_CACHED_MENTION_QUERIES) {
@@ -129,7 +127,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           throw error;
         })
         .finally(() => {
-          // A hung read releases this shared slot at the native request deadline.
           if (owner.directory === source) {
             requests.delete(query);
           }
@@ -147,8 +144,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     }
     owner.cancelSearch();
     const query = target.query;
-    // Only the Gateway knows every searchable identity field and its matching rules.
-    // Reuse exact snapshots; display-name filtering would lose verified-login matches.
     const cached = cachedResult(query);
     if (cached) {
       showResults(draft, cached.result);
@@ -174,7 +169,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           }
         },
         () => {
-          // Transient outages keep stale suggestions usable; the query owner evicts rejections.
           if (requestGeneration === owner.generation && !cached) {
             owner.setState((next) => {
               next.search = { kind: "error", reason: "unavailable" };
@@ -193,8 +187,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
   function select(draft: MentionMenuState, person: MentionPerson, host: HumanMentionMenuHost) {
     const textarea = host.getTextarea();
     const current = textarea?.value ?? host.getDraft();
-    // Revalidate and consume the target within one draft: Solid publishes writes
-    // after the event, but selection must use the current textarea immediately.
     owner.update(
       draft,
       textarea ?? { value: current, selectionStart: current.length, selectionEnd: current.length },
@@ -208,13 +200,23 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     draft: MentionMenuState,
     person: MentionPerson,
     host: HumanMentionMenuHost,
-    target: MentionTarget,
-    prefix = "",
+    selection: MentionTarget | null,
     access?: NonNullable<MentionPerson["inviteAccessOptions"]>[number],
   ) {
     const textarea = host.getTextarea();
     const current = textarea?.value ?? host.getDraft();
-    if (current !== target.value || host.getMentions().length >= MAX_HUMAN_MENTIONS) {
+    let target = selection;
+    let prefix = "";
+    if (!target && textarea) {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      prefix = start && !/[\s([{]/u.test(current[start - 1]!) ? " " : "";
+      const candidate = current.slice(0, start) + prefix + "@" + current.slice(end);
+      if (findMentionTarget(candidate, start + prefix.length + 1)) {
+        target = { start, end, value: current, query: "" };
+      }
+    }
+    if (!target || current !== target.value || host.getMentions().length >= MAX_HUMAN_MENTIONS) {
       return false;
     }
     const label = `@${person.displayName}`;
@@ -244,8 +246,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
         end: target.start + prefix.length + label.length,
       },
     ].toSorted((a, b) => a.start - b.start);
-    // Preserve only selected presentation URLs, so the shared loader reuses the
-    // exact image already requested by the picker. Recipient metadata stays unchanged.
     for (const profileId of owner.selectedAvatars.keys()) {
       if (!mentions.some((mention) => mention.profileId === profileId)) {
         owner.selectedAvatars.delete(profileId);
@@ -276,11 +276,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     return true;
   }
 
-  /**
-   * Opens the invite dialog for the typed query. Once the owner has the link, the invitee's
-   * placeholder replaces the typed `@query` (or lands at the caret if the draft changed),
-   * with the most session access their role allows.
-   */
   function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
     const target = draft.target;
     const source = owner.directory;
@@ -288,35 +283,25 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       return;
     }
     owner.close(draft);
-    const resolvePerson = async (email: string, profileId: string) => {
-      results.delete(email);
-      const result = await requestPeople(email, source);
-      return result.users.find((user) => user.profileId === profileId);
-    };
-    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
-      .then((person) => {
-        const textarea = host.getTextarea();
-        if (!person || owner.directory !== source || !textarea) {
-          return;
+    void retryControlUiImport(() => import("./chat-composer-mention-invite.ts"))
+      .then(({ inviteFromComposer }) =>
+        inviteFromComposer({
+          owner,
+          source,
+          target,
+          host,
+          timeoutMs: MENTION_REQUEST_TIMEOUT_MS,
+          invalidate: (email) => results.delete(email),
+          insert,
+        }),
+      )
+      .catch((error: unknown) => {
+        if (typeof reportError === "function") {
+          reportError(error);
+        } else {
+          throw error;
         }
-        const options = person.inviteAccessOptions ?? [];
-        const access = options.includes("send") ? "send" : options.at(-1);
-        owner.setState((next) => {
-          const value = textarea.value;
-          if (value === target.value) {
-            insert(next, person, host, target, "", access);
-            return;
-          }
-          const start = textarea.selectionStart;
-          const end = textarea.selectionEnd;
-          const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
-          const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
-          if (findMentionTarget(candidate, start + prefix.length + 1)) {
-            insert(next, person, host, { start, end, value, query: "" }, prefix, access);
-          }
-        });
-      })
-      .catch(reportError);
+      });
   }
 
   function externalAccess(
@@ -337,7 +322,6 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       return current.host;
     };
     const read = (query = ""): HumanMentionRead | null => {
-      // Reading never starts a request or changes the @ menu's presentation.
       if (!resolveHost(false)) {
         return null;
       }
@@ -363,20 +347,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           let inserted = false;
           owner.setState((draft) => {
             owner.update(draft, textarea);
-            if (draft.target) {
-              inserted = insert(draft, person, host, draft.target);
-              return;
-            }
-            const value = textarea.value;
-            const start = textarea.selectionStart;
-            const end = textarea.selectionEnd;
-            const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
-            // Apply the native slash/code/quote rules without committing a temporary @.
-            const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
-            if (!findMentionTarget(candidate, start + prefix.length + 1)) {
-              return;
-            }
-            inserted = insert(draft, person, host, { start, end, value, query: "" }, prefix);
+            inserted = insert(draft, person, host, draft.target);
           });
           return inserted;
         },
@@ -409,6 +380,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     clear() {
       results.clear();
       requests.clear();
+      owner.notifyInvite?.();
     },
   };
 }

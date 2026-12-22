@@ -19,6 +19,7 @@ vi.mock("../../plugins/official-external-plugin-repair-hints.js", () => ({
     mocks.resolveMissingOfficialExternalChannelPluginRepairHints,
 }));
 
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { webHandlers } from "./web.js";
 
 function createRunningWhatsappContext(
@@ -83,14 +84,10 @@ function provider(
 }
 
 function expectInvalidRequest(respond: ReturnType<typeof vi.fn>, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "INVALID_REQUEST",
-      ...(message === undefined ? {} : { message }),
-    }),
-  );
+  expectRpcError(respond, {
+    code: "INVALID_REQUEST",
+    ...(message === undefined ? {} : { message }),
+  });
 }
 
 function startArgs(accountId: string) {
@@ -277,14 +274,10 @@ describe("webHandlers web.login.start", () => {
     const respond = await invokeWeb("web.login.start", { accountId: "default" });
 
     expect(loginWithQrStart).toHaveBeenCalledWith(startArgs("default"));
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      {
-        connected: true,
-        message: "gateway-state",
-      },
-      undefined,
-    );
+    expectRpcResult(respond, {
+      connected: true,
+      message: "gateway-state",
+    });
   });
 
   it("routes the explicit WeChat alias to its QR-login provider", async () => {
@@ -302,11 +295,7 @@ describe("webHandlers web.login.start", () => {
 
     expect(whatsappLogin).not.toHaveBeenCalled();
     expect(weixinLogin).toHaveBeenCalledWith(startArgs("work"));
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ sessionKey: "weixin-session" }),
-      undefined,
-    );
+    expectRpcResult(respond, expect.objectContaining({ sessionKey: "weixin-session" }));
   });
 
   it("does not fall back to the first provider for an unknown channel", async () => {
@@ -418,18 +407,13 @@ describe("webHandlers web.login.wait", () => {
       currentQrDataUrl: "data:image/png;base64,current-qr",
       sessionKey: undefined,
     });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      {
-        connected: false,
-        message: "QR refreshed. Scan the latest code in WhatsApp → Linked Devices.",
-        qrDataUrl: "data:image/png;base64,next-qr",
-      },
-      undefined,
-    );
+    expectRpcResult(respond, {
+      connected: false,
+      message: "QR refreshed. Scan the latest code in WhatsApp → Linked Devices.",
+      qrDataUrl: "data:image/png;base64,next-qr",
+    });
   });
 
-  // WhatsApp admits a personal phone's linked number as its channel starts.
   it("reports the link when the started channel changes config", async () => {
     const loginWithQrWait = vi.fn().mockResolvedValue({ connected: true, message: "connected" });
     mocks.listChannelPlugins.mockReturnValue([provider({ loginWithQrWait })]);
@@ -442,11 +426,7 @@ describe("webHandlers web.login.wait", () => {
     const respond = await invokeWeb("web.login.wait", { accountId: "default" }, context);
 
     expect(startChannel).toHaveBeenCalledExactlyOnceWith("whatsapp", "default");
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      { connected: true, message: "connected" },
-      undefined,
-    );
+    expectRpcResult(respond, { connected: true, message: "connected" });
   });
 
   it("routes and correlates the explicit Weixin alias login session", async () => {

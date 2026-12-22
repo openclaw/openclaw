@@ -69,7 +69,6 @@ export async function resolveSessionStatusEntry(params: {
   return projectStatusEntry(resolved);
 }
 
-/** Maps requester keys into the currently selected agent store's legacy main key shape. */
 export function resolveStoreScopedRequesterKey(params: {
   agentId: string;
   mainKey: string;
@@ -82,7 +81,6 @@ export function resolveStoreScopedRequesterKey(params: {
   return parsed.rest === params.mainKey ? params.mainKey : params.requesterKey;
 }
 
-/** Returns a synthesized current-session entry without writing it to storage. */
 export function resolveImplicitCurrentSessionFallback(params: {
   agentId: string;
   allowFallback: boolean;
@@ -105,7 +103,6 @@ export function resolveImplicitCurrentSessionFallback(params: {
   return projectStatusEntry(resolved);
 }
 
-/** Lists policy-key fallbacks for implicit default-account direct status lookups. */
 export function listImplicitDefaultDirectFallbackKeys(params: {
   keyRaw: string;
   mainKey: string;

@@ -86,7 +86,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
   const { config } = options;
   let { account } = options;
   const { abortSignal, statusSink, runtime } = options;
-  // Name resolution below copies the map; retain its authored scope before that projection.
   const groupsConfigPath = resolveChannelGroupsConfigPath({
     cfg: config,
     channel: "zalouser",
@@ -196,7 +195,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       if (!rawBody) {
         return;
       }
-      const commandBody = message.commandContent?.trim() || rawBody;
+      const commandBody = message.commandContent?.trim() ?? rawBody;
 
       const isGroup = message.isGroup;
       const chatId = message.threadId;
@@ -406,7 +405,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         channel: "zalouser",
         accountId: account.accountId,
         dmScope: resolveZalouserDmSessionScope(config),
-        // Doctor migrates retired group-shaped DM keys; runtime consumes only canonical direct keys.
         peer,
       });
       const messageSid = resolveZalouserMessageSid({
@@ -525,6 +523,10 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         timestamp: message.timestampMs,
         body: rawBody,
       });
+      const capturedHistory =
+        isGroup && historyKey && historyLimit > 0
+          ? channelHistory.capture({ historyKey, limit: historyLimit })
+          : [];
       const combinedBody =
         isGroup && historyKey
           ? channelHistory.buildPendingContext({
@@ -578,7 +580,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             url: attachment.url,
             maxBytes: account.mediaMaxBytes,
             requireHttps: true,
-            // Attachment payloads may name only Zalo CDN hosts, including redirects.
             ssrfPolicy: {
               hostnameAllowlist: ["*.zdn.vn", "*.dlfl.vn", "*.flchat.vn", "*.dlmd.me"],
             },
@@ -599,7 +600,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           });
         }
         try {
-          // Downloads can outlive pairing access or the owning ingress claim.
           accessDecision = await resolveAccessDecision(routeContextBinding);
           signal.throwIfAborted();
           commandAuthorized = accessDecision.commandAccess.requested
@@ -659,6 +659,12 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         reply: {
           to: normalizedTo,
           originatingTo: normalizedTo,
+        },
+        channelContext: {
+          chat: {
+            commandSource: message.commandSource,
+            commandInvocationText: message.commandInvocationText ?? rawBody,
+          },
         },
         message: {
           body: combinedBody,
@@ -809,6 +815,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
       });
       if (isGroup && historyKey) {
         channelHistory.clear({
+          capturedEntries: capturedHistory,
           historyKey,
           limit: historyLimit,
         });

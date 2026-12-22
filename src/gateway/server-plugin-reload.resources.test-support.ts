@@ -55,7 +55,6 @@ export async function verifyOverlapPublishesDuringAdmittedCall(
     generationOverlap: true,
     abortOnCandidateStart: false,
     registerFirst(api, record) {
-      // Keep the same declaration when this regression is replayed with main's fixture.
       Object.assign(record, { generationOverlap: true });
       const generation = ++registrations;
       let serviceRunning = false;
@@ -214,8 +213,6 @@ export async function verifySharedResourceReplacement(
         }
         respond(true, { mode: resource.mode });
       });
-      // Published Lossless similarly borrows the owner's engine and returns before
-      // registering lifecycle hooks when the same database path is already open.
       if (borrowed) {
         return;
       }
@@ -329,7 +326,6 @@ async function verifySelfConsumerReload(
         ? consumer.run(() => fixture.reload())
         : fixture.reload(undefined, pluginIds)
     ).catch((error: unknown) => error);
-    // Observe the original bounded failure without releasing the work reload depends on.
     await Promise.race([observation.entered, reloading]);
     await vi.advanceTimersByTimeAsync(70_000);
     expect(await reloading).toMatchObject(
@@ -341,7 +337,6 @@ async function verifySelfConsumerReload(
     await closing;
     assert(consumer);
     consumer.release();
-    // A refusal leaves each previous instance available for ordinary work.
     for (const previous of fixture.previousRegistry.plugins) {
       getPluginInstance(previous)?.retainWork()();
     }
@@ -387,7 +382,6 @@ async function verifyOverlappingRetainedWork(createRecoveryFixture: RecoveryFixt
   const reloading = fixture.reload();
   void reloading.catch(() => {});
   try {
-    // A refusal is observed immediately instead of waiting for a fixture timeout.
     await Promise.race([reserved.promise, reloading]);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     first();
@@ -531,7 +525,6 @@ export function registerPluginRetainedWorkReloadTests(
     }
   });
   it("refuses a live borrowed turn before effects and permits its closed context to reload", async () => {
-    // The requesting turn holds the plugin even between its callbacks.
     let allowEffects = false;
     const prepareConfigEffects = vi.fn(() => {
       if (!allowEffects) {

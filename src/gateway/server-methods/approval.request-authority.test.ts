@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -31,6 +32,7 @@ import {
   getOperatorApproval,
 } from "./approval.test-support.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
+import { createPluginApprovalHandlers } from "./plugin-approval.js";
 
 let sharedState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
 beforeAll(async () => {
@@ -83,6 +85,7 @@ async function createFixture(
   });
   return {
     exec,
+    plugin,
     record,
     decision,
     state,
@@ -125,6 +128,27 @@ const unrelatedAgentConfig: OpenClawConfig = {
   },
 };
 
+it("keeps an exec approval pending when resolved through the plugin adapter", async () => {
+  const { exec, plugin, record, invoke, decision, settled, read, drain } =
+    await createFixture("cross-kind-resolution");
+  const body = { id: record.id, decision: "allow-once" };
+  try {
+    const wrong = invoke("plugin.approval.resolve", body, {
+      handlers: createPluginApprovalHandlers(plugin),
+    });
+    expect((await wrong.invoke()).ok).toBe(false);
+    expect(read()).toMatchObject({ kind: "exec", status: "pending", decision: null });
+    expect(settled()).toBe(false);
+    const right = invoke("exec.approval.resolve", body, {
+      handlers: createExecApprovalHandlers(exec),
+    });
+    expect((await right.invoke()).ok).toBe(true);
+    await expect(decision).resolves.toBe("allow-once");
+  } finally {
+    await drain();
+  }
+});
+
 it("acknowledges committed exec approval before follow-up session changes", async () => {
   const state = expectDefined(sharedState, "shared approval test state");
   const databaseOptions = { env: state.env };
@@ -136,12 +160,10 @@ it("acknowledges committed exec approval before follow-up session changes", asyn
   const record = exec.create({ command: "echo committed" }, 600_000, "approval-committed-ack");
   record.approvalReviewerDeviceIds = ["reviewer"];
   const { decision } = await exec.register(record, 600_000);
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const handleResolved = vi.fn(async () => {
     bumpGatewayAccessRevision();
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
   });
   const invocation = createApprovalInvocation({
     handlers: createExecApprovalHandlers(exec, { iosPushDelivery: { handleResolved } }),
@@ -151,14 +173,14 @@ it("acknowledges committed exec approval before follow-up session changes", asyn
   });
   const resolution = invocation.invoke();
   try {
-    await entered.promise;
+    await gate.entered;
     expect(getOperatorApproval({ id: record.id, databaseOptions })).toMatchObject({
       status: "allowed",
       decision: "allow-once",
     });
     await expect(decision).resolves.toBe("allow-once");
     expect(invocation.respond).toHaveBeenCalledExactlyOnceWith(true, { ok: true }, undefined);
-    release.resolve();
+    gate.release();
     await expect(resolution).resolves.toMatchObject({ ok: true, result: { ok: true } });
     expect(handleResolved).toHaveBeenCalledTimes(1);
     expect(invocation.context.approvalEvents?.publishResolved).toHaveBeenCalledExactlyOnceWith(
@@ -166,7 +188,7 @@ it("acknowledges committed exec approval before follow-up session changes", asyn
       expect.objectContaining({ id: record.id, decision: "allow-once" }),
     );
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([resolution]);
     await exec.drain();
   }

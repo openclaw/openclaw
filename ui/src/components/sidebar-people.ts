@@ -6,7 +6,10 @@ import { profileDirectory } from "../lib/profile-directory.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { showToast } from "../lib/toast.ts";
-import { sidebarPresenceActivityViewers, sidebarPresenceScope } from "./app-sidebar-presence.ts";
+import {
+  sidebarPresenceActivityScope,
+  sidebarPresenceActivityViewers,
+} from "./app-sidebar-presence.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { registerPersonActivityData } from "./person-activity-data.ts";
 import type { SidebarPeopleRuntime } from "./sidebar-people.runtime.ts";
@@ -14,7 +17,6 @@ import type { SidebarPeopleRuntime } from "./sidebar-people.runtime.ts";
 export type SidebarPeopleStatusFilter = "all" | "running";
 export type SidebarPeopleSortMode = "presence" | "running" | "open" | "name";
 
-/** Snapshot restoration reads these choices synchronously, before view consumers run. */
 export class SidebarPeoplePreferences {
   presenceFilter: "online" | "all" = "online";
   statusFilter: SidebarPeopleStatusFilter = "all";
@@ -33,7 +35,6 @@ export class SidebarPeoplePreferences {
   }
 }
 
-/** Lazy interactions and presence observations belong to the current sidebar view. */
 export function createSidebarPeople(
   host: AppSidebarSessionNavigationElement,
   people: SidebarPeoplePreferences,
@@ -83,7 +84,6 @@ export function createSidebarPeople(
     if (!host.isConnected) {
       return;
     }
-    // Links own clicks, including modified browser gestures; only hover/focus opens their card.
     if (
       event.type === "click" &&
       event.target instanceof Element &&
@@ -102,7 +102,6 @@ export function createSidebarPeople(
     if (!target || !["pointerover", "focusin", "click"].includes(event.type)) {
       return;
     }
-    // Input modality belongs to the runtime; row intent only warms its lazy code.
     const requestGeneration = ++generation;
     clearPending();
     pendingTarget = target;
@@ -174,11 +173,10 @@ export function createSidebarPeople(
       activityExpiry.sync();
     },
     syncRendered() {
-      const { online, activityProfileIds } = sidebarPresenceScope(host);
+      const { online, activityProfileIds } = sidebarPresenceActivityScope(host);
       const scope = JSON.stringify([online, ...Array.from(activityProfileIds).toSorted()]);
       if (scope !== activityScope) {
         activityScope = scope;
-        // New headers need deadlines; unchanged commits retain pre-render wakeups.
         activityExpiry.sync();
       }
       runtime?.sync();

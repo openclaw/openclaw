@@ -104,7 +104,6 @@ describe("check-release-metadata-only", () => {
       "apps/macos/Sources/OpenClaw/Resources/Info.plist: changed outside recognized version/build literals",
     );
 
-    // Incoming metadata may legitimately differ from the feature branch's HEAD.
     git("add", "apps/macos/Sources/OpenClaw/Resources/Info.plist");
     git("commit", "-qm", "incoming metadata");
     const incoming = git("rev-parse", "HEAD");

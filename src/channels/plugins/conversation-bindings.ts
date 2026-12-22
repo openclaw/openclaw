@@ -60,7 +60,6 @@ export function setChannelConversationBindingMaxAgeBySessionKey(params: {
   });
 }
 
-/** Joins async lifecycle updates, with a synchronous fallback for legacy adapters. */
 export async function setChannelConversationBindingIdleTimeoutBySessionKeyAsync(
   params: Parameters<typeof setChannelConversationBindingIdleTimeoutBySessionKey>[0],
 ): Promise<ReturnType<typeof setChannelConversationBindingIdleTimeoutBySessionKey>> {
@@ -80,7 +79,6 @@ export async function setChannelConversationBindingIdleTimeoutBySessionKeyAsync(
   return [];
 }
 
-/** Joins async lifecycle updates, with a synchronous fallback for legacy adapters. */
 export async function setChannelConversationBindingMaxAgeBySessionKeyAsync(
   params: Parameters<typeof setChannelConversationBindingMaxAgeBySessionKey>[0],
 ): Promise<ReturnType<typeof setChannelConversationBindingMaxAgeBySessionKey>> {

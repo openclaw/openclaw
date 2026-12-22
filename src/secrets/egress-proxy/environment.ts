@@ -4,6 +4,8 @@ export function createSecretEgressProxyEnvironment(proxyUrl: string, trustBundle
   return {
     HTTPS_PROXY: proxyUrl,
     HTTP_PROXY: proxyUrl,
+    https_proxy: proxyUrl,
+    http_proxy: proxyUrl,
     NODE_USE_ENV_PROXY: "1",
     NODE_EXTRA_CA_CERTS: trustBundlePath,
     SSL_CERT_FILE: trustBundlePath,
@@ -34,7 +36,7 @@ export function isSecretEgressProxyEnv(
       proxies.every((key) => isSecretEgressProxyEnv(env, key, platform))
     );
   }
-  if (name.endsWith("_PROXY")) {
+  if (/_proxy$/iu.test(name)) {
     return URL.canParse(value) && /^http:\/\/openclaw:[\w-]+@127\.0\.0\.1:\d+\/?$/u.test(value);
   }
   const resolved = (platform === "win32" ? path.win32 : path.posix).resolve(value);

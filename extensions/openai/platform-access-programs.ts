@@ -6,10 +6,6 @@ import {
   readOpenAIModelServiceTiers,
 } from "./model-service-tiers.js";
 
-/**
- * Codex uses this same read-only endpoint with Platform API keys. Public /v1/models
- * lists models, not program grants or service tiers; keep that endpoint as the inventory owner.
- */
 export async function discoverOpenAIPlatformModelCapabilities(params: {
   apiKey: string;
 }): Promise<Pick<ProviderCatalogOutcome, "modelAccessPrograms" | "modelServiceTiers"> | undefined> {
@@ -36,7 +32,6 @@ export async function discoverOpenAIPlatformModelCapabilities(params: {
             ...route,
             runtimeIds: ["openclaw", "codex"],
           }),
-          // Codex sends only the tiers a row advertises; the embedded runtime's picker follows.
           modelServiceTiers: readOpenAIModelServiceTiers(rows, {
             ...route,
             runtimeIds: ["openclaw"],
@@ -45,8 +40,6 @@ export async function discoverOpenAIPlatformModelCapabilities(params: {
       },
     });
   } catch {
-    // No stale grants after an unsuccessful refresh, and no failure of ordinary
-    // model discovery just because the separate capability endpoint is unavailable.
     return undefined;
   }
 }

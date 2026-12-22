@@ -10,7 +10,6 @@ export type DecisionEvaluation<T extends Outcome = Outcome> = {
   >;
 };
 
-/** Complete only at the caller's successful return, after its late guards and projection. */
 export function completeDecisionEvaluation<T extends Outcome>(
   evaluation: DecisionEvaluation<T>,
 ): T {

@@ -1,6 +1,7 @@
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { withNativeSubagentRequest } from "../../plugins/runtime/native-subagent-context.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import {
   type CommandUserTurn,
@@ -52,7 +53,7 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
         sessionEntry: entry,
         senderIsOwner: owner.senderIsOwner,
         operatorAuthority: replyOptions?.operatorAuthority,
-        toolsAllow: replyOptions?.toolsAllow,
+        toolsAllow: readToolGrant(replyOptions),
         disableTools: replyOptions?.disableTools === true,
       }),
     messageChannel: state.ctx.OriginatingChannel ?? state.ctx.Provider ?? state.ctx.Surface,
@@ -99,7 +100,6 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
   };
 }
 
-/** Legacy hook and command invocations share the same requester/admission producer. */
 export async function runWithReplyNativeSubagents<T>(
   state: NativeSubagentDispatchState,
   run: () => Promise<T>,
@@ -124,7 +124,6 @@ export const runWithCommandNativeSubagents = async <T>(
       | undefined,
   ) => Promise<T>,
 ): Promise<T> => {
-  // Internal/suggested text is not a fresh external command, even if it resembles one.
   const provenance = state.ctx.InputProvenance;
   const replyOptions = state.params.replyOptions;
   if (
@@ -135,8 +134,6 @@ export const runWithCommandNativeSubagents = async <T>(
   ) {
     return await run(undefined);
   }
-  // Gateway chat supplies its run and recorder; channel ingress gets a host-minted pair
-  // bound to the same operator authority. Either way, the gate below is unchanged.
   const turn: CommandUserTurn | undefined =
     replyOptions.runId && replyOptions.userTurnTranscriptRecorder
       ? {

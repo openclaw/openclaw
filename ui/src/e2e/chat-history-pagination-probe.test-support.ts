@@ -134,7 +134,6 @@ export async function installHistoryPaginationProbe(
     const originalRender = pane.render;
     pane.render = function (...args) {
       const result = originalRender.apply(this, args);
-      // Sample publication when the pane consumes the history, then fence its DOM commit.
       if (pane.state.chatMessages.length >= count && marks.published === undefined) {
         marks.published = performance.now();
         void pane.updateComplete.then(stamp("paneUpdateComplete"));
@@ -168,7 +167,6 @@ export async function installHistoryPaginationProbe(
         const index = initialIndexes.get(row.dataset.virtualRowKey!);
         return index !== undefined && Number(row.dataset.index) > index;
       });
-      // The pane can publish all data while deliberately retaining the old row model during scrolling.
       if (marks.paneUpdateComplete !== undefined && admitted && marks.committed === undefined) {
         marks.committed = now;
         changed();

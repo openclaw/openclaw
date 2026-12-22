@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
@@ -14,6 +15,7 @@ import {
   appendTranscriptMessages,
   bindSessionPendingInputSources,
   listSessionPendingInputs,
+  listSessionPendingInputReceipts,
   patchSessionEntryCore,
   stageSessionPendingInput,
   upsertSessionEntryCore,
@@ -129,7 +131,6 @@ describe("pending input read boundary", () => {
       await using inputs = pendingInputs(scope);
       const context = await createHistoryReadContext();
       const rendezvous = vi.fn(async () => undefined);
-      // Finish the run after the first transcript read; leave the retry undisturbed.
       context.readChatStartupProjection = rendezvous.mockImplementationOnce(async () => {
         await inputs.stage("followup");
         await appendTranscriptMessage(scope, { message: { role: "assistant", content: "Done" } });
@@ -373,7 +374,6 @@ describe("pending input read boundary", () => {
       });
       expect(renamed.sessionInfo).toMatchObject({ displayName: "Renamed synthetic conversation" });
       expect(renamed.pendingInputs).toBeUndefined();
-      // A receipt alone cannot suppress the baseline required after a cursor reset.
       const full = await call({ knownState: renamed.stateRevision });
       expect(full.pendingInputs).toMatchObject({ items: [], total: 0 });
       expect(full.sessionInfo).toBeDefined();
@@ -472,7 +472,6 @@ describe("pending input read boundary", () => {
             },
           });
         }
-        // Acceptance belongs to the writer worker, independently of the display projection.
         const storedInputs = await listSessionPendingInputs(scope);
         const acceptanceTimes = new Map(
           storedInputs.items.map((input) => [input.id, input.acceptedAt]),
@@ -503,7 +502,6 @@ describe("pending input read boundary", () => {
           return pending.items as Array<Record<string, unknown>>;
         };
         const initial = await readPage();
-        // A stale captured session id does not move queued input out of its chat.
         expect(initial.filter((item) => item.queued).map((item) => item.runId)).toEqual([
           "pending-display-run-0",
           "pending-display-run-1",
@@ -654,7 +652,6 @@ describe("pending input read boundary", () => {
           .prepare("SELECT message_json FROM session_pending_inputs WHERE input_id = ?")
           .get(receipt.inputId),
       ).toEqual({ message_json: legacyMessage });
-      // Dismiss availability is derived from this canonical cause, not private message metadata.
       expect(
         await pendingHistory.readChatPendingInputs(scope, { limit: 20, maxChars: 1_000 }),
       ).toMatchObject({
@@ -707,6 +704,8 @@ it.each(["chat.history", "chat.startup"] as const)(
       const call = (params: Record<string, unknown> = {}) =>
         read(context, { sessionKey: scope.sessionKey, ...params }, method);
       await using inputs = pendingInputs(scope);
+      const direct = await inputs.stage("direct", { content: "Direct input outside the page" });
+      await direct.run(() => appendTranscriptMessage(scope, { message: direct.message }));
       const sources = [];
       for (const runId of ["source-a", "source-b"]) {
         sources.push(await inputs.stage(runId));
@@ -726,17 +725,28 @@ it.each(["chat.history", "chat.startup"] as const)(
       await appendTranscriptMessage(scope, {
         message: { role: "assistant", content: "Later reply" },
       });
-      const inputRunIds = ["source-a", "missing"];
+      const inputRunIds = ["source-a", "direct", "missing"];
       const page = await call({ inputRunIds, limit: 1 });
       const expected = [
         { runId: "source-a", state: "consumed", consumedByEventId: aggregate.inputId },
+        { runId: "direct", state: "consumed", consumedByEventId: direct.inputId },
       ];
       expect([page.inputReceipts, page.inputConsumptions, page.pendingInputs]).toEqual([
         expected,
-        [{ runId: "source-a", consumedByEventId: aggregate.inputId }],
+        [
+          { runId: "source-a", consumedByEventId: aggregate.inputId },
+          { runId: "direct", consumedByEventId: direct.inputId },
+        ],
         { items: [], total: 0, queuedCount: 0 },
       ]);
       expect(JSON.stringify(page.messages)).not.toContain("Collected inputs");
+      expect(JSON.stringify(page.messages)).not.toContain("Direct input outside the page");
+      expect(
+        await listSessionPendingInputReceipts(
+          { ...scope, sessionKey: "agent:main:other" },
+          { runIds: ["direct"] },
+        ),
+      ).toEqual([]);
       const delta = await call({ inputRunIds, cursor: page.deltaCursor });
       expect(delta).toMatchObject({ kind: "delta", messages: [], inputReceipts: expected });
       for (let index = 0; index < 21; index += 1) {
@@ -756,6 +766,30 @@ it.each(["chat.history", "chat.startup"] as const)(
         queuedCount: 1,
         items: [{ runId: "retained-20" }],
       });
+      await appendTranscriptMessage(scope, {
+        eventId: "receipt-delta-message",
+        message: { role: "assistant", content: "Receipt delta" },
+      });
+      const receiptClient = queueObservationClient(true);
+      const receiptParams = {
+        sessionKey: scope.sessionKey,
+        cursor: retainedPage.deltaCursor,
+        limit: 1,
+        inputRunIds: ["retained-0", "retained-1"],
+      };
+      const fullDelta = await read(context, receiptParams, method, receiptClient);
+      receiptClient.connect.caps?.push(GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA);
+      const compactDelta = await read(context, receiptParams, method, receiptClient);
+      expect(compactDelta).toMatchObject({
+        kind: "delta",
+        messages: [{ messageId: "receipt-delta-message" }],
+        inputReceipts: retainedPage.inputReceipts,
+        inputConsumptions: retainedPage.inputConsumptions,
+        pendingInputs: retainedPage.pendingInputs,
+      });
+      expect(compactDelta.inputReceipts).toEqual(fullDelta.inputReceipts);
+      expect(compactDelta.inputConsumptions).toEqual(fullDelta.inputConsumptions);
+      expect(compactDelta.pendingInputs).toEqual(fullDelta.pendingInputs);
       expect(requestRpcSourceCancellation(retainedSource, undefined)).toBe(true);
       retained[0]?.finish("cancelled", "failed");
       await retained[0]?.settled?.();

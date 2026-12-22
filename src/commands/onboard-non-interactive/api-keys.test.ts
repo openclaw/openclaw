@@ -1,4 +1,3 @@
-// Non-interactive API key tests cover flag, environment, auth-profile, and secret-ref mode precedence.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -108,6 +107,29 @@ describe("resolveNonInteractiveApiKey", () => {
       ).toEqual(expected);
       expect(runtime.error).not.toHaveBeenCalled();
       expect(runtime.exit).not.toHaveBeenCalled();
+    });
+  });
+
+  it("rejects a ref-mode flag that differs from the provider env var without leaking either value", async () => {
+    resolveEnvApiKey.mockReturnValue(null);
+    await withEnvAsync({ CUSTOM_API_KEY: "stale-env-key-should-not-leak" }, async () => {
+      expect(
+        await resolveKey({
+          flagValue: "rotated-flag-key-should-not-leak",
+          secretInputMode: "ref",
+          json: true,
+        }),
+      ).toBeNull();
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      const output = [
+        ...runtime.log.mock.calls.map(([line]) => String(line)),
+        ...runtime.error.mock.calls.map(([line]) => String(line)),
+      ].join("\n");
+      expect(output).toContain("--custom-api-key");
+      expect(output).toContain("CUSTOM_API_KEY");
+      expect(output).toContain("does not match");
+      expect(output).not.toContain("stale-env-key-should-not-leak");
+      expect(output).not.toContain("rotated-flag-key-should-not-leak");
     });
   });
 

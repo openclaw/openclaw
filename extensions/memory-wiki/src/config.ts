@@ -1,7 +1,5 @@
 import os from "node:os";
 import path from "node:path";
-// agent-scope-runtime exports the same resolvers without memory-host-core's
-// event-store/kysely graph, which doctor enumeration must not cold-load.
 import {
   resolveDefaultAgentId,
   resolveSessionAgentIdStrict,
@@ -52,7 +50,6 @@ export const MemoryWikiConfigSource = z
         ownership: z.enum(["sandboxed-only", "owner"]).optional(),
         enabled: z.boolean().optional(),
         readMemoryArtifacts: z.boolean().optional(),
-        indexDreamReports: z.boolean().optional(),
         indexDailyNotes: z.boolean().optional(),
         indexMemoryRoot: z.boolean().optional(),
         followMemoryEvents: z.boolean().optional(),
@@ -145,7 +142,6 @@ export function resolveMemoryWikiConfig(
       ownership: safeConfig.bridge?.ownership ?? "sandboxed-only",
       enabled: safeConfig.bridge?.enabled ?? false,
       readMemoryArtifacts: safeConfig.bridge?.readMemoryArtifacts ?? true,
-      indexDreamReports: safeConfig.bridge?.indexDreamReports ?? true,
       indexDailyNotes: safeConfig.bridge?.indexDailyNotes ?? true,
       indexMemoryRoot: safeConfig.bridge?.indexMemoryRoot ?? true,
       followMemoryEvents: safeConfig.bridge?.followMemoryEvents ?? true,
@@ -185,7 +181,6 @@ export function resolveMemoryWikiConfiguredAgentIds(
   return [...new Set(ids.length > 0 ? ids : [resolveDefaultAgentId(appConfig ?? {})])];
 }
 
-/** Resolve the exact vault for one trusted runtime agent context. */
 export function resolveMemoryWikiAgentConfig(params: {
   config: ResolvedMemoryWikiConfig;
   appConfig?: OpenClawConfig;
