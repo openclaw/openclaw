@@ -48,7 +48,6 @@ export function createInitialConfigState(
     },
     client: snapshot?.client ?? null,
     connected: snapshot?.phase === "connected",
-    applySessionKey: snapshot?.sessionKey ?? "main",
     configLoading: false,
     configReadFailed: false,
     configRaw: "{\n}\n",

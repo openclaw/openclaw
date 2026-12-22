@@ -531,7 +531,7 @@ export async function submitConfigDraft(
     onSubmitted?.(submission);
     const ack = await client.request<ConfigWriteAck>(
       mode === "apply" ? "config.apply" : "config.set",
-      { raw, baseHash, ...(mode === "apply" ? { sessionKey: state.applySessionKey } : {}) },
+      { raw, baseHash },
     );
     onSubmitted?.({ ...submitted, ack });
     if (!isCurrent()) {
@@ -669,7 +669,6 @@ export async function patchConfig(
     const ack = await client.request<ConfigPatchAck>("config.patch", {
       baseHash,
       raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
-      sessionKey: state.applySessionKey,
       note: options.note,
       ...(options.replacePaths?.length ? { replacePaths: options.replacePaths } : {}),
     });
