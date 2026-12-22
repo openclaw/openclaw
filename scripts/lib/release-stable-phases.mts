@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveNpmJsonString } from "./npm-json-output.mts";
 import { isRecord } from "./record-shared.mjs";
 import { buildReleasePublishDispatchCommand } from "./release-publish-preflight-interface.mts";
 import {
@@ -463,7 +464,10 @@ export async function publish(ctx: ReleaseContext): Promise<void> {
         ["view", `openclaw@${state.release}`, "version", "--json", "--prefer-online"],
         { allowFailure: true, dryRunStdout: JSON.stringify(state.release) },
       );
-      if (npm.exitCode === 0 && parseJson(npm.stdout, "npm version") === state.release) {
+      if (
+        npm.exitCode === 0 &&
+        resolveNpmJsonString(parseJson(npm.stdout, "npm version")) === state.release
+      ) {
         state.publish.npmVisibleAt = new Date().toISOString();
         ctx.save();
         return true;
