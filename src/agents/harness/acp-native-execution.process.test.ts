@@ -301,7 +301,7 @@ it.each(["opencode", "qoder"])(
         expect(bridge?.toolNames).toContain("dashboard");
       },
       { tools: { toolSearch: false } },
-      { httpMcp: true },
+      { agentArgs: { [agent]: ["--http-mcp"] } },
       agent,
     );
   },
