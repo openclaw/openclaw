@@ -17,6 +17,7 @@ describe("OpenAI stale ChatGPT catalog rows", () => {
     ["gpt-6.1-sol", [platformRoute, subscriptionRoute]],
     ["gpt-5.4-codex", [platformRoute, subscriptionRoute]],
     ["chat-latest", [platformRoute]],
+    ["gpt-6.2-cyber", [platformRoute]],
     ["gpt-5.3-codex-spark", [subscriptionRoute]],
   ] as const)("keeps the official route contract for %s", (modelId, routes) => {
     const observedRoutes = [

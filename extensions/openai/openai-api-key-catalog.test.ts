@@ -132,6 +132,29 @@ it("lists configured API-key models without loading profile auth runtimes", asyn
   });
 });
 
+it("lists GPT-6.2 Cyber with its published limits but keeps it out of default pickers", async () => {
+  const { provider } = await runCatalog(Response.json({ data: modelRows(["gpt-6.2-cyber"]) }));
+
+  expect(provider.models.find((model) => model.id === "gpt-6.2-cyber")).toMatchObject({
+    name: "GPT-6.2 Cyber",
+    inference: { chat: true, chatEvidence: "unlikely" },
+    input: ["text", "image"],
+    contextWindow: 1_050_000,
+    maxTokens: 128_000,
+    contextTokens: 272_000,
+    cost: {
+      input: 40,
+      output: 200,
+      cacheRead: 2,
+      cacheWrite: 50,
+      tieredPricing: [
+        { range: [0, 272001], input: 40, output: 200, cacheRead: 2, cacheWrite: 50 },
+        { range: [272001], input: 80, output: 300, cacheRead: 4, cacheWrite: 100 },
+      ],
+    },
+  });
+});
+
 it.each([
   ["only unsupported models", 200, "sk-openai", "ready"],
   ["a SecretRef marker", 401, "secretref-managed", "unavailable"],
@@ -153,7 +176,9 @@ it.each([
       .map((model) => model.id),
   ).toEqual(
     status === "unavailable"
-      ? manifest.modelCatalog.providers.openai.models.map((model) => model.id)
+      ? manifest.modelCatalog.providers.openai.models
+          .map((model) => model.id)
+          .filter((id) => id !== "gpt-6.2-cyber")
       : [],
   );
   expect(outcomes).toEqual([

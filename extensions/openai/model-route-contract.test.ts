@@ -54,6 +54,15 @@ describe("OpenAI model route contract", () => {
     },
   );
 
+  it("rejects an explicit ChatGPT route for GPT-6.2 Cyber", () => {
+    expect(
+      resolveBilling({
+        modelId: "gpt-6.2-cyber",
+        configuredProvider: { api: "openai-chatgpt-responses" },
+      }),
+    ).toMatchObject({ kind: "incompatible", code: "platform-only-model-on-chatgpt" });
+  });
+
   it("preserves custom model spelling while matching built-in routes case-insensitively", () => {
     expect(normalizeOpenAIModelRouteId("  openai/Future-MODEL  ")).toBe("openai/Future-MODEL");
     expect(normalizeOpenAIModelRouteId("future-model")).toBe("future-model");
@@ -62,6 +71,8 @@ describe("OpenAI model route contract", () => {
     expect(isOpenAIDualRouteModelId("GPT-5.5")).toBe(true);
     expect(isOpenAIDualRouteModelId("gpt-6-astra")).toBe(true);
     expect(isOpenAIPlatformOnlyRouteModelId("CHAT-LATEST")).toBe(true);
+    expect(isOpenAIPlatformOnlyRouteModelId("gpt-6.2-cyber")).toBe(true);
+    expect(isOpenAIDualRouteModelId("gpt-6.2-cyber")).toBe(false);
     expect(isOpenAISubscriptionOnlyRouteModelId("GPT-5.3-CODEX-SPARK")).toBe(true);
   });
 

@@ -20,6 +20,12 @@ const OPENAI_UNLIKELY_ACCOUNT_MODEL_ID_PATTERN = /(?:^|-)(?:live|cyber|exp|alpha
 // web search. Explicitly selected refs still resolve with function tools.
 export const OPENAI_PRE_GPT5_MODEL_ID_PATTERN = /^(?:ft:)?(?:gpt-3\.5|gpt-4|o[134])/;
 
+export function hideUnlikelyOpenAIModel(model: ModelDefinitionConfig): ModelDefinitionConfig {
+  return OPENAI_UNLIKELY_ACCOUNT_MODEL_ID_PATTERN.test(model.id)
+    ? { ...model, inference: { chat: true, chatEvidence: "unlikely" } }
+    : model;
+}
+
 /** Conservative Responses metadata for an OpenAI chat id without a catalog row. */
 export function buildOpenAIUncataloguedModel(id: string, baseUrl: string) {
   return {
@@ -69,10 +75,9 @@ export function projectOpenAIAccountModels(params: {
     }
     const uncatalogued = buildOpenAIUncataloguedModel(model.id, params.baseUrl);
     return [
-      model.inference?.chatEvidence === "unlikely" ||
-      OPENAI_UNLIKELY_ACCOUNT_MODEL_ID_PATTERN.test(model.id)
+      model.inference?.chatEvidence === "unlikely"
         ? { ...uncatalogued, inference: { chat: true, chatEvidence: "unlikely" } }
-        : uncatalogued,
+        : hideUnlikelyOpenAIModel(uncatalogued),
     ];
   });
 }

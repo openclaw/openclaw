@@ -94,6 +94,11 @@ Before the deadline:
    own Daybreak controls with an approved specific model. Selecting a model or
    access program does not grant account access.
 
+`openai/gpt-6.2-cyber` requires an API key from a project with Daybreak Red and
+OpenAI's approval for the model. A ChatGPT sign-in cannot run it. Select Red
+explicitly in the chat Access control or set `params.accessPrograms.cyber` to
+`daybreak_red` for the model.
+
 When no explicit session Access choice is saved, automatic cyber recovery retries
 a replay-safe cyber refusal once on the same model and account with authorized
 Blue Access. An explicit choice, including Standard, is not escalated. It preserves the runtime, effort,

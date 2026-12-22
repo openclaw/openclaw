@@ -250,6 +250,10 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
             visibility: "list",
           },
           {
+            slug: "gpt-6.2-cyber",
+            visibility: "list",
+          },
+          {
             slug: "chat-latest",
             visibility: "list",
           },
@@ -281,6 +285,7 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
 
     expectNoCatalogEntry(provider.models, "gpt-5.6");
     expectNoCatalogEntry(provider.models, "chat-latest");
+    expectNoCatalogEntry(provider.models, "gpt-6.2-cyber");
     expectCatalogEntry(provider.models, "gpt-5.6-preview-2026-07-22", {
       contextWindow: 1_050_000,
       contextTokens: 272_000,
