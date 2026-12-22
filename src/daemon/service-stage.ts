@@ -130,6 +130,12 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
+/** Follow read-only systemd drop-in inputs, never the writable unit itself. */
+export async function resolveServiceInputPath(file: string): Promise<string> {
+  const dropIn = file.endsWith(".conf") && path.basename(path.dirname(file)).endsWith("service.d");
+  return dropIn ? await fs.realpath(file).catch(() => file) : file;
+}
+
 /** Read one regular file; publication owners compare it to retained write facts. */
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
   const before = await fs

@@ -95,11 +95,12 @@ const UNKNOWN_SYSTEMD_OVERRIDES = {
 
 // systemd reports FragmentPath/DropInPaths under its own HOME spelling (for example
 // /home/<user> when /home -> var/home) without realpath(). Match only when both paths
-// refer to the exact same regular file in the same canonical directory (never a file
-// symlink or a cross-directory hardlink).
+// refer to the same entry in the same canonical directory. Only read-only drop-in
+// inputs may be symlinks; the primary unit must still be a regular file.
 async function isSameRegularFileDirectoryAlias(
   candidate: string,
   target: string,
+  allowSymlink = false,
 ): Promise<boolean> {
   if (candidate === target) {
     return true;
@@ -113,8 +114,7 @@ async function isSameRegularFileDirectoryAlias(
       fs.lstat(target, { bigint: true }),
     ]);
     if (
-      !candidateStat.isFile() ||
-      !targetStat.isFile() ||
+      !(candidateStat.isFile() || (allowSymlink && candidateStat.isSymbolicLink())) ||
       !sameFileIdentity(candidateStat, targetStat)
     ) {
       return false;
@@ -374,7 +374,7 @@ async function readSystemdManagerCommand(
                 `${expectedUnitPath}.d`,
                 path.posix.basename(dropInPath),
               );
-              return (await isSameRegularFileDirectoryAlias(dropInPath, candidate))
+              return (await isSameRegularFileDirectoryAlias(dropInPath, candidate, true))
                 ? candidate
                 : dropInPath;
             }),

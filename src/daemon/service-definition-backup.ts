@@ -25,6 +25,7 @@ import {
   matchesServiceFileState,
   publishServiceFile,
   readServiceFileState,
+  resolveServiceInputPath,
   type GatewayServiceDefinitionBackupReceipt,
   type GatewayServiceDefinitionTransactionHooks,
 } from "./service-stage.js";
@@ -195,7 +196,7 @@ function mutationHooks(
       file.after = current;
     }
     for (const guard of receipt.guards) {
-      const current = await readServiceFileState(guard.sourcePath);
+      const current = await readServiceFileState(await resolveServiceInputPath(guard.sourcePath));
       if (!matchesServiceFileState(current, guard.after)) {
         throw new Error(
           `SERVICE_DEFINITION_UNKNOWN: Service definition changed: ${guard.sourcePath}`,
@@ -295,7 +296,10 @@ export async function captureGatewayServiceDefinitionBackup(
     guards: await Promise.all(
       [...new Set(params.command.definitionPaths ?? [])]
         .filter((file) => !paths.includes(file))
-        .map(async (sourcePath) => ({ sourcePath, after: await readServiceFileState(sourcePath) })),
+        .map(async (sourcePath) => ({
+          sourcePath,
+          after: await readServiceFileState(await resolveServiceInputPath(sourcePath)),
+        })),
     ),
   };
   if (!receipt.files[0]?.before) {

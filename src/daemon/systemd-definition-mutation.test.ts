@@ -403,12 +403,13 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
   });
 
   it.each([
-    { homeSpelling: "real", withDropIn: false },
-    { homeSpelling: "real", withDropIn: true },
-    { homeSpelling: "symlink", withDropIn: false },
+    { homeSpelling: "real", withDropIn: false, linked: false },
+    { homeSpelling: "real", withDropIn: true, linked: false },
+    { homeSpelling: "real", withDropIn: true, linked: true },
+    { homeSpelling: "symlink", withDropIn: false, linked: false },
   ] as const)(
-    "publishes a first unit when systemd reports a symlinked-home FragmentPath ($homeSpelling home, withDropIn=$withDropIn)",
-    async ({ homeSpelling, withDropIn }) => {
+    "publishes a first unit when systemd reports a symlinked-home FragmentPath ($homeSpelling home, withDropIn=$withDropIn, linked=$linked)",
+    async ({ homeSpelling, withDropIn, linked }) => {
       const realHome = path.join(root, "fedora/var/home/user");
       const aliasedHome = path.join(root, "fedora/home/user");
       await fs.mkdir(path.join(realHome, ".config/systemd/user"), { recursive: true, mode: 0o755 });
@@ -421,7 +422,10 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       const shared = await input("distribution-user/service.d/10-timeout-abort.conf", policy(45));
       const dropIn = path.join(`${unitPath}.d`, "10-limits.conf");
       const managerDropIn = path.join(`${managerUnit}.d`, "10-limits.conf");
-      if (withDropIn) {
+      if (linked) {
+        await fs.mkdir(path.dirname(dropIn), { mode: 0o755 });
+        await fs.symlink(await input("store/10-limits.conf", policy(30)), dropIn);
+      } else if (withDropIn) {
         await writeFixtureFile(dropIn, policy(30));
       }
       onStat((file, stat) => {
@@ -614,6 +618,40 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     expect(await read(target)).toContain("protected-secret-canary");
     await expectEmpty(path.dirname(unitPath), stateDir);
   });
+
+  it.each([
+    { targetOwner: "root", uid: 0, expected: { kind: "writable" } },
+    {
+      targetOwner: "another account",
+      uid: (process.geteuid?.() ?? 0) + 1,
+      expected: { kind: "sealed", reason: "foreign-owner" },
+    },
+  ])(
+    "follows a symlinked drop-in to a read-only target owned by $targetOwner",
+    async ({ uid, expected }) => {
+      await writeFixtureFile(unitPath, baseUnit);
+      const target = await fs.realpath(await input("store/ssh-agent.conf", policy(30)));
+      const dropIn = path.join(`${unitPath}.d`, "ssh-agent.conf");
+      await fs.mkdir(path.dirname(dropIn), { mode: 0o755 });
+      await fs.symlink(target, dropIn);
+      const stat = fs.stat.bind(fs);
+      vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+        const result = await stat(...args);
+        if (result && args[0] === dropIn) {
+          setOwner(result, uid);
+        }
+        return result;
+      });
+      mockMount(
+        target,
+        `1 0 0:1 / / rw - tmpfs tmpfs rw\n2 1 0:2 / ${target} ro - tmpfs tmpfs ro\n`,
+        (handle) => mockOpenedStat(handle, (opened) => setOwner(opened, uid)),
+      );
+      managerDefinition(unitPath, [dropIn]);
+      expect(await readCapability()).toMatchObject(expected);
+      expect(await fs.readlink(dropIn)).toBe(target);
+    },
+  );
 
   it("seals foreign-owned parents", async () => {
     const protectedParent = path.dirname(unitPath);
