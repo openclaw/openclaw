@@ -419,6 +419,10 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         }
       };
       const requestBody = buildFalVideoRequestBody(req, model);
+      const endpoint =
+        model === DEFAULT_FAL_VIDEO_MODEL && requestBody.image_url
+          ? `${model}/image-to-video`
+          : model;
       const queueUrl = URL.parse(baseUrl);
       let queueBaseUrl = baseUrl.replace(/\/$/, "");
       if (!queueUrl) {
@@ -429,7 +433,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       }
       const submitted = readFalQueueResponse(
         await fetchFalJson({
-          url: `${queueBaseUrl}/${model}`,
+          url: `${queueBaseUrl}/${endpoint}`,
           init: {
             method: "POST",
             headers,
