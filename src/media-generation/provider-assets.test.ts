@@ -99,17 +99,32 @@ describe("downloadGeneratedVideoAsset", () => {
     expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
+  it("releases oversized downloads and preserves the signed URL without partial bytes", async () => {
+    const url = "https://cdn.example/video.mp4?signature=example";
+    const fetchFn = videoFetch({ headers: { "content-type": "video/mp4" } });
+    const asset = await download({ url, fetchFn, maxBytes: 1 });
+    expect(asset.url).toBe(url);
+    expect(asset.buffer).toBeUndefined();
+    expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
+
+  it("releases failed downloads without returning the URL", async () => {
+    const fetchFn = videoFetch({ status: 404 });
+    await expect(download({ fetchFn })).rejects.toThrow(
+      /Example generated video download failed.*404/,
+    );
+    expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  });
+
   it.each([
-    { status: 404, maxBytes: 100, error: /Example generated video download failed.*404/ },
-    { status: 200, maxBytes: 1, error: /exceeds 1 bytes/ },
-  ])(
-    "releases rejected default downloads ($status, $maxBytes bytes)",
-    async ({ status, maxBytes, error }) => {
-      const fetchFn = videoFetch({ status, headers: { "content-type": "video/mp4" } });
-      await expect(download({ fetchFn, maxBytes })).rejects.toThrow(error);
-      expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    },
-  );
+    undefined,
+    "https://user@cdn.example/video.mp4",
+    "https://cdn.example/video.mp4?api_key=private",
+  ])("withholds missing or credentialed custom download links (%s)", async (overflowUrl) => {
+    await expect(
+      download({ maxBytes: 1, fetchResponse: respond(videoResponse("too-large")), overflowUrl }),
+    ).rejects.toThrow("exceeds 1 bytes");
+  });
 
   it("preserves deadline-only downloads through a pause longer than the default idle timeout", async () => {
     vi.useFakeTimers();
