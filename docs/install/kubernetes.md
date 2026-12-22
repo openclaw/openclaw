@@ -138,6 +138,12 @@ The init container prepares a sticky-protected `gateway-tmp` directory (mode `17
 
 The volume must be writable by the init container, which must share the Gateway's effective UID to create and chmod the directory. The recipe uses UID/GID and `fsGroup` 1000. On platforms that assign arbitrary UIDs, adapt these security contexts together. Preparation failures stop initialization and appear in `kubectl logs -n openclaw deploy/openclaw -c init-config`.
 
+If you mount a volume at `$HOME` and `fsGroup` leaves it group-writable (mode `2775`),
+ask the volume owner to set the sticky bit on the mount root (mode `3775`). This lets
+OpenClaw use the home directory for its cache and logs. Without it, SQLite snapshots
+can use private space under `/tmp` when you haven't set `XDG_CACHE_HOME`, but file
+logging can still fail.
+
 ### Private storage after a PVC remount
 
 Kubernetes can widen existing volume permissions when applying `fsGroup` on
