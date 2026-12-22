@@ -12,7 +12,7 @@ import { isMainThread, threadId } from "node:worker_threads";
 
 /** @typedef {{kind:string, at:number, data:Record<string,unknown>}} Observation */
 const key = Buffer.alloc(16, 1);
-/** @param {string|Buffer} bytes */
+/** @param {string|Uint8Array} bytes */
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 /** Node-only protocol validation, intentionally without an OpenClaw import.
  * @param {unknown} value @returns {Record<string,unknown>} */
@@ -27,12 +27,15 @@ export function runtimeFiles(root) {
   const files = [];
   /** @param {string} dir */
   function visit(dir) {
-    for (const name of readdirSync(dir).sort()) {
-      if (name === "node_modules") continue;
+    for (const name of readdirSync(dir).toSorted()) {
+      if (name === "node_modules") {
+        continue;
+      }
       const filename = path.join(dir, name);
       const info = lstatSync(filename);
-      if (info.isDirectory()) visit(filename);
-      else if (info.isFile() && /\.[cm]?js$/.test(name)) {
+      if (info.isDirectory()) {
+        visit(filename);
+      } else if (info.isFile() && /\.[cm]?js$/.test(name)) {
         files.push({ path: path.relative(root, filename), sha256: hash(readFileSync(filename)) });
       }
       assert(files.length <= 512, "unexpected plugin runtime inventory size");
@@ -123,7 +126,9 @@ export async function startZalouserFixture(options) {
           firstForwardedAt = performance.now();
           record("model-start", { promptSha256: hash(expected.prompt) }, firstForwardedAt);
         }
-        if (!res.write(chunk)) await once(res, "drain", { signal });
+        if (!res.write(chunk)) {
+          await once(res, "drain", { signal });
+        }
       }
       const finishedAt = performance.now();
       if (req.method === "POST") {
@@ -140,14 +145,18 @@ export async function startZalouserFixture(options) {
             .filter((line) => line.startsWith("data:"))
             .map((line) => line.slice(5).trimStart())
             .join("\n");
-          if (!data || data === "[DONE]") continue;
+          if (!data || data === "[DONE]") {
+            continue;
+          }
           const event = object(JSON.parse(data));
           assert(event.type !== "response.failed" && event.type !== "error", "model failure");
           if (event.type === "response.output_text.delta") {
-            assert.equal(typeof event.delta, "string");
+            assert(typeof event.delta === "string");
             text += event.delta;
           }
-          if (event.type === "response.completed") completed++;
+          if (event.type === "response.completed") {
+            completed++;
+          }
         }
         assert.equal(completed, 1);
         assert.equal(text, expected.text, "returned model bytes changed");
@@ -213,18 +222,27 @@ export async function startZalouserFixture(options) {
       cipher.update(JSON.stringify({ error_code: 0, data }), "utf8"),
       cipher.final(),
     ]).toString("base64");
-    if (url.pathname === "/api/message/sms") record("delivery", { params, receipt, witness });
+    if (url.pathname === "/api/message/sms") {
+      record("delivery", { params, receipt, witness });
+    }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ error_code: 0, data: encryptedData }));
   }
   const server = createServer((req, res) => {
-    const operation = handle(req, res).catch((error) => {
-      firstFailure ??= error instanceof Error ? error : new Error(String(error));
-      if (records.length < 256) record("error", { message: String(error) });
-      else changes.emit("change");
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    });
+    const operation = handle(req, res).catch(
+      /** @param {unknown} error */ (error) => {
+        firstFailure ??= error instanceof Error ? error : new Error(String(error));
+        if (records.length < 256) {
+          record("error", { message: String(error) });
+        } else {
+          changes.emit("change");
+        }
+        if (!res.headersSent) {
+          res.writeHead(500);
+        }
+        res.end();
+      },
+    );
     handlers.add(operation);
     void operation.then(() => handlers.delete(operation));
   });
@@ -262,26 +280,34 @@ export async function startZalouserFixture(options) {
           clearTimeout(timer);
           changes.off("change", changed);
           signal.removeEventListener("abort", aborted);
-          if (error) reject(error);
-          else {
+          if (error) {
+            reject(error instanceof Error ? error : new Error(String(error), { cause: error }));
+          } else {
             assert(value);
             resolve(value);
           }
         };
         const changed = () => {
-          if (firstFailure) return finish(firstFailure);
+          if (firstFailure) {
+            return finish(firstFailure);
+          }
           const failure = records.find((entry) => entry.kind === "error");
-          if (failure) return finish(new Error(String(failure.data.message)));
+          if (failure) {
+            return finish(new Error(String(failure.data.message)));
+          }
           const found = records.find(predicate);
           // Buffered records are observations, not proof that a deadline was met.
           // The driver compares the recorded delivery timestamp with its origin.
-          if (found) return finish(undefined, found);
-          if (Date.now() >= deadlineMs)
+          if (found) {
+            return finish(undefined, found);
+          }
+          if (Date.now() >= deadlineMs) {
             return finish(
               Object.assign(new Error("fixture observation timed out"), {
                 code: "FIXTURE_TIMEOUT",
               }),
             );
+          }
         };
         const aborted = () => finish(signal.reason ?? new Error("fixture observation aborted"));
         const timer = setTimeout(
@@ -295,17 +321,27 @@ export async function startZalouserFixture(options) {
         );
         changes.on("change", changed);
         signal.addEventListener("abort", aborted, { once: true });
-        signal.aborted ? aborted() : changed();
+        if (signal.aborted) {
+          aborted();
+        } else {
+          changed();
+        }
       });
     },
     async stop() {
       clearTimeout(expiry);
       lifetime.abort(new Error("fixture stopping"));
       server.closeAllConnections();
-      await new Promise((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-      await Promise.allSettled([...handlers]);
+      await new Promise((resolve, reject) => {
+        server.close((error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      });
+      await Promise.allSettled(handlers);
       assert.equal(changes.listenerCount("change"), 0, "unjoined fixture observations");
     },
   };
@@ -313,7 +349,9 @@ export async function startZalouserFixture(options) {
 
 function installZalouserFixture() {
   const baseUrl = process.env.OPENCLAW_QA_ZALOUSER_FIXTURE_URL;
-  if (!baseUrl || !isMainThread || !process.argv.includes("gateway")) return;
+  if (!baseUrl || !isMainThread || !process.argv.includes("gateway")) {
+    return;
+  }
   assert.equal(process.versions.node.split(".")[0], "24");
   const bundled = process.env.OPENCLAW_BUNDLED_PLUGINS_DIR;
   assert(bundled);
@@ -336,7 +374,9 @@ function installZalouserFixture() {
   const files = new Map(inventory.map((entry) => [entry.path, entry.sha256]));
   const token = process.env.OPENCLAW_QA_ZALOUSER_FIXTURE_TOKEN;
   assert(token);
-  if (process.env.OPENCLAW_QA_ZALOUSER_PROFILE === "1") inspector.open(0, "127.0.0.1", false);
+  if (process.env.OPENCLAW_QA_ZALOUSER_PROFILE === "1") {
+    inspector.open(0, "127.0.0.1", false);
+  }
   /** @param {string} phase @param {string} [requestPath] */
   function witness(phase, requestPath) {
     const previous = Error.stackTraceLimit;
@@ -346,15 +386,21 @@ function installZalouserFixture() {
     const caller = [];
     for (const frame of stack.split("\n")) {
       const match = frame.match(/(?:\()(file:\/\/[^)]+|\/[^)]+):(\d+):(\d+)\)?$/);
-      if (!match) continue;
+      if (!match) {
+        continue;
+      }
       try {
         const filename = realpathSync(
           match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1],
         );
         const relative = path.relative(root, filename);
-        if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+        if (relative.startsWith("..") || path.isAbsolute(relative)) {
+          continue;
+        }
         const digest = hash(readFileSync(filename));
-        if (files.get(relative) === digest) caller.push({ path: relative, sha256: digest });
+        if (files.get(relative) === digest) {
+          caller.push({ path: relative, sha256: digest });
+        }
       } catch {
         /* Native and virtual frames have no physical file. */
       }

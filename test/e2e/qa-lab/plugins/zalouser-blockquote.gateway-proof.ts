@@ -83,7 +83,9 @@ async function identity(input: string, sha: string) {
   assert.equal(git(root, "rev-parse", "HEAD"), sha);
   assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "");
   const tree = git(root, "rev-parse", "HEAD^{tree}");
-  if (sha === BASELINE) assert.equal(tree, BASELINE_TREE);
+  if (sha === BASELINE) {
+    assert.equal(tree, BASELINE_TREE);
+  }
   for (const [file, field] of [
     [".buildstamp", "head"],
     [".runtime-postbuildstamp", "head"],
@@ -222,25 +224,35 @@ async function inspectorClient(url: string, deadline: number, signal: AbortSigna
   let closing = false;
   function fail(error: Error) {
     failure ??= error;
-    for (const task of pending.values()) task.reject(error);
+    for (const task of pending.values()) {
+      task.reject(error);
+    }
     pending.clear();
   }
   socket.addEventListener("error", () => fail(new Error("inspector socket error")));
   socket.addEventListener("close", () => {
-    if (!closing) fail(new Error("inspector socket closed"));
+    if (!closing) {
+      fail(new Error("inspector socket closed"));
+    }
   });
   socket.addEventListener("message", (event) => {
     try {
       const text = String(event.data);
       assert(Buffer.byteLength(text) <= 8 * 1024 * 1024);
       const message = object(JSON.parse(text));
-      if (typeof message.id !== "number") return;
+      if (typeof message.id !== "number") {
+        return;
+      }
       const task = pending.get(message.id);
-      if (!task) return;
+      if (!task) {
+        return;
+      }
       pending.delete(message.id);
-      message.error
-        ? task.reject(new Error(string(object(message.error).message)))
-        : task.resolve(message.result);
+      if (message.error) {
+        task.reject(new Error(string(object(message.error).message)));
+      } else {
+        task.resolve(message.result);
+      }
     } catch (error) {
       fail(error instanceof Error ? error : new Error(String(error)));
       socket.close();
@@ -271,7 +283,9 @@ async function inspectorClient(url: string, deadline: number, signal: AbortSigna
         socket.close();
         await closed;
       } catch (closeError) {
-        throw new AggregateError([error, closeError], "inspector acquisition cleanup unconfirmed");
+        throw new AggregateError([error, closeError], "inspector acquisition cleanup unconfirmed", {
+          cause: closeError,
+        });
       }
     }
     throw error;
@@ -280,7 +294,9 @@ async function inspectorClient(url: string, deadline: number, signal: AbortSigna
   }
   return {
     async post(method: string) {
-      if (failure) throw failure;
+      if (failure) {
+        throw failure;
+      }
       assert(!closing && socket.readyState === WebSocket.OPEN);
       const id = ++sequence;
       let timer: NodeJS.Timeout | undefined;
@@ -303,14 +319,18 @@ async function inspectorClient(url: string, deadline: number, signal: AbortSigna
     },
     async close() {
       closing = true;
-      for (const task of pending.values()) task.reject(new Error("inspector stopping"));
+      for (const task of pending.values()) {
+        task.reject(new Error("inspector stopping"));
+      }
       pending.clear();
       if (socket.readyState !== WebSocket.CLOSED) {
         const closed = once(socket, "close", { signal: AbortSignal.timeout(2_000) });
         socket.close();
         await closed;
       }
-      if (failure) throw failure;
+      if (failure) {
+        throw failure;
+      }
     },
   };
 }
@@ -327,27 +347,33 @@ async function profileBinding(
   const byId = new Map(nodes.map((node) => [number(node.id), node]));
   const parents = new Map<number, number>();
   for (const node of nodes) {
-    if (Array.isArray(node.children))
+    if (Array.isArray(node.children)) {
       for (const child of node.children as unknown[]) {
         parents.set(number(child), number(node.id));
       }
+    }
   }
   const permitted = new Map(target.files.map((file) => [file.path, file.sha256]));
   const sourceNodes = new Map<number, { path: string; sha256: string; functionName: string }>();
   for (const node of nodes) {
     const frame = object(node.callFrame);
-    if (typeof frame.url !== "string" || !frame.url.startsWith("file:")) continue;
+    if (typeof frame.url !== "string" || !frame.url.startsWith("file:")) {
+      continue;
+    }
     try {
       const file = await realpath(fileURLToPath(frame.url));
       const relative = path.relative(stagedRoot, file);
-      if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+      if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        continue;
+      }
       const digest = hash(await readFile(file));
-      if (permitted.get(relative) === digest)
+      if (permitted.get(relative) === digest) {
         sourceNodes.set(number(node.id), {
           path: relative,
           sha256: digest,
           functionName: string(frame.functionName),
         });
+      }
     } catch {
       /* Native/virtual scripts are not evidence for a selected artifact. */
     }
@@ -365,8 +391,9 @@ async function profileBinding(
       id = parents.get(id);
     }
   }
-  if (requireSelectedSamples)
+  if (requireSelectedSamples) {
     assert(matchedSamples > 0, "baseline profile missed the selected Zalo artifact");
+  }
   return {
     samples: profile.samples.length,
     matchedSamples,
@@ -458,14 +485,18 @@ async function sample(
     work = (async () => {
       mock = await startQaMockOpenAiServer();
       report.mockOrigin = mock.baseUrl;
-      if (servicesClosing) stopOwnedServices();
+      if (servicesClosing) {
+        stopOwnedServices();
+      }
       stop.signal.throwIfAborted();
       fixture = await startZalouserFixture({
         upstreamBaseUrl: mock.baseUrl,
         deadlineMs: activeDeadline,
       });
       report.fixtureOrigin = fixture.baseUrl;
-      if (servicesClosing) stopOwnedServices();
+      if (servicesClosing) {
+        stopOwnedServices();
+      }
       stop.signal.throwIfAborted();
       const observerDirectory = path.join(output, id + "-observer");
       await writeDeliveryObserver(observerDirectory, fixture.baseUrl, fixture.token);
@@ -664,7 +695,10 @@ async function sample(
       const marker = fixture.records.length;
       observing = true;
       healthTask = (async () => {
-        while (observing && !stop.signal.aborted && health.length < 4096) {
+        while (!stop.signal.aborted && health.length < 4096) {
+          if (!observing) {
+            break;
+          }
           const start = performance.now();
           let ok = true;
           let error: string | undefined;
@@ -675,7 +709,9 @@ async function sample(
             error = String(cause);
           }
           health.push({ start, end: performance.now(), ok, error });
-          if (observing) await sleep(50, undefined, { signal: stop.signal }).catch(() => {});
+          if (observing) {
+            await sleep(50, undefined, { signal: stop.signal }).catch(() => {});
+          }
         }
       })();
       const agent: RpcResult = {};
@@ -754,8 +790,9 @@ async function sample(
             !["FIXTURE_TIMEOUT", "OBSERVATION_DEADLINE"].includes(String(error.code)) ||
             agent.error ||
             side !== "baseline"
-          )
+          ) {
             throw error;
+          }
           turnEnd = performance.now();
           report.outcome = "censored-at-2s";
         }
@@ -783,7 +820,9 @@ async function sample(
         wholeTurn.length > 0,
         "health overlap with the observed agent turn was not established",
       );
-      if (side === "candidate") assert(wholeTurn.every((probe) => probe.ok));
+      if (side === "candidate") {
+        assert(wholeTurn.every((probe) => probe.ok));
+      }
       const replyWindow = health.filter(
         (probe) => probe.start < replyWindowEnd && probe.end > forwarded.at,
       );
@@ -875,25 +914,36 @@ async function sample(
               profileWriteSettled = true;
             },
           );
+          let profileSaved = false;
           try {
             await observeUntil(profileWrite, profileDeadline, "profile persistence");
+            profileSaved = true;
           } catch (error) {
             cleanupUnknown = true;
-            throw error;
+            errors.push("profile: " + String(error));
           }
-          const witness = fixture?.records.find((r: Observation) => r.kind === "witness");
-          assert(witness);
-          report.profile = {
-            ...savedProfile,
-            ...(await observeUntil(
-              profileBinding(profile, target, string(witness.data.stagedRoot), side === "baseline"),
-              profileDeadline,
-              "profile attribution",
-            )),
-          };
+          if (profileSaved) {
+            const witness = fixture?.records.find((r: Observation) => r.kind === "witness");
+            assert(witness);
+            report.profile = {
+              ...savedProfile,
+              ...(await observeUntil(
+                profileBinding(
+                  profile,
+                  target,
+                  string(witness.data.stagedRoot),
+                  side === "baseline",
+                ),
+                profileDeadline,
+                "profile attribution",
+              )),
+            };
+          }
         }
       } catch (error) {
-        if (profileWrite && !profileWriteSettled) cleanupUnknown = true;
+        if (profileWrite && !profileWriteSettled) {
+          cleanupUnknown = true;
+        }
         errors.push("profile: " + String(error));
       }
       try {
@@ -944,21 +994,24 @@ async function sample(
         sampleDeadline,
         "owned HTTP server cleanup",
       );
-      for (const result of settled) {
-        if (result.status === "rejected") throw result.reason;
+      const failedStop = settled.find((result) => result.status === "rejected");
+      if (failedStop?.status === "rejected") {
+        cleanupUnknown = true;
+        errors.push("owned HTTP cleanup unconfirmed: " + String(failedStop.reason));
+      } else {
+        for (const expected of expectedDeliveries) {
+          assert.equal(
+            deliveryEvents(expected.runId).length,
+            1,
+            "late duplicate Gateway delivery event",
+          );
+        }
+        report.serviceCleanup = {
+          fixture: fixtureStop ? "closed" : "not-acquired",
+          mock: mockStop ? "closed" : "not-acquired",
+          lateAcquisitionPossible: !workSettled,
+        };
       }
-      for (const expected of expectedDeliveries) {
-        assert.equal(
-          deliveryEvents(expected.runId).length,
-          1,
-          "late duplicate Gateway delivery event",
-        );
-      }
-      report.serviceCleanup = {
-        fixture: fixtureStop ? "closed" : "not-acquired",
-        mock: mockStop ? "closed" : "not-acquired",
-        lateAcquisitionPossible: !workSettled,
-      };
     } catch (error) {
       cleanupUnknown = true;
       errors.push("owned HTTP cleanup unconfirmed: " + String(error));
