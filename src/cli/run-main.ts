@@ -17,6 +17,8 @@ import {
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { holdPackageReleaseLease } from "../infra/package-release-lease.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
@@ -89,6 +91,7 @@ import type {
   GatewayResolution,
   ReachableGateway,
 } from "./run-main.gateway-types.js";
+import { isCommanderParseExit } from "./run-main.parse-exit.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 import {
   closeCliResources,
@@ -416,19 +419,6 @@ async function resolveLocalGatewayProbeTargets(
   return { targets, auth: connection.auth };
 }
 
-function isCommanderParseExit(error: unknown): error is { exitCode: number } {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const candidate = error as { code?: unknown; exitCode?: unknown };
-  return (
-    typeof candidate.exitCode === "number" &&
-    Number.isInteger(candidate.exitCode) &&
-    typeof candidate.code === "string" &&
-    candidate.code.startsWith("commander.")
-  );
-}
-
 function findBuiltInCommandDescriptor(primary: string) {
   return [...getCoreCliCommandDescriptors(), ...getSubCliEntriesCore()].find(
     (entry) => entry.name === primary,
@@ -611,6 +601,10 @@ export async function runCli(
 ) {
   // Bootstrap respawns need the loop guard; commands started by this invocation must forward anew.
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
+  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  if (installRoot) {
+    holdPackageReleaseLease(installRoot);
+  }
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);

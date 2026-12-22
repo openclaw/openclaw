@@ -45,6 +45,8 @@ export function readPackageReleaseLeases(
   return { live, stale };
 }
 
+const NO_LEASE = () => {};
+
 /**
  * A process that keeps loading files from its release holds it. The returned
  * function releases the lease; a lease left by a dead process is ignored.
@@ -60,7 +62,7 @@ export function acquirePackageReleaseLease(runningRoot: string): () => void {
     packageReleaseGlobalRoot(releasePrefix) !== releaseGlobalRoot ||
     !resolvePackageReleaseSlotForRootSync(runningRoot)
   ) {
-    return () => {};
+    return NO_LEASE;
   }
   const dir = packageReleaseLeaseDir(releasesDir, path.basename(releasePrefix));
   // One process can register more than once; each registration owns its own file.
@@ -71,4 +73,19 @@ export function acquirePackageReleaseLease(runningRoot: string): () => void {
   fsSync.mkdirSync(dir, { recursive: true });
   fsSync.writeFileSync(lease, "");
   return () => fsSync.rmSync(lease, { force: true });
+}
+
+// Every process that loads code from a release holds its lease until exit; a dead holder's lease is stale.
+export function holdPackageReleaseLease(runningRoot: string): void {
+  try {
+    const release = acquirePackageReleaseLease(runningRoot);
+    if (release === NO_LEASE) {
+      return;
+    }
+    process.once("exit", () => {
+      try {
+        release();
+      } catch {}
+    });
+  } catch {}
 }
