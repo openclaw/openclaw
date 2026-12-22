@@ -358,14 +358,22 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
 }
 
-function isAutoExportOption(name: string | undefined): boolean {
-  return name?.replaceAll("_", "").toLowerCase() === "allexport";
-}
-
-export function resolvePosixAutoExport(argv: readonly string[], initial = false): boolean {
+export function resolvePosixShellOptions(
+  argv: readonly string[],
+  initial?: { autoExport: boolean; errexit: boolean },
+) {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
-  let enabled = initial;
+  let autoExport = initial?.autoExport ?? false;
+  let errexit = initial?.errexit ?? false;
+  const apply = (flag: string, enabled: boolean, name?: string) => {
+    const option = name?.replaceAll("_", "").toLowerCase();
+    if (flag === "a" || option === "allexport") {
+      autoExport = enabled;
+    } else if (flag === "e" || option === "errexit") {
+      errexit = enabled;
+    }
+  };
   for (let i = 1; i < argv.length;) {
     const token = normalizeOption(argv[i] ?? "", i);
     if (token === "--" || !/^[+-]/u.test(token)) {
@@ -373,20 +381,17 @@ export function resolvePosixAutoExport(argv: readonly string[], initial = false)
     }
     let advance;
     if (token.startsWith("--")) {
-      if (isAutoExportOption(token.slice(2))) {
-        enabled = true;
-      }
+      apply("o", true, token.slice(2));
       advance = advancePosixInlineOptionScan(token, shell);
     } else {
       advance =
         1 +
         countSeparateValueOptionChars(token, shell, (flag, offset, attached) => {
-          if (
-            flag === "a" ||
-            (flag === "o" && isAutoExportOption(attached ?? argv[i + 1 + offset]))
-          ) {
-            enabled = token[0] === "-";
-          }
+          apply(
+            flag,
+            token[0] === "-",
+            flag === "o" ? (attached ?? argv[i + 1 + offset]) : undefined,
+          );
         });
     }
     if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
@@ -394,7 +399,7 @@ export function resolvePosixAutoExport(argv: readonly string[], initial = false)
     }
     i += advance;
   }
-  return enabled;
+  return { autoExport, errexit };
 }
 
 export function hasPosixInteractiveStartupBeforeInlineCommand(

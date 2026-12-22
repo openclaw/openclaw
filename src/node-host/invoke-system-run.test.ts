@@ -1710,6 +1710,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "f() { local -n ref=PATH; ref=./bin; }; f; report",
       "f() { readonly PATH=./bin; }; f; report",
       "export BASH_ENV; if false; then export -n BASH_ENV=unused; fi; BASH_ENV=./startup",
+      'declare "BASH_CMDS[report]=./bin/report"; report; /bin/bash -c true',
+      "declare -n link=BASH_ENV; BASH_ENV=./startup; export link; /bin/bash -c true",
+      "declare -n link=BASH_ENV; declare -x link; BASH_ENV=./startup; /bin/bash -c true",
+      "BASH_ENV=./startup; export -n BASH_ENV; export BASH_ENV; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1733,6 +1737,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["an ordinary array", "items=(report ./bin/report)"],
     ["a plain loop", "for label in ready; do echo ok; done"],
     ["a definite unexport", "export BASH_ENV; export -n BASH_ENV=unused; BASH_ENV=./startup"],
+    ["a cleared value", "BASH_ENV=./startup; export -n BASH_ENV; unset BASH_ENV; export BASH_ENV"],
+    ["an unused reference", "f() { local -n link=ordinary; }; f"],
   ])("keeps %s eligible for a shell skill", async (_label, payload) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");

@@ -462,6 +462,10 @@ describe("mutable file operand binding", () => {
           "gawk -llib -f ./rules",
           "gawk --exe=./lib -f ./rules",
           "gawk --inc=./lib -f ./rules",
+          "gawk -f ./rules --fiel -- -f ./lib input",
+          "gawk -f ./rules -W file=./lib input",
+          "gawk -f ./rules -Wfile=./lib input",
+          "bash -lc 'gawk -e 1 ?fprog'",
           "sed --fil=./rules input",
           "bash -lc 'sed -f ./rules -e *.opt input'",
           "bash -lc 'sed -f ./rules *.opt input'",
@@ -474,9 +478,35 @@ describe("mutable file operand binding", () => {
         for (const text of [
           "bash -lc 'sed -f ./rules -- *.opt input'",
           "bash -lc 'sed -f ./rules ./*.opt input'",
+          "bash -lc 'gawk -f ./rules -- ?fprog'",
+          "gawk --field-separator -- -f ./rules input",
         ]) {
           const binding = await bind({ kind: "shell", text }, cwd, env);
           expect(scriptPaths(binding)).toEqual([path.join(cwd, "rules")]);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks the login shell's program selection and preserves literal equals paths",
+    async () => {
+      await withTempDir("approval-login-", async (cwd) => {
+        for (const name of ["sed", "zsh", "bash", "rules", "=rules"]) {
+          await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
+        }
+        const env = { PATH: cwd + ":/bin" };
+        const command = {
+          kind: "shell" as const,
+          text: "x=local; zsh -f -o EQUALS -lc 'sed -f =rules input'",
+        };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok).toBe(false);
+        for (const text of [
+          "x=local; zsh -f -o EQUALS -lc 'sed -f \"=rules\" input'",
+          "x=local; bash -lc 'sed -f =rules input'",
+        ]) {
+          const binding = await bind({ kind: "shell", text }, cwd, env);
+          expect(scriptPaths(binding)).toEqual([path.join(cwd, "=rules")]);
         }
       });
     },

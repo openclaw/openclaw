@@ -440,14 +440,13 @@ export function resolveProgramFile(
   }
   const awk = spec.names.includes("awk");
   let program: { index: number; file: string } | null = null;
-  let expandsOption = false;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
     if (token === "--") {
       break;
     }
     if (/^[-*?[{]/u.test(token) && context.expands?.(index)) {
-      expandsOption = true;
+      return "ambiguous";
     }
     if (!token.startsWith("-")) {
       continue;
@@ -474,13 +473,16 @@ export function resolveProgramFile(
     }
     if (
       flag.startsWith("--") &&
-      (awk ? ["--file", "--exec", "--include", "--load"] : ["--file"]).some(
+      [...(spec.exactValueFlags ?? []), ...(awk ? ["--exec", "--source"] : ["--expression"])].some(
         (name) => name !== flag && name.startsWith(flag),
       )
     ) {
       return "ambiguous";
     }
-    if (awk && (flag === "-i" || flag === "--include" || flag === "-l" || flag === "--load")) {
+    if (
+      awk &&
+      (flag === "-W" || flag === "-i" || flag === "--include" || flag === "-l" || flag === "--load")
+    ) {
       return "ambiguous";
     }
     const last = awk && (flag === "-E" || flag === "--exec");
@@ -520,7 +522,7 @@ export function resolveProgramFile(
       break;
     }
   }
-  return program && expandsOption ? "ambiguous" : program;
+  return program;
 }
 
 export function detectInterpreterInlineEvalArgv(

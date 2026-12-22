@@ -13,7 +13,7 @@ import {
   isHostExecutionEnvVarName,
   isNoPagerOverride,
 } from "../host-env-security.js";
-import { resolvePosixAutoExport } from "../shell-inline-command.js";
+import { resolvePosixShellOptions } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
@@ -66,8 +66,8 @@ type CommandArgv = {
 };
 
 type VariableAttribute = "exported" | "local" | "written" | "integer" | "reference";
-type ShellAttributes = {
-  autoExport: boolean;
+type ShellOptions = ReturnType<typeof resolvePosixShellOptions>;
+type ShellAttributes = ShellOptions & {
   variables: Map<string, VariableAttribute>;
 };
 
@@ -92,8 +92,7 @@ type FunctionAction =
       body: FunctionAction[];
       name?: string;
       conditional?: boolean;
-      fresh?: boolean;
-      autoExport?: boolean;
+      options?: ShellOptions;
       loop?: boolean;
     };
 
@@ -397,6 +396,10 @@ function recordDeclaration(
   }
   for (const token of argv.slice(start)) {
     const name = token.split(/\+?=/u, 1)[0];
+    if (wrapper && name?.includes("[")) {
+      wrapper.assignment = "opaque";
+      continue;
+    }
     const effect = name && assignmentEffect(name, owner);
     const type = attribute ?? (name && shell.variables.get(name));
     const typed = type === "integer" || type === "reference";
@@ -412,7 +415,7 @@ function recordDeclaration(
         type === "integer"
           ? !/^[+-]?[0-9]+$/u.test(token.slice(token.indexOf("=") + 1))
           : !attribute;
-      if (wrapper && (effect || (written && evaluates))) {
+      if (wrapper && (effect || (written && evaluates) || (type === "reference" && enabled))) {
         wrapper.assignment = "opaque";
       }
       shell.variables.set(name, type);
@@ -428,7 +431,7 @@ function recordDeclaration(
     }
     if (exported || (conditional && assignmentIsExported(name, state, shell))) {
       shell.variables.set(name, "exported");
-    } else if (written) {
+    } else if (written || shell.variables.get(name) === "written") {
       shell.variables.set(name, "written");
     } else if (enabled === false && !conditional) {
       shell.variables.set(name, "local");
@@ -931,10 +934,9 @@ function visitNode(
           calls.push({
             conditional,
             update(shell, uncertain) {
-              const enabled = resolvePosixAutoExport(options, shell.autoExport);
-              if (enabled || !uncertain) {
-                shell.autoExport = enabled;
-              }
+              const next = resolvePosixShellOptions(options, shell);
+              shell.autoExport = next.autoExport || (uncertain && shell.autoExport);
+              shell.errexit = next.errexit || (uncertain && shell.errexit);
             },
           });
         }
@@ -982,8 +984,7 @@ function visitNode(
             const actions: FunctionAction[] = [];
             calls.push({
               body: actions,
-              fresh: true,
-              autoExport: resolvePosixAutoExport(wrapperPayload.shellArgv),
+              options: resolvePosixShellOptions(wrapperPayload.shellArgv),
             });
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
@@ -1029,7 +1030,7 @@ function hasOnlyLiteralControlArguments(source: string, root: TreeSitterNode): b
 function applyShellActions(
   actions: FunctionAction[],
   output: MutableExplanation,
-  autoExport: boolean,
+  initial: ShellOptions,
 ) {
   type Definition = { body: FunctionAction[]; prior?: Definition };
   type Scope = ShellAttributes & {
@@ -1048,10 +1049,11 @@ function applyShellActions(
     endScope?: boolean;
     locals?: Map<string, VariableAttribute | undefined>;
   };
-  const newScope = (parent?: Scope, fresh?: boolean, enabled?: boolean): Scope => ({
-    definitions: new Map(fresh ? undefined : parent?.definitions),
+  const newScope = (parent?: Scope, options?: ShellOptions): Scope => ({
+    definitions: new Map(options ? undefined : parent?.definitions),
     inspected: new Set(),
-    autoExport: enabled ?? parent?.autoExport ?? autoExport,
+    autoExport: options?.autoExport ?? parent?.autoExport ?? initial.autoExport,
+    errexit: options?.errexit ?? parent?.errexit ?? initial.errexit,
     variables: new Map(parent?.variables),
     traps: new Map(),
   });
@@ -1107,7 +1109,10 @@ function applyShellActions(
       if (action.step && scope.variables.get("AWKPATH") === "exported") {
         action.step.changedAwkPath = true;
       }
-      if (action.exits && scope.traps.has("EXIT")) {
+      if (
+        scope.traps.has("EXIT") &&
+        (action.exits || (scope.errexit && action.step && !action.traps))
+      ) {
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
       if (action.traps) {
@@ -1165,18 +1170,15 @@ function applyShellActions(
       const prior = conditional ? definitions.get(action.name) : undefined;
       definitions.set(action.name, { body: action.body, prior });
       inspected.clear();
-      let reachable =
-        loop?.scope === scope && (loop.calls.has(action.name) || loop.calls.has(undefined));
       for (const [signal, handler] of scope.traps) {
         if (--output.remainingNodes < 0) {
           break inspect;
         }
-        if (signal !== "EXIT" && (!handler || handler === action.name)) {
-          reachable = true;
-          break;
+        if (signal !== "EXIT") {
+          inspectTrap(scope, handler, loop);
         }
       }
-      if (reachable) {
+      if (loop?.scope === scope && (loop.calls.has(action.name) || loop.calls.has(undefined))) {
         output.remainingNodes -= action.body.length;
         inspected.add(action.body);
         pending.push({
@@ -1207,13 +1209,13 @@ function applyShellActions(
       }
     } else {
       output.remainingNodes -=
-        action.body.length + scope.variables.size + (action.fresh ? 0 : definitions.size);
+        action.body.length + scope.variables.size + (action.options ? 0 : definitions.size);
       pending.push({
         body: action.body,
         index: 0,
-        scope: newScope(scope, action.fresh, action.autoExport),
+        scope: newScope(scope, action.options),
         endScope: true,
-        loop: action.fresh ? undefined : loop,
+        loop: action.options ? undefined : loop,
         conditional: false,
       });
     }
@@ -1374,7 +1376,7 @@ export async function explainShellCommand(
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
-    applyShellActions(actions, output, resolvePosixAutoExport(shellArgv));
+    applyShellActions(actions, output, resolvePosixShellOptions(shellArgv));
     const topLevelCommands: RecordedCommandStep[] = [];
     const nestedCommands: RecordedCommandStep[] = [];
     for (const step of output.commands) {

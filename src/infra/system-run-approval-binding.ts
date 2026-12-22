@@ -302,7 +302,12 @@ type SystemRunMutableFileBindingResult =
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
-async function hasOnlyDataExpansions(command: string, cwd?: string, env?: NodeJS.ProcessEnv) {
+async function hasOnlyDataExpansions(
+  command: string,
+  zsh: boolean,
+  cwd?: string,
+  env?: NodeJS.ProcessEnv,
+) {
   const plan = await planShellAuthorization({ command, cwd, env });
   if (!plan.ok || !plan.groups.length) {
     return false;
@@ -310,12 +315,12 @@ async function hasOnlyDataExpansions(command: string, cwd?: string, env?: NodeJS
   for (const group of plan.groups) {
     for (const { sourceSegment } of group.candidates) {
       const { raw, argv, shellBinding } = sourceSegment;
-      if (!hasUnquotedShellExpansionSource(raw)) {
+      if (!hasUnquotedShellExpansionSource(raw, zsh)) {
         continue;
       }
       if (
         shellBinding ||
-        hasUnquotedShellExpansionSource(argv[0] ?? "") ||
+        hasUnquotedShellExpansionSource(argv[0] ?? "", zsh) ||
         resolveExecWrapperTrustPlan(argv).dispatchChain?.length !== 1
       ) {
         return false;
@@ -375,6 +380,9 @@ async function prepareMutableFileBindingsForArgv(params: {
       // first. A payload that is one plain command still names its script file, so bind that
       // file. Anything else keeps the unbound wrapper result.
       const text = extractShellWrapperInlineCommand(argv) ?? "";
+      const zsh =
+        text.includes("=") &&
+        path.basename(resolveExecWrapperTrustPlan(argv).argv[0] ?? "") === "zsh";
       const expansions = new Set<number>();
       const expanded = (index: number) => {
         expansions.add(index);
@@ -382,12 +390,13 @@ async function prepareMutableFileBindingsForArgv(params: {
       const payloadArgv = splitShellArgs(text, {
         rejectShellSyntax: true,
         onUnquotedTilde: expanded,
+        onUnquotedEquals: zsh ? expanded : undefined,
         onUnquotedGlob: expanded,
       });
       if (
         !payloadArgv &&
-        hasUnquotedShellExpansionSource(text) &&
-        !(await hasOnlyDataExpansions(text, params.cwd, params.env))
+        hasUnquotedShellExpansionSource(text, zsh) &&
+        !(await hasOnlyDataExpansions(text, zsh, params.cwd, params.env))
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }

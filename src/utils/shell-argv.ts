@@ -53,6 +53,7 @@ type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
+  onUnquotedEquals?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -149,6 +150,9 @@ function splitQuotedArgs(
         return null;
       }
       options.onUnquotedGlob(tokens.length);
+    }
+    if (rejectShellSyntax && !wordStarted && ch === "=") {
+      options?.onUnquotedEquals?.(tokens.length);
     }
     if (rejectShellSyntax && ch === "~" && options?.onUnquotedTilde) {
       options.onUnquotedTilde(tokens.length);
