@@ -862,7 +862,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Check process stop confirmation and retained log pages (H08)
+    name: Check recorded backup freshness against schedules and saved locations (H09-02)
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -880,7 +880,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Bind one reviewed H08 workflow change to its sole signed parent
+      - name: Bind one reviewed H09 workflow change to its sole signed parent
         timeout-minutes: 1
         env:
           REQUESTED: ${{ inputs.ref }}
@@ -893,20 +893,20 @@ jobs:
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a && "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/qa-profile-evidence.yml@$GITHUB_REF" ]]
           [[ "$GITHUB_ACTOR" == roboclaw-bot && "$GITHUB_TRIGGERING_ACTOR" == roboclaw-bot ]]
           [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$EXPECTED" && "$REQUESTED" == "$EXPECTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 88c84c36bdb1aab40fa162ad0d11ccf1165f7f50 && "$(git show -s --format=%P HEAD)" == "$PARENT" && "$(git rev-parse "$PARENT^{tree}")" == 3aa959b94af08e967d1ea6f79287e5b8f32a55dc ]]
+          [[ "$PARENT" == 067200e32ed8ce0bc0408af639510d1bee057801 && "$(git show -s --format=%P HEAD)" == "$PARENT" && "$(git rev-parse "$PARENT^{tree}")" == acd715319f9693b64a4ac6c32b82b6369272a035 ]]
           [[ $(date -u +%s) -lt $(date -u -d '2026-12-22 15:25:00Z' +%s) ]]
           printf '%s\n' .github/workflows/qa-profile-evidence.yml | cmp - <(git diff --name-only --no-renames "$PARENT" HEAD)
           test "$(git ls-tree HEAD .github/workflows/qa-profile-evidence.yml | cut -d' ' -f1)" = 100644
           mkdir -m0700 "$RUNNER_TEMP/cc-viewer"
           sha256sum .github/workflows/qa-profile-evidence.yml > "$RUNNER_TEMP/cc-viewer/harness.sha256"
-      - name: Claim the exclusive H08 stage
+      - name: Claim the exclusive H09 stage
         timeout-minutes: 1
         env:
-          H08_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           umask 077
-          python3 -IS - claim 1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada <<'H08_STAGE_CONTROL'
+          python3 -IS - claim e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a <<'H09_STAGE_CONTROL'
           """Trusted workflow literal, independent of removable stage. No repository imports."""
           import hashlib,json,math,os,re,stat,sys,time,tempfile
           from pathlib import Path
@@ -914,7 +914,7 @@ jobs:
           tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
           assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
           run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
-          assert os.environ["H08_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["H09_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
           assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
           D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
           def did(st):
@@ -958,7 +958,7 @@ jobs:
               elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
               return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
           def owner():
-              b=exact(out/"h08-stage-owner.json");o=json.loads(b)
+              b=exact(out/"h09-stage-owner.json");o=json.loads(b)
               assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
               assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
               return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
@@ -967,17 +967,17 @@ jobs:
               assert remaining()>22*60 and absent(box) and out.resolve()==out
               outID=did(os.lstat(out));os.mkdir(box,0o700)
               o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
-              put(box/".h08-owner.json",o);put(out/"h08-stage-owner.json",o)
-              assert exact(box/".h08-owner.json")==owner()[1]
+              put(box/".h09-owner.json",o);put(out/"h09-stage-owner.json",o)
+              assert exact(box/".h09-owner.json")==owner()[1]
               with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
-                  env.write("H08_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+                  env.write("H09_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
           elif op=="budget":
-              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h08-owner.json")==b
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h09-owner.json")==b
               job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
-              put(out/"h08-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+              put(out/"h09-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
           elif op=="close":
               # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
-              if absent(out/"h08-stage-owner.json"):
+              if absent(out/"h09-stage-owner.json"):
                   assert absent(box);sys.exit(0)
               o,b,bind=owner()
               withfd=os.open(tmp,D)
@@ -985,9 +985,9 @@ jobs:
                   f=os.open("cc-stage",D,dir_fd=withfd)
                   try:
                       assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
-                      assert exact(box/".h08-owner.json")==b
+                      assert exact(box/".h09-owner.json")==b
                       entries=set(os.listdir(f))
-                      assert ".h08-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h08-owner.json"}
+                      assert ".h09-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h09-owner.json"}
                       # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
                       for line in Path("/proc/self/mountinfo").read_text().splitlines():
                           mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
@@ -998,13 +998,13 @@ jobs:
                           return (s.st_dev,s.st_ino)
                       ids={n:fileid(n) for n in entries}
                       def marker_matches():
-                          m=os.open(".h08-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          m=os.open(".h09-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
                           with os.fdopen(m,"rb") as fh:
-                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h08-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h09-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
                       marker_matches()
-                      for n in sorted(entries-{".h08-owner.json"})+[".h08-owner.json"]:
+                      for n in sorted(entries-{".h09-owner.json"})+[".h09-owner.json"]:
                           assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
-                          if n==".h08-owner.json":marker_matches()
+                          if n==".h09-owner.json":marker_matches()
                           os.unlink(n,dir_fd=f)
                       assert not os.listdir(f);os.fsync(f)
                       assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
@@ -1012,26 +1012,26 @@ jobs:
                   finally:os.close(f)
               finally:os.close(withfd)
               assert absent(box)
-              check=out/"h08-readback.json";pre=None if absent(check) else sh(exact(check,8192))
-              caps={**{f"h08-slot-{i}{s}.json":cap for i in range(1,3) for s,cap in (("",65536),("-cleanup",4096))},"h08-work.json":8192,"h08-time.json":4096}
+              check=out/"h09-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h09-slot-{i}{s}.json":cap for i in range(1,2) for s,cap in (("",65536),("-cleanup",4096))},"h09-work.json":8192,"h09-time.json":4096}
               survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
-              put(out/"h08-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+              put(out/"h09-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
           elif op=="final":
               # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
-              o,b,bind=owner();assert absent(box) and absent(out/"h08-diagnostic.json") and remaining()>120
-              wr=exact(out/"h08-stage-cleanup.json");s=json.loads(wr)
-              rb=exact(out/"h08-readback.json",8192);r=json.loads(rb)
-              surv={n:r["artifacts"][n] for n in ["h08-time.json","h08-work.json",*[f"h08-slot-{i}{suffix}.json" for i in range(1,3) for suffix in ("","-cleanup")]]}
+              o,b,bind=owner();assert absent(box) and absent(out/"h09-diagnostic.json") and remaining()>120
+              wr=exact(out/"h09-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h09-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h09-time.json","h09-work.json",*[f"h09-slot-{i}{suffix}.json" for i in range(1,2) for suffix in ("","-cleanup")]]}
               assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
               assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
-              docs={"h08-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h08-results.json":160000,"h08-work.json":8192}
-              for k in range(1,3):docs[f"h08-slot-{k}.json"]=65536;docs[f"h08-slot-{k}-cleanup.json"]=4096
+              docs={"h09-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h09-results.json":160000,"h09-work.json":8192}
+              for k in range(1,2):docs[f"h09-slot-{k}.json"]=65536;docs[f"h09-slot-{k}-cleanup.json"]=4096
               assert set(r["artifacts"])==set(docs)
               for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
               assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
-              put(out/"h08-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h08-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":2,"filtered":26,"slots":2,"cleanupConfirmed":True})
+              put(out/"h09-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h09-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":1,"filtered":15,"slots":1,"cleanupConfirmed":True})
           else:raise ValueError("invalid control phase")
-          H08_STAGE_CONTROL
+          H09_STAGE_CONTROL
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 2
         with:
@@ -1097,14 +1097,24 @@ jobs:
           assert.match(img.Digest,/^sha256:[a-f0-9]{64}$/);
           fs.writeFileSync(box+"/setup.json",JSON.stringify({pnpm,imageID,digest,resolved:img.Digest}),{flag:"wx",mode:0o600});
           PREP
-      - name: Stage H08 container.mjs
+      - name: Stage H09 backup.patch part 1
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/container.mjs" <<'H08_BYTES'
+          test ! -e "$box/backup.patch"
+          printf %s 'ZGlmZiAtLWdpdCBhL3NyYy9zdGF0ZS9iYWNrdXAtcnVuLXJlY29yZHMudGVzdC50cyBiL3NyYy9zdGF0ZS9iYWNrdXAtcnVuLXJlY29yZHMudGVzdC50cwppbmRleCA5MTczNWU1MzVkNTdjZjNkZTA3ZmE3ZjU1Zjk3Njc4YjIxZDMwNTRhLi40Zjk4ODU2YjZiZmY2ZDI1ZmRiOTNjNmE0YTQ3NGU2NDQxNTY5ZTFiIDEwMDY0NAotLS0gYS9zcmMvc3RhdGUvYmFja3VwLXJ1bi1yZWNvcmRzLnRlc3QudHMKKysrIGIvc3JjL3N0YXRlL2JhY2t1cC1ydW4tcmVjb3Jkcy50ZXN0LnRzCkBAIC00MjksMyArNDI5LDEzNSBAQAogICAgIGV4cGVjdChzdGF0dXNWYWx1ZShwdXNoRmFpbGVkKSkudG9CZSgibGFzdCBvayAxaCBhZ28gKGdpdCwgcHVzaCBmYWlsaW5nKSIpOwogICB9KTsKIH0pOworCitpdCgicmVwb3J0cyByZWNvcmRlZCBiYWNrdXAgZnJlc2huZXNzIHNlcGFyYXRlbHkgZnJvbSBlbmFibGVkIHNjaGVkdWxlcyBhbmQgc2F2ZWQgbG9jYXRpb25zIiwgYXN5bmMgKCkgPT4geworICBjb25zdCB7IGNhcHR1cmVSdW50aW1lQ29uZmlnQXN5bmNSZWFkZXIgfSA9IGF3YWl0IGltcG9ydCgiLi4vY29uZmlnL2NvbmZpZy5qcyIpOworICBjb25zdCB7IENyb25TZXJ2aWNlIH0gPSBhd2FpdCBpbXBvcnQoIi4uL2Nyb24vc2VydmljZS5qcyIpOworICBjb25zdCB7IGNyZWF0ZU5vb3BMb2dnZXIgfSA9IGF3YWl0IGltcG9ydCgiLi4vY3Jvbi9zZXJ2aWNlLnRlc3QtaGFybmVzcy5qcyIpOworICBjb25zdCB7IGxvYWRDcm9uSm9ic1N0b3JlV2l0aENvbmZpZ0pvYnNSZWFkT25seSB9ID0gYXdhaXQgaW1wb3J0KCIuLi9jcm9uL3N0b3JlLmpzIik7CisgIGNvbnN0IHsgY3JlYXRlRGlyZWN0Q2hhdENvbnRleHQgfSA9IGF3YWl0IGltcG9ydCgiLi4vZ2F0ZXdheS9zZXJ2ZXItY2hhdC5hZ2VudC1ldmVudHMudGVzdC1oZWxwZXJzLmpzIik7CisgIGNvbnN0IHsgYXV0aG9yaXphdGlvbkNsaWVudCwgZGlzcGF0Y2hBdXRob3JpemF0aW9uUmVxdWVzdCB9ID0gYXdhaXQgaW1wb3J0KAorICAgICIuLi9nYXRld2F5L3NlcnZlci1tZXRob2RzLmF1dGhvcml6YXRpb24udGVzdC1zdXBwb3J0LmpzIgorICApOworICBjb25zdCB7IGV4ZWN1dGVTcWxpdGVRdWVyeVN5bmMsIGdldE5vZGVTcWxpdGVLeXNlbHkgfSA9IGF3YWl0IGltcG9ydCgiLi4vaW5mcmEva3lzZWx5LXN5bmMuanMiKTsKKyAgY29uc3QgeyBvcGVuTm9kZVNxbGl0ZURhdGFiYXNlIH0gPSBhd2FpdCBpbXBvcnQoIi4uL2luZnJhL25vZGUtc3FsaXRlLmpzIik7CisgIGNvbnN0IHsgY3JlYXRlR2F0ZXdheVNjaGVkdWxlckNsb2NrLCBjcmVhdGVUZXN0R2F0ZXdheVNjaGVkdWxlciB9ID0gYXdhaXQgaW1wb3J0KAorICAgICIuLi90ZXN0LXV0aWxzL2dhdGV3YXktc2NoZWR1bGVyLWNsb2NrLmpzIgorICApOworICBjb25zdCB7IHdpdGhPcGVuQ2xhd1Rlc3RTdGF0ZSB9ID0gYXdhaXQgaW1wb3J0KCIuLi90ZXN0LXV0aWxzL29wZW5jbGF3LXRlc3Qtc3RhdGUuanMiKTsKKworICBhd2FpdCB3aXRoT3BlbkNsYXdUZXN0U3RhdGUoeyBsYWJlbDogImJhY2t1cC1zdGF0dXMiIH0sIGFzeW5jIChzdGF0ZSkgPT4geworICAgIGNvbnN0IG5hbWVzID0gWyJwbGFubmVkIiwgInJlY29yZGVkIiwgInNwYXJlIl07CisgICAgY29uc3QgbG9jYXRpb25zID0gbmFtZXMubWFwKChuYW1lKSA9PiAoeworICAgICAgbmFtZSwKKyAgICAgIHByb3ZpZGVyOiAiZmlsZXN5c3RlbSIsCisgICAgICBkaXNwbGF5VGFyZ2V0OiBzdGF0ZS5wYXRoKG5hbWUpLAorICAgICAgZW5jcnlwdGVkOiBmYWxzZSwKKyAgICB9KSk7CisgICAgYXdhaXQgc3RhdGUud3JpdGVDb25maWcoeworICAgICAgY3JvbjogeyBlbmFibGVkOiBmYWxzZSB9LAorICAgICAgc3RvcmFnZTogeworICAgICAgICBsb2NhdGlvbnM6IE9iamVjdC5mcm9tRW50cmllcygKKyAgICAgICAgICBsb2NhdGlvbnMubWFwKCh7IG5hbWUsIHByb3ZpZGVyLCBkaXNwbGF5VGFyZ2V0IH0pID0+IFsKKyAgICAgICAgICAgIG5hbWUsCisgICAgICAgICAgICB7IHByb3ZpZGVyLCBzZXR0aW5nczogeyBwYXRoOiBkaXNwbGF5VGFyZ2V0IH0sIGVuY3J5cHRpb246ICJub25lIiB9LAorICAgICAgICAgIF0pLAorICAgICAgICApLAorICAgICAgfSwKKyAgICB9KTsKKyAgICBjb25zdCBkYlBhdGggPSByZXNvbHZlT3BlbkNsYXdTdGF0ZVNxbGl0ZVBhdGgoc3RhdGUuZW52KTsKKyAgICBleHBlY3QoZGJQYXRoLnN0YXJ0c1dpdGgoc3RhdGUuc3RhdGVEaXIgKyBwYXRoLnNlcCkpLnRvQmUodHJ1ZSk7CisgICAgZXhwZWN0KHJlc29sdmVPcGVuQ2xhd1N0YXRlU3FsaXRlUGF0aCgpKS50b0JlKGRiUGF0aCk7CisgICAgcnVuT3BlbkNsYXdTdGF0ZVdyaXRlVHJhbnNhY3Rpb24oKCkgPT4gdW5kZWZpbmVkLCB7IGVudjogc3RhdGUuZW52IH0pOworICAgIGNvbnN0IGNmZyA9IGF3YWl0IGNhcHR1cmVSdW50aW1lQ29uZmlnQXN5bmNSZWFkZXIoeyBvYnNlcnZlOiBmYWxzZSB9KSgpOworICAgIGV4cGVjdChjZmcuY3Jvbj8uZW5hYmxlZCkudG9CZShmYWxzZSk7CisgICAgY29uc3Qgc3RvcmVQYXRoID0gcmVzb2x2ZUNyb25Kb2JzU3RvcmVQYXRoRnJvbUNvbmZpZyhjZmcsIHN0YXRlLmVudik7CisgICAgZXhwZWN0KHN0b3JlUGF0aC5zdGFydHNXaXRoKHN0YXRlLnN0YXRlRGlyICsgcGF0aC5zZXApKS50b0JlKHRydWUpOworICAgIGNvbnN0IG5vdyA9IERhdGUuVVRDKDIwMjYsIDEsIDgsIDEyKTsKKyAgICBjb25zdCBldmVyeU1zID0gODZfNDAwXzAwMDsKKyAgICBjb25zdCBleGVjdXRvciA9IHZpLmZuKCk7CisgICAgY29uc3QgY3JvbiA9IG5ldyBDcm9uU2VydmljZSh7CisgICAgICBzY2hlZHVsZXI6IGNyZWF0ZVRlc3RHYXRld2F5U2NoZWR1bGVyKGNyZWF0ZUdhdGV3YXlTY2hlZHVsZXJDbG9jayhub3cpLmNsb2NrKSwKKyAgICAgIGNyb25FbmFibGVkOiBmYWxzZSwKKyAgICAgIHN0b3JlUGF0aCwKKyAgICAgIGRlZmF1bHRBZ2VudElkOiAibWFpbiIsCisgICAgICBsb2c6IGNyZWF0ZU5vb3BMb2dnZXIoKSwKKyAgICAgIGVucXVldWVTeXN0ZW1FdmVudDogZXhlY3V0b3IsCisgICAgICBydW5Jc29sYXRlZEFnZW50Sm9iOiBleGVjdXRvciwKKyAgICAgIHJ1bkNvbW1hbmRKb2I6IGV4ZWN1dG9yLAorICAgIH0pOworICAgIGNvbnN0IHJlYWRSb3dzID0gKCkgPT4geworICAgICAgY29uc3QgZGIgPSBvcGVuTm9kZVNxbGl0ZURhdGFiYXNlKGRiUGF0aCwgeyByZWFkT25seTogdHJ1ZSB9KTsKKyAgICAgIHRyeSB7CisgICAgICAgIHR5cGUgVGFibGVzID0gUGljazxpbXBvcnQoIi4vb3BlbmNsYXctc3RhdGUtZGIuZ2VuZXJhdGVkLmpzIikuREIsICJiYWNrdXBfcnVucyI+OworICAgICAgICBjb25zdCBxID0gZ2V0Tm9kZVNxbGl0ZUt5c2VseTxUYWJsZXM+KGRiKTsKKyAgICAgICAgcmV0dXJuIGV4ZWN1dGVTcWxpdGVRdWVyeVN5bmMoCisgICAgICAgICAgZGIsCisgICAgICAgICAgcS5zZWxlY3RGcm9tKCJiYWNrdXBfcnVucyIpLnNlbGVjdChbImlkIiwgImNyZWF0ZWRfYXQiLCAic3RhdHVzIiwgImFyY2hpdmVfcGF0aCIsICJtYW5pZmVzdF9qc29uIl0pLAorICAgICAgICApLnJvd3M7CisgICAgICB9IGZpbmFsbHkgeworICAgICAgICBkYi5jbG9zZSgpOworICAgICAgfQorICAgIH07CisgICAgdHJ5IHsKKyAgICAgIGNvbnN0IGpvYiA9IGF3YWl0IGNyb24uYWRkKAorICAgICAgICBidWlsZEJhY2t1cFNjaGVkdWxlSm9iKHsKKyAgICAgICAgICBtb2RlOiAib2Zmc2l0ZSIsCisgICAgICAgICAgbG9jYXRpb246ICJwbGFubmVkIiwKKyAgICAgICAgICBuYW1lc3BhY2U6ICJkYWlseSIsCisgICAgICAgICAgZXZlcnlNcywKKyAgICAgICAgICBpbmNsdWRlV29ya3NwYWNlOiB0cnVlLAorICAgICAgICB9KSwKKyAgICAgICk7CisgICAgICBjb25zdCBzY2hlZHVsZXMgPSBbCisgICAgICAgIHsgaWQ6IGpvYi5pZCwgbW9kZTogIm9mZnNpdGUiLCB0YXJnZXQ6ICJwbGFubmVkIiwgbmFtZXNwYWNlOiAiZGFpbHkiLCBlbmFibGVkOiB0cnVlLAorICAgICAgICAgIGV2ZXJ5TXMsIG5leHRSdW5BdE1zOiBub3cgKyBldmVyeU1zIH0sCisgICAgICBdOworICAgICAgY29uc3QgY2xpZW50ID0gYXV0aG9yaXphdGlvbkNsaWVudCgic3RhdHVzLXJlYWRlciIsIFsib3BlcmF0b3IucmVhZCJdKTsKKyAgICAgIGNvbnN0IGNvbnRleHQgPSBjcmVhdGVEaXJlY3RDaGF0Q29udGV4dCh7IGNyb24sIGNyb25TdG9yZVBhdGg6IHN0b3JlUGF0aCB9KTsKKyAgICAgIGNvbnN0IHN0YXR1cyA9IGFzeW5jICgpID0+IHsKKyAgICAgICAgY29uc3QgcmVzcG9uZCA9IGF3YWl0IGRpc3BhdGNoQXV0aG9yaXphdGlvblJlcXVlc3QoImJhY2t1cC5zdGF0dXMiLCB7fSwgeyBjbGllbnQsIGNvbnRleHQgfSk7CisgICAgICAgIGV4cGVjdChyZXNwb25kKS50b0hhdmVCZWVuQ2FsbGVkVGltZXMoMSk7CisgICAgICAgIGNvbnN0IFtvaywgcmVzdWx0LCBlcnJvcl0gPSByZXNwb25kLm1vY2suY2FsbHNbMF0hOworICAgICAgICBleHBlY3QoeyBvaywgZXJyb3IgfSkudG9FcXVhbCh7IG9rOiB0cnVlLCBlcnJvcjogdW5kZWZpbmVkIH0pOworICAgICAgICByZXR1cm4gcmVzdWx0OworICAgICAgfTsKKyAgICAgIGNvbnN0IHNhdmVkID0gYXdhaXQgbG9hZENyb25Kb2JzU3RvcmVXaXRoQ29uZmlnSm9ic1JlYWRPbmx5KHN0b3JlUGF0aCwgc3RhdGUuZW52KTsKKyAgICAgIGV4cGVjdChzYXZlZC5zdG9yZS5qb2JzLm1hcCgocm93KSA9PiByb3cuaWQpKS50b0VxdWFsKFtqb2IuaWRdKTsKKyAgICAgIGV4cGVjdChzYXZlZC5zdG9yZS5qb2JzWzBdPy5zdGF0ZS5uZXh0UnVuQXRNcykudG9CZShub3cgKyBldmVyeU1zKTsKKyAgICAgIGV4cGVjdChzYXZlZC5zdG9yZS5qb2JzWzBdPy5zdGF0ZS5sYXN0UnVuQXRNcykudG9CZVVuZGVmaW5lZCgpOworICAgICAgZXhwZWN0KHJlYWRSb3dzKCkpLnRvRXF1YWwoW10pOworICAgICAgZXhwZWN0KGF3YWl0IHN0YXR1cygpKS50b0VxdWFsKHsgdGFyZ2V0czogW10sIHNjaGVkdWxlcywgbG9jYXRpb25zIH0pOworCisgICAgICBjb25zdCBjcmVhdGVkQXQgPSBub3cgLSAxNSAqIGV2ZXJ5TXM7CisgICAgICBjb25zdCBtYW5pZmVzdCA9IHsga2luZDogImFyY2hpdmUiLCB0YXJnZXQ6ICJyZWNvcmRlZCIsIG5hbWVzcGFjZTogImxvY2FsIiwgYnl0ZXM6IDEyIH0gYXMgY29uc3Q7CisgICAgICBhd2FpdCByZWNvcmRCYWNrdXBSdW5PdXRjb21lKHsKKyAgICAgICAgZW52OiBzdGF0ZS5lbnYsCisgICAgICAgIC4uLm1hbmlmZXN0LAorICAgICAgICBzdGF0dXM6ICJvayIsCisgICAgICAgIGFyY2hpdmVQYXRoOiAiIiwKKyAgICAgICAgY3JlYXRlZEF0LAorICAgICAgfSk7CisgICAgICBjb25zdCByb3dzID0gcmVhZFJvd3MoKTsKKyAgICAgIGV4cGVjdChyb3dzKS50b0hhdmVMZW5ndGgoMSk7CisgICAgICBjb25zdCByb3cgPSByb3dzWzBdITsKKyAgICAgIGV4cGVjdChyb3cuaWQpLnRvTWF0Y2goL1xTLyk7CisgICAgICBleHBlY3Qocm93KS50b01hdGNoT2JqZWN0KHsgY3JlYXRlZF9hdDogY3JlYXRlZEF0LCBzdGF0dXM6ICJvayIsIGFyY2hpdmVfcGF0aDogIiIgfSk7CisgICAgICBleHBlY3QoSlNPTi5wYXJzZShyb3cubWFuaWZlc3RfanNvbikpLnRvRXF1YWwobWFuaWZlc3QpOworICAgICAgY29uc3QgcnVuID0geyBpZDogcm93LmlkLCBjcmVhdGVkQXQsIHN0YXR1czogIm9rIiwgYXJjaGl2ZVBhdGg6ICIiLCAuLi5tYW5pZmVzdCB9OworICAgICAgZXhwZWN0KGF3YWl0IHN0YXR1cygpKS50b0VxdWFsKHsKKyAgICAgICAgdGFyZ2V0czogW3sga2luZDogImFyY2hpdmUiLCB0YXJnZXQ6ICJyZWNvcmRlZCIsIG5hbWVzcGFjZTogImxvY2FsIiwgbGF0ZXN0OiBydW4sIGxhdGVzdE9rOiBydW4gfV0sCisgICAgICAgIHNjaGVkdWxlcywKKyAgICAgICAgbG9jYXRpb25zLAorICAgICAgfSk7CisgICAgICBleHBlY3QocmVhZFJvd3MoKSkudG9FcXVhbChyb3dzKTsKKyAgICAgIGV4cGVjdChleGVjdXRvcikubm90LnRvSGF2ZUJlZW5DYWxsZWQoKTsKKyAgICAgIGZvciAoY29uc3QgeyBkaXNwbGF5VGFyZ2V0IH0gb2YgbG9jYXRpb25zKSB7CisgICAgICAgIGF3YWl0IGV4cGVjdChmcy5hY2Nlc3MoZGlzcGxheVRhcmdldCkpLnJlamVjdHMudG9NYXRjaE9iamVjdCh7IGNvZGU6ICJFTk9FTlQiIH0pOworICAgICAgfQorICAgIH0gZmluYWxseSB7CisgICAgICBjcm9uLnN0b3AoKTsKKyAgICAgIGF3YWl0IGNyb24ud2FpdEZvcklkbGUoKTsKKyAgICB9CisgIH0pOworfSk7Cg==' | base64 -d >> "$box/backup.patch"
+          sha256sum -c - <<< "8ee90432375b56d370ad3f4406d14e46b1f612df2ba2fad88121c06fbe1ad434  $box/backup.patch"
+      - name: Stage H09 container.mjs
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/container.mjs" <<'H09_BYTES'
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import path from "node:path";
@@ -1116,8 +1126,8 @@ jobs:
           import {validate,invocation} from "./native.mjs";
 
           // Trusted, hash-pinned parent entry only. Importing this module performs no launch.
-          export async function runH08(manifestSha256){
-           assert(hex(manifestSha256,64),"H08_UNBOUND");
+          export async function runH09(manifestSha256){
+           assert(hex(manifestSha256,64),"H09_UNBOUND");
            const start=performance.now(),end=start+840000,cleanupEnd=start+1110000;
            const left=()=>{const n=Math.floor(end-performance.now());assert(n>0);return n;};
            const root=process.cwd(),tmp=fs.realpathSync(process.env.RUNNER_TEMP),box=path.join(tmp,"cc-stage"),out=path.join(tmp,"cc-viewer");
@@ -1125,11 +1135,11 @@ jobs:
            const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
            assert(uid>0&&gid>0&&process.platform==="linux"&&process.arch==="x64"&&process.version==="v24.24.0");
            const spec=JSON.parse(pin(box+"/manifest.json",manifestSha256));
-           assert(spec.version===1&&spec.study==="H08"&&spec.base===base&&spec.tree===tree);
+           assert(spec.version===1&&spec.study==="H09"&&spec.base===base&&spec.tree===tree);
            for(const [f,d] of Object.entries(spec.assets))pin(box+"/"+f,d);
            const rows=JSON.parse(pin(box+"/selectors.json",spec.assets["selectors.json"]));
-           assert.deepEqual(rows.map(r=>[r.id,r.selected,r.filtered]),[["agent-tools-021",1,3],["agent-tools-030",1,23]]);
-           assert([out+"/h08-results.json",out+"/h08-diagnostic.json"].every(noent));
+           assert.deepEqual(rows.map(r=>[r.id,r.selected,r.filtered]),[["backup-status-001",1,15]]);
+           assert([out+"/h09-results.json",out+"/h09-diagnostic.json"].every(noent));
            const env={PATH:"/usr/bin:/bin",HOME:process.env.HOME,LANG:"C.UTF-8",XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR};
            const runEnv={PATH:"/usr/bin:/bin",LANG:"C.UTF-8"};
            function cmd(bin,args,timeout,envv,attach=false){
@@ -1142,9 +1152,9 @@ jobs:
            const pod=(args,ms=35000,attached=false)=>cmd("/usr/bin/podman",["--remote=false",...args],allowance(ms),env,attached);
            const ok=(args,ms)=>{const p=pod(args,ms);assert.equal(p.status,0);return p.stdout.trim();};
            const inspect=(kind,k)=>{const rows=JSON.parse(ok([kind,"inspect",k]));assert.equal(rows.length,1);return rows[0];};
-           const bind=binding(out,manifestSha256),ownerFile=JSON.parse(pin(box+"/.h08-owner.json",bind.ownerSha256,4095));
+           const bind=binding(out,manifestSha256),ownerFile=JSON.parse(pin(box+"/.h09-owner.json",bind.ownerSha256,4095));
            assert.deepEqual(dirID(box),ownerFile.stageID);
-           const work=fs.mkdtempSync(tmp+"/cc-h08-");assert.equal(fs.realpathSync(work),work);
+           const work=fs.mkdtempSync(tmp+"/cc-h09-");assert.equal(fs.realpathSync(work),work);
            const pins=[],workID=dirID(work),ids=new Set(),tags=new Set();let toolsID=null;let current=0,phase="inputs",clean=false,finished=false,outstanding=false;
            const workKey=sha(JSON.stringify([bind,path.basename(work),workID]));
            const seal=(name,value,cap=65536)=>retain(out,name,value,cap);
@@ -1179,7 +1189,7 @@ jobs:
               GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",HOSTNAME:"qa-queue",OPENCLAW_VITEST_RUNTIME:"node"};
             const envEntries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const ns=fs.readlinkSync("/proc/self/ns/net");
-            const handles=rows.map(()=>randomBytes(16).toString("hex"));assert(new Set(handles).size===2);
+            const handles=rows.map(()=>randomBytes(16).toString("hex"));assert(new Set(handles).size===1);
             for(const [i,row] of rows.entries()){
              left();const slotStart=Math.ceil(performance.now()-start);current=i;
              const tag=handles[i],inv=invocation(row,tag);assert(!tags.has(tag));tags.add(tag);outstanding=true;
@@ -1187,7 +1197,7 @@ jobs:
              const name="cc-"+randomUUID(),ownerKey="io.openclaw.qa";
              const dirKey=dirID(dir),scratch=sha(JSON.stringify([bind,workKey,i+1,tag,path.basename(dir),dirKey]));
              let attempted=false,removed=false,exited=false,cid=null,containerExit=null,source=null,inspected=false,ordinary=true;
-             const key="h08-slot-"+(i+1),target=sha(name);
+             const key="h09-slot-"+(i+1),target=sha(name);
              function owned(){const v=inspect("container",name);assert(hex(cid,64)&&v.Config.Labels[ownerKey]===name&&v.Id===cid);return v;}
              try{
               phase="snapshot";prepare(dir);source=JSON.parse(read(dir+"/source.json"));assert(spec.views[i].id===row.id&&source.tree===spec.views[i].tree&&source.projection===spec.views[i].projection&&row.view==="overlay"&&hex(source.sourceDigest,64)&&source.files===spec.sourceFiles);
@@ -1275,29 +1285,29 @@ jobs:
              assert(saved.link.observation===evidence&&saved.link.cleanup===witness&&saved.o.state===observed.state&&saved.c.target===target);
              pins.push({slot:i+1,observation:evidence,cleanup:witness});outstanding=false;disposing=false;assert(ordinary&&saved.o.state==="validated");left();
             }
-            phase="work-disposal";assert(ids.size===2&&tags.size===2);
+            phase="work-disposal";assert(ids.size===1&&tags.size===1);
             const links=rows.map((r,i)=>{const {o,c,link}=readSlot(out,i+1,bind);assert.deepEqual(link,pins[i]);assert(o.state==="validated"&&c.containerAbsent&&c.priorContainer==="owned-stopped"&&o.id===r.id);return link;});
             disposing=true;clearWork();disposing=false;
             const elapsedMs=Math.ceil(performance.now()-start);assert(elapsedMs<=840000);left();
-            seal("h08-work.json",{version:2,kind:"work-cleanup",binding:bind,work:workKey,links,elapsedMs,
+            seal("h09-work.json",{version:2,kind:"work-cleanup",binding:bind,work:workKey,links,elapsedMs,
               imageIndex:image,imageId:setup.imageID,pnpm:setup.pnpm,workAbsent:true},8192);finished=true;
            }finally{
              if(!finished){
               if(!outstanding&&!clean&&!unsafe){disposing=true;try{clearWork();}catch{clean=false;}}
-              seal("h08-diagnostic.json",{version:2,kind:"diagnostic",binding:bind,verified:false,phase,slot:current+1,workAbsent:clean,unsettled:outstanding||unsafe},4096);
+              seal("h09-diagnostic.json",{version:2,kind:"diagnostic",binding:bind,verified:false,phase,slot:current+1,workAbsent:clean,unsettled:outstanding||unsafe},4096);
              }
            }
           }
-          H08_BYTES
-          sha256sum -c - <<< "32426912369cf633425da94df5c860092aed9d0292e97dc7af2d38badb4a93f3  $box/container.mjs"
-      - name: Stage H08 io.mjs
+          H09_BYTES
+          sha256sum -c - <<< "cd4d3c4e56c4585a2abccc002fd202aec92d0d0778304b1fff14b6a9161fe1ec  $box/container.mjs"
+      - name: Stage H09 io.mjs
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/io.mjs" <<'H08_BYTES'
+          cat > "$box/io.mjs" <<'H09_BYTES'
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import path from "node:path";
@@ -1321,16 +1331,16 @@ jobs:
           export const checks={privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:"v24.24.0",pnpm:"12.15.0",resourceLimits:true,inputsVerified:true};
           export const base="57a79c0cc7def92757f9c8966b2354ba0b1778fa",tree="1243c8aabdf094c1b0dae51eb2c4a36f233fb74a";
           export const image="sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d";
-          H08_BYTES
+          H09_BYTES
           sha256sum -c - <<< "664f87e106c38d0579c83f4af5ba5974294781dfa22d46643a1d84de4febf2d4  $box/io.mjs"
-      - name: Stage H08 isolation.mjs
+      - name: Stage H09 isolation.mjs
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/isolation.mjs" <<'H08_BYTES'
+          cat > "$box/isolation.mjs" <<'H09_BYTES'
           import assert from "node:assert/strict";
           import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
           import { createConnection, createServer } from "node:net";
@@ -1441,16 +1451,16 @@ jobs:
           validate(plan.row,JSON.parse(a),JSON.parse(c));
           json("/results/closure.json",{id:plan.row.id,code:0,native:sha(a),capture:sha(c)});
           step("closed");
-          H08_BYTES
+          H09_BYTES
           sha256sum -c - <<< "52e31963c410b9348810a2b27623613785b4ea97999ea1b36dcb2e7ecc923d11  $box/isolation.mjs"
-      - name: Stage H08 native.mjs
+      - name: Stage H09 native.mjs
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/native.mjs" <<'H08_BYTES'
+          cat > "$box/native.mjs" <<'H09_BYTES'
           import assert from "node:assert/strict";
 
           export function invocation(row,tag){
@@ -1504,60 +1514,39 @@ jobs:
               numFailedTests:0,numTodoTests:0,numFailedTestSuites:0,numPendingTestSuites:0}))assert.equal(report[k],n,k);
             return collect(row,report,true).cases;
           }
-          H08_BYTES
+          H09_BYTES
           sha256sum -c - <<< "142c5608bd23f06fc44278d09b61c2ecf4317e7b7c06667eda294cece9ece881  $box/native.mjs"
-      - name: Stage H08 overlays.json
+      - name: Stage H09 overlays.json
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/overlays.json" <<'H08_BYTES'
+          cat > "$box/overlays.json" <<'H09_BYTES'
           [
             {
               "slot": 1,
-              "file": "src/agents/bash-tools.process.scope.test.ts",
-              "before": "647e08c01728b5728e38244b364bf5403b15c715178f56abcbe1e41637d342ec",
-              "after": "3084fbde1a0008c3cff2d4220a3210bfd11bd2859b10e513eee80f63391468b9",
-              "blob": "dbfb4f6ede9c6863ae6e02dbd263f8495c2d8ab2",
-              "tree": "8333e7d23775c930384908caf7d16634eded211f",
-              "patch": "stop.patch",
-              "patchSha256": "de9a1e8f62c0daf17f153fb281c29af91a0cff5e69afb6bec742cb7d146c9562",
-              "producerReceiptSha256": "1f9f83145781cde49315157904986aeda45c75efd3e69ac3e1e76549f90cc4eb"
-            },
-            {
-              "slot": 2,
-              "file": "src/agents/bash-tools.process.poll-timeout.test.ts",
-              "before": "46ecc2fc39db00ba9d2d582f8c78b51dccb932da3270e00e0a5166524803040a",
-              "after": "09e273a7580dde833a3b6200b650ac1606dbfb2182bfd05685b136076275ad37",
-              "blob": "f8432a944e8000817d680b67192bec448859532d",
-              "tree": "fd6290bb095cf5ec22f0a49677dc16b7ca0301a1",
-              "patch": "pages.patch",
-              "patchSha256": "bb5678549f0fa71ec05a8c9ee6a765182a21c201e21bea06d8f10894792ccdd8",
-              "producerReceiptSha256": "267cac6e349529f4c40511c6a815c28fca3f230ac9f7ee65f676ad671e01cdcd"
+              "file": "src/state/backup-run-records.test.ts",
+              "before": "66894e4a4334c5cd245c6434b232b6058122b0668f7c6d79defb2e50d5092bc5",
+              "after": "5578ff012cdb90face15290f50bdf6419dbddd0078c71b6fab36565ea599969d",
+              "blob": "4f98856b6bff6d25fdb93c6a4a474e6441569e1b",
+              "tree": "a2374dec3503f4e147d9979d146391cc951596a9",
+              "patch": "backup.patch",
+              "patchSha256": "8ee90432375b56d370ad3f4406d14e46b1f612df2ba2fad88121c06fbe1ad434",
+              "producerReceiptSha256": "a507625e3c14b466f7d1976189a4f273d0ac32641837398c8618376dd6626f4d"
             }
           ]
-          H08_BYTES
-          sha256sum -c - <<< "1b188e2dec728f2f2eb837cbb42c3be3dd69d90be2bf5cee8b5f2e3de53b1ebb  $box/overlays.json"
-      - name: Stage H08 pages.patch part 1
+          H09_BYTES
+          sha256sum -c - <<< "e0fac7046572fd1277fd1f6663afaf132a62ae869618c2b1503988caf53389b1  $box/overlays.json"
+      - name: Stage H09 retain.mjs
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          test ! -e "$box/pages.patch"
-          printf %s 'ZGlmZiAtLWdpdCBhL3NyYy9hZ2VudHMvYmFzaC10b29scy5wcm9jZXNzLnBvbGwtdGltZW91dC50ZXN0LnRzIGIvc3JjL2FnZW50cy9iYXNoLXRvb2xzLnByb2Nlc3MucG9sbC10aW1lb3V0LnRlc3QudHMKaW5kZXggOGVjZTMxYTUzNDllYzEzMjViNDMwZmMyMTE4YzBlNTBiMzA4YjYyYS4uZjg0MzJhOTQ0ZTgwMDA4MTdkNjgwYjY3MTkyYmVjNDQ4ODU5NTMyZCAxMDA2NDQKLS0tIGEvc3JjL2FnZW50cy9iYXNoLXRvb2xzLnByb2Nlc3MucG9sbC10aW1lb3V0LnRlc3QudHMKKysrIGIvc3JjL2FnZW50cy9iYXNoLXRvb2xzLnByb2Nlc3MucG9sbC10aW1lb3V0LnRlc3QudHMKQEAgLTQ0NiwzICs0NDYsNjMgQEAKICAgICBleHBlY3QocmVzdWx0LmRldGFpbHMpLnRvTWF0Y2hPYmplY3QoeyBzdGF0dXM6ICJmYWlsZWQiIH0pOwogICB9LAogKTsKKwordGVzdCgibG9nIGRpc3Rpbmd1aXNoZXMgZGlzY2FyZGVkIG91dHB1dCBmcm9tIHJldGFpbmVkIGxpbmVzIG91dHNpZGUgdGhlIGRlZmF1bHQgcGFnZSIsIGFzeW5jICgpID0+IHsKKyAgY29uc3Qgc2Vzc2lvbklkID0gImxvZy1wYWdlLXJldGVudGlvbiI7CisgIGNvbnN0IHsgc2Vzc2lvbiwgY2FsbCB9ID0gaGFybmVzcyh7CisgICAgaWQ6IHNlc3Npb25JZCwKKyAgICBtYXhPdXRwdXRDaGFyczogODA4LAorICAgIHBlbmRpbmdNYXhPdXRwdXRDaGFyczogMTAyNCwKKyAgICBub3RpZnlPbkV4aXQ6IGZhbHNlLAorICB9KTsKKyAgY29uc3QgaW5wdXQgPSBBcnJheS5mcm9tKHsgbGVuZ3RoOiAyMDYgfSwgKF8sIGkpID0+IFN0cmluZyhpKS5wYWRTdGFydCgzLCAiMCIpKS5qb2luKCJcbiIpOworICBhcHBlbmRPdXRwdXQoc2Vzc2lvbiwgInN0ZG91dCIsIGlucHV0ICsgIlxuIik7CisgIG1hcmtFeGl0ZWQoc2Vzc2lvbiwgMCwgbnVsbCwgImNvbXBsZXRlZCIpOworCisgIGNvbnN0IHRhaWwgPSBbCisgICAgIjAwNiAwMDcgMDA4IDAwOSAwMTAgMDExIDAxMiAwMTMgMDE0IDAxNSIsCisgICAgIjAxNiAwMTcgMDE4IDAxOSAwMjAgMDIxIDAyMiAwMjMgMDI0IDAyNSIsCisgICAgIjAyNiAwMjcgMDI4IDAyOSAwMzAgMDMxIDAzMiAwMzMgMDM0IDAzNSIsCisgICAgIjAzNiAwMzcgMDM4IDAzOSAwNDAgMDQxIDA0MiAwNDMgMDQ0IDA0NSIsCisgICAgIjA0NiAwNDcgMDQ4IDA0OSAwNTAgMDUxIDA1MiAwNTMgMDU0IDA1NSIsCisgICAgIjA1NiAwNTcgMDU4IDA1OSAwNjAgMDYxIDA2MiAwNjMgMDY0IDA2NSIsCisgICAgIjA2NiAwNjcgMDY4IDA2OSAwNzAgMDcxIDA3MiAwNzMgMDc0IDA3NSIsCisgICAgIjA3NiAwNzcgMDc4IDA3OSAwODAgMDgxIDA4MiAwODMgMDg0IDA4NSIsCisgICAgIjA4NiAwODcgMDg4IDA4OSAwOTAgMDkxIDA5MiAwOTMgMDk0IDA5NSIsCisgICAgIjA5NiAwOTcgMDk4IDA5OSAxMDAgMTAxIDEwMiAxMDMgMTA0IDEwNSIsCisgICAgIjEwNiAxMDcgMTA4IDEwOSAxMTAgMTExIDExMiAxMTMgMTE0IDExNSIsCisgICAgIjExNiAxMTcgMTE4IDExOSAxMjAgMTIxIDEyMiAxMjMgMTI0IDEyNSIsCisgICAgIjEyNiAxMjcgMTI4IDEyOSAxMzAgMTMxIDEzMiAxMzMgMTM0IDEzNSIsCisgICAgIjEzNiAxMzcgMTM4IDEzOSAxNDAgMTQxIDE0MiAxNDMgMTQ0IDE0NSIsCisgICAgIjE0NiAxNDcgMTQ4IDE0OSAxNTAgMTUxIDE1MiAxNTMgMTU0IDE1NSIsCisgICAgIjE1NiAxNTcgMTU4IDE1OSAxNjAgMTYxIDE2MiAxNjMgMTY0IDE2NSIsCisgICAgIjE2NiAxNjcgMTY4IDE2OSAxNzAgMTcxIDE3MiAxNzMgMTc0IDE3NSIsCisgICAgIjE3NiAxNzcgMTc4IDE3OSAxODAgMTgxIDE4MiAxODMgMTg0IDE4NSIsCisgICAgIjE4NiAxODcgMTg4IDE4OSAxOTAgMTkxIDE5MiAxOTMgMTk0IDE5NSIsCisgICAgIjE5NiAxOTcgMTk4IDE5OSAyMDAgMjAxIDIwMiAyMDMgMjA0IDIwNSIsCisgIF0KKyAgICAuam9pbigiICIpCisgICAgLnJlcGxhY2VBbGwoIiAiLCAiXG4iKTsKKyAgY29uc3QgZGlzY2FyZGVkID0KKyAgICAiW2VhcmxpZXIgb3V0cHV0IHdhcyBkaXNjYXJkZWQgYXQgdGhlIHJldGVudGlvbiBjYXAgYW5kIGNhbm5vdCBiZSByZWNvdmVyZWRdXG5cbiI7CisgIGNvbnN0IGVuZCA9ICJcblxuUHJvY2VzcyBleGl0ZWQgd2l0aCBjb2RlIDAuIjsKKyAgY29uc3QgZXhwZWN0ZWRUYWlsID0KKyAgICBkaXNjYXJkZWQgKyB0YWlsICsgIlxuXG5bc2hvd2luZyBsYXN0IDIwMCBvZiAyMDIgbGluZXM7IHBhc3Mgb2Zmc2V0L2xpbWl0IHRvIHBhZ2VdIiArIGVuZDsKKyAgY29uc3QgZXhwZWN0ZWRQYWdlID0gZGlzY2FyZGVkICsgIjAwNFxuMDA1IiArIGVuZDsKKyAgY29uc3QgZXhwZWN0UGFnZSA9IChyZXN1bHQ6IFJlc3VsdCwgZXhwZWN0ZWQ6IHN0cmluZykgPT4geworICAgIGV4cGVjdCh0ZXh0KHJlc3VsdCkpLnRvQmUoZXhwZWN0ZWQpOworICAgIGV4cGVjdChyZXN1bHQuZGV0YWlscykudG9NYXRjaE9iamVjdCh7CisgICAgICBzdGF0dXM6ICJjb21wbGV0ZWQiLAorICAgICAgc2Vzc2lvbklkLAorICAgICAgZXhpdENvZGU6IDAsCisgICAgICBvdXRwdXQ6IGV4cGVjdGVkLAorICAgICAgdG90YWw6IDIwMiwKKyAgICAgIHRvdGFsTGluZXM6IDIwMiwKKyAgICAgIHRvdGFsQ2hhcnM6IDgwOCwKKyAgICAgIHRydW5jYXRlZDogdHJ1ZSwKKyAgICB9KTsKKyAgfTsKKworICBleHBlY3RQYWdlKGF3YWl0IGNhbGwoImxvZyIpLCBleHBlY3RlZFRhaWwpOworICBleHBlY3RQYWdlKGF3YWl0IGNhbGwoImxvZyIsIHsgb2Zmc2V0OiAwLCBsaW1pdDogMiB9KSwgZXhwZWN0ZWRQYWdlKTsKK30pOwo=' | base64 -d >> "$box/pages.patch"
-          sha256sum -c - <<< "bb5678549f0fa71ec05a8c9ee6a765182a21c201e21bea06d8f10894792ccdd8  $box/pages.patch"
-      - name: Stage H08 retain.mjs
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/retain.mjs" <<'H08_BYTES'
+          cat > "$box/retain.mjs" <<'H09_BYTES'
           import fs from "node:fs";
           import path from "node:path";
           import assert from "node:assert/strict";
@@ -1574,7 +1563,7 @@ jobs:
            try{fs.fsyncSync(f);}finally{fs.closeSync(f);}
           }
           export function retain(dir,name,data,cap){
-           assert(/^(?:h08-slot-[1-2](?:-cleanup)?|h08-work|h08-diagnostic)\.json$/.test(name));dirID(dir);
+           assert(/^(?:h09-slot-1(?:-cleanup)?|h09-work|h09-diagnostic)\.json$/.test(name));dirID(dir);
            const p=path.join(dir,name),b=Buffer.from(JSON.stringify(data)+"\n");assert(b.length>0&&b.length<cap);
            const t=path.join(dir,".pending-"+randomUUID()),f=fs.openSync(t,"wx",0o600);
            try{fs.writeFileSync(f,b);fs.fsyncSync(f);}finally{fs.closeSync(f);}
@@ -1583,13 +1572,13 @@ jobs:
            const got=read(p,cap-1);assert(got.equals(b));return sha(got);
           }
           export function binding(out,manifest){
-           const b=read(out+"/h08-stage-owner.json",4095),o=JSON.parse(b);
+           const b=read(out+"/h09-stage-owner.json",4095),o=JSON.parse(b);
            assert(o.kind==="stage-owner"&&o.run===process.env.GITHUB_RUN_ID&&o.head===process.env.GITHUB_SHA&&
              o.manifest===manifest&&o.attempt===1&&process.env.GITHUB_RUN_ATTEMPT==="1"&&/^[1-9]\d*$/.test(o.run)&&/^[0-9a-f]{40}$/.test(o.head));
            assert.deepEqual(o.outID,dirID(out));return {run:o.run,attempt:1,head:o.head,manifest,ownerSha256:sha(b)};
           }
           export function readSlot(out,n,bind){
-           const key="h08-slot-"+n,buf=read(out+"/"+key+".json",65535),w=read(out+"/"+key+"-cleanup.json",4095);
+           const key="h09-slot-"+n,buf=read(out+"/"+key+".json",65535),w=read(out+"/"+key+"-cleanup.json",4095);
            const o=JSON.parse(buf),c=JSON.parse(w);assert.deepEqual(o.binding,bind);assert.deepEqual(c.binding,bind);
            assert(o.slot===n&&c.slot===n&&c.observationSha256===sha(buf)&&o.handle===c.handle&&o.id===c.id&&
                   o.container===c.container&&o.scratch===c.scratch&&c.scratchAbsent===true);
@@ -1619,26 +1608,26 @@ jobs:
             if(isNative)assert(!native.unmapped,"unresolved native title custody");
            }
           }
-          H08_BYTES
-          sha256sum -c - <<< "e48e7512f4dd28270703293f23976156b4208161fdc7303ddaff6612a4af2660  $box/retain.mjs"
-      - name: Stage H08 selectors.json part 1
+          H09_BYTES
+          sha256sum -c - <<< "88a2346a4b60634fa299559d3cecd6d88182aad27f00a2a6283698705fe90044  $box/retain.mjs"
+      - name: Stage H09 selectors.json part 1
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
           test ! -e "$box/selectors.json"
-          printf %s 'WwogIHsKICAgICJpZCI6ICJhZ2VudC10b29scy0wMjEiLAogICAgInZpZXciOiAib3ZlcmxheSIsCiAgICAiZmlsZXMiOiBbCiAgICAgICJzcmMvYWdlbnRzL2Jhc2gtdG9vbHMucHJvY2Vzcy5zY29wZS50ZXN0LnRzIgogICAgXSwKICAgICJjb25maWciOiAidGVzdC92aXRlc3Qvdml0ZXN0LmluZnJhLmNvbmZpZy50cyIsCiAgICAicHJvamVjdCI6ICJpbmZyYSIsCiAgICAicHJlZml4IjogIiIsCiAgICAicG9vbCI6ICJvcGVuY2xhdy1mb3JrcyIsCiAgICAib2JzZXJ2ZXIiOiBudWxsLAogICAgInBhdHRlcm4iOiAiXmxldHMgYSBjaGlsZCBvYnNlcnZlIGFuZCBzdG9wIGFuIGFuY2VzdG9yJ3MgZXhlYyB3aXRob3V0IGNyb3NzaW5nIHRyZWVzIG9yIGFnZW50cyQiLAogICAgInNlbGVjdGVkIjogMSwKICAgICJmaWx0ZXJlZCI6IDMsCiAgICAicmVjb3JkcyI6IFsKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgImxldHMgYSBjaGlsZCBvYnNlcnZlIGFuZCBzdG9wIGFuIGFuY2VzdG9yJ3MgZXhlYyB3aXRob3V0IGNyb3NzaW5nIHRyZWVzIG9yIGFnZW50cyIsCiAgICAgICAgInBhc3NlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAia2VlcHMgc2FuZGJveGVkIGFuY2VzdG9yIHByb2Nlc3MgYWNjZXNzIGluc2lkZSB0aGUgY2FsbGVyJ3MgcnVudGltZSIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgImFzc2VtYmxlcyBwYXJ0aWNpcGF0aW5nIGNoaWxkcmVuIHdpdGggc291cmNlLXJvb3QgY2FwcyBhbmQgY2hpbGQtbG9jYWwgb2JzZXJ2YXRpb25hbCBwcm9jZXNzIGFjY2VzcyIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgImV4cGxhaW5zIGEgcHJlLXJlc3RhcnQgaGFuZGxlIGFmdGVyIHRoZSBwcm9jZXNzIHJlZ2lzdHJ5IGlzIHJlY3JlYXRlZCIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXQogICAgXSwKICAgICJzbG90IjogMQogIH0sCiAgewogICAgImlkIjogImFnZW50LXRvb2xzLTAzMCIsCiAgICAidmlldyI6ICJvdmVybGF5IiwKICAgICJmaWxlcyI6IFsKICAgICAgInNyYy9hZ2VudHMvYmFzaC10b29scy5wcm9jZXNzLnBvbGwtdGltZW91dC50ZXN0LnRzIgogICAgXSwKICAgICJjb25maWciOiAidGVzdC92aXRlc3Qvdml0ZXN0LmFnZW50cy1jb3JlLmNvbmZpZy50cyIsCiAgICAicHJvamVjdCI6ICJhZ2VudHMtY29yZSIsCiAgICAicHJlZml4IjogIiIsCiAgICAicG9vbCI6ICJ0aHJlYWRzIiwKICAgICJvYnNlcnZlciI6IG51bGwsCiAgICAicGF0dGVybiI6ICJebG9nIGRpc3Rpbmd1aXNoZXMgZGlzY2FyZGVkIG91dHB1dCBmcm9tIHJldGFpbmVkIGxpbmVzIG91dHNpZGUgdGhlIGRlZmF1bHQgcGFnZSQiLAogICAgInNlbGVjdGVkIjogMSwKICAgICJmaWx0ZXJlZCI6IDIzLAogICAgInJlY29yZHMiOiBbCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJleHBvc2VzIGlkbGUgaW5wdXQgY29udHJvbHMgb25seSB3aGlsZSBzdGRpbiByZW1haW5zIHdyaXRhYmxlIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAiZGVjbGFyZXMgb25seSBvYnNlcnZhdGlvbiBhY3Rpb25zIHJlcGVhdGFibGUgZm9yIHRoZSB0b29sIHJlcGVhdCBndWFyZCIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInNvcnRzIGJ5IHN0YXJ0IHRpbWUgdGhlbiByZWdpc3RyYXRpb24gb3JkZXIgYWNyb3NzIHRlcm1pbmFsIHRyYW5zaXRpb25zIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAicG9sbCBvYnNlcnZlcyBvdXRwdXQgd2l0aG91dCB3YWl0aW5nIGZvciBhIHRpbWVyIHRpY2siLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJwb2xsIG9ic2VydmVzIGV4aXQgd2l0aG91dCB3YWl0aW5nIGZvciBhIHRpbWVyIHRpY2siLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJhbiBhbHJlYWR5LWFib3J0ZWQgcG9sbCBsZWF2ZXMgYnVmZmVyZWQgb3V0cHV0IHVucmVhZCIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgImEgbmV3IG1lc3NhZ2Ugc3RvcHMgYSBwb2xsIHdhaXQgd2l0aG91dCBjYW5jZWxsaW5nIGl0cyBiYWNrZ3JvdW5kIHByb2Nlc3MiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJhIHdhaXRpbmcgcG9sbCBjYW5ub3QgYWRvcHQgYSBzYW1lLWlkIHN1Y2Nlc3NvciBhZnRlciByZW1vdmFsIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAiYW4gZXZpY3RlZCBjb21wbGV0aW9uIGtlZXBzIGl0cyByZWNlaXB0IHdpdGhvdXQgcmVjb21tZW5kaW5nIHN1Y2Nlc3NvciBsb2dzIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAiY2FwcGVkIHN0cmVhbSBvdXRwdXQgc3RheXMgb3JkZXJlZCwgY29tcGFjdCwgYW5kIGZyb3plbiB0aHJvdWdoIHRlcm1pbmFsIGRyYWlucyIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInByZXNlcnZlcyBleGl0IG51bGwvbnVsbCBhcyBmYWlsZWQgKG1hbnVhbC1jYW5jZWwpIGFjcm9zcyB3YWl0aW5nIGFuZCByZXRhaW5lZCBvYnNlcnZhdGlvbnMiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJwcmVzZXJ2ZXMgZXhpdCBudWxsL1NJR0tJTEwgYXMgZmFpbGVkIChuby1vdXRwdXQtdGltZW91dCkgYWNyb3NzIHdhaXRpbmcgYW5kIHJldGFpbmVkIG9ic2VydmF0aW9ucyIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInByZXNlcnZlcyBleGl0IG51bGwvU0lHVEVSTSBhcyBmYWlsZWQgKG92ZXJhbGwtdGltZW91dCkgYWNyb3NzIHdhaXRpbmcgYW5kIHJldGFpbmVkIG9ic2VydmF0aW9ucyIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInBvbGwgcmVqZWN0cyB0aW1lb3V0TXMgd2l0aCBhIGNvcnJlY3Rpb24gYmVmb3JlIGNvbnN1bWluZyBvdXRwdXQiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJwb2xsIGFib3J0cyB3aGlsZSB3YWl0aW5nIGZvciBjb21wbGV0aW9uIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAiY2xlYXIgcmVmdXNlcyBhIHJ1bm5pbmcgc2Vzc2lvbiB3aXRob3V0IHN0b3BwaW5nIG9yIHVubGlzdGluZyBpdCIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInJlbW92ZSBoaWRlcyBhIHJ1bm5pbmcgc2Vzc2lvbiB3aXRob3V0IHJlbGVhc2luZyBpdHMgYWN0aXZlLXByb2Nlc3MgY291bnQiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJyZW1vdmVzIGEgcmV0YWluZWQgY29tcGxldGVkIHNlc3Npb24gYW5kIGl0cyBsb2dzIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAia2VlcHMgdGVybWluYWwgb2JzZXJ2YXRpb25zIHNjb3BlZCB3aGVuIGEgY2xlYXJlZCBwcm9jZXNzIGlkIGlzIHJldXNlZCIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInJlZnVzZXMga2lsbCB3aXRob3V0IGNhbmNlbGxhdGlvbiBhdXRob3JpdHkgKGZpbmFsaXppbmc9ZmFsc2UpIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAicmVmdXNlcyByZW1vdmUgd2l0aG91dCBjYW5jZWxsYXRpb24gYXV0aG9yaXR5IChmaW5hbGl6aW5nPWZhbHNlKSIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgW10sCiAgICAgICAgInJlZnVzZXMga2lsbCB3aXRob3V0IGNhbmNlbGxhdGlvbiBhdXRob3JpdHkgKGZpbmFsaXppbmc9dHJ1ZSkiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJyZWZ1c2VzIHJlbW92ZSB3aXRob3V0IGNhbmNlbGxhdGlvbiBhdXRob3JpdHkgKGZpbmFsaXppbmc9dHJ1ZSkiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFtdLAogICAgICAgICJsb2cgZGlzdGluZ3Vpc2hlcyBkaXNjYXJkZWQgb3V0cHV0IGZyb20gcmV0YWluZWQgbGluZXMgb3V0c2lkZSB0aGUgZGVmYXVsdCBwYWdlIiwKICAgICAgICAicGFzc2VkIiwKICAgICAgICAxCiAgICAgIF0KICAgIF0sCiAgICAic2xvdCI6IDIKICB9Cl0K' | base64 -d >> "$box/selectors.json"
-          sha256sum -c - <<< "6f40658fdd48717aa4611be64f9887e519f9f5e1992b8296402e35bacc01ce75  $box/selectors.json"
-      - name: Stage H08 stage.mjs
+          printf %s 'WwogIHsKICAgICJpZCI6ICJiYWNrdXAtc3RhdHVzLTAwMSIsCiAgICAidmlldyI6ICJvdmVybGF5IiwKICAgICJmaWxlcyI6IFsKICAgICAgInNyYy9zdGF0ZS9iYWNrdXAtcnVuLXJlY29yZHMudGVzdC50cyIKICAgIF0sCiAgICAiY29uZmlnIjogInRlc3Qvdml0ZXN0L3ZpdGVzdC5pbmZyYS5jb25maWcudHMiLAogICAgInByb2plY3QiOiAiaW5mcmEiLAogICAgInByZWZpeCI6ICIiLAogICAgInBvb2wiOiAib3BlbmNsYXctZm9ya3MiLAogICAgIm9ic2VydmVyIjogbnVsbCwKICAgICJwYXR0ZXJuIjogIl5yZXBvcnRzIHJlY29yZGVkIGJhY2t1cCBmcmVzaG5lc3Mgc2VwYXJhdGVseSBmcm9tIGVuYWJsZWQgc2NoZWR1bGVzIGFuZCBzYXZlZCBsb2NhdGlvbnMkIiwKICAgICJzZWxlY3RlZCI6IDEsCiAgICAiZmlsdGVyZWQiOiAxNSwKICAgICJyZWNvcmRzIjogWwogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgImRpc2NvdmVycyBuYXRpdmUgYWJzb2x1dGUgYXJjaGl2ZSBwYXJlbnRzIHdpdGhvdXQgcmVxdWlyaW5nIHRoZW0gdG8gZXhpc3QiLAogICAgICAgICJza2lwcGVkIiwKICAgICAgICAxCiAgICAgIF0sCiAgICAgIFsKICAgICAgICAwLAogICAgICAgIFsKICAgICAgICAgICJiYWNrdXAgcnVuIHJlY29yZHMiCiAgICAgICAgXSwKICAgICAgICAicmVhZHMgbGVnYWN5IG1hbmlmZXN0cyBhbmQgcm91bmQgdHJpcHMgb2Zmc2l0ZSBkZXRhaWxzIGFuZCBleHRlcm5hbCBjb21tYW5kIG91dGNvbWVzIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJlamVjdHMgaW52YWxpZCBleHRlcm5hbCBvdXRjb21lIGlucHV0IHtcInN0YXR1c1wiOlwiaW52YWxpZFwiLFwidGFyZ2V0XCI6XCJob3N0XCJ9IiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJlamVjdHMgaW52YWxpZCBleHRlcm5hbCBvdXRjb21lIGlucHV0IHtcInN0YXR1c1wiOlwib2tcIixcInRhcmdldFwiOlwiXCJ9IiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJlamVjdHMgaW52YWxpZCBleHRlcm5hbCBvdXRjb21lIGlucHV0IHtcInN0YXR1c1wiOlwib2tcIixcInRhcmdldFwiOlwiaG9zdFwiLFwiYnl0ZXNcIjpcIi0xXCJ9IiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJlamVjdHMgaW52YWxpZCBleHRlcm5hbCBvdXRjb21lIGlucHV0IHtcInN0YXR1c1wiOlwib2tcIixcInRhcmdldFwiOlwiaG9zdFwiLFwiYnl0ZXNcIjpcIjEuNVwifSIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgWwogICAgICAgICAgImJhY2t1cCBydW4gcmVjb3JkcyIKICAgICAgICBdLAogICAgICAgICJkb2VzIG5vdCBjb3VudCBuYW1lc3BhY2UgaG9zdC1hIHN1Y2Nlc3NlcyB0b3dhcmQgYW5vdGhlciBuYW1lc3BhY2UncyBzY2hlZHVsZSIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgWwogICAgICAgICAgImJhY2t1cCBydW4gcmVjb3JkcyIKICAgICAgICBdLAogICAgICAgICJkb2VzIG5vdCBjb3VudCBuYW1lc3BhY2UgdW5kZWZpbmVkIHN1Y2Nlc3NlcyB0b3dhcmQgYW5vdGhlciBuYW1lc3BhY2UncyBzY2hlZHVsZSIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgWwogICAgICAgICAgImJhY2t1cCBydW4gcmVjb3JkcyIKICAgICAgICBdLAogICAgICAgICJoaW50cyBvbiBmYWlsZWQgb3Igc3RhbGUgb2Zmc2l0ZSBzY2hlZHVsZXMgaW5kZXBlbmRlbnRseSBvZiBuZXdlciBzdWNjZXNzZXMgZWxzZXdoZXJlIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJlY29yZHMgaW4gdGhlIGNhcHR1cmVkIHN0YXRlIHdpdGhvdXQgbWFpbi10aHJlYWQgU1FMIGFuZCByZXRhaW5zIHRoZSBvdXRjb21lIGFmdGVyIHJlb3BlbiIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgWwogICAgICAgICAgImJhY2t1cCBydW4gcmVjb3JkcyIKICAgICAgICBdLAogICAgICAgICJyZXRhaW5zIGFyY2hpdmUgdGFyZ2V0IG9jY2FzaW9uYWwgYXR0ZW1wdHMgYW5kIHN1Y2Nlc3NlcyBiZXlvbmQgdGhlIDIwMC1yb3cgd2luZG93IiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJldGFpbnMgZ2l0IHRhcmdldCBjb21taXQgYXR0ZW1wdHMgYW5kIHN1Y2Nlc3NlcyBiZXlvbmQgdGhlIDIwMC1yb3cgd2luZG93IiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbCiAgICAgICAgICAiYmFja3VwIHJ1biByZWNvcmRzIgogICAgICAgIF0sCiAgICAgICAgInJldGFpbnMgYXJjaGl2ZSB0YXJnZXQgdW5kZWZpbmVkIGF0dGVtcHRzIGFuZCBzdWNjZXNzZXMgYmV5b25kIHRoZSAyMDAtcm93IHdpbmRvdyIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgWwogICAgICAgICAgImJhY2t1cCBydW4gcmVjb3JkcyIKICAgICAgICBdLAogICAgICAgICJ0cmVhdHMgYW4gb2xkZXIgc2FtZS12ZXJzaW9uIGRhdGFiYXNlIHdpdGhvdXQgYmFja3VwX3J1bnMgYXMgbm8gcmVjb3JkZWQgYmFja3VwcyIsCiAgICAgICAgInNraXBwZWQiLAogICAgICAgIDEKICAgICAgXSwKICAgICAgWwogICAgICAgIDAsCiAgICAgICAgWwogICAgICAgICAgImJhY2t1cCBydW4gcmVjb3JkcyIKICAgICAgICBdLAogICAgICAgICJrZWVwcyBhYnNlbnQgc3RhdHVzIHJlYWRzIHJlYWQtb25seSBhbmQgZm9ybWF0cyBub25lLCBmYWlsZWQsIGZyZXNoLCBhbmQgc3RhbGUgc3RhdGVzIiwKICAgICAgICAic2tpcHBlZCIsCiAgICAgICAgMQogICAgICBdLAogICAgICBbCiAgICAgICAgMCwKICAgICAgICBbXSwKICAgICAgICAicmVwb3J0cyByZWNvcmRlZCBiYWNrdXAgZnJlc2huZXNzIHNlcGFyYXRlbHkgZnJvbSBlbmFibGVkIHNjaGVkdWxlcyBhbmQgc2F2ZWQgbG9jYXRpb25zIiwKICAgICAgICAicGFzc2VkIiwKICAgICAgICAxCiAgICAgIF0KICAgIF0sCiAgICAic2xvdCI6IDEKICB9Cl0K' | base64 -d >> "$box/selectors.json"
+          sha256sum -c - <<< "ca8efe3076dad2f2e9c01b945d0afbb70661146875c3052f0570a24209bce8ed  $box/selectors.json"
+      - name: Stage H09 stage.mjs
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/stage.mjs" <<'H08_BYTES'
+          cat > "$box/stage.mjs" <<'H09_BYTES'
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import path from "node:path";
@@ -1648,7 +1637,7 @@ jobs:
           import {pin,hex,base,tree,json} from "./io.mjs";
           const [box,work,seal,slotDir,op,ordinal]=process.argv.slice(2);
           assert(op==="stage"||op==="return");
-          assert(/^[1-2]$/.test(ordinal));const slotIndex=Number(ordinal)-1;
+          assert(/^1$/.test(ordinal));const slotIndex=Number(ordinal)-1;
           const root=process.cwd();
           assert([root,box,work,slotDir].every(x=>fs.realpathSync(x)===x)&&path.dirname(slotDir)===work&&hex(seal,64));
           const man=JSON.parse(pin(box+"/manifest.json",seal));
@@ -1665,7 +1654,7 @@ jobs:
           }).filter(r=>isIsolatedSourcePath(r.f)).sort((a,b)=>Buffer.compare(Buffer.from(a.f),Buffer.from(b.f)));
           const overlays=JSON.parse(pin(box+"/overlays.json",man.assets["overlays.json"]));
           const overlay=overlays[slotIndex],view=man.views[slotIndex];
-          assert(overlays.length===2&&man.views.length===2&&overlay.slot===slotIndex+1);
+          assert(overlays.length===1&&man.views.length===1&&overlay.slot===slotIndex+1);
           const original=entries(tree,{}), snap=slotDir+"/src", objects=slotDir+"/overlay-objects", idx=slotDir+"/overlay-index";
           const alt=fs.realpathSync(git(["rev-parse","--path-format=absolute","--git-path","objects"]).toString().trim());assert(!/[:\r\n]/.test(alt));
           const scratch={GIT_OBJECT_DIRECTORY:objects,GIT_INDEX_FILE:idx,GIT_ALTERNATE_OBJECT_DIRECTORIES:alt};
@@ -1689,7 +1678,7 @@ jobs:
             if(v.before)pin(dst,v.before);else assert(!fs.lstatSync(dst,{throwIfNoEntry:false})&&!src.copied.has(name));
             fs.mkdirSync(path.dirname(dst),{recursive:true,mode:0o700});assert.equal(fs.realpathSync(path.dirname(dst)),path.dirname(dst));
             const b=git(["cat-file","blob",row.id],scratch);assert.equal(createHash("sha256").update(b).digest("hex"),v.after);
-            const tmp=dst+".h08-next";fs.writeFileSync(tmp,b,{flag:"wx",mode:0o600});fs.renameSync(tmp,dst);src.copied.add(name);
+            const tmp=dst+".h09-next";fs.writeFileSync(tmp,b,{flag:"wx",mode:0o600});fs.renameSync(tmp,dst);src.copied.add(name);
            }
           }
           assert.equal(fs.realpathSync(snap),snap);
@@ -1709,23 +1698,30 @@ jobs:
           assert(src.copied.size===rows.length);json(slotDir+"/source.json",record);
           json(slotDir+"/mounts.json",prepareIsolatedVitestDependencies(root,snap,src.copied));
           }else{assert.deepEqual(JSON.parse(fs.readFileSync(slotDir+"/source.json","utf8")),record);}
-          H08_BYTES
-          sha256sum -c - <<< "6542844dd5869bef27efa57d042b47322c12f3a3a79b81b977c68f5219c7daaa  $box/stage.mjs"
-      - name: Stage H08 stock-pins.json
+          H09_BYTES
+          sha256sum -c - <<< "e063bae6acb56ac1335b85355de1571ce25fe49fe691cf5db16674e5ec83629d  $box/stage.mjs"
+      - name: Stage H09 stock-pins.json
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/stock-pins.json" <<'H08_BYTES'
+          cat > "$box/stock-pins.json" <<'H09_BYTES'
           {
+            ".agents/skills/openclaw-testing/SKILL.md": "54246cac76c97bf691bf3438c8839c05e628d355c876e862a472f067bd037837",
+            ".agents/skills/test-audit/SKILL.md": "0482a49186adec581ffdd667a4191d071b9b79693d3809d36451fb157e488e00",
             ".github/actions/setup-node-env/action.yml": "92f58ff697d09906f941078628e36a149dd92548044d073344c0caab6e220d87",
             ".github/actions/setup-test-bun/action.yml": "c4c9b936252509922d44129ad0f5aa9e03bf42cc9cba0896d1b8bb72b97fe716",
             ".npmrc": "f1d021e2abdf8817d83e35feb1f5d604e8c985aa0553bec3d417cf6f93e9c09c",
+            "AGENTS.md": "285d12379039d325fc3d642d40f7aba4daf3f74c90e3ef6713d34f6039b6c260",
+            "contributing/help/testing/suites.md": "36ad44706e0a814014b195ddd9d155ae4d6614a0b462d96ad23c8e5782d19adc",
+            "contributing/help/testing/writing-tests.md": "2ffed65d2644579462bea6f036e71ab28cc00ccff16e616432ed178d01455a43",
             "docs/gateway/background-process.md": "a2ee5ee544595f8fb8aa07b02e2f42a20648eb458a8edf857c1c30ba10102e84",
+            "docs/install/backups.md": "4e6f16810e7f8a5260a836d7da3ec6f367cf7e3168c01e9e04d9db20d0c079c6",
             "docs/tools/swarm.md": "053726eb0c2759ec65da6ce678a88f05f7512e1be025d6a98b23f7e351bbf46a",
             "package.json": "3b932d61d9729264610bfd2b482facdcf277d48f660680507f404f5d63b15ac2",
+            "packages/gateway-protocol/src/schema/backup.ts": "6582d4dc92c3e12cf2a6b6e76b390242fbe7d4b6462ac17ea15c8d80bb5be0d4",
             "patches/vitest@5.0.5.patch": "1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609",
             "pnpm-lock.yaml": "d0baf38fb817e5bc2f4173fdabb30f8423ba4863b9df8f2023ad7717d975cbca",
             "pnpm-workspace.yaml": "47e090a8e8376eba115610402ac200484e69a6065d2955aee5524d04ea50652d",
@@ -1770,15 +1766,23 @@ jobs:
             "src/agents/subagents/registry/subagent-registry.types.ts": "3d47f6387059829e2408bd0accdd915a287895b0fa74d723d0794045085a97c5",
             "src/agents/tools/agents-wait-tool.native.test.ts": "b9ac326b9aab5f531c2ffe96f30460ed10dc4b8380c40f137ecb5e61aba1fb34",
             "src/agents/tools/agents-wait-tool.ts": "9462d2a25e7d683519781757739c8587860433cc8474e70bf3889855d4c4a35a",
+            "src/config/config.ts": "af5d684e10c04c3ce3c28212ef009514b6c9a9bd9860e918db5fd660268b4211",
+            "src/config/io.runtime.ts": "df1e4767f64fdba7f8ed3724bdc9510e4381f97342823525546b6ddafaaeb9dc",
             "src/config/sessions/session-accessor.sqlite-read.ts": "1b6f8d72a42408a1bc9c158316a7aa875424cefe2df34fc62f183d7f9b79d59f",
             "src/config/sessions/session-entry-read-runtime.ts": "9bc277cd0e43e217cc8374350748f80f304996de302797b147f9e4d23d29f9bd",
             "src/config/sessions/session-sqlite-target.ts": "2762d6948a23fadee367be55d6c483ab1434ad36d7be31c7cbed5ae12087caca",
+            "src/cron/backup-command.ts": "e736b47ff2eefd1bef13856169e4dddeffb7c0ce5af36335455362eba81fec55",
             "src/cron/delivery.test-helpers.ts": "2ec58fd60a81fb5de01702e647cc09a9f04d2a0b82eab54bd9704874a479c2b0",
+            "src/cron/schedule.ts": "20a8563f7790bc3df3bb7be924e9eabafe2953b212964f8713e16dde7911dd50",
             "src/cron/service.read-ops-nonblocking.test.ts": "e2632799b3c4bfec1444c737a0019f5ac5a7abb998d4945afdda137a5350e405",
             "src/cron/service.test-harness.ts": "be4463a554e52cb9f1e43c9e979975e5f5e99732d3a3b06a70366dd9c302a497",
+            "src/cron/service.ts": "960074e8530f1015a1fa641312e7d3a4d53bde63ccc1bcd788585236b2d473fa",
+            "src/cron/service/jobs.ts": "600e43181ff91130685ac585f29db70a3cd183bd5afd088ace5dba3df66e571a",
             "src/cron/service/ops-lifecycle.start-arm.test.ts": "16088faaa7d3f80973ba341d519242b1c8ab30a2c68e5e6096f126066765e7ae",
             "src/cron/service/ops-lifecycle.ts": "bfa97acaa3efdeb4951648c7f333d50417008d2772ae5f1dd719dd7bd10e5df9",
+            "src/cron/service/ops-mutations.ts": "3cf7751ffd7115517ddb2584c4b9fcb4836729bc55ab2ab2500de63a5909d285",
             "src/cron/service/ops-read.ts": "5d55acc65ba2a38dda19751356b30523c4413c87b524bbd85f3f8d1c536aadbe",
+            "src/cron/service/ops-shared.ts": "ca66185184d8466f7278f4436f009c96b92c2bc6047f47ce7cfc65c5e8e18ba9",
             "src/cron/service/run-queue.ts": "69f2773c0327622fcf54039275edcc9f469b05e94ee0f447a6d2fd979a56223a",
             "src/cron/service/scheduler-actor.test-support.ts": "7b7efbbb4f2fb9b51fddbcc8fca572edc8a9ceb9a72253bbc5817e57f8805704",
             "src/cron/service/scheduler-actor.ts": "7ed16ea18fac321662fcd218be0f6e5b4a7485cdb5ac178aa5b17d1012e3fadc",
@@ -1786,12 +1790,40 @@ jobs:
             "src/cron/service/state.ts": "29802a3219165412ece09ccb5ec480afc9ea5f3e25aae655b64d1e70e08b31e2",
             "src/cron/service/timer-execution.ts": "7b49a72fc118c3726588958f38870d2effddf2ac6c975a2ee9af3a0714ecf7d3",
             "src/cron/store.ts": "473d56c30c3bc2f39f9310d72040dcfffd6eb561b01625c7ab901391b68a6ad5",
+            "src/cron/store/paths.ts": "6702e1be05584bae7c8b4cb3e8ee55ed57b5b1cc33d8b63459dab581b2c443a3",
+            "src/cron/store/read-only.ts": "f5029b855f05c6787b909e7057787902475f94a874f89f76e80228b6a4aef6b3",
+            "src/cron/store/read-only.worker.ts": "47274151d627ceb80d786e7c7b781db6b91ba1a4afc8e0e02cfe5bac306897ab",
             "src/cron/store/scheduler-actor.worker.ts": "6ac5b09a0f1736e54b40850845d1438f2bf8632af1e85cdc3c291f4871ab62ba",
+            "src/cron/system-owned-declaration.ts": "f5b543feb1ca600f94134654e288ac583fd8bf442f4e6be11273c2eb695061ff",
+            "src/gateway/AGENTS.md": "fd7e46fa093471c12121c9e0116d3f81955a5ab5134d6df2d2f874953929dd2a",
+            "src/gateway/methods/core-descriptors.ts": "821b5325a23385490d412341e8479042a91905b9456caaf2cc539d94c0dcd6d4",
+            "src/gateway/server-chat.agent-events.test-helpers.ts": "507f695590ecbc5f0deae842064264199f242e4d897cf474200c8e86961cab81",
+            "src/gateway/server-methods.authorization.test-support.ts": "db7e75be57aa1ca215bd1b260960e8f2677926d3a688f10cacd79b60c46e73d4",
+            "src/gateway/server-methods.ts": "4ed593bf69c99680a507d514f221d003192df672ee931ce4ae287b9cd236410a",
+            "src/gateway/server-methods/backup.test.ts": "cce935e490f013ce4d970807ba9d2d2666319620f03d8d44fc3e071251793171",
+            "src/gateway/server-methods/backup.ts": "6f89371ea916e239c81ce29048b9892672a359c22eb6433ef2829d86898d6b0f",
+            "src/gateway/server-methods/core-handlers.ts": "cd541eab01ceda138193a68408f80fb2cad5e120d4ce1a4337829d72160c47e7",
+            "src/gateway/server-methods/method-authorization.ts": "9a26f5704de73a52c1d68e17f83ea52aeaa7e4af92806c4358daa4195438718a",
+            "src/gateway/server-methods/request-authorization.ts": "cace8a7301475bab9022e2b74a369707335b2ba7ffed2acf13fab7d4277db16a",
             "src/gateway/session-reset-service.ts": "c8c91bbedc9cb43f29432371d89555ae1c9ba18a093ec5696fc8611faf2ddce8",
             "src/infra/fs-safe.ts": "15152c3304736ef390f03b0decf907cdd7f51b9c4df6d95613fd4e968451be32",
+            "src/infra/kysely-sync.ts": "3bc2ca8dfeab96ea1a57e5c9b2ecc9ff2ef14c6daca88034120e67a0782a3ccf",
+            "src/infra/node-sqlite.ts": "6cb6b22737c1c8a34ad3494bcf60e3684617e0833f1672598fb4ddac37ac547b",
+            "src/state/backup-run-records.contract.ts": "0596da016acd2d7af7d39dbe5a6f46e1a247477d207fb0dcc760e54bdebee6bc",
+            "src/state/backup-run-records.kernel.ts": "aa46afef7becc935438deda2e9838b2c136fe00c4e877d704433f52a10f9d75b",
+            "src/state/backup-run-records.test.ts": "66894e4a4334c5cd245c6434b232b6058122b0668f7c6d79defb2e50d5092bc5",
+            "src/state/backup-run-records.ts": "0ef60b79562fc3043800259c0c2ae3deed1e538e42ef09ad2360ee5e092201fe",
+            "src/state/backup-run-records.worker.ts": "431f67b29858e58b4cb4266d39994bf3b8bf2948f2864b71e46b85a862b65ce8",
             "src/state/openclaw-agent-db-readonly-open.ts": "ef5f8e3378fa5539f6893ef990d235313bc3733feccb24631f66749a6dd908e0",
+            "src/state/openclaw-state-db.generated.ts": "824dcf9d2f0a071583aadceae4016fdf850c6ec5939e3cd9ba77f22057f46eda",
+            "src/state/openclaw-state-db.paths.ts": "9358e363f463c9877f4de4c16f139a0466d8ce8e48b247b226a633d480c5b017",
+            "src/state/openclaw-state-db.ts": "b18aa2bab98d0bc671c1b04ce31abba4e14a38527f56346a860d10c77fc9477d",
+            "src/storage/filesystem.ts": "f27b255627e68f2054628dbfe80fbc3cfff647d1c11f80695fc63bcc4aa489a7",
+            "src/storage/locations.ts": "48326c93d289a59a3fbff0a29838c554dfca13d6d2bd1cb52d97b724074ad892",
             "src/test-utils/env.ts": "e9bf4bbcb2cdc1bf61310e77f4124d8587ee15f9e89256578173755a3784f97c",
             "src/test-utils/gateway-scheduler-clock.ts": "fe73bc8271642182c6f20f287441207804fe8eb7e325fe46909ee140ba35709b",
+            "src/test-utils/openclaw-test-state.ts": "ecdbc4fc1832e5e09dba83ac377bc91b0d26d9f5ba3cae3755041f5e188738e8",
+            "test/AGENTS.md": "41cb1beeceaf1cf0bec3a0b8461fa939579913090daa288ad7c2f3fa5985e5de",
             "test/helpers/promise.ts": "b2e7861c52b5e90e55d34ebe6341cedaa9d0d084fee8edc8ae24ce552b5a497c",
             "test/non-isolated-runner.ts": "6960e79563a478de18be801fc2a03307c9f66d8fed080c30f4d7f7fd6bc65340",
             "test/setup-openclaw-runtime.ts": "27b248ffebac93dc457b5c76d378650bdc8a3346a81ed45f497ee8a580c92526",
@@ -1836,26 +1868,16 @@ jobs:
             "test/vitest/vitest.unit.config.ts": "e1fa6812e5406ed579be4de0285df9e57085f97f4c9e545e20a3382c99618391",
             "test/vitest/vitest.worker-artifacts.ts": "5fcbfc45944fbb056536c2ee9f7e4907dadd02601c62dbe7156da651906ae48e"
           }
-          H08_BYTES
-          sha256sum -c - <<< "9d068660c9ee5459f80edfbd544fcc76ea93bb30654108a506a25597277c20cf  $box/stock-pins.json"
-      - name: Stage H08 stop.patch part 1
+          H09_BYTES
+          sha256sum -c - <<< "ea4ac7fa63ba7fde48327a5d0bf597f549f6028a62950506d9c382ec6b683e78  $box/stock-pins.json"
+      - name: Stage H09 verify.py
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          test ! -e "$box/stop.patch"
-          printf %s 'ZGlmZiAtLWdpdCBhL3NyYy9hZ2VudHMvYmFzaC10b29scy5wcm9jZXNzLnNjb3BlLnRlc3QudHMgYi9zcmMvYWdlbnRzL2Jhc2gtdG9vbHMucHJvY2Vzcy5zY29wZS50ZXN0LnRzCmluZGV4IDNjZDBkOWE2NTUzZDE3ZDM0ZjRmY2NkOTU2YTMwNzY5Mjc3ZGVlYjIuLmRiZmI0ZjZlZGU5YzY4NjNhZTZlMDJkYmQyNjNmODQ5NWMyZDhhYjIgMTAwNjQ0Ci0tLSBhL3NyYy9hZ2VudHMvYmFzaC10b29scy5wcm9jZXNzLnNjb3BlLnRlc3QudHMKKysrIGIvc3JjL2FnZW50cy9iYXNoLXRvb2xzLnByb2Nlc3Muc2NvcGUudGVzdC50cwpAQCAtMTEyLDExICsxMTIsMTcgQEAKICAgICAgIH0KICAgICAgIGV4cGVjdCgKICAgICAgICAgKGF3YWl0IHRvb2woY2hpbGQpLmV4ZWN1dGUoImtpbGwiLCB7IGFjdGlvbjogImtpbGwiLCBzZXNzaW9uSWQgfSkpLmRldGFpbHMsCi0gICAgICApLnRvTWF0Y2hPYmplY3QoeyBjYW5jZWxsYXRpb25SZXF1ZXN0ZWQ6IHRydWUgfSk7CisgICAgICApLnRvTWF0Y2hPYmplY3QoeworICAgICAgICBzdGF0dXM6ICJjb21wbGV0ZWQiLAorICAgICAgICBzZXNzaW9uSWQsCisgICAgICAgIGNhbmNlbGxhdGlvblJlcXVlc3RlZDogdHJ1ZSwKKyAgICAgICAgdGVybWluYXRpb25Db25maXJtZWQ6IGZhbHNlLAorICAgICAgICBmb2xsb3dVcDogeyBhY3Rpb246ICJwb2xsIiwgc2Vzc2lvbklkIH0sCisgICAgICB9KTsKICAgICAgIGF3YWl0IHdhaXRGb3JFeGVjU2NvcGUocGFyZW50KTsKICAgICAgIGV4cGVjdCgKICAgICAgICAgKGF3YWl0IHRvb2woY2hpbGQpLmV4ZWN1dGUoImZpbmlzaGVkIiwgeyBhY3Rpb246ICJwb2xsIiwgc2Vzc2lvbklkIH0pKS5kZXRhaWxzLAotICAgICAgKS50b01hdGNoT2JqZWN0KHsgZXhpdFJlYXNvbjogIm1hbnVhbC1jYW5jZWwiIH0pOworICAgICAgKS50b01hdGNoT2JqZWN0KHsgc3RhdHVzOiAiY29tcGxldGVkIiwgc2Vzc2lvbklkLCBleGl0UmVhc29uOiAibWFudWFsLWNhbmNlbCIgfSk7CiAgICAgfSBmaW5hbGx5IHsKICAgICAgIGF3YWl0IHN1cGVydmlzb3Iuc2h1dGRvd24oKTsKICAgICB9Cg==' | base64 -d >> "$box/stop.patch"
-          sha256sum -c - <<< "de9a1e8f62c0daf17f153fb281c29af91a0cff5e69afb6bec742cb7d146c9562  $box/stop.patch"
-      - name: Stage H08 verify.py
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/verify.py" <<'H08_BYTES'
+          cat > "$box/verify.py" <<'H09_BYTES'
           """Host readback of sanitized results. No Vitest, repository modules, or CI API."""
           from collections import Counter
           import hashlib
@@ -1892,7 +1914,7 @@ jobs:
           assert digest(sb) == m["assets"]["selectors.json"]
           rows = json.loads(sb)
           assert checked(out/"manifest.json")==mb and checked(out/"selectors.json")==sb
-          owner=checked(out/"h08-stage-owner.json",4096);assert checked(box/".h08-owner.json",4096)==owner
+          owner=checked(out/"h09-stage-owner.json",4096);assert checked(box/".h09-owner.json",4096)==owner
           run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"];assert os.environ["GITHUB_RUN_ATTEMPT"]=="1"
           bind={"manifest":digest(mb),"ownerSha256":digest(owner),"head":head,"run":run,"attempt":1}
           o=json.loads(owner);assert all(o[k]==bind[k] for k in ("run","head","attempt","manifest"))
@@ -1901,16 +1923,16 @@ jobs:
           art={"manifest.json":digest(mb),"selectors.json":digest(sb),"harness.sha256":digest(harness),"product":digest(product)}
           def doc(n,cap):
               v=checked(out/n,cap);art[n]=digest(v);return json.loads(v)
-          budget=doc("h08-time.json",4096)
+          budget=doc("h09-time.json",4096)
           assert budget["version"]==2 and budget["kind"]=="budget" and budget["binding"]==bind and budget["clock"]=="ancestor-worker-boottime"
           assert 0<budget["jobRemainingMs"]<=1740000 and budget["usableMs"]==min(budget["jobRemainingMs"],budget["utcRemainingMs"])-45000
           assert budget["safetyMs"]==45000 and budget["usableMs"]>=1440000==budget["hostMs"]+budget["tailMs"] and (budget["hostMs"],budget["tailMs"])==(1110000,330000)
-          work=doc("h08-work.json",8192)
+          work=doc("h09-work.json",8192)
           assert work["kind"]=="work-cleanup" and work["version"]==2 and work["binding"]==bind and work["workAbsent"] is True and hex64(work["work"])
-          assert not (out/"h08-diagnostic.json").exists() and len(work["links"])==2
+          assert not (out/"h09-diagnostic.json").exists() and len(work["links"])==1
           cards=[];scratchKeys=set();targets=set()
           for i,row in enumerate(rows,1):
-              sf=f"h08-slot-{i}.json";cf=f"h08-slot-{i}-cleanup.json"
+              sf=f"h09-slot-{i}.json";cf=f"h09-slot-{i}-cleanup.json"
               e=doc(sf,65536);w=doc(cf,4096)
               assert e["kind"]=="slot" and e["state"]=="validated" and e["stage"]=="closed" and e["unmapped"] is False
               assert w["kind"]=="slot-cleanup" and w["priorContainer"]=="owned-stopped" and w["containerAbsent"] is True and w["scratchAbsent"] is True
@@ -1922,16 +1944,16 @@ jobs:
               card=dict(e["card"])
               assert all(e[k]==card[k] for k in ("id","handle","container","files","config","project","pool","argvSha256","nativeSha256","lifecycleSha256","startMs","wrapperExit","containerExit"))
               card.update(cases=e["cases"],removed=w["containerAbsent"],scratchRemoved=w["scratchAbsent"],endMs=w["endMs"]);cards.append(card)
-          assert len(scratchKeys)==len(targets)==2
-          r={"version":2,"study":"H08","binding":bind,"manifest":digest(mb),"base":m["base"],"tree":m["tree"],"projection":m["projection"],
+          assert len(scratchKeys)==len(targets)==1
+          r={"version":2,"study":"H09","binding":bind,"manifest":digest(mb),"base":m["base"],"tree":m["tree"],"projection":m["projection"],
               "imageIndex":work["imageIndex"],"imageId":work["imageId"],"pnpm":work["pnpm"],"normalExit":True,"cleanupConfirmed":False,
               "elapsedMs":work["elapsedMs"],"links":work["links"],"slots":cards}
           assert r["imageIndex"] == m["image"] and r["pnpm"] == m["nativePnpm"] and hex64(r["imageId"])
           assert r["normalExit"] is True and r["cleanupConfirmed"] is False
           assert 0 < r["elapsedMs"] <= 840000
-          assert len(rows) == len(r["slots"]) == 2
-          assert [x["id"] for x in rows] == ["agent-tools-021", "agent-tools-030"]
-          assert [(x["selected"],x["filtered"]) for x in rows] == [(1,3),(1,23)]
+          assert len(rows) == len(r["slots"]) == 1
+          assert [x["id"] for x in rows] == ["backup-status-001"]
+          assert [(x["selected"],x["filtered"]) for x in rows] == [(1,15)]
           last = 0
           for row, card in zip(rows,r["slots"],strict=True):
               for k in ("id","files","config","project","pool"):
@@ -1961,28 +1983,28 @@ jobs:
               assert all(t["durationMs"] is not None for t in card["cases"] if t["status"]=="passed")
               assert all(t["durationMs"] is None or type(t["durationMs"]) in (int,float) and 0 <= t["durationMs"] <= 840000 for t in card["cases"])
           for k in ("argvSha256","nativeSha256","lifecycleSha256","handle","container"):
-              assert len({c[k] for c in r["slots"]}) == 2
-          assert len({c["source"]["sourceDigest"] for c in cards})==len({v["tree"] for v in m["views"]})==2
+              assert len({c[k] for c in r["slots"]}) == 1
+          assert len({c["source"]["sourceDigest"] for c in cards})==len({v["tree"] for v in m["views"]})==1
           assert len({c["image"] for c in cards})==1
           def encode(x):return (json.dumps(x,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(",",":"))+"\n").encode()
-          raw=encode(r);assert len(raw)<160000;exclusive(out/"h08-results.json",raw);art["h08-results.json"]=digest(checked(out/"h08-results.json"))
+          raw=encode(r);assert len(raw)<160000;exclusive(out/"h09-results.json",raw);art["h09-results.json"]=digest(checked(out/"h09-results.json"))
           rb=encode({"kind":"pre-stage-readback","version":2,"binding":bind,"cleanupConfirmed":False,"artifacts":art})
-          assert len(rb)<8192;exclusive(out/"h08-readback.json",rb)
-          H08_BYTES
-          sha256sum -c - <<< "11ecb38990aafb4e129249a537f6f9e733d4521691647a5fd9ec8f03c2177505  $box/verify.py"
-      - name: Stage H08 manifest.json
+          assert len(rb)<8192;exclusive(out/"h09-readback.json",rb)
+          H09_BYTES
+          sha256sum -c - <<< "4f251207882e2f513014fb31beb84100f3d57e9893914b538560fcb2d2d367c9  $box/verify.py"
+      - name: Stage H09 manifest.json
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
-          [[ $(date -u +%s) -lt "$H08_STAGE_CUTOFF" ]]
+          [[ $(date -u +%s) -lt "$H09_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/manifest.json" <<'H08_BYTES'
+          cat > "$box/manifest.json" <<'H09_BYTES'
           {
             "version": 1,
-            "study": "H08",
-            "validationParent": "88c84c36bdb1aab40fa162ad0d11ccf1165f7f50",
-            "validationParentTree": "3aa959b94af08e967d1ea6f79287e5b8f32a55dc",
+            "study": "H09",
+            "validationParent": "067200e32ed8ce0bc0408af639510d1bee057801",
+            "validationParentTree": "acd715319f9693b64a4ac6c32b82b6369272a035",
             "base": "57a79c0cc7def92757f9c8966b2354ba0b1778fa",
             "tree": "1243c8aabdf094c1b0dae51eb2c4a36f233fb74a",
             "projection": "70f8b1b16cfad10d372eea70c56e6fbe47b00d03ddd06783b9c74aa18cd3b53c",
@@ -1994,69 +2016,61 @@ jobs:
               "viewerMinutes": 29,
               "workMs": 840000,
               "totalHostIncludingCleanupMs": 1110000,
-              "invocations": 2,
+              "invocations": 1,
               "maxWorkers": 1,
               "retry": 0,
               "jobs": 2,
               "selected": [
-                1,
                 1
               ],
               "filtered": [
-                3,
-                23
+                15
               ]
             },
-            "artifactSchemaSha256": "021b568d368049308d00c5eb99f2e2cbab69238410cb659aecf925dc60f07e9d",
-            "stageControlSha256": "694ddeb3d91416c1d1d5676208d8a798121230f7611598997ac496d7e18a1b42",
+            "artifactSchemaSha256": "c649956a75ad04fe03c4d5e376e633f95c46b4945b1cc34564387fb495753696",
+            "stageControlSha256": "e5508e194a7211c44b8fd7ef3a946ced266d1df463bcbc52339984349b4ce4a5",
             "assets": {
-              "container.mjs": "32426912369cf633425da94df5c860092aed9d0292e97dc7af2d38badb4a93f3",
+              "backup.patch": "8ee90432375b56d370ad3f4406d14e46b1f612df2ba2fad88121c06fbe1ad434",
+              "container.mjs": "cd4d3c4e56c4585a2abccc002fd202aec92d0d0778304b1fff14b6a9161fe1ec",
               "io.mjs": "664f87e106c38d0579c83f4af5ba5974294781dfa22d46643a1d84de4febf2d4",
               "isolation.mjs": "52e31963c410b9348810a2b27623613785b4ea97999ea1b36dcb2e7ecc923d11",
               "native.mjs": "142c5608bd23f06fc44278d09b61c2ecf4317e7b7c06667eda294cece9ece881",
-              "overlays.json": "1b188e2dec728f2f2eb837cbb42c3be3dd69d90be2bf5cee8b5f2e3de53b1ebb",
-              "pages.patch": "bb5678549f0fa71ec05a8c9ee6a765182a21c201e21bea06d8f10894792ccdd8",
-              "retain.mjs": "e48e7512f4dd28270703293f23976156b4208161fdc7303ddaff6612a4af2660",
-              "selectors.json": "6f40658fdd48717aa4611be64f9887e519f9f5e1992b8296402e35bacc01ce75",
-              "stage.mjs": "6542844dd5869bef27efa57d042b47322c12f3a3a79b81b977c68f5219c7daaa",
-              "stock-pins.json": "9d068660c9ee5459f80edfbd544fcc76ea93bb30654108a506a25597277c20cf",
-              "stop.patch": "de9a1e8f62c0daf17f153fb281c29af91a0cff5e69afb6bec742cb7d146c9562",
-              "verify.py": "11ecb38990aafb4e129249a537f6f9e733d4521691647a5fd9ec8f03c2177505"
+              "overlays.json": "e0fac7046572fd1277fd1f6663afaf132a62ae869618c2b1503988caf53389b1",
+              "retain.mjs": "88a2346a4b60634fa299559d3cecd6d88182aad27f00a2a6283698705fe90044",
+              "selectors.json": "ca8efe3076dad2f2e9c01b945d0afbb70661146875c3052f0570a24209bce8ed",
+              "stage.mjs": "e063bae6acb56ac1335b85355de1571ce25fe49fe691cf5db16674e5ec83629d",
+              "stock-pins.json": "ea4ac7fa63ba7fde48327a5d0bf597f549f6028a62950506d9c382ec6b683e78",
+              "verify.py": "4f251207882e2f513014fb31beb84100f3d57e9893914b538560fcb2d2d367c9"
             },
-            "preselectionSha256": "1b5505215d1e9a68e99fa1df73e5903f8abea3f0333bc380a49535a8f4744438",
+            "preselectionSha256": "47506737ecdd2cc6dae35a8b6af22766a7c3ddbcd9bd433dc305166a869a1c29",
             "inputs": {
-              "agent-tools-021/receipt.json": "1f9f83145781cde49315157904986aeda45c75efd3e69ac3e1e76549f90cc4eb",
-              "agent-tools-021/owner.patch": "de9a1e8f62c0daf17f153fb281c29af91a0cff5e69afb6bec742cb7d146c9562",
-              "agent-tools-030/receipt.json": "267cac6e349529f4c40511c6a815c28fca3f230ac9f7ee65f676ad671e01cdcd",
-              "agent-tools-030/owner.patch": "bb5678549f0fa71ec05a8c9ee6a765182a21c201e21bea06d8f10894792ccdd8"
+              "backup-status-001/receipt.json": "a507625e3c14b466f7d1976189a4f273d0ac32641837398c8618376dd6626f4d",
+              "backup-status-001/owner.patch": "8ee90432375b56d370ad3f4406d14e46b1f612df2ba2fad88121c06fbe1ad434"
             },
             "views": [
               {
-                "id": "agent-tools-021",
-                "tree": "8333e7d23775c930384908caf7d16634eded211f",
-                "projection": "d5c6ca22db97ef49b9df0d27272a6d70afd638f49d1389fa75391ad2664351ca"
-              },
-              {
-                "id": "agent-tools-030",
-                "tree": "fd6290bb095cf5ec22f0a49677dc16b7ca0301a1",
-                "projection": "ef2954824ab128e10ac0adb300a70c1547402c8d3590d48eb26df4f00154b6dd"
+                "id": "backup-status-001",
+                "tree": "a2374dec3503f4e147d9979d146391cc951596a9",
+                "projection": "fcb08a06a1dcbb378da14c3919efa44661b744e30274804827044bbad9b5e29d"
               }
             ],
-            "sourceReconciliationSha256": "79e6e0e58fd638777c2b064ac0bac68961f12c727de1b0e6197d5b93ac145616"
+            "sourceReconciliationSha256": "095a61e0516f1b5109cfb5fbce0e96631a427e781d6b9c43a9e6b27720de9641"
           }
-          H08_BYTES
-          sha256sum -c - <<< "1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada  $box/manifest.json"
-      - name: Measure two isolated case selections under one clock
+          H09_BYTES
+          sha256sum -c - <<< "e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a  $box/manifest.json"
+      - name: Measure one isolated backup status case under the original work clock
         timeout-minutes: 19
         env:
-          H08_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           [[ $(date -u +%s) -lt $(date -u -d '2026-12-22 15:40:00Z' +%s) ]]
+          test -f "$box/backup.patch" && test ! -L "$box/backup.patch" || exit 1
+          sha256sum -c - <<< "8ee90432375b56d370ad3f4406d14e46b1f612df2ba2fad88121c06fbe1ad434  $box/backup.patch"
           test -f "$box/container.mjs" && test ! -L "$box/container.mjs" || exit 1
-          sha256sum -c - <<< "32426912369cf633425da94df5c860092aed9d0292e97dc7af2d38badb4a93f3  $box/container.mjs"
+          sha256sum -c - <<< "cd4d3c4e56c4585a2abccc002fd202aec92d0d0778304b1fff14b6a9161fe1ec  $box/container.mjs"
           test -f "$box/io.mjs" && test ! -L "$box/io.mjs" || exit 1
           sha256sum -c - <<< "664f87e106c38d0579c83f4af5ba5974294781dfa22d46643a1d84de4febf2d4  $box/io.mjs"
           test -f "$box/isolation.mjs" && test ! -L "$box/isolation.mjs" || exit 1
@@ -2064,25 +2078,21 @@ jobs:
           test -f "$box/native.mjs" && test ! -L "$box/native.mjs" || exit 1
           sha256sum -c - <<< "142c5608bd23f06fc44278d09b61c2ecf4317e7b7c06667eda294cece9ece881  $box/native.mjs"
           test -f "$box/overlays.json" && test ! -L "$box/overlays.json" || exit 1
-          sha256sum -c - <<< "1b188e2dec728f2f2eb837cbb42c3be3dd69d90be2bf5cee8b5f2e3de53b1ebb  $box/overlays.json"
-          test -f "$box/pages.patch" && test ! -L "$box/pages.patch" || exit 1
-          sha256sum -c - <<< "bb5678549f0fa71ec05a8c9ee6a765182a21c201e21bea06d8f10894792ccdd8  $box/pages.patch"
+          sha256sum -c - <<< "e0fac7046572fd1277fd1f6663afaf132a62ae869618c2b1503988caf53389b1  $box/overlays.json"
           test -f "$box/retain.mjs" && test ! -L "$box/retain.mjs" || exit 1
-          sha256sum -c - <<< "e48e7512f4dd28270703293f23976156b4208161fdc7303ddaff6612a4af2660  $box/retain.mjs"
+          sha256sum -c - <<< "88a2346a4b60634fa299559d3cecd6d88182aad27f00a2a6283698705fe90044  $box/retain.mjs"
           test -f "$box/selectors.json" && test ! -L "$box/selectors.json" || exit 1
-          sha256sum -c - <<< "6f40658fdd48717aa4611be64f9887e519f9f5e1992b8296402e35bacc01ce75  $box/selectors.json"
+          sha256sum -c - <<< "ca8efe3076dad2f2e9c01b945d0afbb70661146875c3052f0570a24209bce8ed  $box/selectors.json"
           test -f "$box/stage.mjs" && test ! -L "$box/stage.mjs" || exit 1
-          sha256sum -c - <<< "6542844dd5869bef27efa57d042b47322c12f3a3a79b81b977c68f5219c7daaa  $box/stage.mjs"
+          sha256sum -c - <<< "e063bae6acb56ac1335b85355de1571ce25fe49fe691cf5db16674e5ec83629d  $box/stage.mjs"
           test -f "$box/stock-pins.json" && test ! -L "$box/stock-pins.json" || exit 1
-          sha256sum -c - <<< "9d068660c9ee5459f80edfbd544fcc76ea93bb30654108a506a25597277c20cf  $box/stock-pins.json"
-          test -f "$box/stop.patch" && test ! -L "$box/stop.patch" || exit 1
-          sha256sum -c - <<< "de9a1e8f62c0daf17f153fb281c29af91a0cff5e69afb6bec742cb7d146c9562  $box/stop.patch"
+          sha256sum -c - <<< "ea4ac7fa63ba7fde48327a5d0bf597f549f6028a62950506d9c382ec6b683e78  $box/stock-pins.json"
           test -f "$box/verify.py" && test ! -L "$box/verify.py" || exit 1
-          sha256sum -c - <<< "11ecb38990aafb4e129249a537f6f9e733d4521691647a5fd9ec8f03c2177505  $box/verify.py"
+          sha256sum -c - <<< "4f251207882e2f513014fb31beb84100f3d57e9893914b538560fcb2d2d367c9  $box/verify.py"
           test -f "$box/manifest.json" && test ! -L "$box/manifest.json" || exit 1
-          sha256sum -c - <<< "1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada  $box/manifest.json"
+          sha256sum -c - <<< "e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a  $box/manifest.json"
           cp -- "$box/manifest.json" "$box/selectors.json" "$RUNNER_TEMP/cc-viewer/"
-          python3 -IS - budget 1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada <<'H08_STAGE_CONTROL'
+          python3 -IS - budget e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a <<'H09_STAGE_CONTROL'
           """Trusted workflow literal, independent of removable stage. No repository imports."""
           import hashlib,json,math,os,re,stat,sys,time,tempfile
           from pathlib import Path
@@ -2090,7 +2100,7 @@ jobs:
           tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
           assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
           run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
-          assert os.environ["H08_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["H09_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
           assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
           D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
           def did(st):
@@ -2134,7 +2144,7 @@ jobs:
               elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
               return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
           def owner():
-              b=exact(out/"h08-stage-owner.json");o=json.loads(b)
+              b=exact(out/"h09-stage-owner.json");o=json.loads(b)
               assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
               assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
               return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
@@ -2143,17 +2153,17 @@ jobs:
               assert remaining()>22*60 and absent(box) and out.resolve()==out
               outID=did(os.lstat(out));os.mkdir(box,0o700)
               o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
-              put(box/".h08-owner.json",o);put(out/"h08-stage-owner.json",o)
-              assert exact(box/".h08-owner.json")==owner()[1]
+              put(box/".h09-owner.json",o);put(out/"h09-stage-owner.json",o)
+              assert exact(box/".h09-owner.json")==owner()[1]
               with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
-                  env.write("H08_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+                  env.write("H09_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
           elif op=="budget":
-              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h08-owner.json")==b
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h09-owner.json")==b
               job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
-              put(out/"h08-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+              put(out/"h09-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
           elif op=="close":
               # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
-              if absent(out/"h08-stage-owner.json"):
+              if absent(out/"h09-stage-owner.json"):
                   assert absent(box);sys.exit(0)
               o,b,bind=owner()
               withfd=os.open(tmp,D)
@@ -2161,9 +2171,9 @@ jobs:
                   f=os.open("cc-stage",D,dir_fd=withfd)
                   try:
                       assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
-                      assert exact(box/".h08-owner.json")==b
+                      assert exact(box/".h09-owner.json")==b
                       entries=set(os.listdir(f))
-                      assert ".h08-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h08-owner.json"}
+                      assert ".h09-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h09-owner.json"}
                       # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
                       for line in Path("/proc/self/mountinfo").read_text().splitlines():
                           mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
@@ -2174,13 +2184,13 @@ jobs:
                           return (s.st_dev,s.st_ino)
                       ids={n:fileid(n) for n in entries}
                       def marker_matches():
-                          m=os.open(".h08-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          m=os.open(".h09-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
                           with os.fdopen(m,"rb") as fh:
-                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h08-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h09-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
                       marker_matches()
-                      for n in sorted(entries-{".h08-owner.json"})+[".h08-owner.json"]:
+                      for n in sorted(entries-{".h09-owner.json"})+[".h09-owner.json"]:
                           assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
-                          if n==".h08-owner.json":marker_matches()
+                          if n==".h09-owner.json":marker_matches()
                           os.unlink(n,dir_fd=f)
                       assert not os.listdir(f);os.fsync(f)
                       assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
@@ -2188,48 +2198,48 @@ jobs:
                   finally:os.close(f)
               finally:os.close(withfd)
               assert absent(box)
-              check=out/"h08-readback.json";pre=None if absent(check) else sh(exact(check,8192))
-              caps={**{f"h08-slot-{i}{s}.json":cap for i in range(1,3) for s,cap in (("",65536),("-cleanup",4096))},"h08-work.json":8192,"h08-time.json":4096}
+              check=out/"h09-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h09-slot-{i}{s}.json":cap for i in range(1,2) for s,cap in (("",65536),("-cleanup",4096))},"h09-work.json":8192,"h09-time.json":4096}
               survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
-              put(out/"h08-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+              put(out/"h09-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
           elif op=="final":
               # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
-              o,b,bind=owner();assert absent(box) and absent(out/"h08-diagnostic.json") and remaining()>120
-              wr=exact(out/"h08-stage-cleanup.json");s=json.loads(wr)
-              rb=exact(out/"h08-readback.json",8192);r=json.loads(rb)
-              surv={n:r["artifacts"][n] for n in ["h08-time.json","h08-work.json",*[f"h08-slot-{i}{suffix}.json" for i in range(1,3) for suffix in ("","-cleanup")]]}
+              o,b,bind=owner();assert absent(box) and absent(out/"h09-diagnostic.json") and remaining()>120
+              wr=exact(out/"h09-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h09-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h09-time.json","h09-work.json",*[f"h09-slot-{i}{suffix}.json" for i in range(1,2) for suffix in ("","-cleanup")]]}
               assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
               assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
-              docs={"h08-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h08-results.json":160000,"h08-work.json":8192}
-              for k in range(1,3):docs[f"h08-slot-{k}.json"]=65536;docs[f"h08-slot-{k}-cleanup.json"]=4096
+              docs={"h09-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h09-results.json":160000,"h09-work.json":8192}
+              for k in range(1,2):docs[f"h09-slot-{k}.json"]=65536;docs[f"h09-slot-{k}-cleanup.json"]=4096
               assert set(r["artifacts"])==set(docs)
               for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
               assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
-              put(out/"h08-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h08-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":2,"filtered":26,"slots":2,"cleanupConfirmed":True})
+              put(out/"h09-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h09-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":1,"filtered":15,"slots":1,"cleanupConfirmed":True})
           else:raise ValueError("invalid control phase")
-          H08_STAGE_CONTROL
-          node --input-type=module - "$box" 1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada <<'HOST' >/dev/null 2>&1
+          H09_STAGE_CONTROL
+          node --input-type=module - "$box" e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a <<'HOST' >/dev/null 2>&1
           import {pathToFileURL} from "node:url";
-          const {runH08}=await import(pathToFileURL(process.argv[2]+"/container.mjs"));
-          await runH08(process.argv[3]);
+          const {runH09}=await import(pathToFileURL(process.argv[2]+"/container.mjs"));
+          await runH09(process.argv[3]);
           HOST
-      - name: Independently verify the H08 portable result
+      - name: Independently verify the H09 portable result
         timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "11ecb38990aafb4e129249a537f6f9e733d4521691647a5fd9ec8f03c2177505  $box/verify.py"
-          python3 -IS "$box/verify.py" "$box" "$RUNNER_TEMP/cc-viewer" 1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada
-      - name: Remove only the identified H08 stage
+          sha256sum -c - <<< "4f251207882e2f513014fb31beb84100f3d57e9893914b538560fcb2d2d367c9  $box/verify.py"
+          python3 -IS "$box/verify.py" "$box" "$RUNNER_TEMP/cc-viewer" e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a
+      - name: Remove only the identified H09 stage
         if: always()
         timeout-minutes: 1
         env:
-          H08_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           umask 077
-          python3 -IS - close 1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada container.mjs io.mjs isolation.mjs native.mjs overlays.json pages.patch retain.mjs selectors.json stage.mjs stock-pins.json stop.patch verify.py manifest.json <<'H08_STAGE_CONTROL'
+          python3 -IS - close e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a backup.patch container.mjs io.mjs isolation.mjs native.mjs overlays.json retain.mjs selectors.json stage.mjs stock-pins.json verify.py manifest.json <<'H09_STAGE_CONTROL'
           """Trusted workflow literal, independent of removable stage. No repository imports."""
           import hashlib,json,math,os,re,stat,sys,time,tempfile
           from pathlib import Path
@@ -2237,7 +2247,7 @@ jobs:
           tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
           assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
           run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
-          assert os.environ["H08_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["H09_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
           assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
           D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
           def did(st):
@@ -2281,7 +2291,7 @@ jobs:
               elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
               return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
           def owner():
-              b=exact(out/"h08-stage-owner.json");o=json.loads(b)
+              b=exact(out/"h09-stage-owner.json");o=json.loads(b)
               assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
               assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
               return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
@@ -2290,17 +2300,17 @@ jobs:
               assert remaining()>22*60 and absent(box) and out.resolve()==out
               outID=did(os.lstat(out));os.mkdir(box,0o700)
               o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
-              put(box/".h08-owner.json",o);put(out/"h08-stage-owner.json",o)
-              assert exact(box/".h08-owner.json")==owner()[1]
+              put(box/".h09-owner.json",o);put(out/"h09-stage-owner.json",o)
+              assert exact(box/".h09-owner.json")==owner()[1]
               with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
-                  env.write("H08_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+                  env.write("H09_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
           elif op=="budget":
-              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h08-owner.json")==b
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h09-owner.json")==b
               job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
-              put(out/"h08-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+              put(out/"h09-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
           elif op=="close":
               # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
-              if absent(out/"h08-stage-owner.json"):
+              if absent(out/"h09-stage-owner.json"):
                   assert absent(box);sys.exit(0)
               o,b,bind=owner()
               withfd=os.open(tmp,D)
@@ -2308,9 +2318,9 @@ jobs:
                   f=os.open("cc-stage",D,dir_fd=withfd)
                   try:
                       assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
-                      assert exact(box/".h08-owner.json")==b
+                      assert exact(box/".h09-owner.json")==b
                       entries=set(os.listdir(f))
-                      assert ".h08-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h08-owner.json"}
+                      assert ".h09-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h09-owner.json"}
                       # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
                       for line in Path("/proc/self/mountinfo").read_text().splitlines():
                           mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
@@ -2321,13 +2331,13 @@ jobs:
                           return (s.st_dev,s.st_ino)
                       ids={n:fileid(n) for n in entries}
                       def marker_matches():
-                          m=os.open(".h08-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          m=os.open(".h09-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
                           with os.fdopen(m,"rb") as fh:
-                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h08-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h09-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
                       marker_matches()
-                      for n in sorted(entries-{".h08-owner.json"})+[".h08-owner.json"]:
+                      for n in sorted(entries-{".h09-owner.json"})+[".h09-owner.json"]:
                           assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
-                          if n==".h08-owner.json":marker_matches()
+                          if n==".h09-owner.json":marker_matches()
                           os.unlink(n,dir_fd=f)
                       assert not os.listdir(f);os.fsync(f)
                       assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
@@ -2335,34 +2345,34 @@ jobs:
                   finally:os.close(f)
               finally:os.close(withfd)
               assert absent(box)
-              check=out/"h08-readback.json";pre=None if absent(check) else sh(exact(check,8192))
-              caps={**{f"h08-slot-{i}{s}.json":cap for i in range(1,3) for s,cap in (("",65536),("-cleanup",4096))},"h08-work.json":8192,"h08-time.json":4096}
+              check=out/"h09-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h09-slot-{i}{s}.json":cap for i in range(1,2) for s,cap in (("",65536),("-cleanup",4096))},"h09-work.json":8192,"h09-time.json":4096}
               survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
-              put(out/"h08-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+              put(out/"h09-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
           elif op=="final":
               # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
-              o,b,bind=owner();assert absent(box) and absent(out/"h08-diagnostic.json") and remaining()>120
-              wr=exact(out/"h08-stage-cleanup.json");s=json.loads(wr)
-              rb=exact(out/"h08-readback.json",8192);r=json.loads(rb)
-              surv={n:r["artifacts"][n] for n in ["h08-time.json","h08-work.json",*[f"h08-slot-{i}{suffix}.json" for i in range(1,3) for suffix in ("","-cleanup")]]}
+              o,b,bind=owner();assert absent(box) and absent(out/"h09-diagnostic.json") and remaining()>120
+              wr=exact(out/"h09-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h09-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h09-time.json","h09-work.json",*[f"h09-slot-{i}{suffix}.json" for i in range(1,2) for suffix in ("","-cleanup")]]}
               assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
               assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
-              docs={"h08-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h08-results.json":160000,"h08-work.json":8192}
-              for k in range(1,3):docs[f"h08-slot-{k}.json"]=65536;docs[f"h08-slot-{k}-cleanup.json"]=4096
+              docs={"h09-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h09-results.json":160000,"h09-work.json":8192}
+              for k in range(1,2):docs[f"h09-slot-{k}.json"]=65536;docs[f"h09-slot-{k}-cleanup.json"]=4096
               assert set(r["artifacts"])==set(docs)
               for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
               assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
-              put(out/"h08-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h08-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":2,"filtered":26,"slots":2,"cleanupConfirmed":True})
+              put(out/"h09-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h09-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":1,"filtered":15,"slots":1,"cleanupConfirmed":True})
           else:raise ValueError("invalid control phase")
-          H08_STAGE_CONTROL
-      - name: Confirm stage absence and seal H08 evidence
+          H09_STAGE_CONTROL
+      - name: Confirm stage absence and seal H09 evidence
         timeout-minutes: 1
         env:
-          H08_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          H09_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           umask 077
-          python3 -IS - final 1ad8726f5fba745c120715e0d4809a589142acd1ad46938bf705822dd26f4ada <<'H08_STAGE_CONTROL'
+          python3 -IS - final e3448aa6202c4f06c19b933298d079bed5ec08ccbd8141ea098aeea8de838c2a <<'H09_STAGE_CONTROL'
           """Trusted workflow literal, independent of removable stage. No repository imports."""
           import hashlib,json,math,os,re,stat,sys,time,tempfile
           from pathlib import Path
@@ -2370,7 +2380,7 @@ jobs:
           tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
           assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
           run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
-          assert os.environ["H08_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["H09_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
           assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
           D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
           def did(st):
@@ -2414,7 +2424,7 @@ jobs:
               elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
               return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
           def owner():
-              b=exact(out/"h08-stage-owner.json");o=json.loads(b)
+              b=exact(out/"h09-stage-owner.json");o=json.loads(b)
               assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
               assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
               return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
@@ -2423,17 +2433,17 @@ jobs:
               assert remaining()>22*60 and absent(box) and out.resolve()==out
               outID=did(os.lstat(out));os.mkdir(box,0o700)
               o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
-              put(box/".h08-owner.json",o);put(out/"h08-stage-owner.json",o)
-              assert exact(box/".h08-owner.json")==owner()[1]
+              put(box/".h09-owner.json",o);put(out/"h09-stage-owner.json",o)
+              assert exact(box/".h09-owner.json")==owner()[1]
               with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
-                  env.write("H08_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+                  env.write("H09_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
           elif op=="budget":
-              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h08-owner.json")==b
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h09-owner.json")==b
               job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
-              put(out/"h08-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+              put(out/"h09-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
           elif op=="close":
               # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
-              if absent(out/"h08-stage-owner.json"):
+              if absent(out/"h09-stage-owner.json"):
                   assert absent(box);sys.exit(0)
               o,b,bind=owner()
               withfd=os.open(tmp,D)
@@ -2441,9 +2451,9 @@ jobs:
                   f=os.open("cc-stage",D,dir_fd=withfd)
                   try:
                       assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
-                      assert exact(box/".h08-owner.json")==b
+                      assert exact(box/".h09-owner.json")==b
                       entries=set(os.listdir(f))
-                      assert ".h08-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h08-owner.json"}
+                      assert ".h09-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h09-owner.json"}
                       # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
                       for line in Path("/proc/self/mountinfo").read_text().splitlines():
                           mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
@@ -2454,13 +2464,13 @@ jobs:
                           return (s.st_dev,s.st_ino)
                       ids={n:fileid(n) for n in entries}
                       def marker_matches():
-                          m=os.open(".h08-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          m=os.open(".h09-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
                           with os.fdopen(m,"rb") as fh:
-                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h08-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h09-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
                       marker_matches()
-                      for n in sorted(entries-{".h08-owner.json"})+[".h08-owner.json"]:
+                      for n in sorted(entries-{".h09-owner.json"})+[".h09-owner.json"]:
                           assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
-                          if n==".h08-owner.json":marker_matches()
+                          if n==".h09-owner.json":marker_matches()
                           os.unlink(n,dir_fd=f)
                       assert not os.listdir(f);os.fsync(f)
                       assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
@@ -2468,49 +2478,47 @@ jobs:
                   finally:os.close(f)
               finally:os.close(withfd)
               assert absent(box)
-              check=out/"h08-readback.json";pre=None if absent(check) else sh(exact(check,8192))
-              caps={**{f"h08-slot-{i}{s}.json":cap for i in range(1,3) for s,cap in (("",65536),("-cleanup",4096))},"h08-work.json":8192,"h08-time.json":4096}
+              check=out/"h09-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h09-slot-{i}{s}.json":cap for i in range(1,2) for s,cap in (("",65536),("-cleanup",4096))},"h09-work.json":8192,"h09-time.json":4096}
               survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
-              put(out/"h08-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+              put(out/"h09-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
           elif op=="final":
               # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
-              o,b,bind=owner();assert absent(box) and absent(out/"h08-diagnostic.json") and remaining()>120
-              wr=exact(out/"h08-stage-cleanup.json");s=json.loads(wr)
-              rb=exact(out/"h08-readback.json",8192);r=json.loads(rb)
-              surv={n:r["artifacts"][n] for n in ["h08-time.json","h08-work.json",*[f"h08-slot-{i}{suffix}.json" for i in range(1,3) for suffix in ("","-cleanup")]]}
+              o,b,bind=owner();assert absent(box) and absent(out/"h09-diagnostic.json") and remaining()>120
+              wr=exact(out/"h09-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h09-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h09-time.json","h09-work.json",*[f"h09-slot-{i}{suffix}.json" for i in range(1,2) for suffix in ("","-cleanup")]]}
               assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
               assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
-              docs={"h08-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h08-results.json":160000,"h08-work.json":8192}
-              for k in range(1,3):docs[f"h08-slot-{k}.json"]=65536;docs[f"h08-slot-{k}-cleanup.json"]=4096
+              docs={"h09-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h09-results.json":160000,"h09-work.json":8192}
+              for k in range(1,2):docs[f"h09-slot-{k}.json"]=65536;docs[f"h09-slot-{k}-cleanup.json"]=4096
               assert set(r["artifacts"])==set(docs)
               for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
               assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
-              put(out/"h08-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h08-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":2,"filtered":26,"slots":2,"cleanupConfirmed":True})
+              put(out/"h09-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h09-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":1,"filtered":15,"slots":1,"cleanupConfirmed":True})
           else:raise ValueError("invalid control phase")
-          H08_STAGE_CONTROL
-      - name: Retain only bounded H08 evidence
+          H09_STAGE_CONTROL
+      - name: Retain only bounded H09 evidence
         timeout-minutes: 2
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: h08-evidence-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: h09-evidence-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/cc-viewer/harness.sha256
             ${{ runner.temp }}/cc-viewer/product
             ${{ runner.temp }}/cc-viewer/manifest.json
             ${{ runner.temp }}/cc-viewer/selectors.json
-            ${{ runner.temp }}/cc-viewer/h08-time.json
-            ${{ runner.temp }}/cc-viewer/h08-stage-owner.json
-            ${{ runner.temp }}/cc-viewer/h08-stage-cleanup.json
-            ${{ runner.temp }}/cc-viewer/h08-work.json
-            ${{ runner.temp }}/cc-viewer/h08-readback.json
-            ${{ runner.temp }}/cc-viewer/h08-slot-1.json
-            ${{ runner.temp }}/cc-viewer/h08-slot-1-cleanup.json
-            ${{ runner.temp }}/cc-viewer/h08-slot-2.json
-            ${{ runner.temp }}/cc-viewer/h08-slot-2-cleanup.json
-            ${{ runner.temp }}/cc-viewer/h08-results.json
-            ${{ runner.temp }}/cc-viewer/h08-verified.json
-            ${{ runner.temp }}/cc-viewer/h08-diagnostic.json
+            ${{ runner.temp }}/cc-viewer/h09-time.json
+            ${{ runner.temp }}/cc-viewer/h09-stage-owner.json
+            ${{ runner.temp }}/cc-viewer/h09-stage-cleanup.json
+            ${{ runner.temp }}/cc-viewer/h09-work.json
+            ${{ runner.temp }}/cc-viewer/h09-readback.json
+            ${{ runner.temp }}/cc-viewer/h09-slot-1.json
+            ${{ runner.temp }}/cc-viewer/h09-slot-1-cleanup.json
+            ${{ runner.temp }}/cc-viewer/h09-results.json
+            ${{ runner.temp }}/cc-viewer/h09-verified.json
+            ${{ runner.temp }}/cc-viewer/h09-diagnostic.json
           if-no-files-found: error
           retention-days: 7
 
