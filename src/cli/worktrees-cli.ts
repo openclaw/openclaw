@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Option, type Command } from "commander";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -17,6 +18,7 @@ import type {
   RemoveManagedWorktreeResult,
 } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { defaultRuntime } from "../runtime.js";
 import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -50,10 +52,31 @@ function mutateWorktree<T>(
       );
     },
   }).catch(async (error: unknown) => {
-    // An id that names no record is operator input, so its message is the human output.
     const { WorktreeRecordNotFoundError } = await import("../agents/worktrees/errors.js");
     if (error instanceof WorktreeRecordNotFoundError) {
       throwExpectedCliError(error.message);
+    }
+    if (method === "worktrees.remove") {
+      const { UnstagedWorkspacePathError } =
+        await import("../gateway/worker-environments/local-workspace-checkpoint.js");
+      const { isGatewayClientRequestError } = await import("../gateway/call.js");
+      const remote = collectNestedErrorCandidates(error).find(isGatewayClientRequestError);
+      if (
+        error instanceof UnstagedWorkspacePathError ||
+        (isRecord(remote?.details) && remote.details.code === "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE")
+      ) {
+        const { formatCliJsonFailure } = await import("./failure-output.js");
+        const message = formatCliJsonFailure(error).error.message;
+        throw new ExpectedCliError({
+          message,
+          humanOutput:
+            "A file or folder name prevents removal. Your pending changes are kept.\n" +
+            "Rename the unsupported entry in the workspace, then retry removal.\n" +
+            "Learn more: https://docs.openclaw.ai/concepts/managed-worktrees#snapshots-cleanup-and-restore",
+          machineOutput: message,
+          cause: error,
+        });
+      }
     }
     throw error;
   });
@@ -67,7 +90,6 @@ async function readExactStateRequest(filename: string | undefined) {
   const { exactStateRetirementSchema } =
     await import("../agents/worktrees/snapshot-exact-state-contract.js");
   try {
-    // Follow selected symlinks while refusing special files before owner admission can hang.
     const { buffer } = await readRegularFile({ filePath: realpathSync(filename) });
     return exactStateRetirementSchema.parse(JSON.parse(buffer.toString("utf8")));
   } catch (cause) {
@@ -160,7 +182,7 @@ export function registerWorktreesCli(program: Command): void {
               ? "missing (retirement candidate)"
               : record.removedAt
                 ? "restorable"
-                : "active",
+                : (record.gcProtection ?? "active"),
           })),
         }).trimEnd(),
       );
@@ -183,7 +205,6 @@ export function registerWorktreesCli(program: Command): void {
         repoRoot: string,
         opts: JsonOption & { name?: string; baseRef?: string; sourceProfile?: string[] },
       ) => {
-        // Match the service's physical symlink/.. resolution before yielding to admission.
         const target = realpathSync.native(repoRoot);
         const identity = statSync(target, { bigint: true });
         const input = {
@@ -226,9 +247,21 @@ export function registerWorktreesCli(program: Command): void {
     .argument("<id>", "Managed worktree id")
     .option("--force", "Remove even if snapshot creation fails", false)
     .addOption(
+      new Option(
+        "--retry-preserved",
+        "Retry a preserved checkout after repairing its cause",
+      ).conflicts("ifLossless"),
+    )
+    .addOption(
       new Option("--if-lossless", "Remove without force only when clean and published").conflicts(
         "force",
       ),
+    )
+    .addOption(
+      new Option(
+        "--owner-terminal-before <ms>",
+        "Require a terminal session owner idle before epoch milliseconds (at least 24 hours ago)",
+      ).implies({ ifLossless: true }),
     )
     .addOption(
       new Option(
@@ -240,21 +273,56 @@ export function registerWorktreesCli(program: Command): void {
     .action(
       async (
         id: string,
-        opts: JsonOption & { force?: boolean; ifLossless?: boolean; exactState?: string },
+        opts: JsonOption & {
+          force?: boolean;
+          ifLossless?: boolean;
+          ownerTerminalBefore?: string;
+          exactState?: string;
+          retryPreserved?: boolean;
+        },
       ) => {
+        const terminalBefore =
+          opts.ownerTerminalBefore === undefined
+            ? undefined
+            : parseStrictNonNegativeInteger(opts.ownerTerminalBefore);
+        if (
+          opts.ownerTerminalBefore !== undefined &&
+          (terminalBefore === undefined || terminalBefore > Date.now() - 24 * 60 * 60 * 1000)
+        ) {
+          throwExpectedCliError(
+            "--owner-terminal-before must be epoch milliseconds at least 24 hours ago.",
+          );
+        }
+        const ownerCleanup = terminalBefore === undefined ? undefined : { terminalBefore };
         const exactState = await readExactStateRequest(opts.exactState);
-        const result = await mutateWorktree<
-          RemoveManagedWorktreeResult & { cleanup?: ManagedWorktreeRunEndCleanup }
-        >(
+        const result = await mutateWorktree<RemoveManagedWorktreeResult>(
           "worktrees.remove",
           GATEWAY_SERVER_CAPS.WORKTREES_REMOVE_OWNER,
-          { id, force: opts.force, ifLossless: opts.ifLossless, exactState },
+          {
+            id,
+            force: opts.force,
+            ifLossless: opts.ifLossless,
+            ...(ownerCleanup ? { ownerCleanup } : {}),
+            exactState,
+            retryPreserved: opts.retryPreserved,
+          },
           async (service, guard) => {
             if (opts.ifLossless) {
-              const removed = await service.removeIfLossless(id, guard);
-              const cleanup = (await service.listRegistryRecords()).find(
-                (record) => record.id === id,
-              )?.runEndCleanup;
+              if (!ownerCleanup) {
+                const removed = await service.removeIfLossless(id, guard);
+                const cleanup = (await service.listRegistryRecords()).find(
+                  (record) => record.id === id,
+                )?.runEndCleanup;
+                return { removed, cleanup };
+              }
+              let cleanup: ManagedWorktreeRunEndCleanup | undefined;
+              const removed = await service.removeIfLossless(id, {
+                ...guard,
+                ownerCleanup,
+                onCleanup: (outcome) => {
+                  cleanup = outcome;
+                },
+              });
               return { removed, cleanup };
             }
             return service.remove({
@@ -263,18 +331,32 @@ export function registerWorktreesCli(program: Command): void {
               ...(exactState ? { exactState } : {}),
               reason: "manual-delete",
               allowSnapshotLoss: opts.force,
+              retryPreserved: opts.retryPreserved,
             });
           },
         );
+        if (result.preserved) {
+          if (opts.json) {
+            defaultRuntime.writeJson(result);
+          } else {
+            defaultRuntime.log(
+              terminalText`Preserved ${id}: ${result.preserved.reason}. After repair, retry with --retry-preserved.`,
+            );
+          }
+          const { exitCliAfterOutput } = await import("./one-shot-exit.js");
+          exitCliAfterOutput(defaultRuntime, 1);
+          return;
+        }
         if (opts.ifLossless) {
           const { removed, cleanup } = result;
+          const reason = ownerCleanup ? cleanup?.reason : undefined;
           if (opts.json) {
             defaultRuntime.writeJson({ removed, cleanup });
           } else {
             defaultRuntime.log(
               removed
                 ? terminalText`Removed ${id} without force.`
-                : terminalText`Retained ${id}: ${cleanup?.outcome ?? "cleanup not admitted"}.`,
+                : terminalText`Retained ${id}: ${reason ?? cleanup?.outcome ?? "cleanup not admitted"}.`,
             );
           }
           return;

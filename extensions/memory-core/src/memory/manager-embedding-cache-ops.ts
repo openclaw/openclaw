@@ -10,11 +10,11 @@ import type { MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-s
 import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import type { MemoryEmbeddingCacheRetireFence } from "./manager-embedding-cache-retire.js";
+import { buildMemoryEmbeddingBatches } from "./manager-embedding-policy.js";
 import {
   collectMemoryCachedEmbeddings,
   isValidMemoryEmbedding,
-} from "./manager-embedding-cache.js";
-import { buildMemoryEmbeddingBatches } from "./manager-embedding-policy.js";
+} from "./manager-embedding-vectors.js";
 import type {
   MemoryEmbeddingCacheEntry,
   MemoryEmbeddingCacheMutation,
@@ -61,8 +61,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     const unreferencedFirst = {
       identities: this.syncProviderGeneration?.identities ?? this.resolveProviderIndexIdentities(),
     };
-    // Deletion may fence new writes before close. Stop optional maintenance between
-    // batches so retiring a suspended rebuild only drains and releases its resources.
     while (
       !this.closing &&
       (await database.pruneEmbeddingCache(
@@ -74,11 +72,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     }
   }
 
-  /**
-   * After a successful publication, drop fenced cache rows whose exact vector the
-   * published memory index now serves. Optional cleanup: a failure is logged and never
-   * reaches publication or retry state.
-   */
   protected async retirePublishedEmbeddingCacheRows(
     fence: MemoryEmbeddingCacheRetireFence,
   ): Promise<void> {
@@ -111,9 +104,9 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     candidates: MemoryEmbeddingCacheCandidate[],
     generation: MemorySemanticProviderGeneration,
   ) {
+    this.cliSignal?.throwIfAborted();
     const hashes = candidates.map((candidate) => candidate.chunk.hash);
     const meta = generation.database.facts.meta;
-    // Only the published index can bind an alias to this vector space.
     const providerIdentities = generation.identities.filter(
       (identity, index) =>
         index === 0 ||
@@ -134,19 +127,18 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
         published.set(chunk.hash, [ref]);
       }
     }
-    // The read worker decodes each vector into 8 bytes per dimension under a bounded heap,
-    // so a rebuild reads whole hashes in pages instead of every published vector at once.
     const pageHashes = Math.max(
       1,
       Math.floor(
         CACHE_READ_PAGE_BYTES /
-          (8 *
+          (16 *
             (generation.embeddingDimensions ?? meta?.vectorDims ?? CACHE_READ_DEFAULT_DIMENSIONS)),
       ),
     );
     const uniqueHashes = [...published.keys()];
     const cached = new Map<string, number[]>();
     for (let start = 0; start < uniqueHashes.length; start += pageHashes) {
+      this.cliSignal?.throwIfAborted();
       const page = uniqueHashes.slice(start, start + pageHashes);
       const read = await generation.database.read(
         {
@@ -167,7 +159,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           }
         },
       );
-      // Cache hits and new batches must inhabit the same vector space during a sync.
+      this.cliSignal?.throwIfAborted();
       for (const [hash, embedding] of read) {
         if (isValidMemoryEmbedding(embedding, generation.embeddingDimensions)) {
           generation.embeddingDimensions ??= embedding.length;
@@ -203,6 +195,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     );
     let cursor = 0;
     for (const batchChunks of batches) {
+      this.cliSignal?.throwIfAborted();
       const batchCandidates = missingCandidates.slice(cursor, cursor + batchChunks.length);
       const inputs = batchChunks.map((chunk) => chunk.embeddingInput ?? { text: chunk.text });
       const hasStructuredInputs = inputs.some((input) => hasNonTextEmbeddingParts(input));
@@ -228,6 +221,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     mutation: MemoryEmbeddingCacheMutation,
   ): Promise<void> {
     await this.withPublishedDatabase(async () => {
+      this.cliSignal?.throwIfAborted();
       if (!this.canWriteEmbeddingCache(generation) || this.database !== generation.database) {
         return;
       }
@@ -241,7 +235,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           throw new Error("Memory database owner closed or changed before write admission");
         }
       };
-      // Rebuilds use a shadow index; cache writes retain the captured published owner.
       await generation.database.mutateEmbeddingCache(mutation, assertCurrent, () => {
         assertCurrent();
         return this.canWriteEmbeddingCache(generation);
@@ -265,8 +258,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     if (candidates.length === 0 || !this.canWriteEmbeddingCache(generation)) {
       return;
     }
-    // Validate the whole provider response before retaining any vectors. Index
-    // insertion can fail later, but must never leave a reusable malformed batch.
     const dimensions = generation.embeddingDimensions ?? embeddings[0]?.length;
     if (
       embeddings.length !== candidates.length ||
@@ -281,8 +272,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
             embedding.length !== generation.embeddingDimensions,
         )
       ) {
-        // Conflicting batches cannot share an identity's cache. Discard it so
-        // retries can recover after restart, using the declared size when available.
         await withMemoryWorkspaceLock(this.workspaceDir, async () => {
           try {
             await this.withGeneratedEmbeddingCacheWrite(generation, {
@@ -290,7 +279,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
               identities: generation.identities,
             });
           } finally {
-            // Worker admission can fail before its callback publishes this known conflict.
             generation.cacheWritesInvalidated = true;
           }
         });
@@ -328,8 +316,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
         if (candidate.source === "sessions" && !candidate.entry.sessionId) {
           continue;
         }
-        // Changed files may leave unused content-addressed vectors; normal cache eviction
-        // removes them. The publication worker still checks session tombstones.
         accepted.push({
           hash: candidate.chunk.hash,
           embedding: embeddings[index] ?? [],
@@ -349,8 +335,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           agentId: this.agentId,
           provider: { id: generation.provider.id, model: generation.provider.model },
           providerKey: generation.providerKey,
-          // Rebuilds reserve at most 2× maxEntries. Live completion/abort trims to
-          // the cap; retirement leaves this bounded cache for later admitted writes.
           maxEntries:
             this.cache.maxEntries === undefined
               ? undefined

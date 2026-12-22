@@ -2,12 +2,28 @@ export const GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY = "git.coauthor.organizati
 
 export type GitCoauthorIdentity = { name: string; email: string };
 
-/** Keep public-GitHub credit presentation aligned with the verified account’s commit address. */
 export function publicGitHubCoauthorEmail(accountId: number, login: string): string {
   return `${accountId}+${login}@users.noreply.github.com`;
 }
 
-/** A complete credit pair forms exactly one Git trailer, never another header or identity. */
+export function normalizeGitCoauthorName(value: unknown): string | undefined {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/u.test(value)) {
+    return undefined;
+  }
+  const name = value.trim();
+  return name && name.length <= 256 ? name : undefined;
+}
+
+export function normalizeGitCoauthorEmail(value: unknown): string | undefined {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}]/u.test(value)) {
+    return undefined;
+  }
+  const email = value.trim();
+  return email.length <= 254 && /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$/u.test(email)
+    ? email.toLowerCase()
+    : undefined;
+}
+
 export function normalizeGitCoauthorIdentity(value: unknown): GitCoauthorIdentity | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
@@ -15,32 +31,27 @@ export function normalizeGitCoauthorIdentity(value: unknown): GitCoauthorIdentit
   if (!("name" in value) || !("email" in value)) {
     return undefined;
   }
-  if (typeof value.name !== "string" || typeof value.email !== "string") {
-    return undefined;
-  }
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/u.test(value.name) || /[\p{Cc}\p{Cf}]/u.test(value.email)) {
-    return undefined;
-  }
-  const name = value.name.trim();
-  const email = value.email.trim();
-  if (
-    !name ||
-    name.length > 256 ||
-    email.length > 254 ||
-    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$/u.test(email)
-  ) {
-    return undefined;
-  }
-  return { name, email: email.toLowerCase() };
+  const name = normalizeGitCoauthorName(value.name);
+  const email = normalizeGitCoauthorEmail(value.email);
+  return name && email ? { name, email } : undefined;
 }
 
 export type GitCoauthorOrganizationIdentity = GitCoauthorIdentity & { policy: string };
 
-/** Bind imported metadata to the proxy mapping that admitted it, not merely its presence. */
+export const OCE_GIT_COAUTHOR_POLICY = "oce-git-coauthor:v1";
+
 export function gitCoauthorOrganizationPolicy(
   userHeader: string | undefined,
   mapping: { nameHeader: string; emailHeader: string; emailVerifiedHeader?: string },
 ): string {
+  if (
+    userHeader?.toLowerCase() === "x-occ-identity" &&
+    mapping.nameHeader.toLowerCase() === "x-occ-git-coauthor-name" &&
+    mapping.emailHeader.toLowerCase() === "x-occ-git-coauthor-email" &&
+    mapping.emailVerifiedHeader?.toLowerCase() === "x-occ-git-coauthor-email-verified"
+  ) {
+    return OCE_GIT_COAUTHOR_POLICY;
+  }
   return JSON.stringify(
     [userHeader, mapping.nameHeader, mapping.emailHeader, mapping.emailVerifiedHeader].map(
       (header) => header?.toLowerCase() ?? null,

@@ -9,107 +9,128 @@ sidebarTitle: "Devices, nodes, and approvals"
 doc-schema-version: 1
 ---
 
-RPC method families for device pairing and device tokens, node pairing and invoke, approvals, Control UI commands, and automation, skills, and tools.
+RPC methods for pairing devices and nodes, running commands on nodes, resolving approvals,
+controlling the Control UI, and scheduling automations.
 
 ## Device pairing and device tokens
 
-- `device.pair.list` returns pending and approved paired devices.
-- `device.pair.setupCode` creates a mobile setup code and, by default, a PNG QR data URL. It requires `operator.admin` and is intentionally omitted from advertised discovery. Current gateways include an opaque non-secret `setupId`, authoritative `expiresAtMs`, `setupCode`, optional `qrDataUrl`, `gatewayUrl`, the non-secret `auth` label, `urlSource`, and the issued `access` level (`full`, `limited`, or `node`). Older protocol-v4 gateways omit `setupId` and `expiresAtMs`, so separately shipped clients must treat those lifecycle fields as optional. The `setupId` is independent from the bootstrap credential and is not embedded in the setup code.
-- `device.pair.setupStatus` reconciles one setup credential the caller already issued (`{ setupId }`). It requires `operator.admin`, is omitted from advertised discovery, and returns either `{ completion }` after the credential-bearing response finishes or `{ deliveryUncertain }` when the bearer was retired but response delivery could not be confirmed. Both use the same non-secret payload as their corresponding events. When both fields are absent, the gateway holds no retained outcome for that `setupId`.
-- `device.pair.approve`, `device.pair.reject`, and `device.pair.remove` manage device-pairing records.
-- `device.pair.rename` assigns an operator label (`{ deviceId, label }`) that is preferred over the client-reported display name and survives device repair or re-approval.
-- `device.token.rotate` rotates a paired device token within its approved role and caller scope bounds.
-- `device.token.revoke` revokes a paired device token within its approved role and caller scope bounds.
+| Method                                                            | Use                                                                                               |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `device.pair.list`                                                | List pending and paired devices.                                                                  |
+| `device.pair.setupCode` (`operator.admin`)                        | Create a setup code for a mobile device, with a PNG QR code by default.                           |
+| `device.pair.setupStatus` (`operator.admin`)                      | Check what happened to a setup code: `{ setupId }`.                                               |
+| `device.pair.approve`, `device.pair.reject`, `device.pair.remove` | Manage pairing requests and paired devices.                                                       |
+| `device.pair.rename`                                              | Set a label: `{ deviceId, label }`. It replaces the device's own name and stays after re-pairing. |
+| `device.token.rotate`, `device.token.revoke`                      | Rotate or revoke a device token, within the device's role and the caller's scopes.                |
 
-The setup code embeds a short-lived bootstrap credential. Clients must not
-log or persist it beyond the pairing flow.
+`device.pair.setupCode` and `device.pair.setupStatus` are not in
+`hello-ok.features.methods`. `setupCode` returns:
 
-Pairing-scoped clients receive `device.pair.setup.completed` only after the
-exact setup handoff has delivered its credentials. Its payload is
-`{ setupId, deviceId, deviceName?, access, ts }`; it never includes the
-bootstrap credential or token-derived identifiers.
+| Field                     | Contents                                         |
+| ------------------------- | ------------------------------------------------ |
+| `setupCode`               | The code. It contains a short-lived credential.  |
+| `qrDataUrl`               | Optional QR code                                 |
+| `gatewayUrl`, `urlSource` | The Gateway address and where it came from       |
+| `auth`                    | A label for the auth method, not a secret        |
+| `access`                  | `full`, `limited`, or `node`                     |
+| `setupId`, `expiresAtMs`  | For tracking the code. Older Gateways omit them. |
 
-If the response closes before delivery can be confirmed, the gateway keeps
-the bearer retired and emits `device.pair.setup.deliveryUncertain` instead
-of success. The presenting client should offer the operator a path to inspect
-or remove the paired device and generate a new setup code.
+<Warning>
+Do not log the setup code or keep it after pairing.
+</Warning>
 
-The gateway records an uncertain outcome when it consumes the bearer, then
-promotes it to completion only after response delivery finishes. Operator
-event frames are best effort and drop for slow subscribers rather than
-closing their socket. A client that displayed a setup code must therefore
-call `device.pair.setupStatus` before presenting the code as expired.
-Outcomes are retained past the credential's own expiry.
+When the device finishes pairing, clients with `operator.pairing` receive
+`device.pair.setup.completed` with `{ setupId, deviceId, deviceName?, access, ts }`. If the
+Gateway cannot tell whether the device received its credentials, it sends
+`device.pair.setup.deliveryUncertain` instead. The code is then used up: let the operator
+check or remove the device, and create a new code.
+
+Events can be missed. Before you show a code as expired, call `device.pair.setupStatus`. It
+returns `{ completion }`, `{ deliveryUncertain }`, or neither when there is no result.
 
 ## Node pairing, invoke, and pending work
 
-- `node.pair.list`, `node.pair.approve`, `node.pair.reject`, and `node.pair.remove` cover node capability approvals. `node.pair.request` and `node.pair.verify` were removed in 2026.7 together with the standalone node pairing store; pending requests are created by the Gateway during node connects.
-- `node.list` and `node.describe` return known/connected node state.
-- `node.rename` updates a paired node label.
-- `node.invoke` forwards a command to a connected node.
-- `node.invoke.result` returns the result for an invoke request.
-  A node may return `NODE_NOT_READY` only when lifecycle cleanup prevented
-  execution, before calling a command handler or emitting progress. The
-  Gateway retries this rejection up to four times within the original invoke
-  deadline, rechecking the connection, pairing, and command authorization at
-  each dispatch. General `UNAVAILABLE` errors, disconnects, timeouts, and
-  failures after progress are not retried.
-- `mcp.tools.call.v1` is the headless node-host command for calling a configured node-local MCP tool. It is carried through `node.invoke`, requires the node to declare the command, and remains subject to pairing approval and `gateway.nodes.commands.deny`.
-- `node.event` carries node-originated events back into the gateway.
-- `node.pluginTools.update` is the only publication path for replacing the connected node's agent-visible plugin/MCP tool descriptors; `connect` params do not carry them.
-- `node.pending.pull` and `node.pending.ack` are the connected-node queue APIs.
-- `node.pending.enqueue` and `node.pending.drain` manage durable pending work for offline/disconnected nodes.
+| Method                                                                        | Use                                                                                       |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove` | Manage approval of node capabilities. The Gateway creates a request when a node connects. |
+| `node.list`, `node.describe`                                                  | Show known and connected nodes.                                                           |
+| `node.rename`                                                                 | Change a node's label.                                                                    |
+| `node.invoke`                                                                 | Run a command on a connected node.                                                        |
+| `node.invoke.result`                                                          | Node side: return the result.                                                             |
+| `node.event`                                                                  | Node side: send an event to the Gateway.                                                  |
+| `node.pluginTools.update`                                                     | Node side: replace the plugin and MCP tools the node offers to agents.                    |
+| `node.pending.pull`, `node.pending.ack`                                       | Node side: read and confirm queued work.                                                  |
+| `node.pending.enqueue`, `node.pending.drain`                                  | Queue work for an offline node.                                                           |
 
-Foreground actions queued through OpenClaw ID retain the requesting device's
-membership authority. A pull discards actions whose original membership is no
-longer current, while an ordinary socket disconnect preserves them. Requests
-bound to an agent run or an execution approval are not deferred to a later pull.
+- A node can return `NODE_NOT_READY` only if it did not start the command. The Gateway then retries up to four times within the original deadline. Other failures are not retried.
+- To call an MCP tool on a headless node, use `node.invoke` with the command `mcp.tools.call.v1`. The node must declare it, and pairing approval and `gateway.nodes.commands.deny` still apply.
+- Work queued by a person is dropped if they lose access before the node picks it up.
 
 ## Approval families
 
-- `approval.history` returns newest-first terminal approvals retained for 30 days for exec, plugin, and system-agent requests (scope `operator.approvals`). It supports cursor pagination plus an optional kind filter; pending approvals are not history rows. Treat each cursor as an opaque server token and return the exact value without padding, rewriting, or adding fields.
-- `approval.get` and `approval.resolve` are the kind-agnostic durable approval methods (scope `operator.approvals`). `approval.get` returns a sanitized pending or retained terminal projection with a stable `urlPath`; `approval.resolve` accepts the stored approval id, an explicit `kind`, and a decision, applies first-answer-wins resolution, and always returns the recorded result.
-- `exec.approval.request`, `exec.approval.get`, `exec.approval.list`, and `exec.approval.resolve` cover one-shot exec approval requests plus pending approval lookup/replay. They are protocol-boundary adapters over the same durable approval registry.
-- `exec.approval.waitDecision` waits on one pending exec approval and returns the final decision (or `null` on timeout).
-- `exec.approvals.get` and `exec.approvals.set` manage gateway exec approval policy snapshots.
-- `exec.approvals.node.get` and `exec.approvals.node.set` manage node-local exec approval policy via node relay commands.
-- `plugin.approval.request`, `plugin.approval.list`, `plugin.approval.waitDecision`, and `plugin.approval.resolve` cover plugin-defined approval flows.
+| Method                                                                                                       | Use                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `approval.get` (`operator.approvals`)                                                                        | Read one pending or finished approval of any kind, with a stable `urlPath`.                                                       |
+| `approval.resolve` (`operator.approvals`)                                                                    | Decide an approval by ID, `kind`, and decision. The first answer wins, and the recorded result is always returned.                |
+| `approval.history` (`operator.approvals`)                                                                    | List finished approvals from the last 30 days, newest first, with an optional kind filter. Return the cursor exactly as received. |
+| `exec.approval.request`, `exec.approval.get`, `exec.approval.list`, `exec.approval.resolve`                  | Command approvals only.                                                                                                           |
+| `exec.approval.waitDecision`                                                                                 | Wait for one decision. Returns `null` on timeout.                                                                                 |
+| `plugin.approval.request`, `plugin.approval.list`, `plugin.approval.waitDecision`, `plugin.approval.resolve` | Plugin approvals only.                                                                                                            |
+| `exec.approvals.get`, `exec.approvals.set`                                                                   | Read and write the exec approval policy on the Gateway.                                                                           |
+| `exec.approvals.node.get`, `exec.approvals.node.set`                                                         | Read and write the policy on a node.                                                                                              |
 
-Approval lookup, history, waits, and resolution retain their original device and
-account authority while storage work is pending. Disconnecting the socket alone does not cancel an admitted request.
-Revoking that authority before commit admission prevents the verdict and withholds
-approval details; the pending approval remains available to another authorized reviewer.
-A verdict that already committed remains recorded and settles its waiting action.
-Resolution replies do not wait for best-effort channel or push notifications after
-the decision is recorded. A slow or failed notification cannot reopen the approval
-or delay acknowledgement of its verdict.
+Disconnecting does not cancel a decision you already sent. If a reviewer loses access before
+the decision is recorded, the approval stays pending for another reviewer.
 
-`exec.approvals.get` accepts optional `expectedOwnerId`; `exec.approvals.set`
-accepts `file`, optional `baseHash`, and optional `expectedOwnerId`. Existing
-snapshots require the hash returned by `get`; a stale or missing hash refuses the
-save. For an absent snapshot, an omitted hash is accepted, but a supplied hash
-must match. The default local CLI always carries its observed hash. Both methods
-return the existing redacted snapshot (`path`, `exists`, `hash`, `file`) plus
-`resolvedDefaults`; omitted socket defaults retain their existing merge behavior.
+**Policy writes.** `exec.approvals.get` returns `path`, `exists`, `hash`, `file` (redacted),
+and `resolvedDefaults`. Send `file` and `baseHash` (that `hash`) to `exec.approvals.set`. A
+missing or outdated hash is refused when a policy exists. `expectedOwnerId` is optional. See
+[Local state owner routing](/gateway/protocol/versioning#local-state-owner-routing).
 
-Default local CLI reads and writes negotiate their separate
-[owner capabilities](/gateway/protocol/versioning#local-state-owner-routing)
-and send `expectedOwnerId`. Reading participates because it can initialize missing
-state. Existing RPC clients may omit the owner field; explicit Gateway and node
-targets retain their current transport and response contracts. This changes no
-exec policy, standing-grant, or execution-authorization semantics.
+**Evidence for reviewers.** Plugin requests can include `reviewEvidence` with the full
+details of the action. Read it with `approval.get` and `includeReviewEvidence: true` while
+the request is pending.
+
+**Approvals for invited participants.** When a session creator reviews an invited
+participant's tool call, the approval can also offer **Allow for this session**: the
+`allow-always` decision with the `participant-session-grant` scope. Only the Gateway can
+issue that scope. To see it, along with `hasReviewEvidence`:
+
+- send `includeParticipation: true` with `approval.get`, which also adds `canDecide`; or
+- advertise the `approval-review-evidence` capability, for events, lists, replies, and history.
+
+Without either, a pending request offers only **Allow once** and **Deny**.
 
 ## Control UI commands
 
-- `ui.command` lets an `operator.write` caller send typed layout and navigation commands to the requesting Control UI connection, which must advertise the `ui-commands` capability.
-- Commands cover pane split/close/focus, sidebar visibility, terminal/browser panel visibility and dock, and session navigation.
-- The Gateway derives the recipient from the authenticated request or the agent turn's captured browser target, never from the destination session. Other connections keep their current view. A missing or disconnected requester fails with `UNAVAILABLE`; there is no broadcast fallback.
-- Standalone callers that relied on legacy broadcast delivery must initiate these actions from a Control UI connection or a turn started there. A standalone call without a browser target no longer controls connected dashboards.
+`ui.command` (`operator.write`) sends layout and navigation commands: split, close, or focus
+panes, show or hide the sidebar, the terminal and browser panels, and session navigation.
+
+The command goes only to the Control UI connection that made the request or started the agent
+turn. That connection must advertise the `ui-commands` capability. If it is gone, the call
+fails with `UNAVAILABLE`.
 
 ## Automation, skills, and tools
 
-- Automation: `wake` schedules an immediate or next-heartbeat wake text injection; `cron.get`, `cron.list`, `cron.status`, `cron.add`, `cron.update`, `cron.remove`, `cron.run`, `cron.runs` manage scheduled work; `cron.bind` records the current incarnation of a key-only job's parent conversation and accepts only an owner agent turn in that conversation.
-- `cron.run` enqueues a manual run and acknowledges with `{ ok: true, enqueued: true, runId }`. Pass `waitTimeoutMs` to hold the response until that run records its outcome: the acknowledgement then also carries `run`, the same entry `cron.runs` returns for that `runId`, or `finished: true` when the run ended but its history is not visible to the caller. If the wait ends first, neither is set and the run continues. Agent-runtime callers get the plain acknowledgement immediately for main-session jobs and jobs that run in their own session, because those runs start only after the calling turn.
-- `cron.runs` accepts an optional non-empty `runId` filter so clients can follow one queued manual run without racing against other history entries for the same job.
-- `cron.runs` defaults to `view: "full"`. The Control UI requests `view: "summary"` to omit `diagnostics`, `delivery`, and `failureNotificationDelivery` from each entry. Summary pages retain full summaries, status, usage, and run/session links. Search still matches diagnostic text and delivery channels, and filtering, visibility, totals, and pagination are unchanged.
-- Skills and tools: `commands.list`, `skills.*`, `tools.catalog`, `tools.effective`, `tools.invoke`. See [Operator helper methods](/gateway/protocol/operator-methods#operator-helper-methods).
+| Method                                                                          | Use                                                                                                          |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `wake`                                                                          | Send text to the agent now or with the next heartbeat.                                                       |
+| `cron.get`, `cron.list`, `cron.status`                                          | Read scheduled jobs.                                                                                         |
+| `cron.add`, `cron.update`, `cron.remove`                                        | Change scheduled jobs. `cron.add` can omit `name`; the Gateway then derives one from the prompt.             |
+| `cron.run`                                                                      | Start a job now.                                                                                             |
+| `cron.runs`                                                                     | Read run history. Filter with `runId`.                                                                       |
+| `cron.bind`                                                                     | Bind a job to its current parent conversation. Only the owner's agent turn in that conversation can call it. |
+| `commands.list`, `skills.*`, `tools.catalog`, `tools.effective`, `tools.invoke` | See [Operator helper methods](/gateway/protocol/operator-methods#operator-helper-methods).                   |
+
+`cron.run` returns `{ ok: true, enqueued: true, runId }` immediately. Add `waitTimeoutMs` to
+wait for the outcome:
+
+- `run` holds the finished run, as in `cron.runs`.
+- `finished: true` without `run` means the run ended but you may not see its history.
+- Neither field means the wait ended first. The run continues.
+
+An agent that starts a job in its own or the main session gets the immediate answer, because
+the job starts after the current turn.
+
+`cron.runs` accepts `view: "summary"`, which omits `diagnostics`, `delivery`, and
+`failureNotificationDelivery`. The default is `"full"`.

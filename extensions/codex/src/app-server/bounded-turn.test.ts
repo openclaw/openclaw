@@ -3,6 +3,7 @@ import path from "node:path";
 import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, expect, it, vi } from "vitest";
+import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import { runBoundedCodexAppServerTurn } from "./bounded-turn.js";
 import {
   codexModel,
@@ -75,6 +76,48 @@ function runRestricted(
 ) {
   return runTurn(fake.factory, { requireNoExternalCapabilities: true, ...params });
 }
+
+it("retires an unsettled shared thread start after the caller's cancellation grace", async () => {
+  const started = createDeferred<void>();
+  const results: Record<string, unknown> = wireResults();
+  const harness = createClientHarness({
+    onWrite: (line, send) => {
+      const request = JSON.parse(line) as { id: number; method: string };
+      if (request.method === "thread/start") {
+        started.resolve();
+        return;
+      }
+      send({ id: request.id, result: results[request.method] });
+    },
+  });
+  const controller = new AbortController();
+  vi.spyOn(shared, "getLeasedSharedCodexAppServerClient").mockResolvedValue(harness.client);
+  vi.spyOn(shared, "readCodexAppServerClientHome").mockReturnValue(process.cwd());
+  const retire = vi.spyOn(shared, "retireSharedCodexAppServerClientIfCurrent");
+  const release = vi.spyOn(shared, "releaseLeasedSharedCodexAppServerClient");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const run = runTurn(createClientFactory().factory, {
+    privateClientScope: ["fixture"],
+    signal: controller.signal,
+    timeoutMs: 60_000,
+  }).catch((error: unknown) => error);
+  try {
+    await started.promise;
+    controller.abort(new Error("fixture cancellation"));
+    await vi.advanceTimersByTimeAsync(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS - 1);
+    expect(release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(retire).toHaveBeenCalledWith(harness.client);
+    expect(release).toHaveBeenCalledWith(harness.client);
+    await expect(run).resolves.toMatchObject({
+      message: "codex app-server isolated completion turn aborted",
+    });
+  } finally {
+    vi.useRealTimers();
+    harness.emitExit();
+    await run;
+  }
+});
 
 it("preserves mandatory hooks in a private tool-free turn", async () => {
   const fake = createClientFactory({
@@ -207,7 +250,10 @@ it.each([
     });
     await expect(runRestricted(fake)).rejects.toMatchObject({
       ...(status === undefined ? {} : { status }),
-      message: status === 429 ? expect.stringContaining("subscription usage limit") : message,
+      message:
+        status === 429
+          ? expect.stringContaining(`Codex reported a usage or quota limit. ${message}`)
+          : message,
     });
   },
 );

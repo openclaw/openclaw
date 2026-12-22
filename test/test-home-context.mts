@@ -17,7 +17,6 @@ export function resolveTestCorepackHome(env: NodeJS.ProcessEnv, home = os.homedi
   );
 }
 
-/** Installed browser binaries, like Corepack, are tooling rather than application state. */
 export function resolveTestBrowserCache(env: NodeJS.ProcessEnv, home: string): string | undefined {
   const explicit =
     env.PLAYWRIGHT_BROWSERS_PATH ??
@@ -26,7 +25,6 @@ export function resolveTestBrowserCache(env: NodeJS.ProcessEnv, home: string): s
   if (explicit) {
     return explicit;
   }
-  // Playwright's registry resolves this default at import time, before worker setup.
   const cache =
     process.platform === "darwin"
       ? path.join(home, "Library", "Caches")
@@ -38,7 +36,6 @@ export function resolveTestBrowserCache(env: NodeJS.ProcessEnv, home: string): s
   return cache === undefined ? undefined : path.join(cache, "ms-playwright");
 }
 
-/** Invocation selection data, never consent to load profiles or stage credentials. */
 export function writeTestHomeSource(namespace: string, sourceHome: string): void {
   const context = JSON.stringify({ version: 1, home: path.join(namespace, "home"), sourceHome });
   if (!path.isAbsolute(sourceHome) || Buffer.byteLength(context) > MAX_CONTEXT_BYTES) {
@@ -47,7 +44,6 @@ export function writeTestHomeSource(namespace: string, sourceHome: string): void
   fs.writeFileSync(path.join(namespace, CONTEXT_FILE), context, { flag: "wx", mode: 0o600 });
 }
 
-/** Only initial live-aware setup uses the launch source; nested fixture homes stay local. */
 export function readTestHomeSource(env: NodeJS.ProcessEnv): string | undefined {
   const home = env.HOME;
   const namespace = env.TMPDIR;

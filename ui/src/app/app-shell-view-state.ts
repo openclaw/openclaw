@@ -1,4 +1,4 @@
-import { isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
+import { isSettingsTakeover, pageTitleForRoute, sidebarViewForPage } from "../app-navigation.ts";
 import {
   isSessionRouteId,
   pluginTabForLocation,
@@ -10,15 +10,20 @@ import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { SettingsSidebarFallbackProps } from "../components/settings-sidebar-lazy.tsx";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-dock-width.ts";
+import { sectionListsItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
+import { isPluginPromptLink } from "../pages/plugins/route-data.ts";
 import { isTemplatesAvailable } from "../pages/templates/availability.ts";
+import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navigation-sections.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { OutboxStoreRuntime } from "./app-shell-gateway.ts";
 import type { ShellLazyOverlayHost } from "./app-shell-lazy-view.tsx";
+import { isFirstUseRoute } from "./app-shell-navigation.ts";
 import type { ShellViewCallbacks } from "./app-shell-view-callbacks.ts";
 import type { ApplicationRuntime } from "./bootstrap.ts";
 import { canGoBackInNativeEmbed } from "./browser.ts";
@@ -28,9 +33,14 @@ import {
   isMobileNavLayout,
   shouldFloatShellHeader,
   shouldMergeChatChrome,
+  usesBrowserDrawer,
 } from "./mobile-nav-layout.ts";
 import type { NativeHistoryState } from "./native-web-chrome.ts";
 import { isNativeEmbedHost, nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
+import {
+  nextNavigationAutoCollapse,
+  type NavigationAutoCollapse,
+} from "./navigation-auto-collapse.ts";
 import {
   floatingSidebarAttentionVisible,
   navigationSurfaceIsHidden,
@@ -41,11 +51,12 @@ import {
 import { readGatewayOperatorAccess } from "./operator-access.ts";
 import {
   isCustodianPanelAvailable,
+  isBrowserPanelSurfaceAvailable,
   isDesktopPanelAvailable,
   isHomePanelAvailable,
 } from "./panel-availability.ts";
-import { resolveProfileAppearancePrefs } from "./server-prefs-profile.ts";
 import { NAV_WIDTH_MAX, normalizeCatalogOpenTarget } from "./settings.ts";
+import { shellContentStyle } from "./shell-content-style.ts";
 import type { ShellLayoutOwner } from "./shell-layout-owner.ts";
 import { currentThemeBranding } from "./theme-branding.ts";
 
@@ -56,10 +67,13 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   terminalPanel?: HTMLElement & { readonly available?: boolean };
   readonly shellRevision: () => number;
   readonly navigationRevision: () => number;
+  readonly viewportRevision: () => number;
   readonly runtime: ApplicationRuntime | undefined;
   readonly activeSessionKey: string;
   readonly custodianMinimizeRequestId: number;
+  readonly firstUse: boolean;
   readonly desktopNavigationExpanded: boolean;
+  readonly navigationAutoCollapse: NavigationAutoCollapse;
   readonly nativeHistoryState: () => NativeHistoryState;
   readonly navDrawerOpen: boolean;
   readonly initialConnectionPending: boolean;
@@ -70,14 +84,16 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   settingsSearchQuery: string;
   readonly storedOutboxes: ReturnType<OutboxStoreRuntime["read"]> | undefined;
   readonly viewCallbacks: ShellViewCallbacks;
+  readonly browserRestoreWidth: number;
+  readonly finishBrowserRestore: () => void;
   readonly workspaceChromeVisible: boolean;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
   readonly handleNativeNewSession: () => void;
   nativeNavCollapsed(): boolean;
+  fitNavigationToContent(contentWidth: number): void;
   readonly openPalette: () => void;
   refreshControlUi: () => Promise<boolean>;
   invalidate(): void;
-  resizeNavigation(splitRatio: number): void;
   readonly toggleNavigationSurface: (trigger?: HTMLElement) => void;
 }
 
@@ -97,7 +113,6 @@ export function readShellView(host: ShellViewHost) {
   const navigationSnapshot = context.navigation.snapshot;
   const overlaySnapshot = context.overlays.snapshot;
   const controlUiRefreshRequired = overlaySnapshot.controlUiRefreshRequired;
-  // Chat owns the live panes beneath its retained route island.
   const historyRecovering = (host.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? []).some(
     (pane) => pane.conversationPresented && pane.historyRecovering,
   );
@@ -107,8 +122,6 @@ export function readShellView(host: ShellViewHost) {
     historyRecovering,
   );
   const presentationScope = gatewayPresentationScope(context.gateway);
-  // Cold hello can paint the shell before recovery finishes. Suppress that brief
-  // startup feedback, but keep admitted warm-boot chrome stable through reconnect.
   const initialConnection =
     !runtime.warmBoot &&
     !presentationScope.readyOnce &&
@@ -120,10 +133,13 @@ export function readShellView(host: ShellViewHost) {
   const desktopPanelAvailable = isDesktopPanelAvailable(gatewaySnapshot);
   const homePanelAvailable = isHomePanelAvailable(context.gateway);
   const custodianPanelAvailable = isCustodianPanelAvailable(context.gateway);
-  const activeRoute = host.routeState.routeId ?? "chat";
+  const activeRoute =
+    host.routeState.routeId === "plugins" &&
+    isPluginPromptLink(host.routeState.location, context.basePath)
+      ? "new-session"
+      : (host.routeState.routeId ?? "chat");
   const sessionRoute = isSessionRouteId(activeRoute);
   const reloadRequired = gatewaySnapshot.phase === "reload-required";
-  // Plugin tabs share one route; the URL picks the active item.
   const activePluginRef =
     activeRoute === "plugin"
       ? pluginTabRefFromSearch(
@@ -132,6 +148,11 @@ export function readShellView(host: ShellViewHost) {
           context.basePath,
         )
       : null;
+  const activePluginKey = pluginPageKeyForRoute(
+    activeRoute,
+    activePluginRef ? pluginTabKey(activePluginRef) : undefined,
+    gatewaySnapshot.hello?.controlUiTabs ?? [],
+  );
   const workboardLayout =
     activeRoute === "workboard" ||
     (activePluginRef !== null &&
@@ -141,8 +162,6 @@ export function readShellView(host: ShellViewHost) {
           tab.id === activePluginRef.id &&
           tab.placement === "route:workboard",
       ));
-  // Onboarding renders without any navigation chrome, so the settings takeover
-  // must not reserve its sidebar column (the grid would stay off-center).
   const nativeEmbed = isNativeEmbedHost();
   const initialGatewayConnection = host.initialConnectionPending;
   const embedSettingsRoot = nativeEmbed && activeRoute === "settings";
@@ -160,8 +179,6 @@ export function readShellView(host: ShellViewHost) {
       activeRoute === "cron");
   const settingsTakeover = settingsRoute && !host.onboardingMode && !nativeEmbed;
   const onboarding = host.onboardingMode;
-  const memoryImportActive = onboarding && activeRoute !== "custodian";
-  // Drawer motion invalidates only the bindings that read its presentation.
   const navDrawerOpen = () => {
     host.navigationRevision();
     return host.navDrawerOpen && !onboarding && !nativeEmbed;
@@ -170,18 +187,14 @@ export function readShellView(host: ShellViewHost) {
   const nativeWebChrome = isNativeWebChromeHost() && !nativeEmbed;
   const mergedChatChrome =
     !initialGatewayConnection &&
+    !host.routeState.routeFailed &&
     shouldMergeChatChrome({
       mobileNavLayout,
       routeId: activeRoute,
       onboarding,
     });
   const floatingHeader =
-    !nativeEmbed &&
-    shouldFloatShellHeader({
-      mobileNavLayout,
-      routeId: initialGatewayConnection ? "connection" : activeRoute,
-      onboarding,
-    });
+    !nativeEmbed && !mergedChatChrome && shouldFloatShellHeader({ mobileNavLayout, onboarding });
   const backTarget =
     floatingHeader && settingsTakeover
       ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
@@ -192,18 +205,45 @@ export function readShellView(host: ShellViewHost) {
         host.shellNavigation.navigate(routeId, location);
       }
     : undefined;
-  // Drawer navigation always opens expanded; the tab's desktop collapse state
-  // stays in memory for when the viewport returns to the desktop layout.
-  // Settings needs expanded navigation, so the collapse state pauses there too.
+  const pageSidebar = sidebarViewForPage(
+    activeRoute,
+    Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),
+  );
+  const navPageHidden =
+    !nativeEmbed &&
+    !onboarding &&
+    !settingsTakeover &&
+    (pageSidebar === undefined ||
+      (pageSidebar === "automations" && !sectionListsItems("automations")));
+  const browserRestoreWidth =
+    !sessionRoute &&
+    !nativeEmbed &&
+    host.workspaceChromeVisible &&
+    ((!gatewayConnected &&
+      !gatewaySnapshot.offlineStable &&
+      (!presentationScope.readyOnce || gatewaySnapshot.phase === "connecting")) ||
+      isBrowserPanelSurfaceAvailable(gatewaySnapshot))
+      ? host.browserRestoreWidth
+      : 0;
+  const autoCollapsed =
+    browserRestoreWidth && !mobileNavLayout
+      ? nextNavigationAutoCollapse(
+          host.navigationAutoCollapse,
+          window.innerWidth -
+            navigationSnapshot.navWidth -
+            NAVIGATION_RAIL_WIDTH -
+            rightDockWidthWithBrowser(browserRestoreWidth),
+          navigationSnapshot.navCollapsed,
+        ).collapsed
+      : host.navigationAutoCollapse.collapsed && (!sessionRoute || hasSessionRightDock());
   const navCollapsed = () =>
     !nativeEmbed &&
-    navigationSnapshot.navCollapsed &&
+    (navigationSnapshot.navCollapsed || autoCollapsed || navPageHidden) &&
     !host.desktopNavigationExpanded &&
     !navDrawerOpen() &&
     !settingsTakeover;
   const railAvailable = !nativeEmbed && !onboarding && (!settingsTakeover || !mobileNavLayout);
   const railWidth = railAvailable ? NAVIGATION_RAIL_WIDTH : 0;
-  // Settings replaces the adjacent sidebar without moving the desktop reading surface.
   const expandedNavWidth =
     navigationSnapshot.navWidth +
     (settingsTakeover && !mobileNavLayout ? NAVIGATION_RAIL_WIDTH : railWidth);
@@ -223,8 +263,6 @@ export function readShellView(host: ShellViewHost) {
       onboarding,
       compact: mergedChatChrome,
     });
-  // A route query is navigation input, not an owner record. Let it override the
-  // live selection only after the roster proves that agent exists.
   const requestedRouteAgentId = host.shellNavigation.newSessionRouteAgentId();
   const routeAgentId = requestedRouteAgentId ? normalizeAgentId(requestedRouteAgentId) : null;
   const routeAgentIsKnown =
@@ -239,44 +277,48 @@ export function readShellView(host: ShellViewHost) {
     method: "sessions.create",
     params: {},
     sessionScope: true,
+    missingScopeReasonKey: "sessionsView.createPermissionDenied",
   });
   const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
-  const workspacePluginsEnabled = activeRoute !== "plugins" && activeRoute !== "plugin-settings";
+  const workspacePluginsEnabled =
+    activeRoute !== "plugins" &&
+    activeRoute !== "plugin-settings" &&
+    !isFirstUseRoute(host.routeState);
   const uiSettings = context.theme.settings;
-  // Unknown profile preferences are not absence. Keep the first shell paint
-  // image-free so a saved None choice cannot download artwork before hydration.
-  const profileId = gatewaySnapshot.selfUser?.id;
-  const backgroundReady =
-    gatewayConnected &&
-    (!profileId ||
-      resolveProfileAppearancePrefs(context.gateway.connection.gatewayUrl, profileId) !== null);
-  // The new-session draft shares the chat layout: full-height pane that owns
-  // its scrolling and pins the composer dock to the bottom.
   const chatLikeRoute = sessionRoute || activeRoute === "new-session" || activeRoute === "systems";
   const sidebarProperties = {
+    newSessionInRail: usesBrowserDrawer(mobileNavLayout),
     connectionPending: initialGatewayConnection,
     basePath: context.basePath,
     activeRouteId: activeRoute,
     router: runtime.router,
-    activePluginTabId: activePluginRef ? pluginTabKey(activePluginRef) : "",
+    activePluginTabId: activePluginKey ?? "",
     enabledRouteIds:
       isTemplatesAvailable(context.runtimeConfig.state) === true
         ? APP_ROUTE_IDS
         : APP_ROUTE_IDS.filter((routeId) => routeId !== "templates"),
-    sessionKey: host.routeState.sessionRouteNotice ? "" : host.activeSessionKey,
+    sessionKey: sessionRoute ? (host.routeState.renderedSessionKey ?? "") : host.activeSessionKey,
     connected: gatewayConnected,
+    communityInviteAllowed: host.shellNavigation.communityInviteAllowed,
     connectionStatus,
     footerControlsOverlap: host.shellLayout.footerControlsOverlap,
     storedOutboxes: host.storedOutboxes,
     terminalAvailable,
     catalogOpenTarget: normalizeCatalogOpenTarget(uiSettings.catalogOpenTarget),
-    canPairDevice: gatewayConnected && operatorAccess.canAdmin,
     sidebarEntries: navigationSnapshot.sidebarEntries,
     get navigationVisible() {
       return !navigationSurfaceHidden();
     },
     get navigationCollapsed() {
       return navCollapsed();
+    },
+    get sidebarAlongsidePage() {
+      return (
+        !nativeEmbed && !mobileNavLayout && !navCollapsed() && !onboarding && !settingsTakeover
+      );
+    },
+    get navigationCollapsedByChoice() {
+      return (navigationSnapshot.navCollapsed || autoCollapsed) && !host.desktopNavigationExpanded;
     },
     sidebarAgentsMode: uiSettings.sidebarAgentsMode ?? "chip",
     sidebarLiveActivity: uiSettings.sidebarLiveActivity !== false,
@@ -296,13 +338,17 @@ export function readShellView(host: ShellViewHost) {
       : undefined,
     onOpenNewSession: callbacks.requestOpenNewSession,
     onUpdateSidebarEntries: callbacks.updateSidebarEntries,
-    onPairMobile: callbacks.openDevicePairSetup,
     onNavigate: host.shellNavigation.navigate,
   };
   const embedNavigation =
     nativeEmbed && !(nativeEmbedHost()?.surface === "conversation" && activeRoute === "chat");
   const collapsedControls = () =>
-    !nativeEmbed && navCollapsed() && !onboarding && !settingsTakeover && !mobileNavLayout;
+    !nativeEmbed &&
+    navCollapsed() &&
+    !navPageHidden &&
+    !onboarding &&
+    !settingsTakeover &&
+    !mobileNavLayout;
   const shellConnectionStatus = !nativeEmbed && !initialConnection ? connectionStatus : null;
   const gatewayStatus: GatewayStatusProps = {
     kind: shellConnectionStatus ?? (!nativeEmbed && gatewayConnected ? "connected" : null),
@@ -312,14 +358,14 @@ export function readShellView(host: ShellViewHost) {
       : 0,
     onRetry: callbacks.retryGateway,
   };
-  // The floating refresh notice takes the badge's place below the phone header.
+  const refreshNoticeVisible = controlUiRefreshRequired && !initialGatewayConnection;
+  const chromeGatewayStatus = refreshNoticeVisible
+    ? { ...gatewayStatus, kind: null }
+    : gatewayStatus;
   const mobileGatewayStatus = () =>
-    mobileNavLayout &&
-    !navDrawerOpen() &&
-    !nativeEmbed &&
-    !controlUiRefreshRequired &&
-    !initialGatewayConnection
-      ? gatewayStatus
+    refreshNoticeVisible ||
+    (mobileNavLayout && !navDrawerOpen() && !nativeEmbed && !initialGatewayConnection)
+      ? chromeGatewayStatus
       : null;
   const floatingUpdateCard = {
     get navigationSurfaceHidden() {
@@ -330,11 +376,15 @@ export function readShellView(host: ShellViewHost) {
     compact: mergedChatChrome && !controlUiRefreshRequired,
     statusBanner: overlaySnapshot.updateStatusBanner,
     updateRun: overlaySnapshot.updateRun,
-    refreshRequired: controlUiRefreshRequired && !initialGatewayConnection,
+    refreshRequired: refreshNoticeVisible,
     onRefresh: host.refreshControlUi,
     onNavigate: host.shellNavigation.navigate,
   };
+  const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
   const settingsSidebarProps: SettingsSidebarFallbackProps = {
+    get embeddedPluginTitle() {
+      return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
+    },
     presentation: nativeEmbed ? (embedSettingsRoot ? "embed-list" : "embed-page") : "sidebar",
     activeRouteId: activeRoute,
     pluginTabs: gatewaySnapshot.hello?.controlUiTabs?.filter((tab) => tab.placement === "settings"),
@@ -362,10 +412,26 @@ export function readShellView(host: ShellViewHost) {
     canAdmin: operatorAccess.canAdmin,
     nativeDeviceSettings: context.nativeDeviceSettings,
   };
+  const readOnlyConfigNotice =
+    runtime.readOnlyConfig &&
+    uiSettings.dismissedReadOnlyConfigNotice !== JSON.stringify(runtime.readOnlyConfig)
+      ? runtime.readOnlyConfig
+      : undefined;
   return {
+    readOnlyConfigNotice,
     nowMs: Date.now(),
     routeReady: host.routeState.routeId !== undefined || host.routeState.routeFailed,
     initialGatewayConnection,
+    browserRestoreWidth,
+    contentStyle: shellContentStyle({
+      newSession: activeRoute === "new-session",
+      mobileNavLayout,
+      floatingHeader,
+      nativeWebChrome,
+      readOnlyConfigNotice: Boolean(readOnlyConfigNotice),
+      browserRestoreWidth,
+      sessionRoute,
+    }),
     workspaceChromeVisible: host.workspaceChromeVisible,
     context,
     runtime,
@@ -380,19 +446,19 @@ export function readShellView(host: ShellViewHost) {
     desktopPanelAvailable,
     homePanelAvailable,
     custodianPanelAvailable,
+    firstUse: host.firstUse,
     activeRoute,
     workboardLayout,
     sessionRoute,
     workbenchRoute:
       !host.routeState.routeFailed &&
-      !host.routeState.sessionRouteNotice &&
+      host.routeState.renderedSessionKey !== null &&
       isSessionRouteId(host.routeState.routeId),
     reloadRequired,
     nativeEmbed,
     embedSettings,
     settingsTakeover,
     onboarding,
-    memoryImportActive,
     get navDrawerOpen() {
       return navDrawerOpen();
     },
@@ -405,16 +471,21 @@ export function readShellView(host: ShellViewHost) {
       if (initialGatewayConnection) {
         return t("connection.workspace.header");
       }
-      // The brand alone: "Ask OpenClaw" has no centered room beside History's three-button pill.
+      if (host.routeState.routeFailed && !host.routeState.routeId) {
+        return "";
+      }
       return activeRoute === "custodian"
         ? currentThemeBranding().brandName
-        : pageTitleForRoute(activeRoute, context.nativeDeviceSettings?.snapshot, () =>
-            pluginPageLabel(context, host.routeState.location),
+        : pageTitleForRoute(
+            activeRoute,
+            context.nativeDeviceSettings?.snapshot,
+            registeredPluginTitle,
           );
     },
     get navCollapsed() {
       return navCollapsed();
     },
+    navPageHidden,
     railAvailable,
     railWidth,
     expandedNavWidth,
@@ -424,7 +495,6 @@ export function readShellView(host: ShellViewHost) {
     get floatingAttentionVisible() {
       return floatingAttentionVisible();
     },
-    // Only the visible desktop divider needs viewport geometry.
     get shellWidth() {
       return Math.max(globalThis.innerWidth || 0, NAV_WIDTH_MAX);
     },
@@ -432,7 +502,6 @@ export function readShellView(host: ShellViewHost) {
     newSessionDisabledReason,
     workspacePluginsEnabled,
     uiSettings,
-    backgroundReady,
     chatLikeRoute,
     sidebarProperties,
     embedNavigation,
@@ -441,6 +510,7 @@ export function readShellView(host: ShellViewHost) {
     },
     shellConnectionStatus,
     gatewayStatus,
+    chromeGatewayStatus,
     get mobileGatewayStatus() {
       return mobileGatewayStatus();
     },

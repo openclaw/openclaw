@@ -224,8 +224,6 @@ export async function registerSynologyWebhookRoute(params: {
           // SAFETY: Routing and inbound preparation only read the host-validated config snapshot.
           const currentCfg = rt.config.current() as OpenClawConfig;
 
-          // The Chat API user_id (for sending) may differ from the webhook
-          // user_id (used for sessions/pairing). Use chatUserId for API calls.
           const sendUserId = msg.chatUserId ?? msg.from;
           const route = rt.channel.routing.resolveAgentRoute({
             cfg: currentCfg,
@@ -238,8 +236,6 @@ export async function registerSynologyWebhookRoute(params: {
             channel: CHANNEL_ID,
             accountId: account.accountId,
             peer: { kind: "direct", id: msg.from },
-            // Synology Chat supports multiple independent accounts on one gateway.
-            // Keep direct-message sessions isolated per account and user.
             dmScope: "per-account-channel-peer",
             identityLinks: currentCfg.session?.identityLinks,
           });
@@ -386,7 +382,6 @@ export async function registerSynologyWebhookRoute(params: {
         try {
           await ingress.stop();
         } finally {
-          // A replacement route may already own this key; never delete its cleanup.
           if (activeRouteCleanups.get(routeKey) === cleanup) {
             activeRouteCleanups.delete(routeKey);
           }

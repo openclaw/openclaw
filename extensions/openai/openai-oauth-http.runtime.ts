@@ -1,12 +1,13 @@
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 
+export const OPENAI_CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+
 export async function withOpenAIOAuthResponse<T>(
   request: Parameters<typeof fetchWithSsrFGuard>[0],
   consume: (response: Response) => Promise<T>,
 ): Promise<T> {
   const { response, release } = await fetchWithSsrFGuard(request);
   try {
-    // Keep the guarded transport alive through bounded reads and owner validation.
     return await consume(response);
   } finally {
     await release();

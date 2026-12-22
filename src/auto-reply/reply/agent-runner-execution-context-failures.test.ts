@@ -1,10 +1,8 @@
 import { assert, expect, it } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
-import type { TemplateContext } from "../templating.js";
 import {
   setupAgentRunnerExecutionTestState,
-  GENERIC_RUN_FAILURE_TEXT,
   makeTestModel,
   getExecuteAgentTurnForTest,
   createFollowupRun,
@@ -55,8 +53,9 @@ it.each([
   });
 
   assert(result.kind === "final");
-  expect(result.payload.text).toContain("kept this conversation mapped to the current session");
-  expect(result.payload.text).toContain("fresh session or using a model");
+  expect(result.payload.text).toBe(
+    "⚠️ OpenClaw couldn’t shorten this chat enough to continue. The chat is still in the same session.\n\nSwitch to a model that can handle more chat history before sending another message.",
+  );
   expectRecordFields(requireRecord(getReplyPayloadMetadata(result.payload), "reply metadata"), {
     deliverDespiteSourceReplySuppression: true,
   });
@@ -66,34 +65,54 @@ it.each([
   expect(state.updateSessionStoreMock).not.toHaveBeenCalled();
 });
 
-it("uses structured FailoverError context_overflow over non-overflow message text", async () => {
-  state.isLikelyContextOverflowErrorMock.mockReturnValue(false);
-  state.runEmbeddedAgentMock.mockRejectedValueOnce(
-    new FailoverError("provider rejected the request payload", {
+const shorterMessage = " If your message is long, try a shorter version.";
+const checkConversation = " Check the conversation for completed work before trying again.";
+
+it.each([
+  { chatType: "direct", toolStarted: false, suffix: shorterMessage },
+  { chatType: "group", toolStarted: false, suffix: shorterMessage },
+  { chatType: "direct", toolStarted: true, suffix: checkConversation },
+  { chatType: "group", toolStarted: true, suffix: checkConversation },
+] as const)(
+  "explains structured overflow in a $chatType chat (tool started: $toolStarted)",
+  async ({ chatType, toolStarted, suffix }) => {
+    state.isLikelyContextOverflowErrorMock.mockReturnValue(false);
+    const error = new FailoverError("provider rejected the request payload", {
       reason: "context_overflow",
       provider: "anthropic",
       model: "claude",
-    }),
-  );
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+      if (toolStarted) {
+        params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
+      }
+      throw error;
+    });
+    const { replyOperation, failMock } = createMockReplyOperation();
+    const followupRun = createFollowupRun();
+    followupRun.providerFailureAudience = "member";
 
-  const result = await executeAgentTurn(
-    createMinimalRunAgentTurnParams({
-      sessionCtx: {
-        Provider: "telegram",
-        Surface: "telegram",
-        ChatType: "direct",
-        MessageSid: "msg",
-      } as unknown as TemplateContext,
-    }),
-  );
+    const result = await executeAgentTurn(
+      createMinimalRunAgentTurnParams({
+        followupRun,
+        replyOperation,
+        sessionCtx: {
+          Provider: "matrix",
+          Surface: "matrix",
+          ChatType: chatType,
+          MessageSid: "msg",
+        },
+      }),
+    );
 
-  assert(result.kind === "final");
-  expect(result.payload.text).toBe(
-    "⚠️ Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.",
-  );
-  expect(result.payload.text).not.toBe(GENERIC_RUN_FAILURE_TEXT);
-  expect(result.payload.text).not.toContain("provider rejected the request payload");
-});
+    assert(result.kind === "final");
+    expect(result.payload).toMatchObject({
+      isError: true,
+      text: `⚠️ This chat has more information than the model can accept at once.${suffix}`,
+    });
+    expect(failMock).toHaveBeenCalledWith("run_failed", error);
+  },
+);
 
 it("uses the built-in compaction failure hint when the fallback candidate throws", async () => {
   state.isCompactionFailureErrorMock.mockReturnValue(true);
@@ -122,5 +141,5 @@ it("uses the built-in compaction failure hint when the fallback candidate throws
   const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
 
   assert(result.kind === "final");
-  expect(result.payload.text).toContain("fresh session or using a model");
+  expect(result.payload.text).toContain("Switch to a model that can handle more chat history");
 });

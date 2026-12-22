@@ -508,7 +508,7 @@ function readIssueComments(repo, pr, route) {
   );
 }
 
-function writerLogin(host) {
+export function writerLogin(host) {
   let response;
   let status = 0;
   try {

@@ -3,8 +3,9 @@ export function normalizeSmsPhoneNumber(raw: string): string {
     .trim()
     .replace(/^(?:sms|twilio-sms):/i, "")
     .trim();
-  if (!trimmed) {
-    return "";
+  // A sender ID such as "A4520123456" is not a phone number; dropping its letters would make it one.
+  if (!trimmed || /\p{L}/u.test(trimmed)) {
+    return trimmed;
   }
   const withPlus = trimmed.startsWith("+") ? trimmed : `+${trimmed}`;
   return withPlus.replace(/[^\d+]/g, "");

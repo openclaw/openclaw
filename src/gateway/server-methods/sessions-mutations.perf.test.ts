@@ -24,6 +24,7 @@ import {
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -141,9 +142,9 @@ test.for([
       if (noop) {
         respond.mockImplementation(() => projected.resolve());
       }
-      const request = sessionMutationHandlers[
-        count === 1 ? "sessions.patch" : "sessions.patchMany"
-      ]!({
+      const method = count === 1 ? "sessions.patch" : "sessions.patchMany";
+      const request = sessionMutationHandlers[method]!({
+        req: { type: "req", id: "archived-metadata", method },
         params:
           count === 1
             ? { key: keys[0], ...patch }
@@ -255,7 +256,7 @@ function isWholeSessionStoreProjection(normalizedSql: string): boolean {
   );
 }
 
-test.each([{ pinned: true }, { label: "Renamed" }, { label: " Taken " }])(
+test.each([{ color: "purple" }, { label: "Renamed" }, { label: " Taken " }])(
   "sessions.patch %j avoids transcript-worker startup, unrelated hydration, and host ACP reads",
   async (patch) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -297,9 +298,12 @@ test.each([{ pinned: true }, { label: "Renamed" }, { label: " Taken " }])(
       const thinkingReads = vi.spyOn(thinking, "resolveThinkingProfile");
       try {
         await sessionMutationHandlers["sessions.patch"]!({
+          req: { type: "req", id: "patch-session", method: "sessions.patch" },
           params: { key: targetKey, ...patch },
           respond,
-          context: createSessionMutationContext(),
+          context: createSessionMutationContext({
+            agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+          }),
           client: humanClient(),
         } as never);
         expect(historyLane.pool.getSnapshot().workersCreated).toBe(historyWorkers.workersCreated);
@@ -326,11 +330,11 @@ test.each([{ pinned: true }, { label: "Renamed" }, { label: " Taken " }])(
         expect(respond.mock.calls[0]?.[1]).toMatchObject({
           resolved: { runtimeSelectionLocked: true, agentRuntime: { id: "acpx" } },
         });
-        expect(target).toHaveProperty("label" in patch ? "label" : "pinnedAt");
+        expect(target).toHaveProperty("label" in patch ? "label" : "color");
       }
       expect(
         loadSessionEntry(sessionScope("agent:main:single-patch-unrelated-0")),
-      ).not.toHaveProperty("pinnedAt");
+      ).not.toHaveProperty("color");
     });
   },
 );
@@ -363,7 +367,6 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
 
     const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
     const statements = trackReads(database);
-    // Calibrate the host SQL observer through the synchronous compatibility reader.
     loadTranscriptEventsSync(scopeFor(targets[0]!));
     expect(statements.counts["transcript-full-hydration"]).toBe(1);
     statements.counts["transcript-full-hydration"] = 0;
@@ -386,9 +389,17 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
       }
       return originalExec(sql);
     });
+    const targetKeys = new Set(targets.map(({ key }) => key));
+    const publications = new Map<string, number>();
+    const unsubscribe = sessionChanges.subscribe((change) => {
+      if ("sessionKey" in change && targetKeys.has(change.sessionKey)) {
+        publications.set(change.sessionKey, (publications.get(change.sessionKey) ?? 0) + 1);
+      }
+    });
     try {
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
+        req: { type: "req", id: "archive-sessions", method: "sessions.patchMany" },
         params: { targets, patch: { archived: true } },
         respond,
         context: createSessionMutationContext({}, undefined, {
@@ -406,10 +417,11 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
         "whole-store-projection": 0,
         "transcript-full-hydration": 0,
       });
-      // One admitted worker transaction owns the batch; the caller never waits in SQLite.
       expect(hostTransactions).toEqual([]);
       expect(workerGrants).toEqual(["transaction", "commit"]);
+      expect(publications).toEqual(new Map(targets.map(({ key }) => [key, 1])));
     } finally {
+      unsubscribe();
       admissionSpy.mockRestore();
       execSpy.mockRestore();
       statements.restore();

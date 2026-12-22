@@ -90,7 +90,6 @@ suite.define(() => {
         { name: "portrait", width: 390, height: 844, theme: "dark" },
         { name: "wide-phone", width: 430, height: 932, theme: "light" },
         { name: "small-phone", width: 320, height: 568, theme: "dark" },
-        // A resized content viewport exercises the layout used above a soft keyboard.
         { name: "keyboard", width: 390, height: 480, theme: "dark" },
         { name: "landscape", width: 844, height: 390, theme: "dark" },
       ] as const) {
@@ -123,7 +122,6 @@ suite.define(() => {
         const device = page.locator("#new-session-where-trigger");
         const deviceBox = (await device.boundingBox())!;
         if (state.width <= 768) {
-          // Phone placement pickers each own a full row above the writing surface.
           expect(deviceBox.width).toBe(targetBox!.width);
         } else {
           expect(deviceBox.width).toBeLessThanOrEqual(targetBox!.width / 2);
@@ -154,12 +152,13 @@ suite.define(() => {
         }
       };
       await composer.fill("");
-      expect(await page.locator(".new-session-page__start-submit").isDisabled()).toBe(true);
+      const talk = surface.getByRole("button", { name: "Tap to talk", exact: true });
+      await expect.poll(() => talk.isVisible()).toBe(true);
+      expect(await talk.isEnabled()).toBe(true);
       await capture("empty");
       await page.locator("#new-session-where-trigger").tap();
       const destination = page.locator("#new-session-where-popover");
       await destination.waitFor();
-      // Near the bottom of a phone the list must take the roomier side, not scroll.
       const list = destination.locator(".new-session-page__environment-list");
       await expect.poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
       await capture("menu", [destination]);
@@ -231,35 +230,31 @@ suite.define(() => {
       await capture("closed");
       const action = page.getByRole("link", { name: "New session", exact: true });
       expect(await action.count()).toBe(0);
-      // Mouse hover can reveal the sliding drawer's tooltip, which owns the first Escape.
       await navigationDrawerToggle(page).tap();
       await waitForMobileSidebarDrawerOpen(page);
       expect(await page.locator(".header-new-session:visible").count()).toBe(0);
-      const drawerAction = page
-        .locator(".shell-nav")
-        .getByRole("link", { name: "New session", exact: true });
-      expect(await drawerAction.count()).toBe(1);
+      const headerAction = page.locator(".sidebar-session-toolbar .sidebar-new-session");
+      const railAction = page.locator(".sidebar-rail .sidebar-new-session");
+      expect(await headerAction.isVisible()).toBe(true);
+      expect(await railAction.isVisible()).toBe(true);
+      const drawerAction = route === "chat" ? headerAction : railAction;
       expect(await drawerAction.getAttribute("href")).toBe("/new?agent=research");
       const box = await drawerAction.boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-      expect(await page.locator(".sidebar-rail .sidebar-new-session").isVisible()).toBe(true);
       if (route === "new") {
-        // The drawer moves focus after rendering; Escape must not reach the departing text field.
         await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
         await page.keyboard.press("Escape");
         await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
         expect(await page.locator(".new-session-page__message").inputValue()).toBe(draft);
-        // Without a topbar action on New Session, the drawer owns reopening it.
         await navigationDrawerToggle(page).tap();
         await waitForMobileSidebarDrawerOpen(page);
       }
-      await action.tap();
+      await drawerAction.tap();
       await waitForControlUiRoute(page, { routeId: "new-session", search: "?agent=research" });
       const composer = page.locator(".new-session-page__message");
       await composer.waitFor();
-      // New Session is the action's destination, so its header omits the action.
       expect(await page.locator(".new-session-page .mobile-header__capsule a").count()).toBe(0);
       if (route === "chat") {
         await expect
@@ -267,7 +262,6 @@ suite.define(() => {
           .toBe(true);
         await page.keyboard.type(draft);
       }
-      // Reopening the current composer keeps its draft instead of resetting it.
       expect(await composer.inputValue()).toBe(draft);
       await capture("composer");
       const picker = page.locator(".new-session-page__select--agent openclaw-agent-select");
@@ -285,11 +279,9 @@ suite.define(() => {
       const header = page.locator(".new-session-page .agent-chat__header--mobile");
       await header.waitFor();
       expect(await page.locator(".topbar").isVisible()).toBe(false);
-      // The draft bar carries no visible title; it stays named for assistive tech.
       expect(await header.locator(".mobile-header__title").isVisible()).toBe(false);
       expect(await header.getAttribute("aria-label")).toBe("New session");
 
-      // Everything the top bar offered stays one tap away.
       await header.locator(".mobile-header__search").tap();
       await page.locator("openclaw-command-palette [role='dialog']").first().waitFor();
       await page.keyboard.press("Escape");
@@ -299,7 +291,6 @@ suite.define(() => {
       await page.keyboard.press("Escape");
       await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
 
-      // Draft and incognito live in the capsule; toggling never moves its edge.
       expect(await page.locator(".new-session-page__incognito-rail").count()).toBe(0);
       const capsule = header.locator(".mobile-header__capsule");
       const incognito = capsule.locator(".new-session-page__incognito-toggle");
@@ -383,7 +374,6 @@ suite.define(() => {
       const pendingPlace = await place();
       await gateway.resolveDeferred("sessions.create");
       await pending.waitFor({ state: "detached" });
-      // Draft, pending and admitted headers present one control, and nothing moves between them.
       expect([draft, pendingAppearance]).toEqual(Array(2).fill(await appearance()));
       expect([draftPlace, pendingPlace]).toEqual(Array(2).fill(await place()));
     });

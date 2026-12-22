@@ -14,9 +14,10 @@ import { runVitestShutdownCommand } from "../../test/helpers/vitest-shutdown-com
 import { assertTestHomeSelection } from "../../test/test-home-policy.mts";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 
-// Shared external-plugin fixture for the reload continuation product entries.
 export const PLUGIN = "send-continuation-proof";
 export const TOOL = "send_continuation_probe";
+export const RELOAD_PRODUCT_FIXTURE_URL = new URL(import.meta.url);
+export const RELOAD_SEND_CONTINUATION_SCENARIOS = ["resume", "followup", "failed-reload"] as const;
 
 export type InputItem = {
   type?: string;
@@ -36,7 +37,6 @@ export function output(
   return value ? (JSON.parse(value) as Record<string, unknown>) : undefined;
 }
 
-// External loader fixture: observable tool/hooks only; no task or reload implementation.
 export async function writePlugin(
   root: string,
   hooks: string,
@@ -80,7 +80,6 @@ export async function writePlugin(
   );
 }
 
-/** Keep both product entries on the same prebound child and shutdown owner. */
 export async function definePluginReloadProductTest(
   options: {
     name: string;
@@ -88,6 +87,7 @@ export async function definePluginReloadProductTest(
     testFile: string;
     loadScenarios: () => Promise<unknown>;
     relayOutput?: boolean;
+    timeoutMs?: number;
   },
   assertResult: (result: {
     code: number;
@@ -117,15 +117,12 @@ export async function definePluginReloadProductTest(
       }),
       path.dirname(databasePath),
     );
-    // No Gateway/handoff consumer is imported before this qualification.
     await options.loadScenarios();
     return;
   }
   const lifetime = createFixtureLifetime();
-  // Compilation is module preparation; the prebound child owns product effects.
   const nodeExecPath = resolveTestNodeExecPath();
   const fixtureWorkers = createVitestWorkerRun(process.env, undefined, "runtime", nodeExecPath);
-  // A failed fixture drain retains worker claims; dispose only after successful cleanup.
   afterAll(async () => {
     await lifetime.cleanup();
     await fixtureWorkers.dispose();
@@ -136,7 +133,7 @@ export async function definePluginReloadProductTest(
     await fixtureWorkers.dispose();
     throw error;
   }
-  it(options.name, async ({ signal }) =>
+  it(options.name, { timeout: options.timeoutMs }, async ({ signal }) =>
     lifetime.run(async () => {
       const root = lifetime.createTempDir(options.prefix);
       const handoff = path.join(root, "handoff");
@@ -146,9 +143,19 @@ export async function definePluginReloadProductTest(
       const guard = writePrivateUpdateHandoffChildGuard(binding.databasePath, handoff);
       const home = path.join(root, "home");
       fsSync.mkdirSync(home, { mode: 0o700 });
+      const noProxy = [
+        process.env.no_proxy ?? process.env.NO_PROXY,
+        "127.0.0.1",
+        "localhost",
+        "::1",
+      ]
+        .filter(Boolean)
+        .join(",");
       const env = withRuntimePreload(
         guard({
           ...process.env,
+          NO_PROXY: noProxy,
+          no_proxy: noProxy,
           HOME: home,
           USERPROFILE: home,
           TMPDIR: root,
@@ -158,8 +165,6 @@ export async function definePluginReloadProductTest(
         binding.preloadPath,
       );
       assertTestHomeSelection(env, "hermetic");
-      // POSIX strict mode and the existing Windows Job owner join descendants,
-      // pipes and resource claims. The portable fallback is not an extinction receipt.
       if (process.platform === "win32") {
         const [{ isSupported }, { resolveManagedWindowsJobEntrypointUrl }] = await Promise.all([
           import("@openclaw/proc-safe/windows-job"),

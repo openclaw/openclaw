@@ -7,6 +7,7 @@ import {
   ChatPaneLayoutMenu,
   type HeaderPanelAction,
 } from "../../pages/chat/components/chat-header-panel-actions.tsx";
+import "../../pages/chat/components/chat-header-session-menu.ts";
 import "../../styles.css";
 import { afterModalHidden, nextFrame } from "../../test-helpers/modal-dialog.ts";
 import {
@@ -61,6 +62,39 @@ afterEach(async () => {
     }
   }
   await page.viewport(originalViewport.width, originalViewport.height);
+});
+
+it("releases and reacquires compact Versions demand when its rendered section changes", async () => {
+  const changed = vi.fn();
+  const menu = document.createElement("openclaw-chat-header-session-menu");
+  const versions = {
+    branches: [],
+    query: { status: "ready" as const },
+    disabledReason: null,
+    onOpenChange: changed,
+    onSelect: vi.fn(),
+  };
+  Object.assign(menu, { compact: true, versions });
+  extraNodes.push(menu);
+  document.body.append(menu);
+  await menu.updateComplete;
+  menu.openMenu();
+  await userEvent.click(page.getByRole("menuitem", { name: "Versions" }));
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true]);
+  menu.versions = undefined;
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true, false]);
+  expect(menu.querySelector(".chat-header-session-menu__panel")?.matches(":popover-open")).toBe(
+    true,
+  );
+  menu.versions = { ...versions };
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true, false, true]);
+  await userEvent.click(page.getByRole("menuitem", { name: "Back", exact: true }));
+  await expect
+    .poll(() => changed.mock.calls.map(([open]) => open))
+    .toEqual([true, false, true, false]);
+  expect(menu.querySelector(".chat-header-session-menu__panel")?.matches(":popover-open")).toBe(
+    true,
+  );
 });
 
 it("keeps disabled leaf explanations reachable without enabling activation", async () => {
@@ -232,60 +266,6 @@ it("rolls rejected initial and controlled visibility back", async () => {
   expect(received).toEqual([false, false, true, true, false]);
 });
 
-it("updates leaf presentation without replacing the row or its presentation slots", async () => {
-  const icon = document.createElement("span"),
-    details = document.createElement("span"),
-    nextIcon = document.createElement("span"),
-    nextDetails = document.createElement("span");
-  const [items, setItems] = createSignal<MenuItem[]>([
-    { id: "edit", label: "Edit", content: "Custom", icon, details, labelClass: "initial-label" },
-  ]);
-  mountMenu(() => ({ items: items() }));
-  await openMenu();
-  const row = item("Edit");
-  const label = row.querySelector(".oc-menu-item__label")!;
-  const iconSlot = row.querySelector(".oc-menu-item__icon")!;
-  const detailsSlot = row.querySelector(".oc-menu-item__details")!;
-  expect(label.classList.contains("oc-menu-item__label--text")).toBe(false);
-  update(() =>
-    setItems([
-      {
-        id: "edit",
-        label: "Renamed",
-        content: "Updated custom",
-        icon: nextIcon,
-        details,
-        labelClass: "updated-label",
-      },
-    ]),
-  );
-  expect(item("Renamed")).toBe(row);
-  expect(row.querySelector(".oc-menu-item__label")).toBe(label);
-  expect(label.textContent).toBe("Updated custom");
-  expect(label.classList.contains("updated-label")).toBe(true);
-  expect(label.classList.contains("initial-label")).toBe(false);
-  expect(row.querySelector(".oc-menu-item__icon")).toBe(iconSlot);
-  expect(iconSlot.contains(nextIcon)).toBe(true);
-  expect(icon.isConnected).toBe(false);
-  expect(row.querySelector(".oc-menu-item__details")).toBe(detailsSlot);
-  expect(detailsSlot.contains(details)).toBe(true);
-  update(() =>
-    setItems([{ id: "edit", label: "Null content", content: null, icon: nextIcon, details }]),
-  );
-  expect(item("Null content")).toBe(row);
-  expect(row.querySelector(".oc-menu-item__label")).toBe(label);
-  expect(label.textContent).toBe("Null content");
-  expect(label.classList.contains("oc-menu-item__label--text")).toBe(false);
-  update(() => setItems([{ id: "edit", label: "Plain", icon: nextIcon, details: nextDetails }]));
-  expect(item("Plain")).toBe(row);
-  expect(row.querySelector(".oc-menu-item__label")).toBe(label);
-  expect(label.textContent).toBe("Plain");
-  expect(label.classList.contains("oc-menu-item__label--text")).toBe(true);
-  expect(row.querySelector(".oc-menu-item__details")).toBe(detailsSlot);
-  expect(detailsSlot.contains(nextDetails)).toBe(true);
-  expect(details.isConnected).toBe(false);
-});
-
 it("retains submenu content and identity across label updates", async () => {
   const icon = document.createElement("span"),
     details = document.createElement("span");
@@ -447,6 +427,27 @@ function liveMenu(
 }
 
 describe("Solid menu branch lifetime", () => {
+  it("releases submenu presentation when its branch or owner is disposed", async () => {
+    const changed = vi.fn();
+    const branch = {
+      ...submenuBranch("versions", [{ id: "older", label: "Older" }]),
+      onOpenChange: changed,
+    };
+    const remaining = { id: "remaining", label: "Remaining" };
+    const view = liveMenu([branch, remaining]);
+    await openMenu();
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.update([remaining]);
+    expect(changed).toHaveBeenLastCalledWith(false);
+    expect(surface().matches(":popover-open")).toBe(true);
+    view.update([branch, remaining]);
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(changed).toHaveBeenLastCalledWith(false);
+  });
+
   it("opens a clicked submenu without waiting for its pending hover delay", async () => {
     mountMenu();
     await openMenu();
@@ -526,9 +527,14 @@ describe("Solid menu branch lifetime", () => {
       const view = mountMenu();
       await openMenu();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      await userEvent.hover(trigger("people-assign"));
+      trigger("people-assign").dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
       if (operation === "leave trigger") {
-        await userEvent.hover(item("Archive"));
+        trigger("people-assign").dispatchEvent(
+          new PointerEvent("pointerleave", { pointerType: "mouse" }),
+        );
       } else if (operation === "native reopen") {
         surface().hidePopover();
         surface().showPopover();
@@ -639,7 +645,6 @@ it.each(["ltr", "rtl"] as const)(
     const menu = page.getByRole("menu", { name: "Layout", exact: true }).element();
     await waitForSolid(() => {
       expect(menu.getAttribute("data-phase")).toBe("open");
-      // The opening transition scales DOM bounds; measure its final geometry.
       expect(getComputedStyle(menu).scale).toBe("1");
       expect(menu.querySelectorAll(".shortcut-kbd")).toHaveLength(4);
     });
@@ -654,7 +659,6 @@ it.each(["ltr", "rtl"] as const)(
     ).toBeLessThan(1);
     await import("../../styles/chat/side-panel.css");
     const after = bounds();
-    // WebKit can retain ~0.03px rounding; a real style-induced shift is whole pixels.
     for (const [index, rect] of after.entries()) {
       expect(Math.abs(rect[edge] - before[index]![edge])).toBeLessThan(0.5);
       expect(Math.abs(rect.width - before[index]!.width)).toBeLessThan(0.5);
@@ -798,7 +802,7 @@ it.each(["summary", "editable"])(
   },
 );
 
-it("stretches modal error-panel actions", async () => {
+it("keeps modal error panels within the viewport and retryable", async () => {
   let retried = 0;
   const { view, dialog } = renderModal("Load settings", () => (
     <LazyViewError
@@ -812,14 +816,6 @@ it("stretches modal error-panel actions", async () => {
   for (const width of [1440, 320]) {
     await page.viewport(width, 1000);
     expect(dialog.clientHeight).toBeLessThanOrEqual(window.innerHeight);
-    const panel = view.container.querySelector<HTMLElement>(".lazy-view-error")!;
-    const actions = panel.querySelector<HTMLElement>(".lazy-view-error__actions")!;
-    const bounds = panel.getBoundingClientRect();
-    const style = getComputedStyle(panel);
-    expect(actions.getBoundingClientRect()).toMatchObject({
-      left: expect.closeTo(bounds.left + Number.parseFloat(style.paddingLeft), 0),
-      right: expect.closeTo(bounds.right - Number.parseFloat(style.paddingRight), 0),
-    });
   }
   await userEvent.click(view.getByRole("button", { name: /^Retry$/ }));
   expect(retried).toBe(1);

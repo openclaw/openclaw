@@ -18,7 +18,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { SpawnInitiation } from "../spawn-initiation.js";
 import { getSpawnBrokerAdmission } from "./admission.js";
 import { waitForBrokerChildCompletion } from "./child-completion.js";
 import {
@@ -34,7 +33,17 @@ import {
   type BrokerCommandRequest as Request,
 } from "./commands.js";
 import { BrokerFileReads } from "./file-reads.js";
-import { BrokerIpcAdmissionError, createBrokerReceiver, createBrokerSender } from "./ipc.js";
+import type {
+  AttachmentBrokerHost,
+  SpawnBrokerHost,
+  SpawnBrokerHostOptions,
+} from "./host-contract.js";
+import {
+  BrokerIpcAdmissionError,
+  createBrokerReceiver,
+  createBrokerSender,
+  type BrokerSpawnInitiation,
+} from "./ipc.js";
 import {
   childCapacityError,
   type BrokerAdmission,
@@ -54,23 +63,33 @@ import {
 import {
   SPAWN_BROKER_STARTUP_TIMEOUT_MS,
   spawnBrokerStartupNowMs,
-  type BrokerBootstrap,
+  createBrokerBootstrap,
   type BrokerResourceRequest,
   type BrokerResourceResponse,
 } from "./resource-protocol.js";
 
-export type { BrokerNativeResourceLease } from "./resource-host.js";
+export type { SpawnBrokerHost };
 
 const RESTART_DELAYS = [100, 250, 500, 1000, 2000];
 const MAX_BOOTSTRAP_BYTES = 1024;
+type HostRequest =
+  | BrokerRequest
+  | Buffer
+  | Exclude<BrokerResourceRequest, { type: "resource-attach" }>;
 
-export class SpawnBrokerHost {
+class BrokerHost implements SpawnBrokerHost {
   private readonly unregisterExitCleanup: () => void;
   readonly entryPath: string;
   private readonly workerUrl: URL;
   private readonly runInContext = AsyncLocalStorage.snapshot();
   private process: ChildProcess | undefined;
-  private sendMessage: ReturnType<typeof createBrokerSender> | undefined;
+  private sendMessage:
+    | ((
+        message: HostRequest,
+        handle?: SendHandle,
+        initiateSpawn?: BrokerSpawnInitiation,
+      ) => Promise<void>)
+    | undefined;
   private readiness = createDeferredCore();
   private available = false;
   private hasBeenReady = false;
@@ -94,8 +113,7 @@ export class SpawnBrokerHost {
   private readonly cleanups = new Set<ReturnType<typeof terminateLostBrokerChild>>();
   private readonly cleanupErrors: Error[] = [];
   private readonly resourceClaims: BrokerResourceClaims | undefined;
-  private readonly resourceDirectory: string | undefined;
-  private readonly resourceAuthority: { endpoint: string; secret: string } | undefined;
+  private readonly resourceAuthority: ReturnType<typeof createNativeResourceAuthority> | undefined;
   private startupDeadline = 0;
   private serviceStartup: (() => void) | undefined;
   private markNativeReady: ((pid: number, generation: number) => void) | undefined;
@@ -110,20 +128,14 @@ export class SpawnBrokerHost {
   };
 
   constructor(
-    private readonly options: {
-      onReady?: (pid: number, restarted: boolean) => void;
-      onClosed?: () => void;
-      workerUrl?: URL;
-      nativeResources?: true;
-    } = {},
+    private readonly options: SpawnBrokerHostOptions = {},
+    attachmentsOnly?: true,
   ) {
     this.workerUrl =
       options.workerUrl ?? resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.spawnBroker);
     this.entryPath = fileURLToPath(this.workerUrl);
     if (options.nativeResources) {
-      const { directory, ...authority } = createNativeResourceAuthority();
-      this.resourceDirectory = directory;
-      this.resourceAuthority = authority;
+      this.resourceAuthority = createNativeResourceAuthority(attachmentsOnly);
       this.resourceClaims = new BrokerResourceClaims({
         transmit: async (request) => {
           if (!this.available) {
@@ -147,6 +159,12 @@ export class SpawnBrokerHost {
 
   get pid(): number | undefined {
     return this.process?.pid;
+  }
+  get hasOpenNativeResourceClaims(): boolean {
+    return this.resourceClaims?.hasOpenClaims ?? false;
+  }
+  get nativeResourceAdmissionClosed(): boolean {
+    return (this.resourceClaims?.admissionClosed ?? false) || this.process?.connected === false;
   }
   ready(): Promise<void> {
     return this.closing
@@ -179,7 +197,8 @@ export class SpawnBrokerHost {
         runtimeNeedsTypeScriptLoader(fileURLToPath(input.moduleUrl))
           ? { sourceLoaderUrl: import.meta.resolve("tsx/esm/api") }
           : {}),
-        ...this.resourceAuthority,
+        endpoint: this.resourceAuthority.endpoint,
+        secret: this.resourceAuthority.secret,
         generation: this.generation - 1,
         startupDeadline: this.available ? undefined : this.startupDeadline,
         id: ++this.sequence,
@@ -208,10 +227,9 @@ export class SpawnBrokerHost {
     if (!this.resourceClaims || !this.process) {
       return;
     }
-    if (this.closing || this.resourceClaims.hasOpenClaims || this.requests.size > 0) {
+    if (this.closing || this.resourceClaims.hasReferencedClaims || this.requests.size > 0) {
       this.process.ref();
       process.ref(this.process.stderr);
-      // Newer Bun releases, like Node, reference IPC independently of the child.
       this.process.channel?.ref?.();
     } else {
       this.process.unref();
@@ -231,13 +249,14 @@ export class SpawnBrokerHost {
 
   private admit(
     message: Extract<BrokerRequest, { type: "spawn" | "prepare-spawn" | "spawn-execa" }>,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: BrokerSpawnInitiation,
   ): Request {
+    if (this.resourceAuthority?.attachmentsOnly) {
+      throw new SpawnBrokerError("Attachment-only broker cannot run commands");
+    }
     message.admission = getSpawnBrokerAdmission();
     const capacityError = childCapacityError(this.childAdmissions.values(), message.admission);
-    const request = createBrokerCommandRequest(message, initiateSpawn, (value, handle, initiate) =>
-      this.transmit(value, handle, initiate),
-    );
+    const request = createBrokerCommandRequest(message, initiateSpawn, this.transmit.bind(this));
     const { child, result, output } = request;
     const fail = (error: Error) => {
       request.resultSettled = true;
@@ -277,7 +296,6 @@ export class SpawnBrokerHost {
       if (error instanceof BrokerIpcAdmissionError) {
         child.markNotStarted();
       } else if (request.output) {
-        // Delivery may have opened the destination. Transport retirement joins its writer.
         if (this.process?.connected) {
           this.process.disconnect();
         }
@@ -286,7 +304,6 @@ export class SpawnBrokerHost {
       if (!request.nativeInitiated && message.type === "prepare-spawn") {
         child.markNotStarted();
       }
-      // Delivery failure is not proof that an ordinary launch never reached its peer.
       fail(new SpawnBrokerError("Spawn broker request delivery failed", { cause: error }));
     });
     return request;
@@ -296,7 +313,7 @@ export class SpawnBrokerHost {
     if (request.childClosed && request.resultSettled && !request.nativeInitiated) {
       if (request.child.notStarted || (!request.recovering && request.nativeClosed)) {
         this.childAdmissions.delete(id);
-      } else if (!request.recovering || request.pid === undefined) {
+      } else if (!request.recovering || request.child.ownedPid === undefined) {
         return;
       }
       this.requests.delete(id);
@@ -321,9 +338,9 @@ export class SpawnBrokerHost {
   }
 
   private transmit(
-    message: BrokerRequest | Exclude<BrokerResourceRequest, { type: "resource-attach" }>,
+    message: HostRequest,
     handle?: SendHandle,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: BrokerSpawnInitiation,
   ): Promise<void> {
     if (!this.available || !this.sendMessage) {
       return Promise.reject(new SpawnBrokerError("Spawn broker is unavailable"));
@@ -342,16 +359,10 @@ export class SpawnBrokerHost {
       return;
     }
     const generation = this.generation++;
-    const bootstrap: BrokerBootstrap = {
-      type: "bootstrap",
-      ...(this.resourceAuthority
-        ? { nativeResource: { ...this.resourceAuthority, generation } }
-        : {}),
-    };
+    const bootstrap = createBrokerBootstrap(this.resourceAuthority, generation);
     if (serialize(bootstrap).byteLength > MAX_BOOTSTRAP_BYTES) {
       throw new SpawnBrokerError("Spawn broker bootstrap exceeds its IPC bound");
     }
-    // Native resource modules and bidirectional V8 frames require the parent's exact runtime.
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
       stdio: ["inherit", "ignore", "pipe", "ipc"],
       detached: true,
@@ -365,7 +376,6 @@ export class SpawnBrokerHost {
     const prepareTerminalDiagnosis = () =>
       (terminalDiagnosis ??= ready ? exitError() : nativeCompletion.then(exitError));
     let failure: Promise<void> | undefined;
-    // Native settlement stays independent of diagnosis; close joins both owners.
     this.brokerClosed = nativeCompletion.then(async () => {
       await failure;
       if (closingAtFailure && child.pid && (child.exitCode !== 0 || child.signalCode !== null)) {
@@ -388,7 +398,6 @@ export class SpawnBrokerHost {
         fail(new Error("readiness deadline exceeded after 15000ms"));
       }
     };
-    // Native attachments report readiness off-main; a delayed parent callback is not failure.
     const startupTimer = this.resourceClaims
       ? undefined
       : setTimeout(checkStartup, SPAWN_BROKER_STARTUP_TIMEOUT_MS);
@@ -403,10 +412,8 @@ export class SpawnBrokerHost {
       this.markNativeReady = undefined;
       receiver.clear();
       this.available = false;
+      this.resourceClaims?.closeAdmission();
       this.sendMessage = undefined;
-      // Every failure retires the transport, including send/receive failures while
-      // IPC is still connected. The broker ignores supervisor signals until this
-      // handoff and must settle admitted launches and native writes before exit.
       if (child.connected) {
         child.disconnect();
       }
@@ -419,8 +426,8 @@ export class SpawnBrokerHost {
       const outputRequests: Request[] = [];
       for (const [id, request] of requests) {
         request.recovering = true;
-        if (request.pid && !request.nativeClosed) {
-          const pid = request.pid;
+        if (request.child.ownedPid && !request.nativeClosed) {
+          const pid = request.child.ownedPid;
           if (this.closing) {
             let cleanup: ReturnType<typeof terminateLostBrokerChild> | undefined;
             this.retainCleanup(
@@ -442,7 +449,6 @@ export class SpawnBrokerHost {
         } else if (request.child.notStarted || request.nativeClosed) {
           this.childAdmissions.delete(id);
         }
-        // Unknown detached launches retain their reservation across broker restarts.
         if (request.output) {
           outputRequests.push(request);
         }
@@ -451,8 +457,6 @@ export class SpawnBrokerHost {
       if (child.pid && process.platform !== "win32") {
         const pgid = child.pid;
         let cleanup: ReturnType<typeof terminateBrokerProcessGroup> | undefined;
-        // Channel loss begins broker-owned native settlement. Group escalation
-        // may reclaim leftovers only after the broker has finished its isolate.
         this.retainCleanup({
           force: () => cleanup?.force(),
           settled: brokerExited.promise.then(async () => {
@@ -472,8 +476,7 @@ export class SpawnBrokerHost {
           request.result?.reject(error);
           request.child.fail(error);
         }
-        // A failed transport is not a writer-close receipt. Join its native owner and
-        // retained child cleanup before callers can remove or reuse output paths.
+        requests.clear();
         if (outputRequests.length) {
           void Promise.allSettled([
             nativeCompletion,
@@ -483,6 +486,7 @@ export class SpawnBrokerHost {
               request.output?.reject(error);
               request.child.settleFileOutput();
             }
+            outputRequests.length = 0;
           });
         }
         if (
@@ -539,7 +543,6 @@ export class SpawnBrokerHost {
         }
         return;
       }
-      // The private child is the only sender; version-matched unions own validation.
       let decoded: unknown;
       try {
         decoded = receiver.receive(raw);
@@ -619,7 +622,6 @@ export class SpawnBrokerHost {
         const nativeInitiated = initiate
           ? (request.nativeInitiated ??= createDeferredCore())
           : undefined;
-        // Local proxy failure is not native settlement; only this peer's receipt or exit is proof.
         const settlement =
           brokerClosed && nativeInitiated
             ? Promise.race([nativeInitiated.promise, brokerClosed])
@@ -638,7 +640,7 @@ export class SpawnBrokerHost {
           void this.transmit({ type: "launch", id: message.id, allowed: false }).catch(fail);
         });
       } else if (message.type === "owned") {
-        request.pid = message.pid;
+        request.child.ownedPid = message.pid;
         if (request.childClosed) {
           request.recovering = true;
           this.retainCleanup(terminateLostBrokerChild(message.pid, request.detached), message.id);
@@ -657,8 +659,6 @@ export class SpawnBrokerHost {
         this.retire(message.id, request);
       }
     });
-    // Bootstrap must enter native IPC before a synchronous caller blocks Promise reactions.
-    // Its send receipt is not readiness; the child reports readiness after initialization.
     try {
       child.send(bootstrap, (error) => {
         if (error) {
@@ -669,14 +669,23 @@ export class SpawnBrokerHost {
       fail(toErrorObject(error, "Spawn broker bootstrap delivery failed"));
     }
     if (!ended) {
-      this.sendMessage = createBrokerSender((message, handle, callback) =>
+      const send = createBrokerSender((message, handle, callback) =>
         child.send(message, handle, { keepOpen: true }, callback),
       );
+      this.sendMessage = (message, handle, initiateSpawn) => {
+        const delivery = send(message, handle, initiateSpawn);
+        if (Buffer.isBuffer(message) || message.type !== "kill") {
+          return delivery;
+        }
+        return delivery.catch((error: unknown) => {
+          fail(toErrorObject(error, "Spawn broker signal delivery failed"));
+          throw error;
+        });
+      };
     }
     this.refreshNativeReference();
   }
 
-  /** Join cleanup already retained by this host, including recorded failures. */
   async waitForCleanup(): Promise<void> {
     await Promise.allSettled([...this.cleanups].map((cleanup) => cleanup.settled));
     if (this.cleanupErrors.length) {
@@ -702,8 +711,6 @@ export class SpawnBrokerHost {
     try {
       const child = this.process;
       if (child && child.exitCode === null && child.signalCode === null) {
-        // A deadline cannot certify native settlement. Keep the broker and its
-        // transport until admitted work, resources, and output really close.
         if (this.resourceClaims) {
           void this.transmit({ type: "shutdown" }).catch(() => {
             if (child.connected) {
@@ -718,8 +725,8 @@ export class SpawnBrokerHost {
       try {
         await this.waitForCleanup();
       } finally {
-        if (this.resourceDirectory && this.hasBeenReady) {
-          await rm(this.resourceDirectory, { recursive: true, force: true });
+        if (this.resourceAuthority?.directory && this.hasBeenReady) {
+          await rm(this.resourceAuthority.directory, { recursive: true, force: true });
         }
       }
     } finally {
@@ -729,8 +736,10 @@ export class SpawnBrokerHost {
   }
 }
 
-export function createSpawnBrokerHost(
-  options?: ConstructorParameters<typeof SpawnBrokerHost>[0],
-): SpawnBrokerHost {
-  return new SpawnBrokerHost(options);
+export function createAttachmentBrokerHost(workerUrl: URL): AttachmentBrokerHost {
+  return new BrokerHost({ nativeResources: true, workerUrl }, true);
+}
+
+export function createSpawnBrokerHost(options?: SpawnBrokerHostOptions): SpawnBrokerHost {
+  return new BrokerHost(options);
 }

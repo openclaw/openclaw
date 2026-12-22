@@ -58,8 +58,6 @@ function resolveAuthType(
 }
 
 function resolveFederatedPath(configValue?: string, envValue?: string): string | undefined {
-  // Reject blank settings without trimming a real path: surrounding whitespace
-  // can be part of the certificate filename on the filesystem.
   return readNonBlankString(configValue) ?? readNonBlankString(envValue);
 }
 
@@ -117,7 +115,6 @@ export function resolveMSTeamsCredentials(
       (allowEnvFallback ? process.env.MSTEAMS_MANAGED_IDENTITY_CLIENT_ID : undefined) ||
       undefined;
 
-    // At least one federated mechanism must be configured.
     if (!certificatePath && !useManagedIdentity) {
       return undefined;
     }
@@ -146,7 +143,6 @@ export function resolveMSTeamsCredentials(
   return { type: "secret", appId, appPassword, tenantId };
 }
 
-/** Read credential availability for diagnostics without redeeming unresolved SecretRefs. */
 export function inspectMSTeamsCredentials(
   cfg?: MSTeamsCredentialConfig,
   options?: { allowEnvFallback?: boolean },
@@ -170,8 +166,6 @@ export function inspectMSTeamsCredentials(
   if (configuredPassword) {
     return { status: "available" };
   }
-  // A configured ref remains authoritative while unavailable. Inspection must not
-  // imply that a lower-precedence environment credential is active.
   if (hasConfiguredSecretInput(cfg?.appPassword)) {
     return { status: "configured_unavailable" };
   }

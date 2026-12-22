@@ -1,6 +1,10 @@
 import type { AddressInfo } from "node:net";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createRealtimeTranscriptionWebSocketSession } from "openclaw/plugin-sdk/realtime-transcription-session";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -269,4 +273,107 @@ describe("xai chunk-final retention", () => {
     session.close();
     await server.donePromise;
   });
+});
+
+async function requestTranscription(overrides: Record<string, unknown>) {
+  const { default: plugin } = await import("./index.js");
+  const { realtimeTranscriptionProviders } = await registerProviderPlugin({
+    plugin,
+    id: "xai",
+    name: "xAI Provider",
+  });
+  const xai = requireRegisteredProvider(realtimeTranscriptionProviders, "xai");
+  expect(xai.aliases).toEqual(["xai-realtime", "grok-stt-streaming"]);
+  const server = await createRealtimeSttServer();
+  const config = { apiKey: "xai-test-key", baseUrl: server.baseUrl, ...overrides };
+  const providerConfig = xai.resolveConfig?.({
+    cfg: {},
+    rawConfig: { providers: { xai: config } },
+  });
+  if (providerConfig?.baseUrl !== server.baseUrl) {
+    throw new Error("xAI did not resolve the loopback endpoint");
+  }
+  const session = xai.createSession({ providerConfig });
+  const audio = Buffer.from([0xff, 0x00, 0x80]);
+  try {
+    await session.connect();
+    session.sendAudio(audio);
+  } finally {
+    session.close();
+  }
+  await server.donePromise;
+  expect(server.binaryFrames).toEqual([audio]);
+  expect(server.requests).toHaveLength(1);
+  const { url } = server.requests[0]!;
+  expect(url.pathname).toBe("/v1/stt");
+  return {
+    configured: providerConfig.endpointingMs,
+    configuredRate: providerConfig.sampleRate,
+    configuredEncoding: providerConfig.encoding,
+    query: Object.fromEntries(url.searchParams),
+  };
+}
+
+it.each([
+  [{}, undefined, "800"],
+  [{ endpointingMs: 0, endpointing: 450, silenceDurationMs: 950 }, 0, "0"],
+  [{ endpointing: "450", silenceDurationMs: 950 }, 450, "450"],
+  [{ silenceDurationMs: 950 }, 950, "950"],
+  [{ endpointingMs: "invalid", endpointing: 450 }, undefined, "800"],
+] as const)("sends xAI endpointing for %j", async (overrides, configured, endpointing) => {
+  const request = await requestTranscription(overrides);
+  expect(request.configured).toBe(configured);
+  expect(request.query).toEqual({
+    sample_rate: "8000",
+    encoding: "mulaw",
+    interim_results: "true",
+    endpointing,
+  });
+});
+
+it.each([
+  [{ sample_rate: "24000" }, "24000", "mulaw"],
+  [{ encoding: "pcm" }, "8000", "pcm"],
+  [{ sampleRate: 0, encoding: "g711_alaw" }, "0", "alaw"],
+] as const)(
+  "keeps explicit xAI audio overrides independent for %j",
+  async (overrides, sampleRate, encoding) => {
+    const request = await requestTranscription(overrides);
+    expect(request.query).toEqual({
+      sample_rate: sampleRate,
+      encoding,
+      interim_results: "true",
+      endpointing: "800",
+    });
+  },
+);
+
+it("uses changed xAI streaming defaults only when preparing the WebSocket request", async () => {
+  vi.resetModules();
+  vi.doMock("./model-profiles/realtime-transcription.generated.js", async (importOriginal) => {
+    const actual =
+      await importOriginal<typeof import("./model-profiles/realtime-transcription.generated.js")>();
+    const defaults = actual.XAI_REALTIME_TRANSCRIPTION_DEFAULTS;
+    return {
+      ...actual,
+      XAI_REALTIME_TRANSCRIPTION_DEFAULTS: {
+        ...defaults,
+        // A test-only sentinel detects request literals independently of relay validation.
+        inputAudio: { ...defaults.inputAudio, sampleRateHz: 16000, encoding: "g711_alaw" },
+        segmentation: { ...defaults.segmentation, endpointingMs: 1375 },
+      },
+    };
+  });
+  try {
+    const request = await requestTranscription({});
+    expect(request.configuredRate).toBeUndefined();
+    expect(request.configuredEncoding).toBeUndefined();
+    expect(request.query.sample_rate).toBe("16000");
+    expect(request.query.encoding).toBe("alaw");
+    expect(request.configured).toBeUndefined();
+    expect(request.query.endpointing).toBe("1375");
+  } finally {
+    vi.doUnmock("./model-profiles/realtime-transcription.generated.js");
+    vi.resetModules();
+  }
 });

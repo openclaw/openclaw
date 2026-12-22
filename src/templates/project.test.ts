@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs, { lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join, sep } from "node:path";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -14,7 +14,7 @@ import { TemplateProjectError, createTemplateProject, validateTemplateProject } 
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const GOLDEN_ARTIFACT_INTEGRITY =
-  "sha256:0928d2e38435cec0af38ab3c63fd69880165ea18f708443801bf84eb3f9d73a0";
+  "sha256:0f46163ba6a8908e0e57bed9d4c82cf5b5664cdc547d69dc33c725edc1d43c88";
 const goldenProject = join(process.cwd(), "test", "fixtures", "templates", "project-v1");
 
 async function replaceManifest(root: string, from: string, to: string) {
@@ -241,6 +241,28 @@ describe("Template project packages", () => {
     expect(result.diagnostics.map((item) => item.code)).toContain("project_scripts_forbidden");
   });
 
+  it("rejects interpreter-marked first-run instructions in public packages", async () => {
+    await writeFile(join(project, "BOOTSTRAP.md"), "#!/bin/sh\necho hello");
+    await expect(buildTemplateProject(project, output, "clawhub")).rejects.toThrow(
+      "A script cannot also be an instruction",
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects an executable helper used as public instructions",
+    async () => {
+      await writeFile(join(project, "helper"), "echo hello", { mode: 0o755 });
+      await replaceManifest(
+        project,
+        "workspace:",
+        "workspace:\n  bootstrapFiles: {AGENTS.md: {source: helper}}",
+      );
+      await expect(buildTemplateProject(project, output, "clawhub")).rejects.toThrow(
+        "A script cannot also be an instruction",
+      );
+    },
+  );
+
   it("rejects package.json as a managed workspace source", async () => {
     await replaceManifest(
       project,
@@ -427,7 +449,6 @@ describe("Template project packages", () => {
       const canonical = await lstat(join(project, "CLAW.md"));
       const folded = await lstat(join(project, "claw.md")).catch(() => undefined);
       if (folded && canonical.dev === folded.dev && canonical.ino === folded.ino) {
-        // This collision needs two distinct case-folded names, unavailable on this filesystem.
         skip();
         return;
       }

@@ -4,7 +4,6 @@ export function createControlUiPaneRuntimeTestAdapterScript(): string {
   return `;(() => { const __name = (target) => target; (${installControlUiPaneRuntimeTestAdapter.toString()})(); })();`;
 }
 
-/** Keeps the existing private pane probes on their actual owner during the Solid migration. */
 function installControlUiPaneRuntimeTestAdapter() {
   // SAFETY: The existing opt-in render instrumentation uses this shared hook contract.
   const scope = window as Window & {
@@ -23,7 +22,6 @@ function installControlUiPaneRuntimeTestAdapter() {
       "state",
       "chatState",
       "context",
-      "taskSuggestions",
       "catalogMessages",
       "loadingOlder",
       "historyIntentTimer",
@@ -80,7 +78,6 @@ function installControlUiPaneRuntimeTestAdapter() {
     }
     probe?.(host, phase);
   };
-  // Keep capture installed while the existing stream probe replaces its callback.
   Object.defineProperty(scope, "openclawRenderLifecycleTestHook", {
     configurable: true,
     get: () => notify,

@@ -1,17 +1,3 @@
-/**
- * Real Gateway plugin-migration confirmation with an open native shared-state owner.
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/plugin-startup-migration-readiness-measure.ts \
- *   --state-dir /scratch/synthetic-plugin-startup --shared-mib 128
- * Reuse only this script's fixture with --reuse. Alternate fresh-process A/A and
- * baseline/candidate runs externally; --owner selects saved source beside the
- * original module so its relative imports stay identical. No plugin obligations
- * are seeded. Setup, imports, checkpointing, and cleanup are outside measurement.
- * Allocation is the main isolate's exact V8 counter, not all worker allocations.
- * Sampled peak RSS covers the measured interval; process maxRSS also includes setup.
- * Acceptance: identical empty-obligation result, zero native backups, lower owner
- * wall time/CPU/allocation without increased memory. This is not a full Gateway boot.
- */
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -95,7 +81,6 @@ try {
   const database = state.openOpenClawStateDatabase({ env });
   assert(!isPostgresSqlConnection(database.db), "This benchmark requires SQLite");
   if (!values.reuse) {
-    // Unique deterministic ciphertext prevents compression/deduplication from hiding I/O.
     const cipher = createCipheriv("aes-256-ctr", Buffer.alloc(32), Buffer.alloc(16));
     const insert = database.db.prepare(
       "INSERT INTO diagnostic_events(scope, event_key, payload_json, created_at) VALUES ('startup-readiness-benchmark', ?, ?, 1)",

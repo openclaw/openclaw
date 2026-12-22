@@ -1,10 +1,14 @@
+import { previewDrag } from "../app/drag-preview.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
+import { reserveRightDock, rightDockResizeKeepsPeers } from "../lib/right-dock-width.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
 
-/** Geometry and open intent stay synchronous for panel actions and persistence. */
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
+  rightSidebar?: () =>
+    | { width: number; minWidth: number; maxWidth: number; persist: () => void }
+    | undefined;
   isAvailable: () => boolean;
   isEmbedded?: () => boolean;
   isFullscreen?: () => boolean;
@@ -14,15 +18,106 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   let suppressed = false;
   let persistedOpen = false;
   let stopResize: (() => void) | undefined;
+  let preview = false;
+  const clearPreview = () => {
+    if (preview) {
+      preview = false;
+      previewDrag({ dock: undefined });
+    }
+  };
   const isFullscreen = () => deps.isFullscreen?.() === true;
-  // Embedded/fullscreen parents own geometry; only standalone docks reserve the viewport.
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
-  const size = () => (dock.dock === "bottom" ? window.innerHeight : window.innerWidth);
+  const previewable = () => dock.open && deps.isAvailable() && reservesViewport();
+  let preferredWidth = deps.layout.defaults.width;
+  let ownsReservation = false;
+  const reservation = {
+    prefix: deps.reservationPrefix,
+    minimum: deps.layout.minWidth,
+    preferred: preferredWidth,
+    limit: Infinity,
+    update(widthChanged: boolean) {
+      if (widthChanged) {
+        publishReservation();
+        deps.onResize?.();
+      }
+      deps.notify();
+    },
+  };
+  const publishReservation = () => {
+    ownsReservation = true;
+    const visible = deps.isAvailable() && dock.open;
+    const frame = dock.frame;
+    const root = document.documentElement.style;
+    root.setProperty(
+      `--oc-${deps.reservationPrefix}-reserve-bottom`,
+      visible && frame.dock === "bottom" ? frame.size : "0px",
+    );
+    root.setProperty(
+      `--oc-${deps.reservationPrefix}-reserve-right`,
+      visible && frame.dock === "right"
+        ? frame.rightOnly
+          ? `var(--oc-${deps.reservationPrefix}-sidebar-reserve-right, ${frame.size})`
+          : frame.size
+        : "0px",
+    );
+  };
+  const releaseReservation = () => {
+    if (!ownsReservation) {
+      return;
+    }
+    ownsReservation = false;
+    reserveRightDock(reservation, false);
+    const root = document.documentElement.style;
+    root.setProperty(`--oc-${deps.reservationPrefix}-reserve-bottom`, "0px");
+    root.setProperty(`--oc-${deps.reservationPrefix}-reserve-right`, "0px");
+  };
+  const resizeBounds = () => {
+    const sidebar = deps.rightSidebar?.();
+    const horizontal = !sidebar && dock.dock === "bottom";
+    const size = horizontal ? window.innerHeight : window.innerWidth;
+    return {
+      sidebar,
+      horizontal,
+      size,
+      current: sidebar
+        ? Math.min(sidebar.width, size, reservation.limit)
+        : horizontal
+          ? dock.height
+          : dock.width,
+      min: sidebar
+        ? Math.min(sidebar.minWidth, size)
+        : horizontal
+          ? deps.layout.minHeight
+          : deps.layout.minWidth,
+      max: sidebar
+        ? Math.min(sidebar.maxWidth, size, reservation.limit)
+        : horizontal
+          ? deps.layout.maxHeight()
+          : Math.min(deps.layout.maxWidth(), reservation.limit),
+    };
+  };
   const dock = {
     open: false,
     dock: deps.layout.defaults.dock,
     height: deps.layout.defaults.height,
-    width: deps.layout.defaults.width,
+    get width() {
+      return Math.min(preferredWidth, reservation.limit);
+    },
+
+    get frame(): { dock: TDock | "right"; size: string; rightOnly: boolean } {
+      const sidebar = deps.rightSidebar?.();
+      return sidebar
+        ? {
+            dock: "right",
+            size: `min(${Math.min(sidebar.width, reservation.limit)}px, 100vw)`,
+            rightOnly: true,
+          }
+        : {
+            dock: dock.dock,
+            size: `${dock.dock === "bottom" ? dock.height : dock.width}px`,
+            rightOnly: false,
+          };
+    },
 
     connect() {
       if (isFullscreen()) {
@@ -34,15 +129,21 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       dock.open = layout.open && deps.isAvailable();
       dock.dock = layout.dock;
       dock.height = layout.height;
-      dock.width = Math.min(layout.width, deps.layout.maxWidth());
+      preferredWidth = Math.min(layout.width, deps.layout.maxWidth());
       stopResize = observeWindowResize(window, () => {
         const height = Math.min(dock.height, deps.layout.maxHeight());
-        const width = Math.min(dock.width, deps.layout.maxWidth());
-        if (height === dock.height && width === dock.width) {
+        const width = Math.min(preferredWidth, deps.layout.maxWidth());
+        if (
+          height === dock.height &&
+          width === preferredWidth &&
+          reservation.limit === Infinity &&
+          !deps.rightSidebar?.()
+        ) {
           return;
         }
+        clearPreview();
         dock.height = height;
-        dock.width = width;
+        preferredWidth = width;
         dock.syncReservation();
         deps.onResize?.();
         deps.notify();
@@ -50,13 +151,10 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     dispose() {
+      clearPreview();
       stopResize?.();
       stopResize = undefined;
-      if (reservesViewport()) {
-        const root = document.documentElement.style;
-        root.setProperty(`--oc-${deps.reservationPrefix}-reserve-bottom`, "0px");
-        root.setProperty(`--oc-${deps.reservationPrefix}-reserve-right`, "0px");
-      }
+      releaseReservation();
     },
 
     setOpen(open: boolean, persist = true) {
@@ -72,7 +170,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       dock.setOpen(false, false);
     },
 
-    /** Route takeovers preserve saved intent; explicit opens still win. */
     setSuppressed(next: boolean): boolean {
       if (suppressed === next) {
         return false;
@@ -95,6 +192,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
 
     setDock(placement: TDock, persist = true) {
       dock.dock = placement;
+      clearPreview();
       dock.syncReservation();
       if (persist) {
         dock.persist();
@@ -108,57 +206,98 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         open: dock.open,
         dock: dock.dock,
         height: dock.height,
-        width: dock.width,
+        width: preferredWidth,
       });
     },
 
     syncReservation() {
-      if (!reservesViewport()) {
+      if (preview && previewable()) {
         return;
       }
-      const visible = deps.isAvailable() && dock.open;
-      const root = document.documentElement.style;
-      root.setProperty(
-        `--oc-${deps.reservationPrefix}-reserve-bottom`,
-        visible && dock.dock === "bottom" ? `${dock.height}px` : "0px",
+      clearPreview();
+      if (!reservesViewport()) {
+        releaseReservation();
+        return;
+      }
+      const sidebar = deps.rightSidebar?.();
+      reservation.minimum = sidebar?.minWidth ?? deps.layout.minWidth;
+      reservation.preferred = sidebar?.width ?? preferredWidth;
+      reserveRightDock(
+        reservation,
+        dock.open &&
+          deps.isAvailable() &&
+          (Boolean(sidebar) || dock.dock === "right") &&
+          deps.reservationPrefix !== "desktop" &&
+          !(sidebar && window.innerWidth <= 640),
       );
-      root.setProperty(
-        `--oc-${deps.reservationPrefix}-reserve-right`,
-        visible && dock.dock === "right" ? `${dock.width}px` : "0px",
-      );
+      publishReservation();
     },
 
     resize(event: CustomEvent<{ splitRatio: number }>) {
-      const horizontal = dock.dock === "bottom";
-      const minimum = horizontal ? deps.layout.minHeight : deps.layout.minWidth;
-      const maximum = horizontal ? deps.layout.maxHeight() : deps.layout.maxWidth();
-      const next = Math.min(maximum, Math.max(minimum, (1 - event.detail.splitRatio) * size()));
-      if (horizontal) {
+      event.stopPropagation();
+      const { sidebar, horizontal, min, max, size, current } = resizeBounds();
+      const next = Math.min(max, Math.max(min, (1 - event.detail.splitRatio) * size));
+      if (!horizontal && Math.abs(next - current) < 1e-6) {
+        return;
+      }
+      if (sidebar) {
+        if (max <= min) {
+          return;
+        }
+        sidebar.width = Math.round(next);
+      } else if (horizontal) {
         dock.height = next;
       } else {
-        dock.width = next;
+        preferredWidth = next;
       }
-      dock.syncReservation();
+      const side = sidebar ? "right" : dock.dock;
+      const px = sidebar?.width ?? next;
+      if (
+        (side === "bottom" || side === "right") &&
+        previewable() &&
+        rightDockResizeKeepsPeers(reservation, px)
+      ) {
+        preview = true;
+        previewDrag({ dock: { prefix: deps.reservationPrefix, side, px } });
+      } else {
+        clearPreview();
+        dock.syncReservation();
+      }
       deps.onResize?.();
       deps.notify();
+    },
+
+    finishResize() {
+      if (preview) {
+        clearPreview();
+        dock.syncReservation();
+      }
+      const sidebar = deps.rightSidebar?.();
+      if (sidebar) {
+        sidebar.persist();
+      } else {
+        dock.persist();
+      }
     },
 
     get resizer() {
       if (isFullscreen() || dock.dock === "main" || (!dock.open && !deps.isEmbedded?.())) {
         return null;
       }
-      const horizontal = dock.dock === "bottom";
-      const viewportSize = size();
-      const minimum = horizontal ? deps.layout.minHeight : deps.layout.minWidth;
-      const maximum = horizontal ? deps.layout.maxHeight() : deps.layout.maxWidth();
-      const current = horizontal ? dock.height : dock.width;
+      const { sidebar, horizontal, size, min, max, current } = resizeBounds();
+      if (sidebar && max <= min) {
+        return null;
+      }
       return {
         orientation: horizontal ? ("horizontal" as const) : ("vertical" as const),
-        splitRatio: 1 - current / viewportSize,
-        minRatio: 1 - maximum / viewportSize,
-        maxRatio: 1 - minimum / viewportSize,
-        measureRatio: () => 1 - (horizontal ? dock.height : dock.width) / size(),
-        measureSize: size,
+        splitRatio: 1 - current / size,
+        minRatio: 1 - max / size,
+        maxRatio: 1 - min / size,
+        measureRatio: () => {
+          const bounds = resizeBounds();
+          return 1 - bounds.current / bounds.size;
+        },
+        measureSize: () => (horizontal ? window.innerHeight : window.innerWidth),
       };
     },
   };

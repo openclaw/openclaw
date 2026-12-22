@@ -18,8 +18,9 @@ import { rebuildDeferredPluginSessionSourceIndex } from "../infra/deferred-plugi
 import * as sessionVerification from "../infra/deferred-plugin-session-verification.js";
 import * as migrationArtifacts from "../infra/session-sqlite-migration-artifact.js";
 import * as migrationRun from "../infra/session-sqlite-migration-manifest.js";
+import * as migrationReaders from "../infra/session-sqlite-migration-readers.js";
 import { readOnlySqliteValidationSnapshot } from "../infra/session-sqlite-migration-readers.js";
-import { migrateLegacyAcpSessionMetadata } from "../infra/state-migrations.session-store.js";
+import { migrateLegacyAcpSessionMetadata } from "../infra/state-migrations.acp-session-metadata.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -40,7 +41,7 @@ async function staleFixture(state: OpenClawTestState) {
     ...source,
     source: path.join(path.dirname(storePath), "legacy-kept.jsonl"),
     run: (mode: "import" | "recover" = "import") =>
-      doctor({ cfg, env: state.env, allAgents: true, mode }),
+      doctor({ cfg, env: state.env, allAgents: true, mode, integrityCheck: "quick" }),
     entry: (sessionKey: string) => loadExactSessionEntry({ ...scope, sessionKey })?.entry,
     events: (sessionId = "legacy-kept") => loadTranscriptEventsSync({ ...scope, sessionId }),
     write: (sessionKey: string, entry: Parameters<typeof upsertSessionEntryCore>[1]) =>
@@ -69,7 +70,7 @@ it.each([2, 32].flatMap((count) => ["stale", "rebuild"].map((phase) => ({ count,
     withOpenClawTestState({ label: "receipt-manifest-parses" }, async (state) => {
       const { cfg, storePath } = await seedDeferredPluginSessionSource(state);
       addDeferredPluginSessions(storePath, count);
-      const options = { cfg, env: state.env, allAgents: true };
+      const options = { cfg, env: state.env, allAgents: true, integrityCheck: "quick" as const };
       expect((await doctor({ ...options, mode: "import" })).totals.importedEntries).toBe(count);
       await recordDeferredPluginMigrations({
         env: state.env,
@@ -102,6 +103,7 @@ it.each([2, 32].flatMap((count) => ["stale", "rebuild"].map((phase) => ({ count,
           ...options,
           target,
           sqlitePath: target.sqlitePath,
+          integrityCheck: "quick",
         });
         expect(rebuilt).toBe(true);
       }
@@ -270,7 +272,13 @@ it.each(["receipt", "physical", "foreign"] as const)(
   async (binding) => {
     await withOpenClawTestState({ label: "receipt-verification-io" }, async (state) => {
       const { cfg, storePath, scope } = await seedDeferredPluginSessionSource(state, "default");
-      await doctor({ cfg, env: state.env, allAgents: true, mode: "import" });
+      await doctor({
+        cfg,
+        env: state.env,
+        allAgents: true,
+        mode: "import",
+        integrityCheck: "quick",
+      });
       const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath, scope).path;
       const params = { cfg, target: { agentId: "main", storePath }, sqlitePath, env: state.env };
       const original = readDeferredPluginSessionImportReceipt(params)!;
@@ -298,8 +306,11 @@ it.each(["receipt", "physical", "foreign"] as const)(
             reportJson: expect.stringContaining('"superseded":"different-database"'),
           });
         } else {
-          await expect(rebuildDeferredPluginSessionSourceIndex(params)).rejects.toBe(failure);
+          await expect(
+            rebuildDeferredPluginSessionSourceIndex({ ...params, integrityCheck: "quick" }),
+          ).rejects.toBe(failure);
           expect(verify).toHaveBeenCalledOnce();
+          expect(verify.mock.calls[0]?.[0]).toMatchObject({ integrityCheck: "quick" });
           expect(readDeferredPluginSessionImportReceipt(params)).toEqual(before);
           expect(
             stateRows(
@@ -307,6 +318,14 @@ it.each(["receipt", "physical", "foreign"] as const)(
               "SELECT count(*) AS count FROM migration_runs WHERE status = 'superseded'",
             )?.[0],
           ).toEqual({ count: 0 });
+          verify.mockRestore();
+          const quickCheck = vi.spyOn(migrationReaders, "readOnlySqliteDbStats");
+          try {
+            await rebuildDeferredPluginSessionSourceIndex(params);
+            expect(quickCheck).not.toHaveBeenCalled();
+          } finally {
+            quickCheck.mockRestore();
+          }
         }
       } finally {
         verify.mockRestore();

@@ -1,5 +1,5 @@
+import path from "node:path";
 import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
-// Shared exec approval analysis types and Windows-only shell enforcement helpers.
 import { rebuildWindowsShellCommandFromSource, windowsEscapeArg } from "./windows-shell-command.js";
 
 export { analyzeArgvCommand } from "./exec-argv-analysis.js";
@@ -43,7 +43,10 @@ function renderWindowsQuotedArgv(argv: readonly string[]):
   return { ok: true, rendered: parts.join(" ") };
 }
 
-export function resolvePlannedSegmentArgv(segment: ExecCommandSegment): string[] | null {
+export function resolvePlannedSegmentArgv(
+  segment: ExecCommandSegment,
+  options?: { safeBin?: boolean },
+): string[] | null {
   if (segment.resolution?.policyBlocked === true) {
     return null;
   }
@@ -56,8 +59,17 @@ export function resolvePlannedSegmentArgv(segment: ExecCommandSegment): string[]
   }
   const argv = [...baseArgv];
   const execution = segment.resolution?.execution;
+  const realPath = execution?.resolvedRealPath?.trim();
+  const lookupPath = execution?.resolvedPath?.trim();
+  // A safe bin is judged under its lookup name. A multi-call binary (BusyBox) picks its program
+  // from argv[0], so a link to a differently named target must run under the link's name.
   const resolvedExecutable =
-    execution?.resolvedRealPath?.trim() ?? execution?.resolvedPath?.trim() ?? "";
+    options?.safeBin &&
+    realPath &&
+    lookupPath &&
+    path.basename(realPath) !== path.basename(lookupPath)
+      ? lookupPath
+      : (realPath ?? lookupPath ?? "");
   if (resolvedExecutable) {
     argv[0] = resolvedExecutable;
   }

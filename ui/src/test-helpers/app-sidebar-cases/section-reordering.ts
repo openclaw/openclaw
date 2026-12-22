@@ -173,9 +173,7 @@ describe("AppSidebar section reordering", () => {
       const bounds = target.getBoundingClientRect();
       dispatchDragEvent(target, "dragover", transfer, after ? bounds.bottom + 1 : bounds.top - 1);
       await sidebar.updateComplete;
-      expect(
-        target.classList.contains(`sidebar-zone-entry--drop-${after ? "after" : "before"}`),
-      ).toBe(true);
+      expect(target.classList.contains(`reorder-drop-${after ? "after" : "before"}`)).toBe(true);
       dispatchDragEvent(target, "drop", transfer);
       await sidebar.updateComplete;
     };
@@ -208,9 +206,7 @@ describe("AppSidebar section reordering", () => {
     const toggle = source.querySelector(".sidebar-session-group-toggle")!;
     const dataTransfer = createDataTransferStub();
 
-    expect(
-      source.querySelector(".sidebar-session-group-drag-handle, .sidebar-reorder-trigger"),
-    ).toBeNull();
+    expect(source.querySelector(".sidebar-reorder-trigger")).toBeNull();
     toggle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     dispatchDragEvent(source, "dragstart", dataTransfer);
 
@@ -246,7 +242,6 @@ describe("AppSidebar section reordering", () => {
     await activateSessionMenuValue(sidebar, "empty-groups:never");
     const source = sidebar.querySelector('[data-session-key="agent:main:group-0"]');
     const groupsSection = section("groups");
-    expect(source).not.toBeNull();
     const dataTransfer = createDataTransferStub();
 
     dispatchDragEvent(source!, "dragstart", dataTransfer);

@@ -1,7 +1,5 @@
 import type { AgentMessage } from "../../runtime/index.js";
 
-const MAX_BTW_SNAPSHOT_MESSAGES = 100;
-
 export function summarizeSessionContext(messages: AgentMessage[]): {
   roleCounts: string;
   totalTextChars: number;
@@ -47,8 +45,4 @@ export function summarizeSessionContext(messages: AgentMessage[]): {
     totalImageBlocks,
     maxMessageTextChars,
   };
-}
-
-export function snapshotRecentMessages(messages: AgentMessage[]): AgentMessage[] {
-  return messages.slice(-MAX_BTW_SNAPSHOT_MESSAGES);
 }

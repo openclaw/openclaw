@@ -10,10 +10,19 @@ import {
 import * as deliveryInfo from "../../config/sessions/delivery-info.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import * as deliveryGeneration from "../../config/sessions/session-delivery-generation.js";
 import * as transcriptRuntime from "../../config/sessions/transcript.runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { deliverOutboundPayloadsInternal } from "../../infra/outbound/deliver.js";
+import { drainPendingDeliveriesCore } from "../../infra/outbound/delivery-queue-recovery.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
+import { getLogger } from "../../logging/logger.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
+import { commitBackgroundResultToSession } from "../../sessions/background-session-result.js";
+import {
+  captureSessionTarget,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
 import { readPluginNoticeData } from "../../shared/plugin-notice.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import {
@@ -34,7 +43,6 @@ import { createPluginRuntime } from "./index.js";
 import type { PluginRuntime } from "./types.js";
 
 const PLUGIN_ID = "notice-proof";
-// A real on-disk plugin: it registers its own channel and keeps the runtime its register(api) got.
 const PLUGIN_SOURCE = `const sent = [];
 const channel = {
   id: "${PLUGIN_ID}",
@@ -88,11 +96,7 @@ beforeAll(async () => {
   storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
 });
 
-// The shared test setup reinstalls the default registry after each test.
 beforeEach(() => {
-  // Production loads the host runtime natively into the same module graph as the Gateway.
-  // Under Vitest a native require would load a second copy with its own config snapshot,
-  // so hand the loader this graph's real runtime factory instead.
   const resolveRuntime = vi.spyOn(sdkAlias, "resolvePluginRuntimeModulePathWithDiagnostics");
   const nativeLoad = nativeModule.tryNativeRequireModule;
   vi.spyOn(nativeModule, "tryNativeRequireModule").mockImplementation((modulePath, options) =>
@@ -110,7 +114,6 @@ beforeEach(() => {
   ]);
   setRuntimeConfigSnapshot(config);
   const record = registry.plugins.find(({ id }) => id === PLUGIN_ID)!;
-  // The registry's own revocation path, as used when a plugin instance is unloaded.
   revoke = () => revokePluginRecord(registry, record);
   proof = (globalThis as { noticeProofFixture?: Proof }).noticeProofFixture!;
   delete proof.afterSend;
@@ -230,6 +233,110 @@ it("finishes the transcript on retry without sending the channel message again",
   expect(await notices(sessionKey)).toEqual([{ id: "f" }]);
 });
 
+async function drainDeliveryRecovery(sessionKey: string) {
+  await drainPendingDeliveriesCore(
+    {
+      drainKey: `test:session-notice:${sessionKey}`,
+      logLabel: "test notice recovery",
+      cfg: { agents: { entries: { main: { workspace: state.workspaceDir } } } },
+      log: { info() {}, warn() {}, error() {} },
+      deliver: deliverOutboundPayloadsInternal,
+      selectEntry: (entry) => ({
+        match: entry.sessionGeneration?.sessionKey === sessionKey,
+        bypassBackoff: true,
+      }),
+    },
+    deliverOutboundPayloadsInternal,
+  );
+}
+
+it.each([
+  ["commits after the send", "after-send"],
+  ["commits between the delivery lease and the send", "in-lease"],
+] as const)(
+  "sends a notice while a background result appended to the same conversation %s",
+  async (_case, release) => {
+    const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-10-${release}`;
+    await seedSession(sessionKey, PLUGIN_ID);
+    const generation = await capture(sessionKey);
+    const held = Promise.withResolvers<void>();
+    const holding = Promise.withResolvers<void>();
+    const appended = commitBackgroundResultToSession({
+      agentId: "main",
+      sessionKey,
+      text: 'Automation "Proof" did not start.',
+      idempotencyKey: `proof-run-outcome-${release}`,
+      config: { agents: { entries: { main: { workspace: state.workspaceDir } } } },
+      prepareDisplayContent: async () => {
+        holding.resolve();
+        await held.promise;
+        return undefined;
+      },
+    });
+    await holding.promise;
+    const order: string[] = [];
+    void appended.then(() => order.push("append"));
+    proof.afterSend = () => {
+      order.push("send");
+      held.resolve();
+    };
+    if (release === "in-lease") {
+      const prepare = deliveryGeneration.prepareChatDeliveryLease;
+      vi.spyOn(deliveryGeneration, "prepareChatDeliveryLease").mockImplementationOnce(
+        async (chat) => {
+          const lease = await prepare(chat);
+          held.resolve();
+          await appended;
+          return lease;
+        },
+      );
+    }
+
+    const id = `k-${release}`;
+    const result = await post(generation!, id).finally(held.resolve);
+    const sentWhenPosted = proof.sent.length;
+    await expect(appended).resolves.toEqual({ ok: true });
+    await drainDeliveryRecovery(sessionKey);
+
+    expect({ result, sentWhenPosted, sent: proof.sent.length, order }).toEqual({
+      result: { status: "posted", delivered: true },
+      sentWhenPosted: 1,
+      sent: 1,
+      order: release === "in-lease" ? ["append", "send"] : ["send", "append"],
+    });
+    expect(await notices(sessionKey)).toEqual([{ id }]);
+  },
+);
+
+it("still refuses a notice while a reset owns the conversation and names the reset", async () => {
+  const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-11`;
+  await seedSession(sessionKey, PLUGIN_ID);
+  const generation = await capture(sessionKey);
+  const warn = vi.spyOn(getLogger(), "warn");
+  const held = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  const reset = runSessionMutation({
+    kind: "reset",
+    policy: "allow-live",
+    target: captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" }),
+    run: async () => {
+      holding.resolve();
+      await held.promise;
+    },
+  });
+  await holding.promise;
+
+  const result = await post(generation!, "l").finally(held.resolve);
+  await reset;
+
+  expect(result).toMatchObject({ status: "failed", stage: "delivery" });
+  expect(proof.sent).toEqual([]);
+  expect(await notices(sessionKey)).toEqual([]);
+  expect(warn.mock.calls.map(([record]) => record)).toContainEqual(
+    expect.objectContaining({ branch: "delivery-mutation", mutationKinds: ["reset"] }),
+  );
+});
+
 it("posts nothing when the plugin is revoked during the awaited route lookup", async () => {
   const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-3`;
   await seedSession(sessionKey, PLUGIN_ID);
@@ -254,7 +361,6 @@ it("records no row when the plugin is revoked after its channel send", async () 
   proof.afterSend = revoke;
 
   await expect(post(generation!, "e")).rejects.toThrow("system owner is no longer active");
-  // The provider already accepted the message; it cannot be recalled.
   expect(proof.sent).toMatchObject([{ to: "user-1", payload: { text: "Job e finished." } }]);
   expect(await notices(sessionKey)).toEqual([]);
 });
@@ -300,6 +406,17 @@ it("records a transcript-only notice for a channel the caller skips", async () =
   expect(peekSystemEvents(sessionKey)).toEqual(["Job g context."]);
 });
 
+it("keeps a notice in the transcript when the conversation denies automatic sends", async () => {
+  const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-9`;
+  await seedSession(sessionKey, PLUGIN_ID);
+  await upsertSessionEntryCore({ agentId: "main", storePath, sessionKey }, { sendPolicy: "deny" });
+  const generation = await capture(sessionKey);
+
+  await expect(post(generation!, "i")).resolves.toEqual({ status: "posted", delivered: false });
+  expect(proof.sent).toEqual([]);
+  expect(await notices(sessionKey)).toEqual([{ id: "i" }]);
+});
+
 it("delivers a thread-bound session's notice to the session key's thread", async () => {
   const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-7:thread:456`;
   await seedSession(sessionKey, PLUGIN_ID, "r1", "stale-thread");
@@ -333,8 +450,6 @@ it("skips a session reset during the delivery route lookup", async () => {
 it("reads the session generation off the main thread and observes a committed reset", async () => {
   const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-9`;
   await seedSession(sessionKey, undefined);
-  // The transcript writer is not under test; only the generation reads are pinned. Statement-level
-  // observation also sees reads through statements cached before the observer attached.
   const append = vi
     .spyOn(transcriptRuntime, "appendAssistantMessageToSessionTranscript")
     .mockResolvedValue({ ok: false, reason: "not under test" });

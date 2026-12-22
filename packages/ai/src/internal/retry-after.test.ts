@@ -6,6 +6,7 @@ import {
   parseRetryAfterTextSeconds as textSeconds,
   resolveProviderErrorRetrySeconds as providerSeconds,
   parseRetryAfterHttpDateMs as parseDate,
+  resolveHttpResponseRetryFloorSeconds as responseFloor,
 } from "./retry-after.js";
 
 const EXAMPLE_TIMESTAMP = Date.UTC(1994, 10, 6, 8, 49, 37);
@@ -34,7 +35,6 @@ describe("retry header floors", () => {
     [quotaHeaders("tokens", "1", "1m"), undefined],
     [{ "x-ratelimit-reset-tokens": "1m" }, undefined],
     [quotaHeaders("tokens", "0", "tomorrow"), undefined],
-    // An explicit retry instruction outranks a bucket's full-refill time.
     [{ "retry-after": "7", ...quotaHeaders("tokens", "0", "9s") }, 7],
     [anthropicQuotaHeaders("output-tokens", "0", "1994-11-06T08:49:42Z"), 12],
     [anthropicQuotaHeaders("requests", "0", "1994-11-06T08:49:31.5Z"), 1.5],
@@ -164,5 +164,26 @@ describe("parseRetryAfterHttpDateMs", () => {
     ["Sunday, 06-Nov-77 00:00:00 GMT", Date.UTC(1977, 10, 6)],
   ])("validates HTTP dates: %s", (value, expected, now = Date.UTC(2026, 10, 6)) => {
     expect(parseDate(value, now)).toBe(expected);
+  });
+});
+
+describe("resolveHttpResponseRetryFloorSeconds", () => {
+  const retryInfo = (delay: string) =>
+    JSON.stringify({
+      error: {
+        message: "Resource exhausted.",
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: delay }],
+      },
+    });
+
+  it.each([
+    ["no evidence", {}, "", undefined],
+    ["Retry-After header", { "retry-after": "1" }, "", 1],
+    ["RetryInfo body", {}, retryInfo("1.2s"), 1.2],
+    ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],
+    ["plain-text prose", {}, "please try again in 2 seconds", 2],
+    ["largest source wins", { "retry-after": "1" }, retryInfo("32s"), 32],
+  ])("reads %s", (_label, headers, bodyText, expected) => {
+    expect(responseFloor({ headers: new Headers(headers), status: 429, bodyText })).toBe(expected);
   });
 });

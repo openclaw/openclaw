@@ -1,9 +1,17 @@
 {
   "name": "@openclaw/beam",
-  "version": "2026.11.4",
+  "version": "2026.12.17",
   "private": true,
-  "description": "Read-only coding-session Beam receiver",
+  "description": "Receive coding-session snapshots for viewing and Team handoff",
   "type": "module",
+  "optionalDependencies": {
+    "@openclaw/beam-clean-darwin-arm64": "0.3.2",
+    "@openclaw/beam-clean-darwin-x64": "0.3.2",
+    "@openclaw/beam-clean-linux-arm64": "0.3.2",
+    "@openclaw/beam-clean-linux-x64": "0.3.2",
+    "@openclaw/beam-clean-win32-arm64": "0.3.2",
+    "@openclaw/beam-clean-win32-x64": "0.3.2"
+  },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
   },
@@ -11,5 +19,35 @@
     "extensions": [
       "./index.ts"
     ]
+  },
+  "beamNativeRelease": {
+    "version": "0.3.2",
+    "protocol": 1,
+    "platforms": {
+      "darwin-arm64": {
+        "executableBytes": 2722578,
+        "executableSha256": "72291671761ec6964ef8305f1e79906c0d5e73e72478013e79965d1e507fe9ee"
+      },
+      "darwin-x64": {
+        "executableBytes": 2865248,
+        "executableSha256": "c438182e3560a8ada29a69d7e49ca4362909627b8154dde8beea883c063a2448"
+      },
+      "linux-arm64": {
+        "executableBytes": 2687138,
+        "executableSha256": "5ee4fa253e52f1fa8e6d6e5230677505d9d7001cef93ce266f4fd33997bfc691"
+      },
+      "linux-x64": {
+        "executableBytes": 2760866,
+        "executableSha256": "70d07f0e872879ecb06b9611f21155c996f799d64345f43f62ec2e304622b236"
+      },
+      "win32-arm64": {
+        "executableBytes": 2665984,
+        "executableSha256": "270dd58db7e12610b0824dc4b90c6665be0ea568b1c22872bf85dc7d5e36b3c2"
+      },
+      "win32-x64": {
+        "executableBytes": 2876416,
+        "executableSha256": "4279c982537d8ea8c0a37e26b28bb50ea093a18817b7ab31f379c022ac5baa81"
+      }
+    }
   }
 }

@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { updateSkillEnabled, type SkillsState } from "../../lib/skills/index.ts";
-import { getRenderedModalDialog, installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
+import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createSkillsMutationPresentation } from "./mutation-presentation.ts";
 import { mountSkills, personalLibrary, remoteSkill } from "./skills-page.test-support.tsx";
+import { requestFor } from "./skills.test-support.ts";
 import { createProps, createReport, createSkill } from "./view.test-support.ts";
 
 afterEach(() => {
@@ -21,14 +22,9 @@ describe("Skills mutation presentation", () => {
   it("settles an admitted toggle when its caller retires before the first presentation settle", async () => {
     const pending = deferred<unknown>();
     const report = createReport([createSkill({ disabled: true })]);
-    const request = vi.fn(async (method: string) => {
-      if (method === "skills.update") {
-        return pending.promise;
-      }
-      if (method === "skills.status") {
-        return report;
-      }
-      throw new Error(`Unexpected method: ${method}`);
+    const request = requestFor({
+      "skills.update": () => pending.promise,
+      "skills.status": () => report,
     });
     const client = { request } as unknown as GatewayBrowserClient;
     const { state } = createProps();
@@ -77,25 +73,17 @@ describe("Skills mutation presentation", () => {
       const pending = deferred<unknown>();
       const original = createReport([createSkill({ name: "Original inventory" })]);
       const replacement = createReport([createSkill({ name: "Replacement inventory" })]);
-      const request = vi.fn(async (method: string) => {
-        if (method === "skills.update") {
-          return pending.promise;
-        }
-        if (method === "skills.status") {
-          return replacement;
-        }
-        if (method === "skills.library.list") {
-          return { ...personalLibrary, defaultTarget: "workspace" };
-        }
-        if (method === "skills.search") {
-          return { results: [] };
-        }
-        throw new Error(`Unexpected method: ${method}`);
+      const request = requestFor({
+        "skills.update": () => pending.promise,
+        "skills.status": () => replacement,
+        "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+        "skills.search": () => ({ results: [] }),
       });
       const mounted = mountSkills(request, "settings");
       mounted.publishRouteData({ report: original });
       await waitForFast(() => expect(mounted.page.textContent).toContain("Original inventory"));
       mounted.page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
+      await vi.dynamicImportSettled();
       await waitForFast(() =>
         expect(mounted.page.querySelector('input[role="switch"]')).not.toBeNull(),
       );
@@ -115,7 +103,6 @@ describe("Skills mutation presentation", () => {
         mounted.context.settingsAgentSelection.set("research");
         await waitForFast(() => {
           expect(mounted.page.textContent).not.toContain("Original inventory");
-          expect(mounted.page.querySelector(".skill-reader-dialog")).toBeNull();
         });
       } else {
         await mounted.router.navigate("skills", mounted.context);
@@ -126,7 +113,6 @@ describe("Skills mutation presentation", () => {
       }
 
       if (change === "agent") {
-        // One owner serializes inventory reads behind the admitted workspace write.
         expect(request.mock.calls.filter(([method]) => method === "skills.status")).toHaveLength(0);
         pending.resolve({});
       }
@@ -141,7 +127,7 @@ describe("Skills mutation presentation", () => {
           expect(current?.checked).toBe(true);
           expect(current?.getAttribute("aria-disabled")).toBeNull();
         });
-        successorDialog = mounted.page.querySelector(".skill-reader-dialog");
+        successorDialog = mounted.page.querySelector(".skill-page");
       }
       if (change !== "agent") {
         pending.resolve({});
@@ -149,7 +135,7 @@ describe("Skills mutation presentation", () => {
       await pending.promise;
       if (change !== "route") {
         await waitForFast(() => {
-          expect(mounted.page.querySelector(".skill-reader-dialog")).toBe(successorDialog);
+          expect(mounted.page.querySelector(".skill-page")).toBe(successorDialog);
           const current = mounted.page.querySelector<HTMLInputElement>('input[role="switch"]');
           expect(current?.checked).toBe(true);
           expect(current?.getAttribute("aria-disabled")).toBeNull();
@@ -174,20 +160,11 @@ describe("Skills mutation presentation", () => {
         pending.resolve({});
         refreshed.resolve(report);
       });
-      const request = vi.fn(async (method: string) => {
-        if (method === "skills.update") {
-          return pending.promise;
-        }
-        if (method === "skills.status") {
-          return refreshed.promise.then(() => report);
-        }
-        if (method === "skills.library.list") {
-          return { ...personalLibrary, defaultTarget: "workspace" };
-        }
-        if (method === "skills.search") {
-          return { results: [] };
-        }
-        throw new Error(`Unexpected method: ${method}`);
+      const request = requestFor({
+        "skills.update": () => pending.promise,
+        "skills.status": () => refreshed.promise.then(() => report),
+        "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+        "skills.search": () => ({ results: [] }),
       });
       const { page, publishRouteData, connection } = mountSkills(request, "settings");
       publishRouteData({ report });
@@ -197,9 +174,11 @@ describe("Skills mutation presentation", () => {
         ).not.toBeNull(),
       );
       page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
-      await waitForFast(() => expect(page.querySelector(".skill-reader-dialog")).not.toBeNull());
-      const dialog = page.querySelector(".skill-reader-dialog")!;
-      const { dialog: nativeDialog } = await getRenderedModalDialog(page);
+      await waitForFast(() => expect(page.querySelector(".skill-page")).not.toBeNull());
+      await waitForFast(() =>
+        expect(page.querySelector('.skill-page input[role="switch"]')).not.toBeNull(),
+      );
+      const dialog = page.querySelector(".skill-page")!;
       const toggle = dialog.querySelector<HTMLInputElement>('input[role="switch"]')!;
       const disabledChanges: MutationRecord[] = [];
       const observer = new MutationObserver((records) => disabledChanges.push(...records));
@@ -213,7 +192,7 @@ describe("Skills mutation presentation", () => {
         expect(toggle.disabled).toBe(false);
         expect(document.activeElement).toBe(toggle);
         expect(toggle.parentElement!.parentElement!.textContent).toContain("Disabled");
-        expect(nativeDialog.open).toBe(true);
+        expect(page.querySelector(".skill-page")).toBe(dialog);
       });
       toggle.click();
       expect(request.mock.calls.filter(([method]) => method === "skills.update")).toHaveLength(1);
@@ -231,14 +210,14 @@ describe("Skills mutation presentation", () => {
         expect(toggle.disabled).toBe(false);
         expect(document.activeElement).toBe(toggle);
       });
-      expect(page.querySelector(".skill-reader-dialog")).toBe(dialog);
+      expect(page.querySelector(".skill-page")).toBe(dialog);
       disabledChanges.push(...observer.takeRecords());
       expect(disabledChanges).toHaveLength(0);
       expect(dialog.textContent).toContain(
         outcome === "success" ? "Skill disabled" : "Synthetic rejected skill update",
       );
       if (outcome === "success") {
-        nativeDialog.close();
+        page.querySelector<HTMLAnchorElement>(".plugins-settings-breadcrumb__parent")!.click();
         report = createReport([skill]);
         connection.publishEvent({ type: "event", event: "skills.changed" });
         await waitForFast(() =>
@@ -260,20 +239,12 @@ describe("Skills mutation presentation", () => {
         ],
       });
       const report = createReport([skill]);
-      const request = vi.fn(async (method: string) => {
-        if (method === "skills.update" || method === "skills.install") {
-          return mutation.promise;
-        }
-        if (method === "skills.status") {
-          return refreshed.promise;
-        }
-        if (method === "skills.library.list") {
-          return { ...personalLibrary, defaultTarget: "workspace" };
-        }
-        if (method === "skills.search") {
-          return { results: [remoteSkill] };
-        }
-        throw new Error(`Unexpected method: ${method}`);
+      const request = requestFor({
+        "skills.update": () => mutation.promise,
+        "skills.install": () => mutation.promise,
+        "skills.status": () => refreshed.promise,
+        "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+        "skills.search": () => ({ results: [remoteSkill] }),
       });
       const { page, publishRouteData } = mountSkills(
         request,
@@ -293,22 +264,19 @@ describe("Skills mutation presentation", () => {
           expect(page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
         );
         page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
-        await waitForFast(() => expect(page.querySelector(".skill-reader-dialog")).not.toBeNull());
+        await waitForFast(() => expect(page.querySelector(".skill-page")).not.toBeNull());
         if (kind === "key") {
           const input = page.querySelector<HTMLInputElement>('input[type="password"]')!;
           input.value = "synthetic-replacement";
           input.dispatchEvent(new Event("input", { bubbles: true }));
           await waitForFast(() =>
             expect(
-              page.querySelector<HTMLButtonElement>(".skill-reader-dialog__actions .primary")
-                ?.disabled,
+              page.querySelector<HTMLButtonElement>(".skill-requirement__key .primary")?.disabled,
             ).toBe(false),
           );
-          control = page.querySelector<HTMLButtonElement>(
-            ".skill-reader-dialog__actions .primary",
-          )!;
+          control = page.querySelector<HTMLButtonElement>(".skill-requirement__key .primary")!;
         } else {
-          control = page.querySelector<HTMLButtonElement>(".skill-reader-dialog__actions .btn")!;
+          control = page.querySelector<HTMLButtonElement>(".skill-requirement__control > .btn")!;
         }
       }
       control.click();
@@ -330,4 +298,58 @@ describe("Skills mutation presentation", () => {
       expect(request.mock.calls.filter(([method]) => method === "skills.status")).toHaveLength(1);
     },
   );
+});
+
+describe("Installed skill page", () => {
+  it("reads the skill card on open and when its revision changes on the open page", async () => {
+    const report = createReport([
+      createSkill({
+        primaryEnv: undefined,
+        skillCard: { present: true, path: "/tmp/skill/skill-card.md", sizeBytes: 12 },
+      }),
+    ]);
+    let cardReads = 0;
+    const request = requestFor({
+      "skills.skillCard": () => {
+        cardReads++;
+        return {
+          schema: "openclaw.skills.skill-card.v1",
+          skillKey: "repo-skill",
+          path: "/tmp/skill/skill-card.md",
+          sizeBytes: cardReads === 1 ? 12 : 24,
+          content: cardReads === 1 ? "# Card\n\nOpened with the page." : "# Updated skill card",
+        };
+      },
+      "skills.status": () => report,
+      "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+    });
+    const { page, publishRouteData } = mountSkills(request, "settings");
+    publishRouteData({ report });
+    await waitForFast(() =>
+      expect(page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
+    );
+    expect(request.mock.calls.some(([method]) => method === "skills.skillCard")).toBe(false);
+    page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
+    await waitForFast(() =>
+      expect(page.querySelector(".skill-page .sidebar-markdown")?.textContent).toContain(
+        "Opened with the page.",
+      ),
+    );
+    expect(cardReads).toBe(1);
+    const skillPage = page.querySelector(".skill-page");
+    const refreshed = createReport([
+      createSkill({
+        primaryEnv: undefined,
+        skillCard: { present: true, path: "/tmp/skill/skill-card.md", sizeBytes: 24 },
+      }),
+    ]);
+    publishRouteData({ report: refreshed });
+    await waitForFast(() => {
+      expect(skillPage?.querySelector(".sidebar-markdown")?.textContent ?? "").toContain(
+        "Updated skill card",
+      );
+    });
+    expect(page.querySelector(".skill-page")).toBe(skillPage);
+    expect(cardReads).toBe(2);
+  });
 });

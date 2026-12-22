@@ -131,13 +131,37 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
   );
 }
 
+it("paints the first live command and its outcome without waiting for detail imports", () => {
+  document.body.append(container);
+  const args = { command: "sleep 9 && echo SAMPLE_OK", node: "ssh:Lab" };
+  const draw = (phase: "start" | "result") => {
+    const activity = projectAgentToolActivity({
+      toolCallId: "call",
+      name: "exec",
+      args,
+      phase,
+      isError: false,
+    });
+    activityRoot.render([group("current", [activity], "active-run", args)], liveOptions);
+  };
+  draw("start");
+  advanceTimersByTime(200);
+  const summary = query("summary");
+  expect(summary?.closest("[hidden]")).toBeNull();
+  expect(label()).toBe("SSH · Lab · Running sleep 9 && echo SAMPLE_OK");
+  draw("result");
+  expect(query("summary")).toBe(summary);
+  expect(label()).toBe("SSH · Lab · Ran sleep 9 && echo SAMPLE_OK");
+});
+
 it.each([
+  ["node_exec", { node: "ssh:Lab", command: "hostname" }, "start", "SSH · Lab · Running hostname"],
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
-  ["web_search", { query: "new plugin APIs" }, "start", 'Web Search for "new plugin APIs"'],
+  ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
   ["exec", { title: "Inspect source", code: "return null" }, "result", "Inspect source"],
   ["exec", {}, "result", "Script execution"],
-  ["session_status", {}, "result", "Session Status"],
+  ["session_status", {}, "result", "Checked chat status"],
 ] as const)("renders accessible %s activity", async (name, args, phase, expected) => {
   const activity = projectAgentToolActivity({
     toolCallId: "purpose",
@@ -163,6 +187,18 @@ it.each([
   }
 });
 
+it("renders the OpenClaw action with one uninterrupted claw outline", async () => {
+  const activity = toolActivity("openclaw", {});
+  await renderActivityFixture([group("current", [activity])], liveOptions);
+  advanceTimersByTime(200);
+  expect(label()).toBe("OpenClaw");
+  const paths = query("icon")?.querySelectorAll("svg path");
+  expect(paths).toHaveLength(1);
+  const outline = paths?.[0]?.getAttribute("d") ?? "";
+  expect(outline.match(/[Mm]/gu)).toHaveLength(1);
+  expect(outline).toMatch(/[Zz]$/u);
+});
+
 it("shows a command once when its live activity group is expanded", async () => {
   const command = "pnpm test transcript";
   const activity = toolActivity("exec", { command });
@@ -173,6 +209,74 @@ it("shows a command once when its live activity group is expanded", async () => 
   expect(query("summary")?.textContent).not.toContain(command);
   expect(container.textContent?.split(command)).toHaveLength(2);
 });
+
+it("shows the recorded automation action without expanding the live activity group", async () => {
+  const args = { action: "list" };
+  const activity = projectAgentToolActivity({
+    toolCallId: "list",
+    name: "automations",
+    args,
+    phase: "result",
+    isError: false,
+  });
+  const groups = [group("current", [activity], "active-run", args)];
+  let expanded = false;
+  const options = {
+    ...liveOptions,
+    isToolMessageExpanded: () => expanded,
+    onToggleToolMessageExpanded: () => (expanded = !expanded),
+  };
+
+  await renderActivityFixture(groups, options);
+  advanceTimersByTime(200);
+  const summary = query("summary")!;
+  expect(summary.getAttribute("aria-expanded")).toBe("false");
+  expect(query("body")?.hidden).toBe(true);
+  const closedLabel = label();
+
+  summary.click();
+  await renderActivityFixture(groups, options);
+  expect(query("summary")?.getAttribute("aria-expanded")).toBe("true");
+  expect(query("body")?.textContent).toContain("Listed automations");
+  expect(closedLabel).toBe("Listed automations");
+});
+
+it.each([
+  ["crabbox", { action: "create" }, "running", "Creating Crabbox"],
+  ["browser", { action: "status" }, "completed", "Checked browser status"],
+  ["file_fetch", {}, "failed", "Fetch file"],
+  ["message", { action: "send", dryRun: true }, "running", "Preview: Send message"],
+] as const)(
+  "uses the recorded %s action in the closed group (%j, %s)",
+  async (name, args, status, expected) => {
+    const running = status === "running";
+    const activity = projectAgentToolActivity({
+      toolCallId: "current-action",
+      name,
+      args,
+      phase: running ? "start" : "result",
+      status,
+    });
+    await renderActivityFixture(
+      [
+        entryGroup(
+          "current",
+          createAssistantMessage([createToolCall("current-action", name, args)], {
+            runId: "active-run",
+            activity: [activity],
+            __openclawToolStreamLive: running,
+          }),
+        ),
+      ],
+      liveOptions,
+    );
+    expect(query("summary")?.getAttribute("aria-expanded")).toBe("false");
+    expectAfter(200, expected);
+    if (status === "failed") {
+      expect(query("outcome")?.textContent).toMatch(/failed/i);
+    }
+  },
+);
 
 it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
@@ -192,7 +296,7 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   await settleToolBridges(container);
   expect(icon()?.getAttribute("aria-label")).toBe("exec");
   advanceTimersByTime(900);
-  expect(label()).toBe('Web Search for "API docs"');
+  expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
   expect(label()).toBe("Running commands, searching");
@@ -306,7 +410,24 @@ it("settles an earlier activity headline only when narration follows in the same
   };
   const project = (items: Parameters<typeof projectTranscriptActivity>[0]) =>
     projectTranscriptActivity(items, { runId, runActive: true });
-  // Steer receipts, the working indicator and queued messages leave the operation live.
+  const submitting = user("sending", {
+    __openclaw: { kind: "pending-send", state: "sending", steerTargetRunId: runId },
+  });
+  expect(project([activity, submitting, indicator]).activityGroupKey).toBe("current");
+  const waiting = user("waiting");
+  const accepted = projectTranscriptActivity(
+    [activity, waiting, indicator],
+    { runId, runActive: true },
+    () => ({
+      id: "correction",
+      runId: "steer",
+      acceptedAt: 1,
+      state: "queued",
+      message: {},
+      steerNow: { status: "blocked", tools: ["exec"] },
+    }),
+  );
+  expect(accepted.activityGroupKey).toBe("current");
   const pending = project([activity, steer, indicator, user("queued")]);
   expect(pending.activityGroupKey).toBe("current");
   activityRoot.render([activity], { ...liveOptions, ...pending });
@@ -362,7 +483,7 @@ it("uses the newest group's live card label without inheriting an earlier failur
 
   await renderActivityFixture(groups, { ...opts, runActive: false });
   expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-    "File reads, editing files",
+    "File reads, changing files",
   );
 });
 
@@ -375,10 +496,9 @@ it.each(["failed", "blocked"] as const)(
     const nested = nestedStep("write", parent, prepared("child", status));
     await renderActivityFixture([nested], liveOptions);
     expect(label()).toBe("Write index.html");
-    // Failures and reviewer blocks remain distinguishable while other work continues.
     const summary = query("summary")?.textContent;
     if (status === "blocked") {
-      expect(summary).toContain("Blocked");
+      expect(summary).toContain("Has blocked activity");
     } else {
       expect(summary).toContain("failed");
     }
@@ -435,7 +555,7 @@ it.each([false, true])(
   "refreshes a held operation when completion and the next start coexist (duplicate start: %s)",
   (duplicateStart) => {
     activityRoot.render([group("current", [prepared("first")])], liveOptions);
-    advanceTimersByTime(200); // Initial presentation has settled.
+    advanceTimersByTime(200);
     advanceTimersByTime(200);
     const settled = [
       ...(duplicateStart ? [prepared("first")] : []),
@@ -469,7 +589,6 @@ it("coalesces fast completed calls without replaying a queue or delaying their o
   }
   advanceTimersByTime(380);
   expect(label()).toBe("Read fast-30.ts");
-  // A continuous burst must still advance; waiting for a quiet gap would starve it.
   for (let index = 31; index <= 52; index++) {
     advanceTimersByTime(50);
     items.push(prepared(`fast-${index}`, "completed"));
@@ -481,7 +600,7 @@ it("coalesces fast completed calls without replaying a queue or delaying their o
   items.push(prepared("blocked", "blocked"));
   draw();
   expect(label()).toBe("Read blocked.ts");
-  expect(query("summary")?.textContent).toContain("Blocked");
+  expect(query("summary")?.textContent).toContain("Has blocked activity");
 });
 
 it("keeps an expanded execution's disclosure and live label between child commands", () => {
@@ -500,7 +619,17 @@ it("keeps an expanded execution's disclosure and live label between child comman
       ),
     );
     const parent = createToolCall("parent", "exec", { code: "await first(); await second();" });
-    const activity = [exec("parent", parentStatus), ...children];
+    const activity: AgentActivityItem[] = [
+      exec("parent", parentStatus),
+      ...children,
+      {
+        itemId: "fast-mode-auto:off",
+        kind: "status",
+        title: "Fast",
+        phase: "update",
+        status: "running",
+      },
+    ];
     activityRoot.render(
       [
         entryGroup(
@@ -514,6 +643,7 @@ it("keeps an expanded execution's disclosure and live label between child comman
   };
   draw("running");
   const disclosure = query("summary");
+  expect(label()).toBe("Running commands");
   draw("running", true);
   expect(query("summary")).toBe(disclosure);
   expect(label()).toBe("Running commands");
@@ -521,3 +651,64 @@ it("keeps an expanded execution's disclosure and live label between child comman
   expect(query("summary")).toBe(disclosure);
   expect(label()).toBe("Ran commands");
 });
+
+it("shows a fast mode change as a note without taking over the activity headline", async () => {
+  const read = prepared("first");
+  const fast: AgentActivityItem = {
+    itemId: "fast-mode-auto:off",
+    kind: "status",
+    title: "Fast",
+    phase: "update",
+    status: "running",
+    summary: "Fast: auto-off(63s>=60s)",
+  };
+  const message = createAssistantMessage(
+    [createToolCall("first", "read", { path: "/repo/first.ts" })],
+    { runId: "active-run", activity: [read, fast] },
+  );
+  await renderActivityFixture([entryGroup("current", message)], {
+    ...liveOptions,
+    isToolMessageExpanded: () => true,
+  });
+  advanceTimersByTime(200);
+  expect(label()).toBe("Reading files");
+  const note = container.querySelector(".chat-status-note");
+  expect(note?.textContent?.trim()).toBe("Fast mode turned off for the rest of this run");
+  expect(container.textContent).not.toContain("auto-off");
+  expect(container.textContent).not.toContain("Running");
+
+  const done = createAssistantMessage(
+    [createToolCall("first", "read", { path: "/repo/first.ts" })],
+    { runId: "active-run", activity: [prepared("first", "completed"), fast] },
+  );
+  await renderActivityFixture([entryGroup("current", done)], liveOptions);
+  advanceTimersByTime(200);
+  expect(label()).toBe("Read first.ts");
+
+  await renderActivityFixture([entryGroup("current", done)], { ...liveOptions, runActive: false });
+  expect(label()).toBe("Read files");
+});
+
+it.each([false, true])(
+  "shows a fast mode change alone as a plain note, not an empty disclosure (bubble mode: %s)",
+  async (bubbleMode) => {
+    const fastOn: AgentActivityItem = {
+      itemId: "fast-mode-auto:on",
+      kind: "status",
+      title: "Fast",
+      phase: "update",
+      status: "running",
+      summary: "💨Fast: auto-on",
+    };
+    const message = createAssistantMessage([], { runId: "active-run", activity: [fastOn] });
+    await renderActivityFixture([entryGroup("reset", message)], {
+      ...liveOptions,
+      runActive: false,
+      bubbleMode,
+    });
+    expect(query("summary")).toBeNull();
+    expect(container.querySelector(".chat-status-note")?.textContent?.trim()).toBe(
+      "Fast mode is back on for the next run",
+    );
+  },
+);

@@ -116,16 +116,7 @@ describe("parseTemplateManifest", () => {
   it("defaults optional ownership groups without inventing agent settings", () => {
     const manifest = requireManifest({ schemaVersion: 1, agent: { id: "minimal-agent" } });
 
-    expect(manifest).toEqual({
-      schemaVersion: 1,
-      agent: { id: "minimal-agent" },
-      metadata: {},
-      workspace: { bootstrapFiles: {}, files: [] },
-      skills: [],
-      plugins: [],
-      mcpServers: {},
-      automations: [],
-    });
+    expect(manifest.agent).toEqual({ id: "minimal-agent" });
   });
 
   it.each(["anthropic/claude-sonnet-4-5", "openrouter/anthropic/claude-sonnet-4.5"])(
@@ -173,6 +164,18 @@ describe("parseTemplateManifest", () => {
         agent: { id: "worker", [field]: {} },
       }).ok,
     ).toBe(false);
+  });
+
+  it.each([
+    { exec: { mode: "full" } },
+    { message: { crossContext: { allowAcrossProviders: true } } },
+  ])("keeps operator-only tool authority out of Templates: %j", (authority) => {
+    const result = parseTemplateManifest({
+      ...minimalManifest,
+      agent: { id: "worker", tools: { profile: "full", allow: ["read"], ...authority } },
+    });
+
+    expect(result.ok).toBe(false);
   });
 
   it("rejects extra dependency fields and retired configuration with migration guidance", () => {

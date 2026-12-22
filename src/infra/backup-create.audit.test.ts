@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { expect, it as baseIt, vi } from "vitest";
 import { CONFIG_AUDIT_MAX_ENTRIES, CONFIG_AUDIT_SCOPE } from "../config/io.audit.js";
 import {
@@ -79,7 +79,7 @@ async function captureBackup(state: OpenClawTestState) {
   });
   const entries = await listArchiveEntries(result.archivePath);
   const databaseEntry = archiveEntry(entries, "/state/state/openclaw.sqlite");
-  await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+  await tar.x({ file: result.archivePath, cwd: extractDir });
   return { result, entries, extractDir, databasePath: path.join(extractDir, databaseEntry) };
 }
 

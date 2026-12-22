@@ -209,7 +209,6 @@ describe("deferred configured-plugin migrations", () => {
       }
       const databasePath = resolveOpenClawStateSqlitePath(env);
       if (state === "historical") {
-        // Match the rollback rehearsal: publication does not own schema repair.
         prepareHistoricalState(env);
       }
       const before = state === "historical" ? fs.readFileSync(databasePath) : undefined;
@@ -353,7 +352,6 @@ describe("deferred configured-plugin migrations", () => {
       await recordDeferredPluginMigrations({ env, pending: [pending] });
       withDeferredPluginMigrationsCurrent({ env, expectedPending: [pending] }, () => {
         writePending(env, current);
-        // Discovery still observes committed rows; publication must see its own writes.
         expect(readDeferredPluginMigrations({ env })).toEqual([pending]);
         const check = () =>
           assertDeferredPluginMigrationsCurrent({
@@ -463,6 +461,33 @@ describe("deferred configured-plugin migrations", () => {
     expect(error.message).not.toContain("/private/");
   });
 
+  it.each(["added", "removed"] as const)(
+    "names an owner %s beyond the displayed ID prefix when refusing publication",
+    (change) => {
+      const { env, stateDir } = fixture();
+      const common = ["alpha", "bravo", "charlie", "delta"].map((pluginId) => ({
+        pluginId,
+        reason: pending.reason,
+        command: pending.command,
+      }));
+      const extra = { ...pending, pluginId: "zulu" };
+      const expected = change === "added" ? common : [...common, extra];
+      const current = change === "added" ? [...common, extra] : common;
+      for (const entry of current) {
+        writePending(env, entry);
+      }
+      const outputPath = path.join(path.dirname(stateDir), "published.txt");
+
+      expect(() =>
+        withDeferredPluginMigrationsCurrent({ env, expectedPending: expected }, () => {
+          fs.writeFileSync(outputPath, "published");
+        }),
+      ).toThrow(`changed=[zulu:${change}]`);
+      expect(fs.existsSync(outputPath)).toBe(false);
+      expect(readDeferredPluginMigrations({ env })).toEqual(current);
+    },
+  );
+
   it("removes historical completion facts when work is deferred without changing other metadata", async () => {
     const { env } = fixture();
     const { db } = openOpenClawStateDatabase({ env });
@@ -526,8 +551,6 @@ describe("deferred configured-plugin migrations", () => {
       }),
     );
     try {
-      // 2026.10.1 sends this exact command to whichever shared-state worker its
-      // stable worker entry loads, which is this package after replacement.
       await backend[SQLITE_WORKER_PREPARE_COMMAND]?.("plugins.deferredMigrations.read");
       const reply = runWithSqliteWorkerStateContext(context, () =>
         backend.execute({
@@ -718,7 +741,6 @@ describe("deferred plugin migration repair guidance", () => {
 
   it.each([
     { markers: ["OPENCLAW_UPDATE_IN_PROGRESS"], command: pending.command, laterPass: true },
-    // Post-core convergence is the final migration pass, even inside an update child.
     {
       markers: ["OPENCLAW_UPDATE_IN_PROGRESS", "OPENCLAW_UPDATE_POST_CORE_CONVERGENCE"],
       command: pending.command,

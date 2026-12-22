@@ -12,7 +12,6 @@ function openStore(env?: NodeJS.ProcessEnv) {
   return createCorePluginStateKeyedStore<ResponseSessionScope & { sessionKey: string }>({
     ownerId: "core:openresponses",
     namespace: "response-sessions",
-    // Match the default session maintenance age and count; response metadata stays bounded too.
     defaultTtlMs: 30 * 24 * 60 * 60_000,
     maxEntries: 5_000,
     overflowPolicy: "evict-oldest",
@@ -41,7 +40,6 @@ export async function lookupResponseSession(
 
 export async function rememberResponseSession(
   input: ResponseSessionScope & { responseId: string; sessionKey: string },
-  assertCurrent: () => void,
   env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   if (
@@ -52,15 +50,10 @@ export async function rememberResponseSession(
     return;
   }
   const { responseId, sessionKey, authSubject, agentId, requestedSessionKey } = input;
-  await openStore(env).register(
-    responseId,
-    {
-      sessionKey,
-      authSubject,
-      agentId,
-      ...(requestedSessionKey === undefined ? {} : { requestedSessionKey }),
-    },
-    { assertCurrent },
-  );
-  assertCurrent();
+  await openStore(env).register(responseId, {
+    sessionKey,
+    authSubject,
+    agentId,
+    ...(requestedSessionKey === undefined ? {} : { requestedSessionKey }),
+  });
 }

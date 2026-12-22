@@ -37,11 +37,12 @@ permissions. If the run already ended, the correction is dropped. When the agent
 is on track, nothing happens.
 
 Each review is an extra model call on the session's model. With the default
-`everyToolCalls: 0`, that is at most one per `everyMinutes` of work in a run.
-Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
-and more often. A review that misses the provider cache
-processes the whole conversation again, which on a long session can be hundreds
-of thousands of tokens.
+`everyToolCalls: 0`, that is about one per `everyMinutes` of a task. A review
+cancelled because its run ended is retried when work resumes, so a task whose
+runs are all very short can start several reviews in a row. Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
+and more often. When the embedded model cannot fit the chat, Advisor reviews
+recent work. If even the recent context is too large, Advisor waits for the
+source chat to compact, reset, or move to a different point in its history before trying again.
 
 Turn Advisor on or off with the **Enable** or **Disable** button in
 **Settings → Plugins → Advisor**, and set the options below on its **Settings**
@@ -61,8 +62,10 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 ```
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
-  of work in a run, checked when a tool starts. Runs shorter than this are not
-  reviewed.
+  of a task. A task starts with a user message and includes every run that
+  continues it, such as the agent resuming after a background command or a
+  subagent finishes. Waiting counts toward the interval, but a review only runs
+  while the agent is working; an overdue review runs when work resumes.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
@@ -72,21 +75,37 @@ Set both triggers to `0` to turn reviews off.
 
 Behavior and limits:
 
+- Each review attempt, including a failed attempt, resets the interval. A
+  review cancelled because the run ended is retried when work resumes. A new
+  user message starts a new task and a new interval.
+- The task lives in memory: session reset, an aborted run, plugin stop or a
+  Gateway restart ends it, and later work is reviewed from the next user
+  message.
+
 - User-triggered runs are reviewed, including subagent runs, each in its own
-  session. Heartbeat and cron runs are not, but subagents they spawn are, like
-  any other subagent.
-- After a correction steers a run, later reviews in that run are told what was
+  session. A subagent's completion reaching its parent continues the parent's
+  task rather than starting a new one. Heartbeat and cron runs are not, but subagents they spawn are, like
+  any other subagent. A heartbeat run does not end or restart the task.
+- After a correction steers a run, later reviews in that task are told what was
   already said and stay quiet unless they find a different problem.
 - A due review waits until every running tool call has its result, so the fork
   never sees a missing or synthetic tool outcome. A stalled call delays the
   review rather than forcing it.
-- Each conversation has at most one review in flight. The run ending, a new user
-  message, session reset, plugin disable, or service stop cancels it.
+- Advisor reviews one conversation at a time. If another review is in progress,
+  Advisor skips the due review. Later eligible activity can trigger a review.
+  The run ending, a new user message, session reset, plugin disable, or service
+  stop cancels its review.
 - Reviews use the session's model, context and credentials. The fork cannot run
   tools or send replies. Corrections are labeled as advice the agent must check
   before acting.
 - Advisor needs conversation access and prompt injection permission through
   `plugins.entries.advisor.hooks`, which trusted plugins have by default.
+- When Codex refuses the tool-free fork, Gateway warning logs record
+  `advisor: review skipped` with `tool_policy` (native tools restricted),
+  `sandbox` (OpenClaw sandboxing active), or `exec_host_node` (execution assigned
+  to a paired node). No review ran. Inspect the session's effective policy;
+  Advisor does not change it or switch runtimes or credentials. These skips are
+  distinct from `fork_failed`, which means an unexpected fork failure.
 - Gateway info logs record review token usage (uncached input, cache reads,
   cache writes and output), whether a correction steered the run, and each
   cancelled review with its reason (`run_end`, `run_aborted`, `new_user_turn`,

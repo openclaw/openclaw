@@ -10,15 +10,10 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
-import {
-  pathForAgentPanel,
-  pathForPluginCatalogEntry,
-  pathForPluginSettings,
-  type RouteId,
-} from "../app-route-paths.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
+import { preserveComposerActionTarget } from "../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -26,7 +21,12 @@ import {
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
+import {
+  resolveSessionPreferredFace,
+  sessionNavigationTarget,
+} from "../lib/sessions/route-navigation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { nativeListener } from "../lib/solid-native-listener.ts";
 import { paneDomId } from "../pages/chat/components/chat-composer-dom.ts";
 import { HumanMentionMenuView } from "../pages/chat/components/chat-composer-mention-menu.tsx";
 import { SelectedHumanMentions } from "../pages/chat/components/chat-composer-selected-mentions.tsx";
@@ -42,8 +42,6 @@ import "../styles/chat/composer-surface.css";
 import "../styles/command-palette.css";
 import {
   commandPaletteCategoryLabel,
-  filterCommandPaletteItems,
-  getStaticCommandPaletteCatalogItems,
   type CommandPaletteItem,
 } from "./command-palette-catalog-search.ts";
 import { COMMAND_PALETTE_DIALOG_STYLE } from "./command-palette-contract.ts";
@@ -53,81 +51,31 @@ import {
   CommandPaletteHint,
   CommandPaletteInput,
 } from "./command-palette-input.tsx";
-import { createCommandPaletteMatches } from "./command-palette-matches.ts";
+import { createPaletteResults, matchesFilter } from "./command-palette-matches.ts";
 import { createModeGlide } from "./command-palette-mode-glide.ts";
+import { pageDestination, selectItem } from "./command-palette-navigation.ts";
 import { CommandPaletteResult } from "./command-palette-result.tsx";
-import { SESSION_ACTION_PREFIX } from "./command-palette-session-search.ts";
-import type { CommandPaletteState, PaletteFilter } from "./command-palette-state.ts";
+import type { CommandPaletteState } from "./command-palette-state.ts";
 import { ImageLightboxItemView } from "./image-lightbox.tsx";
 import type { ImageLightboxItem } from "./image-lightbox.types.ts";
-import {
-  CUSTODIAN_PANEL_TOGGLE_EVENT,
-  DESKTOP_PANEL_TOGGLE_EVENT,
-} from "./panel-toggle-contract.ts";
 import { Icon } from "./solid/icon.tsx";
+import { Kbd, KeyboardShortcut, ShortcutHint } from "./solid/kbd.tsx";
 import "./modal-dialog.tsx";
 import "./tooltip.ts";
-import { Kbd, KeyboardShortcut, ShortcutHint, ShortcutText } from "./solid/kbd.tsx";
+import { PanelEmptyState } from "./solid/panel-empty-state.tsx";
 
 registerCommandPaletteEnglish();
 
 type CommandPaletteProps = ReturnType<CommandPaletteState["readProps"]>;
 
-function groupItems(items: CommandPaletteItem[]): Array<[string, CommandPaletteItem[]]> {
-  const map = new Map<string, CommandPaletteItem[]>();
-  for (const item of items) {
-    const group = map.get(item.category) ?? [];
-    group.push(item);
-    map.set(item.category, group);
-  }
-  return [...map.entries()];
-}
+type PaletteResults = ReturnType<typeof createPaletteResults>;
 
 const paletteListboxId = "cmd-palette-listbox";
-
-function selectItem(item: CommandPaletteItem, props: CommandPaletteProps) {
-  if (props.draft.submitting || props.searchDebouncing) {
-    return;
-  }
-  if (item.action === "nav:new-session") {
-    props.onModeChange("compose");
-    return;
-  }
-  if (item.action.startsWith("nav:")) {
-    // SAFETY: the palette catalog builds every nav: action from a RouteId value.
-    const routeId = item.action.slice(4) as RouteId;
-    if (item.agentId) {
-      props.onNavigate?.(routeId, {
-        pathname: pathForAgentPanel(item.agentId, null, props.basePath),
-      });
-    } else if (item.catalogId) {
-      props.onNavigate?.(routeId, {
-        pathname: pathForPluginCatalogEntry(item.catalogId, props.basePath),
-      });
-    } else if (item.pluginId && routeId === "plugin-settings") {
-      props.onNavigate?.(routeId, {
-        pathname: pathForPluginSettings(item.pluginId, props.basePath),
-      });
-    } else if (item.search || item.hash) {
-      props.onNavigate?.(routeId, { search: item.search, hash: item.hash });
-    } else {
-      props.onNavigate?.(routeId);
-    }
-  } else if (item.action.startsWith(SESSION_ACTION_PREFIX)) {
-    props.onSelectSession?.(item.action.slice(SESSION_ACTION_PREFIX.length));
-  } else if (item.action === "panel:desktop") {
-    window.dispatchEvent(new CustomEvent(DESKTOP_PANEL_TOGGLE_EVENT, { detail: { open: true } }));
-  } else if (item.action === "panel:custodian") {
-    window.dispatchEvent(new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }));
-  } else {
-    props.onSlashCommand?.(item.action);
-  }
-  props.onToggle();
-}
 
 function handleKeydown(
   event: KeyboardEvent,
   readProps: () => CommandPaletteProps,
+  readResults: PaletteResults,
   activeElement: () => HTMLElement | undefined,
 ) {
   let props = readProps();
@@ -138,8 +86,6 @@ function handleKeydown(
     event.stopPropagation();
     return;
   }
-  // Picker controls keep their own Enter, arrows, and Escape. Only the shared
-  // prompt field turns a key into palette navigation or background creation.
   if (
     !(event.target instanceof HTMLTextAreaElement) ||
     event.target.id !== COMMAND_PALETTE_INPUT_ID
@@ -195,13 +141,11 @@ function handleKeydown(
   }
   if (event.key === "Enter" && props.searchDebouncing) {
     props.onFlushSearch();
-    // Read the applied query and retired rows, not the previous render snapshot.
     props = readProps();
   }
-  const { items: matches, activeIndex } = resolvePaletteResults(props);
-  const items = props.searchDebouncing ? [] : matches;
+  const items = props.searchDebouncing ? [] : readResults(props).items;
+  const activeIndex = selectedIndex(items, props.activeId);
   if (event.key === "Enter") {
-    // No matches never turns Enter into Send (or a hidden blank line).
     event.preventDefault();
     const item = items[activeIndex];
     if (item) {
@@ -222,52 +166,25 @@ function getOptionId(index: number): string {
   return `cmd-palette-option-${index}`;
 }
 
-function matchesFilter(item: CommandPaletteItem, filter: PaletteFilter) {
-  return filter === "all" || item.category === (filter === "sessions" ? "chats" : "messages");
-}
-
-function resolvePaletteResults(snapshot: CommandPaletteProps, prepared?: CommandPaletteItem[]) {
-  const hideSearch = snapshot.mode === "compose";
-  const matches =
-    prepared ??
-    (hideSearch
-      ? []
-      : filterCommandPaletteItems({
-          ...snapshot,
-          catalogItems: [
-            ...getStaticCommandPaletteCatalogItems(
-              snapshot.canAdmin,
-              snapshot.nativeDeviceSettings,
-            ),
-            ...snapshot.catalogItems,
-            ...snapshot.modelItems,
-          ],
-          query: snapshot.searchQuery,
-          includeSlashCommands: Boolean(snapshot.onSlashCommand),
-        }));
-  const grouped = groupItems(matches.filter((item) => matchesFilter(item, snapshot.filter)));
-  const items = grouped.flatMap(([, entries]) => entries);
-  // Preserve explicit selection through transient result changes, but only
-  // highlight and execute current rows; an absent choice selects the first row.
-  const activeIndex = Math.max(
+function selectedIndex(items: CommandPaletteItem[], activeId: string | null) {
+  return Math.max(
     0,
-    items.findIndex((item) => item.id === snapshot.activeId),
+    items.findIndex((item) => item.id === activeId),
   );
-  return { hideSearch, matches, grouped, items, activeIndex };
 }
 
 function PaletteSearch(props: {
   readProps: () => CommandPaletteProps;
   readCurrentProps: () => CommandPaletteProps;
-  results: ReturnType<typeof resolvePaletteResults>;
+  results: ReturnType<PaletteResults>;
+  activeItem: CommandPaletteItem | undefined;
   sessionRead: Accessor<void | undefined>;
   catalogRead: Accessor<void | undefined>;
   modelRead: Accessor<unknown>;
-  optionElements: Map<string, HTMLDivElement>;
+  optionElements: Map<string, HTMLElement>;
 }) {
   const current = () => props.readProps();
   const sessionSearchPending = () => isPending(props.sessionRead);
-  // A cold receipt can suspend a pending probe; owner facts keep filtering live.
   const catalogSearchPending = () =>
     Boolean(current().searchQuery.trim()) &&
     current().mode !== "compose" &&
@@ -278,16 +195,24 @@ function PaletteSearch(props: {
     return null;
   };
   const results = () => props.results;
+  const showInventoryNotices = () =>
+    current().filter === "all" && Boolean(current().searchQuery.trim());
+  const skillSearchFailed = () => showInventoryNotices() && current().skillSearchFailed;
+  const pluginSearchFailed = () => showInventoryNotices() && current().pluginSearchFailed;
   const notices = () =>
     [
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
+      skillSearchFailed() ? t("palette.skillSearchFailed") : null,
+      pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
-        : current().sessionSearchIndexing
-          ? t("palette.searchIndexing")
-          : current().sessionSearchPartial
-            ? t("palette.searchPartial")
-            : null,
+        : current().sessionSearchPartial
+          ? t("palette.searchPartial")
+          : current().sessionSearchTruncation === "more"
+            ? t("palette.searchMore")
+            : current().sessionSearchTruncation === "none-recent"
+              ? t("palette.searchNoneRecent")
+              : null,
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&
@@ -296,14 +221,15 @@ function PaletteSearch(props: {
     !isPending(props.modelRead) &&
     !current().remoteSearchOffline &&
     !current().modelSearchError &&
+    !skillSearchFailed() &&
+    !pluginSearchFailed() &&
     !current().sessionSearchFailed &&
     !current().sessionSearchPartial &&
-    !current().sessionSearchIndexing &&
-    current().archivedTranscriptsExcluded === 0;
+    !current().sessionSearchIndexing;
   return (
     <>
       {(latest(props.sessionRead), null)}
-      {/* A cold catalog read must not hide already available commands. */}
+      {}
       <Loading>{readCatalog()}</Loading>
       <Show when={current().searchQuery.trim() && current().onSelectSession}>
         <div class="cmd-palette__filters" role="group" aria-label={t("palette.filterLabel")}>
@@ -322,11 +248,6 @@ function PaletteSearch(props: {
               </button>
             )}
           </For>
-        </div>
-      </Show>
-      <Show when={sessionSearchPending() || catalogSearchPending()}>
-        <div class="cmd-palette__empty" role="status">
-          {t(sessionSearchPending() ? "palette.searchingSessions" : "palette.searchingCommands")}
         </div>
       </Show>
       <div
@@ -351,12 +272,12 @@ function PaletteSearch(props: {
               <For each={group()[1]} keyed={(item) => item.id}>
                 {(item) => {
                   const optionRef = (key: string) =>
-                    elementRef<HTMLDivElement>((element) => {
+                    elementRef<HTMLElement>((element) => {
                       props.optionElements.set(key, element);
                       return () => props.optionElements.delete(key);
                     });
                   const index = () => results().items.indexOf(item());
-                  const active = () => index() === results().activeIndex;
+                  const active = () => item() === props.activeItem;
                   const agentId = () =>
                     item().session
                       ? resolveUiSessionRowAgentId(item().session!, current().defaultAgentId)
@@ -365,9 +286,40 @@ function PaletteSearch(props: {
                     agentId()
                       ? (current().agents.find((row) => row.id === agentId()) ?? { id: agentId()! })
                       : undefined;
+                  const href = createMemo(() => {
+                    const row = item().session;
+                    const { basePath, defaultAgentId, mainKey } = current();
+                    const page = pageDestination(item(), current());
+                    if (page || !row) {
+                      return page?.href;
+                    }
+                    return (
+                      row.key.isWellFormed() &&
+                      sessionNavigationTarget({
+                        face: resolveSessionPreferredFace(row),
+                        sessionKey: row.key,
+                        fallbackAgentId: defaultAgentId,
+                        row,
+                        mainKey,
+                        basePath,
+                        exactKey: true,
+                      }).href
+                    );
+                  });
+                  const disabled = () => current().draft.submitting || current().searchDebouncing;
                   return (
-                    <div
-                      ref={[optionRef(`${item().category}:${item().id}`)]}
+                    <a
+                      href={disabled() ? undefined : href() || undefined}
+                      tabindex={href() ? -1 : undefined}
+                      ref={[
+                        optionRef(`${item().category}:${item().id}`),
+                        nativeListener("pointermove", (event) => {
+                          const snapshot = props.readCurrentProps();
+                          if (event.pointerType !== "touch" && snapshot.activeId !== item().id) {
+                            snapshot.onActiveIdChange(item().id);
+                          }
+                        }),
+                      ]}
                       id={getOptionId(index())}
                       class={[
                         "cmd-palette__item",
@@ -378,16 +330,22 @@ function PaletteSearch(props: {
                       ]}
                       role="option"
                       aria-selected={active() ? "true" : "false"}
-                      aria-disabled={
-                        current().draft.submitting || current().searchDebouncing
-                          ? "true"
-                          : undefined
-                      }
-                      onClick={(event) => {
+                      aria-disabled={disabled() ? "true" : undefined}
+                      onClick={(event: MouseEvent) => {
                         event.stopPropagation();
+                        if (
+                          event.defaultPrevented ||
+                          event.button !== 0 ||
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.shiftKey ||
+                          event.altKey
+                        ) {
+                          return;
+                        }
+                        event.preventDefault();
                         selectItem(item(), props.readCurrentProps());
                       }}
-                      onMouseEnter={() => props.readCurrentProps().onActiveIdChange(item().id)}
                     >
                       <CommandPaletteResult
                         item={item()}
@@ -398,7 +356,7 @@ function PaletteSearch(props: {
                         onPluginIconError={current().onPluginIconError}
                         registerPluginIcon={current().registerPluginIcon}
                       />
-                    </div>
+                    </a>
                   );
                 }}
               </For>
@@ -414,26 +372,14 @@ function PaletteSearch(props: {
         )}
       </For>
       <Show when={results().items.length === 0 && searchSettled()}>
-        <div class="cmd-palette__no-results" role="status">
-          <span class="cmd-palette__no-results-icon" aria-hidden="true">
-            <Icon name="messageSquarePlus" />
-          </span>
-          <h2>{t("palette.noResults")}</h2>
-          <Show when={!isMobileBrowserPlatform()}>
-            <p>
-              <ShortcutText
-                text={t("palette.noResultsStart", { shortcut: "{shortcut}" })}
-                shortcut={() => <Kbd keys="Tab" />}
-              />
-            </p>
-          </Show>
-        </div>
-      </Show>
-      <Show when={current().archivedTranscriptsExcluded > 0}>
-        <div class="cmd-palette__footer">
-          <span class="cmd-palette__archive-note" role="status">
-            {t("palette.archivedSessionsExcluded")}
-          </span>
+        <div class="cmd-palette__no-results">
+          <PanelEmptyState
+            icon={<Icon name="search" />}
+            heading={t("palette.noResults")}
+            description={
+              isMobileBrowserPlatform() ? "" : t("palette.noResultsStart", { shortcut: "Tab" })
+            }
+          />
         </div>
       </Show>
     </>
@@ -444,7 +390,6 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
   let initialInput!: HTMLTextAreaElement;
   let stack!: HTMLDivElement;
   const [image, setImage] = createSignal<ImageLightboxItem | null>(null);
-  // Share one presentation snapshot; event handlers retain synchronous owner reads.
   const current = createMemo(() => props.readProps());
   const readCurrent = () => props.readProps();
   const drop = PaletteSessionDraft.createDropHandlers(() => readCurrent().draft);
@@ -456,23 +401,23 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
     (failure) => readCurrent().draft.setSubmissionError(failure),
   );
   const hideSearch = () => current().mode === "compose";
-  // The collapsing search remains mounted with its last presented projection.
   const search = createParkedProjection(current, () => !hideSearch());
-  const matches = createCommandPaletteMatches(search);
-  const results = createMemo(() => resolvePaletteResults(search(), matches()));
+  const readResults = createPaletteResults();
+  const results = createMemo(() => readResults(search()));
+  const activeIndex = createMemo(() => selectedIndex(results().items, search().activeId));
+  const activeItem = () => results().items[activeIndex()];
   const sessionRequest = createMemo(() => search().sessionSearchRead);
   const sessionRead = createMemo(() => sessionRequest()?.promise);
   const catalogRequest = createMemo(() => search().catalogSearchRead);
-  // Readiness may lag; it must never hold synchronous catalog invalidation.
   const catalogRead = createDeferred(() => catalogRequest()?.promise);
   const modelRequest = createMemo(() => search().modelSearchRead);
   const modelRead = createDeferred(() => modelRequest()?.promise);
-  const optionElements = new Map<string, HTMLDivElement>();
+  const optionElements = new Map<string, HTMLElement>();
   const activeElement = () => {
     if (hideSearch()) {
       return undefined;
     }
-    const item = results().items[results().activeIndex];
+    const item = activeItem();
     return item && optionElements.get(`${item.category}:${item.id}`);
   };
   const mentionListboxId = () => paneDomId(current().mentionHost.paneId, "mention-menu-listbox");
@@ -489,6 +434,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
     <>
       <openclaw-modal-dialog
         prop:initialFocus={() => initialInput}
+        native-browser-backdrop
         class="cmd-palette-overlay palette"
         label={t("palette.placeholder")}
         style={COMMAND_PALETTE_DIALOG_STYLE}
@@ -504,7 +450,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
           snapshot.onToggle();
         }}
       >
-        {/* The dialog relocates its direct children; conditional rows need a stable parent. */}
+        {}
         <div ref={(element) => (stack = element)} class="cmd-palette-stack">
           <div
             id="cmd-palette-panel"
@@ -512,7 +458,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
             aria-labelledby={`cmd-palette-tab-${current().mode}`}
             class={["cmd-palette agent-chat__input", { "cmd-palette--prompt": hideSearch() }]}
             onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => handleKeydown(event, readCurrent, activeElement)}
+            onKeyDown={(event) => handleKeydown(event, readCurrent, readResults, activeElement)}
             onDragEnter={drop.onDragenter}
             onDragLeave={drop.onDragleave}
             onDragOver={drop.onDragover}
@@ -526,6 +472,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
               />
             </Show>
             <CommandPaletteInput
+              mode={current().mode}
               onAutofocusRef={(element) => {
                 initialInput = element;
               }}
@@ -537,7 +484,6 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     : "palette.composePlaceholder"
                   : "palette.searchPlaceholder",
               )}
-              maxLines={hideSearch() ? 8 : 3}
               onInputRef={current().onInputRef}
               onValueChange={current().onQueryChange}
               onBeforeInput={current().onBeforeInput}
@@ -559,10 +505,8 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                   ? current().draft.mentions.length < MAX_HUMAN_MENTIONS
                     ? (current().mentionMenu.activeId(current().mentionHost.paneId) ?? undefined)
                     : undefined
-                  : !hideSearch() &&
-                      !current().searchDebouncing &&
-                      results().items[results().activeIndex]
-                    ? getOptionId(results().activeIndex)
+                  : !hideSearch() && !current().searchDebouncing && activeItem()
+                    ? getOptionId(activeIndex())
                     : undefined
               }
               describedBy={
@@ -611,17 +555,12 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     </div>
                   )}
                 >
-                  <Loading
-                    fallback={
-                      <div class="cmd-palette__empty" role="status">
-                        {t("palette.searchingSessions")}
-                      </div>
-                    }
-                  >
+                  <Loading>
                     <PaletteSearch
                       readProps={search}
                       readCurrentProps={readCurrent}
                       results={results()}
+                      activeItem={activeItem()}
                       sessionRead={sessionRead}
                       catalogRead={catalogRead}
                       modelRead={modelRead}
@@ -632,7 +571,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
               </div>
             </div>
             <Show when={current().mode === "compose"}>
-              <div class="agent-chat__composer-footer">
+              <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
                 <div class="agent-chat__composer-lead">
                   <PaletteSessionControls draft={current().draft} revision={current()} />
                 </div>
@@ -666,7 +605,10 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                           }
                         }}
                       >
-                        <Icon name={current().draft.submitting ? "loader" : "arrowUp"} />
+                        {}
+                        <Show when={current().draft.submitting} fallback={<Icon name="arrowUp" />}>
+                          <Icon name="loader" />
+                        </Show>
                       </button>
                     </openclaw-tooltip>
                   </div>
@@ -675,12 +617,12 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
             </Show>
           </div>
           <Show when={error()}>
-            <div
-              class="cmd-palette__creation-error agent-chat__composer-status agent-chat__composer-status-band agent-chat__composer-status-band--wrap"
-              data-tone="danger"
-              role="alert"
-            >
-              {error()}
+            <div class="cmd-palette__creation-error" role="alert">
+              <Icon
+                class="cmd-palette__creation-error-icon"
+                name={current().draft.error ? "circleAlert" : "info"}
+              />
+              <span>{error()}</span>
             </div>
           </Show>
           <CommandPaletteDock

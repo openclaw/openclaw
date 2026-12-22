@@ -3,6 +3,10 @@ import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../../daemon/service-layout.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import {
+  isGitReleaseForwardingPackage,
+  resolveGitReleasePrefix,
+} from "../../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
 import { pathEntryExists, realpathOrResolve } from "../../infra/path-existence.js";
@@ -26,7 +30,6 @@ import {
   readManagedGatewayServiceForUpdate,
 } from "./update-command-service-plan.js";
 
-/** Inspect the same destination the package transaction will write after a Node switch. */
 export async function inspectNpmGlobalDestination(
   root: string,
   installTarget: ResolvedGlobalInstallTarget,
@@ -68,7 +71,6 @@ export async function inspectNpmGlobalDestination(
     destination.destinationKind = "npm-global";
     destination.prefix = prefix;
     destination.packageRoot = packageRoot;
-    // An update killed while replacing this checkout's npm link left the path empty.
     const interruptedLink = (await pathEntryExists(packageRoot))
       ? undefined
       : await restoreInterruptedNpmPackageRootLink(
@@ -78,7 +80,6 @@ export async function inspectNpmGlobalDestination(
           dryRun,
         );
     if (interruptedLink && dryRun) {
-      // A dry run moves nothing; the real run inspects the launcher once the link is back.
       return { kind: "owned" as const, interruptedLink };
     }
     const { launcher, launcherTarget } = await inspectNpmLauncher(destinationLayout);
@@ -97,19 +98,19 @@ export async function inspectNpmGlobalDestination(
       ? await readManagedGatewayServiceForUpdate(process.env)
       : null;
     const command = serviceInspection?.command ?? null;
+    const forwardsToThisInstall =
+      packageRootReal !== null &&
+      isGitReleaseForwardingPackage(packageRootReal, resolveGitReleasePrefix());
     const ownsPackage =
       packageRootReal !== null &&
-      ((await realpathOrResolve(root)) === packageRootReal ||
+      (forwardsToThisInstall ||
+        (await realpathOrResolve(root)) === packageRootReal ||
         (await gatewayServiceCommandUsesRoot({ root: packageRootReal, command })) === true);
     const ownsLauncher =
       !launcherPresent ||
       (packageRootReal !== null &&
         launcherTarget !== null &&
         isPathStrictlyInside(packageRootReal, launcherTarget));
-    // A service started by a release's real path would keep running that release after
-    // the link moves; published updaters write such paths when run through the link.
-    // Replace that release in place, as they do. The restart's service refresh then
-    // installs the service from the package path, and the next update switches releases.
     const releaseSlot =
       ownsPackage && ownsLauncher ? readPackageReleaseSlotSync(packageRoot) : null;
     const releaseLayout = releaseSlot ? await summarizeGatewayServiceLayout(command) : undefined;

@@ -1,4 +1,3 @@
-// Config secret integration tests cover final-candidate validation and provider execution.
 import fs from "node:fs";
 import path from "node:path";
 import JSON5 from "json5";
@@ -10,25 +9,21 @@ import {
   useConfigCliIntegrationHarness,
 } from "./config-cli.integration.test-harness.js";
 
-// Register the harness metadata mock before loading the real config and command modules.
 const configRuntime = await import("../config/config.js");
 const { runConfigSet, runConfigUnset } = await import("./config-cli.js");
 const {
-  registeredRuntimeErrors: errors,
-  registeredRuntimeLogs: logs,
-  runRegisteredConfigCommand: invoke,
+  logs,
+  errors,
   withConfigFileHarness: withFile,
+  run,
+  set,
+  reject,
+  withConfig,
 } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const load = (file: string) => JSON5.parse(read(file));
 const readJson = (file: string) => JSON.parse(read(file));
-const run = (...args: string[]) => invoke(["config", ...args]);
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 function sourceMismatchConfig(
   options: {

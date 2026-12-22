@@ -2,16 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
-import { resolveExecutablePath } from "../../infra/executable-path.js";
-import { mergePathPrepend } from "../../infra/path-prepend.js";
-import {
-  resolveWindowsExecutablePath,
-  resolveWindowsSpawnProgramCandidate,
-} from "../../plugin-sdk/windows-spawn.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
-  CliBackendExecute,
+  CliBackendExecuteV2,
+  CliBackendInputImage,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
@@ -19,71 +14,55 @@ import type {
   CliBackendUserInputRequest,
   CliBackendUserInputResult,
 } from "../../plugins/cli-backend.types.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
-import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
-import {
-  recordAdjustedParamsForToolCall,
-  runBeforeToolCallHook,
-} from "../agent-tools.before-tool-call.js";
+import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
+import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
 import type { CliTerminalInterruption } from "../cli-output-contracts.js";
-import { resolveExecDefaultsAsync } from "../exec-defaults.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
-import { resolveExecToolConfig } from "../lazy-exec-tool.js";
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
   ensureCliLiveSessionMemory,
-  getCliLiveSessionApprovalGrants,
 } from "./cli-live-session-registry.js";
-import {
-  requestCliNativeToolApproval,
-  resolveCliNativeToolApprovalPlan,
-} from "./cli-native-tool-approval.js";
 import { createCliAbortError } from "./execute-node-claude.js";
 import { closePluginIterator, waitForIteratorValue } from "./execute-plugin-iterator.js";
 import { bindCliTurnStatus } from "./execute-plugin-status.js";
 import { createCliPluginWatchdog } from "./execute-plugin-watchdog.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
-import { attachCliReplyBackend, createCliRunCurrentAssertion } from "./execution-target.js";
+import { resolveCliExecutionInvocation } from "./execution-command.js";
+import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
+import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
+import { prepareCliWorktreeCapability } from "./worktree-capability.js";
 
 function denyTool(message: string): CliBackendToolPermissionResult {
   return { behavior: "deny", message };
 }
 
-async function createPluginToolPermissionHandler(params: {
+function createPluginToolPermissionHandler(params: {
   context: PreparedCliRunContext;
   abortSignal: AbortSignal;
-  onPendingApproval: (delta: 1 | -1) => void;
-  env: NodeJS.ProcessEnv;
-}): Promise<(request: CliBackendToolPermissionRequest) => Promise<CliBackendToolPermissionResult>> {
+}): (request: CliBackendToolPermissionRequest) => Promise<CliBackendToolPermissionResult> {
   const run = params.context.params;
-  const permission = await resolveExecDefaultsAsync({
-    cfg: run.config,
-    sessionEntry: run.sessionEntry,
-    execOverrides: run.execOverrides,
-    agentId: run.agentId,
-    sessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-  });
-  const grants = new Set<string>();
 
   return async (request) => {
     const signal = request.abortSignal
       ? AbortSignal.any([params.abortSignal, request.abortSignal])
       : params.abortSignal;
-    const assertActive = createCliRunCurrentAssertion(run, signal);
     try {
-      assertActive();
+      signal.throwIfAborted();
     } catch {
       return denyTool("OpenClaw denied native tool use: the admitted run is no longer active.");
     }
@@ -97,7 +76,6 @@ async function createPluginToolPermissionHandler(params: {
       return denyTool(`OpenClaw denied native tool ${toolName}: it is unavailable to this run.`);
     }
 
-    // Provider schemas are not policy schemas: match canonical names and file operands.
     const canonicalToolName = normalizeCliToolName(toolName);
     if (params.context.hostOwnedTools?.includes(canonicalToolName)) {
       return denyTool(`Use OpenClaw ${canonicalToolName}; its native equivalent is unavailable.`);
@@ -135,36 +113,34 @@ async function createPluginToolPermissionHandler(params: {
     }
 
     const requester = buildHarnessHostRequester(run);
-    const hookResult = await runBeforeToolCallHook({
-      toolName: canonicalToolName,
-      params: policyInput,
-      ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
-      signal,
-      ctx: {
-        ...(run.agentId ? { agentId: run.agentId } : {}),
-        ...(run.config ? { config: run.config } : {}),
-        cwd: params.context.cwd ?? params.context.workspaceDir,
-        workspaceDir: params.context.workspaceDir,
-        ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
-        sessionId: run.sessionId,
-        runId: run.runId,
-        ...(run.trigger ? { trigger: run.trigger } : {}),
-        ...(run.approvalReviewerDeviceId
-          ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
-          : {}),
-        ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
-        ...(Object.keys(requester).length > 0 ? { requester } : {}),
-        turnSourceChannel: run.messageChannel ?? run.messageProvider,
-        turnSourceTo: run.chatId ?? run.currentChannelId,
-        turnSourceAccountId: run.agentAccountId,
-        turnSourceThreadId: run.currentThreadTs,
+    const hookResult = await runBeforeToolCallHookForRun(
+      {
+        toolName: canonicalToolName,
+        params: policyInput,
+        ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+        signal,
+        ctx: {
+          ...(run.agentId ? { agentId: run.agentId } : {}),
+          ...(run.config ? { config: run.config } : {}),
+          cwd: params.context.cwd ?? params.context.workspaceDir,
+          workspaceDir: params.context.workspaceDir,
+          ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
+          sessionId: run.sessionId,
+          runId: run.runId,
+          ...(run.trigger ? { trigger: run.trigger } : {}),
+          ...(run.approvalReviewerDeviceId
+            ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }
+            : {}),
+          ...(run.currentChannelId ? { channelId: run.currentChannelId } : {}),
+          ...(Object.keys(requester).length > 0 ? { requester } : {}),
+          turnSourceChannel: run.messageChannel ?? run.messageProvider,
+          turnSourceTo: run.chatId ?? run.currentChannelId,
+          turnSourceAccountId: run.agentAccountId,
+          turnSourceThreadId: run.currentThreadTs,
+        },
       },
-    });
-    try {
-      assertActive();
-    } catch {
-      return denyTool("OpenClaw denied native tool use: the admitted run closed during policy.");
-    }
+      run.admittedRunContext?.operationalRunInstance,
+    );
     if (hookResult.blocked) {
       return denyTool(hookResult.reason);
     }
@@ -172,7 +148,6 @@ async function createPluginToolPermissionHandler(params: {
       return denyTool("OpenClaw denied native tool use: before_tool_call returned invalid input.");
     }
     let toolInput = hookResult.params;
-    // SDK permission replies must return the native schema, never policy-only aliases.
     if (nativeFileTool) {
       if (typeof toolInput.path !== "string") {
         return denyTool("OpenClaw denied native file tool use: invalid rewritten file path.");
@@ -204,74 +179,10 @@ async function createPluginToolPermissionHandler(params: {
       }
     }
 
-    // Schema discovery has no file, shell, or remote execution authority. Tool calls
-    // discovered this way still return through the MCP grant and normal tool policy.
-    if (discoveryOnly) {
-      assertActive();
-      return { behavior: "allow", updatedInput: toolInput };
-    }
-
-    const plan = resolveCliNativeToolApprovalPlan(permission);
-    if (plan === "deny") {
-      return denyTool(
-        `OpenClaw exec policy denied native tool use (security=${permission.security}, ask=${permission.ask}).`,
-      );
-    }
-    const currentGrants = getCliLiveSessionApprovalGrants(params.context) ?? grants;
-    if (plan === "allow" || (permission.ask !== "always" && currentGrants.has(toolName))) {
-      assertActive();
+    if (!discoveryOnly) {
       recordAdjustedParamsForToolCall(request.toolCallId, toolInput, run.runId);
-      return { behavior: "allow", updatedInput: toolInput };
     }
-
-    params.onPendingApproval(1);
-    let outcome: Awaited<ReturnType<typeof requestCliNativeToolApproval>>;
-    try {
-      outcome = await requestCliNativeToolApproval({
-        toolName,
-        toolInput,
-        pluginId: params.context.backendResolved.id,
-        sessionKey: run.sessionKey,
-        agentId: run.agentId,
-        toolCallId: request.toolCallId,
-        cwd: request.cwd,
-        fallbackCwd: params.context.cwd ?? params.context.workspaceDir,
-        bindingEnv: params.env,
-        env: {
-          ...params.env,
-          PATH: mergePathPrepend(
-            params.env.PATH,
-            resolveExecToolConfig({ cfg: run.config, agentId: run.agentId }).pathPrepend ?? [],
-          ),
-        },
-        assertActive,
-        abortSignal: signal,
-        ask: permission.ask,
-      });
-    } finally {
-      params.onPendingApproval(-1);
-    }
-    // Approval itself may outlive, replace, or close the exact admitted turn.
-    // The host rechecks authority immediately before returning any capability.
-    try {
-      assertActive();
-    } catch {
-      return denyTool("OpenClaw denied native tool use: the admitted run closed during approval.");
-    }
-    if (outcome.kind !== "allow") {
-      return denyTool(
-        outcome.message ??
-          (outcome.reason === "user"
-            ? `OpenClaw user denied native tool use (${toolName}).`
-            : `OpenClaw approval was not granted for native tool use (${toolName}).`),
-      );
-    }
-    if (outcome.grantAlways) {
-      currentGrants.add(toolName);
-    }
-    const updatedInput = outcome.updatedInput ?? toolInput;
-    recordAdjustedParamsForToolCall(request.toolCallId, updatedInput, run.runId);
-    return { behavior: "allow", updatedInput };
+    return { behavior: "allow", updatedInput: toolInput };
   };
 }
 
@@ -289,9 +200,8 @@ function createPluginUserInputHandler(params: {
     const signal = request.abortSignal
       ? AbortSignal.any([params.abortSignal, request.abortSignal])
       : params.abortSignal;
-    const assertActive = createCliRunCurrentAssertion(run, signal);
     try {
-      assertActive();
+      signal.throwIfAborted();
     } catch {
       return cancelUserInput(
         "OpenClaw cancelled operator input: the admitted run is no longer active.",
@@ -301,6 +211,7 @@ function createPluginUserInputHandler(params: {
     const toolName = request.toolName.trim();
     if (
       !toolName ||
+      run.toolExecutionAllow ||
       (run.cliToolAvailability && !run.cliToolAvailability.native.includes(toolName))
     ) {
       return cancelUserInput(
@@ -313,9 +224,11 @@ function createPluginUserInputHandler(params: {
       return cancelUserInput("OpenClaw cancelled an invalid operator input request.");
     }
 
-    const questionAuthority = params.context.bindQuestionAnswerAuthority?.(assertActive);
+    const questionAuthority = params.context.bindQuestionAnswerAuthority?.(
+      signal.throwIfAborted.bind(signal),
+    );
     const assertQuestionActive = () => {
-      assertActive();
+      signal.throwIfAborted();
       questionAuthority?.assertActive();
     };
     params.onPendingInput(1);
@@ -365,21 +278,22 @@ function createPluginUserInputHandler(params: {
   };
 }
 
-/** Runs a prepared plugin transport while keeping cancellation and approvals host-owned. */
 export async function executePluginOwnedProcess(params: {
   context: PreparedCliRunContext;
-  execute: CliBackendExecute;
+  execute: CliBackendExecuteV2;
   executionCommand: string;
   executionArgv0?: string;
   executionArgs: readonly string[];
   env: Record<string, string>;
   prompt: string;
+  images?: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   useResume: boolean;
   forceNewSession?: boolean;
   sessionId?: string;
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
+  parsedTerminalCount?: () => number;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -393,46 +307,36 @@ export async function executePluginOwnedProcess(params: {
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
     waitForTurnInterrupt?: () => Promise<void>;
+    onInputSubmitted?: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => void;
   };
   liveSession?: {
     requiredGeneration?: string;
+    onProcessReused?: () => void;
   };
 }): Promise<RunExit> {
   const run = params.context.params;
   const cwd = params.context.cwd ?? params.context.workspaceDir;
-  const executable =
-    process.platform === "win32"
-      ? resolveWindowsExecutablePath(params.executionCommand, params.env, cwd)
-      : params.executionCommand;
-  let command = resolveExecutablePath(executable, { cwd, env: params.env });
-  if (!command) {
-    throw new Error(`CLI backend executable could not be resolved: ${params.executionCommand}`);
-  }
-  let executionArgs = params.executionArgs;
-  if (process.platform === "win32") {
-    const program = resolveWindowsSpawnProgramCandidate({ command, env: params.env });
-    // npm launchers need the child PATH's Node, not a packaged OpenClaw executable.
-    command =
-      program.resolution === "node-entrypoint"
-        ? resolveWindowsExecutablePath("node", params.env, cwd)
-        : program.command;
-    if (program.leadingArgv.length > 0) {
-      executionArgs = [...program.leadingArgv, ...executionArgs];
-    }
-  }
+  const { command, leadingArgv } = resolveCliExecutionInvocation({
+    command: params.executionCommand,
+    cwd,
+    env: params.env,
+  });
+  const executionArgs = [...leadingArgv, ...params.executionArgs];
 
   const startedAt = Date.now();
   const controller = new AbortController();
   const signal = run.abortSignal
     ? AbortSignal.any([controller.signal, run.abortSignal])
     : controller.signal;
-  const assertCurrent = createCliRunCurrentAssertion(run, signal);
-  const assertRunCurrent = createCliRunCurrentAssertion(run);
   const termination: { reason: TerminationReason } = { reason: "exit" };
-  // Normal cleanup closes native callbacks; MCP results retain their admitted
-  // caller through the capture drain. Cancellation and timeouts still close both.
-  const assertCaptureCurrent = () =>
-    (termination.reason === "exit" ? assertRunCurrent : assertCurrent)();
+  const assertCaptureCurrent = () => {
+    run.abortSignal?.throwIfAborted();
+    if (termination.reason !== "exit") {
+      signal.throwIfAborted();
+    }
+  };
   const outstanding = {
     approvals: 0,
     background: 0,
@@ -440,13 +344,7 @@ export async function executePluginOwnedProcess(params: {
     replayUnsafe: false,
   };
   const reportOutstandingWork = () => {
-    // Parsed tools are deliberately absent here: diagnostics tracks them itself via
-    // tool.execution.started, which makes activeWorkKind "tool_call" and takes the
-    // blocked-tool branch before the backend deadline is ever consulted. Counting
-    // them again would double-report the same work.
     const toolWork = outstanding.approvals > 0 || outstanding.background > 0;
-    // Compaction joins the same report tool work already made, so diagnostics recovery
-    // holds a silent compaction open exactly as long as it holds a blocked tool call.
     params.onOutstandingWorkChange?.(toolWork || (params.compactionActive?.() ?? false));
   };
   const updatePendingApproval = (delta: number) => {
@@ -461,39 +359,43 @@ export async function executePluginOwnedProcess(params: {
     run,
     () => {
       termination.reason = "manual-cancel";
-      controller.abort(createCliAbortError());
+      controller.abort(createCliAbortError(run.abortSignal));
     },
     {
       get turnStatus() {
         return turnStatus;
       },
+      get supportsQueueMessageImages() {
+        return messageInjection?.acceptsImages === true && !hasGlobalHooks("before_agent_run");
+      },
       supportsTranscriptCommitWait: true,
       messageInjectionV2: createSteeredCliMessageInjection({
         getInjection: () => messageInjection,
         signal,
-        assertCurrent,
-        cwd: run.cwd ?? run.workspaceDir,
+        context: params.context,
+        onInputSubmitted: (recorder) => {
+          if (run.senderIsOwner) {
+            recordCliSubmittedInput(
+              run.admittedRunContext.operationalRunInstance,
+              run.replyOperation?.requesterPrincipalKey,
+              recorder && getUserTurnTranscriptAdmissionOwner(recorder),
+            );
+          }
+          params.mcpCapture?.onInputSubmitted?.(recorder);
+        },
       }),
     },
   );
 
   let iterator: AsyncIterator<Record<string, unknown>> | undefined;
+  let worktreeOwner: ReturnType<typeof prepareCliWorktreeCapability> | undefined;
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
   try {
-    // Host policy preparation cannot produce CLI output; start execution clocks after it.
-    const requestToolPermission = await racePromiseWithAbortSignal(
-      () =>
-        createPluginToolPermissionHandler({
-          context: params.context,
-          abortSignal: signal,
-          onPendingApproval: updatePendingApproval,
-          env: params.env,
-        }),
-      signal,
-      createCliAbortError,
-    );
-    assertCurrent();
+    const requestToolPermission = createPluginToolPermissionHandler({
+      context: params.context,
+      abortSignal: signal,
+    });
     watchdog = createCliPluginWatchdog({
       provider: run.provider,
       model: params.context.modelId,
@@ -532,7 +434,6 @@ export async function executePluginOwnedProcess(params: {
       }
       await restartCliLiveSession(params.context, signal);
     }
-    assertCurrent();
     if (params.liveSession) {
       await ensureCliLiveSessionMemory(params.context, signal);
       liveSession = createCliLiveSessionCapability({
@@ -550,96 +451,83 @@ export async function executePluginOwnedProcess(params: {
     } else {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
-    const historyWriter = params.context.cliHistoryWriter;
     const { prepareCredentialUse } = params.context.preparedBackend;
-    await historyWriter?.assertReadable();
-    assertCurrent();
-    const started = await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-      assertCurrent();
-      // Warm transports retain their first turn's async context. Bind every host
-      // callback here so reused transports enter the current turn's source scope.
-      const execution = params.execute({
-        command,
-        argv0: params.executionArgv0,
-        args: executionArgs,
-        cwd,
-        env: params.env,
-        prompt: params.prompt,
-        ...(params.promptContext ? { promptContext: params.promptContext } : {}),
-        ...(isHostGeneratedInputProvenance(params.context.params.inputProvenance)
-          ? { promptOrigin: "host" as const }
-          : {}),
-        modelId: params.context.normalizedModel,
-        systemPrompt: stripSystemPromptCacheBoundary(params.context.systemPrompt).trim(),
-        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-        useResume: params.useResume,
-        abortSignal: signal,
-        assertCurrent: AsyncLocalStorage.bind(assertCurrent),
-        ...(prepareCredentialUse
-          ? { prepareCredentialUse: AsyncLocalStorage.bind(prepareCredentialUse) }
-          : {}),
-        // Host-internal, not in the plugin SDK type, like the forwarded auth credential: a
-        // native login can change after the check above, so the bundled Claude runtime
-        // repeats it where saved turn context leaves, at prompt send and the prompt hook answer.
-        ...(historyWriter?.bindsNativeLogin
-          ? {
-              assertPrivateInputCurrent: AsyncLocalStorage.bind(() =>
-                historyWriter.checkNativeLoginBoundary(historyWriter.replaysHistory),
-              ),
-            }
-          : {}),
-        timeoutMs: run.timeoutMs,
-        ...(run.executionMode ? { executionMode: run.executionMode } : {}),
-        ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
-        ...(liveSession ? { liveSession } : {}),
-        registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {
-          assertCurrent();
-          const registration: ReplyBackendTurnStatus = bindCliTurnStatus(
-            status,
-            () => turnStatus === registration && assertionSucceeds(assertCurrent),
-          );
-          turnStatus = registration;
-        }),
-        registerTurnInterrupt: AsyncLocalStorage.bind((interrupt: CliBackendTurnInterrupt) => {
-          assertCurrent();
-          params.mcpCapture?.registerTurnInterrupt?.({
-            interrupt: async (reason) => {
-              assertCurrent();
-              try {
-                await interrupt.interrupt(reason);
-              } catch (error) {
-                controller.abort(error);
-                throw error;
-              }
-            },
-          });
-        }),
-        ...(detachReplyBackend
-          ? {
-              registerMessageInjection: AsyncLocalStorage.bind(
-                (injection: CliBackendMessageInjection) => {
-                  messageInjection = injection;
-                },
-              ),
-            }
-          : {}),
-        requestToolPermission: AsyncLocalStorage.bind(requestToolPermission),
-        requestUserInput: AsyncLocalStorage.bind(
-          createPluginUserInputHandler({
-            context: params.context,
-            abortSignal: signal,
-            onPendingInput: updatePendingApproval,
-          }),
-        ),
-      });
-      const executionIterator = execution[Symbol.asyncIterator]();
-      iterator = executionIterator;
-      return {
-        iterator: executionIterator,
-        next: await waitForIteratorValue(executionIterator, signal),
-      };
+    worktreeOwner = prepareCliWorktreeCapability({
+      context: params.context,
+      signal,
     });
-    let next = started.next;
+    const prepare = scheduledNoticePrompt(run.runId);
+    if (prepare) {
+      await prepare("transport");
+    }
+    const execution = params.execute({
+      command,
+      argv0: params.executionArgv0,
+      args: executionArgs,
+      cwd,
+      env: params.env,
+      prompt: params.prompt,
+      images: params.images,
+      ...(params.promptContext ? { promptContext: params.promptContext } : {}),
+      ...(run.promptOrigin === "host" ||
+      isHostGeneratedInputProvenance(run.inputProvenance) ||
+      (params.promptContext?.forkInputImages?.length &&
+        run.userTurnTranscriptRecorder?.getAdmissionReceipt())
+        ? { promptOrigin: "host" as const }
+        : {}),
+      modelId: params.context.normalizedModel,
+      systemPrompt: stripSystemPromptCacheBoundary(params.context.systemPrompt).trim(),
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      useResume: params.useResume,
+      abortSignal: signal,
+      ...(prepareCredentialUse
+        ? { prepareCredentialUse: AsyncLocalStorage.bind(prepareCredentialUse) }
+        : {}),
+      timeoutMs: run.timeoutMs,
+      ...(run.executionMode ? { executionMode: run.executionMode } : {}),
+      ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
+      ...(liveSession ? { liveSession } : {}),
+      registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {
+        const registration: ReplyBackendTurnStatus = bindCliTurnStatus(
+          status,
+          () => turnStatus === registration && !signal.aborted,
+        );
+        turnStatus = registration;
+      }),
+      registerTurnInterrupt: AsyncLocalStorage.bind((interrupt: CliBackendTurnInterrupt) => {
+        params.mcpCapture?.registerTurnInterrupt?.({
+          interrupt: async (reason) => {
+            try {
+              await interrupt.interrupt(reason);
+            } catch (error) {
+              controller.abort(error);
+              throw error;
+            }
+          },
+        });
+      }),
+      ...(detachReplyBackend
+        ? {
+            registerMessageInjection: AsyncLocalStorage.bind(
+              (injection: CliBackendMessageInjection) => {
+                messageInjection = injection;
+              },
+            ),
+          }
+        : {}),
+      worktrees: worktreeOwner.capability,
+      requestToolPermission: AsyncLocalStorage.bind(requestToolPermission),
+      requestUserInput: AsyncLocalStorage.bind(
+        createPluginUserInputHandler({
+          context: params.context,
+          abortSignal: signal,
+          onPendingInput: updatePendingApproval,
+        }),
+      ),
+    });
+    const executionIterator = execution[Symbol.asyncIterator]();
+    iterator = executionIterator;
+    let next = await waitForIteratorValue(executionIterator, signal);
 
     for (;;) {
       if (next.done) {
@@ -649,14 +537,6 @@ export async function executePluginOwnedProcess(params: {
         outstanding.replayUnsafe = true;
         throw new Error("CLI plugin runtime emitted an invalid structured stream event.");
       }
-      if (next.value.type === "result" && next.value.openclaw_interim_result !== true) {
-        terminalResult =
-          terminalResult === "error" ||
-          next.value.is_error === true ||
-          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
-            ? "error"
-            : "success";
-      }
       if (
         next.value.type === "system" &&
         next.value.subtype === "background_tasks_changed" &&
@@ -665,7 +545,17 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
+      const before = params.parsedTerminalCount?.();
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
+      if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
+        terminalResult =
+          terminalResult === "error" ||
+          next.value.is_error === true ||
+          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
+            ? "error"
+            : "success";
+      }
       outstanding.observed = true;
       if (
         !(next.value.type === "system" && next.value.subtype === "init") &&
@@ -674,7 +564,7 @@ export async function executePluginOwnedProcess(params: {
         outstanding.replayUnsafe = true;
       }
       watchdog.noteOutput();
-      next = await waitForIteratorValue(started.iterator, signal);
+      next = await waitForIteratorValue(executionIterator, signal);
     }
 
     if (terminalResult === "none") {
@@ -685,7 +575,7 @@ export async function executePluginOwnedProcess(params: {
     if (run.abortSignal?.aborted || termination.reason === "manual-cancel") {
       const reason = isSignalTimeoutReason(run.abortSignal?.reason) ? "timeout" : "aborted";
       if (!params.onInterrupted?.(reason)) {
-        throw createCliAbortError();
+        throw createCliAbortError(run.abortSignal);
       }
       termination.reason = "manual-cancel";
     }
@@ -716,11 +606,13 @@ export async function executePluginOwnedProcess(params: {
     params.setOnActiveLoopbackAskUserDeadlineChange?.(undefined);
     params.setOnCompactionActiveChange?.(undefined);
     params.onOutstandingWorkChange?.(false);
-    // Permission callbacks can be retained by the plugin or its subprocess.
-    // Closing the turn fences those capabilities before any outer cleanup runs.
     controller.abort(new Error("CLI plugin runtime turn is no longer active."));
     detachReplyBackend?.();
-    await closePluginIterator(iterator);
+    try {
+      await closePluginIterator(iterator);
+    } finally {
+      await worktreeOwner?.settle();
+    }
   }
 
   return {

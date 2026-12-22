@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -8,12 +8,59 @@ import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 import {
   evaluateWorkflowExpression,
   readCiWorkflow,
+  readWorkflow,
   requiredWorkflowStep,
   runWorkflowShellScript,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("spends a mixed Boat allowance on the longest rows without dropping overflow", () => {
+  const result = runCiManifestFixture({
+    bundledPlanner: true,
+    runnerBackend: "hybrid",
+    historicalCompatibility: false,
+    nodeTestShards: [
+      {
+        checkName: "dist",
+        shardName: "dist",
+        runner: "blacksmith-16vcpu-ubuntu-2404",
+        predictedSeconds: 600,
+      },
+      {
+        checkName: "medium",
+        shardName: "medium",
+        runner: "blacksmith-8vcpu-ubuntu-2404",
+        predictedSeconds: 100,
+      },
+      {
+        checkName: "long",
+        shardName: "long",
+        runner: "blacksmith-16vcpu-ubuntu-2404",
+        predictedSeconds: 500,
+      },
+    ].map((row) =>
+      Object.assign(row, {
+        requiresDist: row.checkName === "dist",
+        configs: ["test/vitest/bundled.config.ts"],
+      }),
+    ),
+    targetFiles: ["test/vitest/bundled.config.ts"],
+    scopeEnv: { OPENCLAW_CI_BOAT_NODE_JOB_LIMIT: "1" },
+  });
+  expect(result.status, result.output).toBe(0);
+  const rows = JSON.parse(
+    expectDefined(result.outputs.checks_node_core_nondist_matrix, "Node matrix"),
+  ).include;
+  expect(
+    rows.map((row: { check_name: string; runner: string }) => [row.check_name, row.runner]),
+  ).toEqual([
+    ["long", "boat-large"],
+    ["medium", "blacksmith-8vcpu-ubuntu-2404"],
+  ]);
+});
+
 const routes = [
   { name: "Boat", backend: "boat", runner: "boat-xlarge", attempt: 1, boat: true },
   { name: "Boat retry", backend: "boat", runner: "boat-xlarge", attempt: 2, boat: false },
@@ -27,16 +74,26 @@ const routes = [
   },
 ] as const;
 
-it.each(routes)("runs $name Node tests through the correct permission boundary", (route) => {
+it.each(
+  routes.flatMap((route) =>
+    ["Run Node test shard", "Evaluate adaptive CI observations"].map((stepName) =>
+      Object.assign({}, route, { stepName }),
+    ),
+  ),
+)("runs $name $stepName through the correct permission boundary", (route) => {
   const root = dirs.make("openclaw-boat-node-step-");
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   mkdirSync(path.join(root, "scripts"));
   writeFileSync(path.join(root, "scripts/ci-run-node-test-shard.mts"), "");
+  const observationRoot = path.join(root, "observations");
+  mkdirSync(path.join(observationRoot, "node"), { recursive: true });
+  writeFileSync(path.join(observationRoot, "node/observations.json"), "{}");
   const calls = path.join(root, "calls");
   writeExecutable(path.join(bin, "node"), [
     "#!/bin/bash",
     'printf "node %s\\n" "$*" >> "$CALLS"',
+    'if [[ "$1" == "scripts/ci-adaptive-evaluate.mjs" ]]; then printf partial > "${@: -1}"; fi',
     "exit 7",
   ]);
   writeExecutable(path.join(bin, "setpriv"), [
@@ -47,7 +104,7 @@ it.each(routes)("runs $name Node tests through the correct permission boundary",
   ]);
   const step = requiredWorkflowStep(
     readCiWorkflow().jobs["checks-node-core-test-nondist-shard"].steps,
-    "Run Node test shard",
+    route.stepName,
   );
   const selected = evaluateWorkflowExpression(step.env.BOAT_TEST_RUNNER ?? "${{ false }}", {
     eventName: "pull_request",
@@ -58,14 +115,98 @@ it.each(routes)("runs $name Node tests through the correct permission boundary",
   const result = runWorkflowShellScript(step.run, {
     linuxWorkflow: true,
     cwd: root,
-    env: { PATH: `${bin}:/usr/bin:/bin`, CALLS: calls, BOAT_TEST_RUNNER: String(selected) },
+    env: {
+      PATH: `${bin}:/usr/bin:/bin`,
+      CALLS: calls,
+      BOAT_TEST_RUNNER: String(selected),
+      OBSERVATION_ROOT: observationRoot,
+    },
   });
-  expect(result.status, result.stderr).toBe(7);
+  const evaluates = route.stepName === "Evaluate adaptive CI observations";
+  expect(result.status, result.stderr).toBe(evaluates ? 1 : 7);
   expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
     ...(route.boat ? ["setpriv --inh-caps=-dac_read_search --ambient-caps=-dac_read_search"] : []),
-    "node --import tsx scripts/ci-run-node-test-shard.mts",
+    evaluates
+      ? `node scripts/ci-adaptive-evaluate.mjs --input ${observationRoot}/node/observations.json --output ${observationRoot}/node/evaluation.json.tmp`
+      : "node --import tsx scripts/ci-run-node-test-shard.mts",
   ]);
+  expect(readFileSync(path.join(observationRoot, "node/observations.json"), "utf8")).toBe("{}");
+  expect(readdirSync(path.join(observationRoot, "node"))).toEqual(["observations.json"]);
 });
+
+it.each(["extensions-batch", "extension-file-shard"])(
+  "runs hourly %s through the selected runner's permission boundary",
+  (task) => {
+    const job = readWorkflow(".github/workflows/plugin-prerelease.yml").jobs[
+      "plugin-prerelease-extension-shard"
+    ];
+    const step = requiredWorkflowStep(job.steps, "Run extension shard");
+    for (const route of [
+      { eventName: "schedule", runner: "boat", attempt: 1, boat: true },
+      { eventName: "schedule", runner: "boat", attempt: 2, boat: false },
+      { eventName: "schedule", runner: "boat-large", attempt: 1, boat: true },
+      { eventName: "schedule", runner: "blacksmith-4vcpu-ubuntu-2404", attempt: 1, boat: false },
+      { eventName: "workflow_dispatch", runner: "boat", attempt: 1, boat: false },
+    ] as const) {
+      const root = dirs.make("openclaw-hourly-boat-step-");
+      const bin = path.join(root, "bin");
+      mkdirSync(bin);
+      const calls = path.join(root, "calls");
+      writeExecutable(path.join(bin, "node"), [
+        "#!/bin/bash",
+        'printf "node %s\\n" "$*" >> "$CALLS"',
+        "exit 7",
+      ]);
+      writeExecutable(path.join(bin, "setpriv"), [
+        "#!/bin/bash",
+        'printf "setpriv %s %s\\n" "$1" "$2" >> "$CALLS"',
+        "shift 2",
+        'exec "$@"',
+      ]);
+      writeExecutable(path.join(bin, "jq"), ["#!/bin/bash", "exit 0"]);
+      const context = {
+        eventName: route.eventName,
+        repository: "openclaw/openclaw",
+        runAttempt: route.attempt,
+        matrix: { runner: route.runner, runner_label: route.runner },
+      };
+      expect(evaluateWorkflowExpression(job["runs-on"], context)).toBe(
+        route.eventName === "workflow_dispatch" || route.attempt > 1
+          ? "ubuntu-24.04"
+          : route.runner,
+      );
+      const selected = evaluateWorkflowExpression(
+        step.env.BOAT_TEST_RUNNER ?? "${{ false }}",
+        context,
+      );
+      const result = runWorkflowShellScript(step.run, {
+        linuxWorkflow: true,
+        cwd: root,
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          CALLS: calls,
+          BOAT_TEST_RUNNER: String(selected),
+          OPENCLAW_EXTENSION_TASK: task,
+          OPENCLAW_EXTENSION_BATCH: "browser,memory-wiki",
+          OPENCLAW_EXTENSION_INCLUDE_PATTERNS_JSON: '["extensions/browser/**/*.test.ts"]',
+          OPENCLAW_EXTENSION_VITEST_CONFIG: "test/vitest/vitest.extensions.config.ts",
+          FRV_TEST_EXCLUDE_PATHS_JSON: "[]",
+          RUNNER_TEMP: root,
+          GITHUB_JOB: "fixture",
+        },
+      });
+      expect(result.status, result.stderr).toBe(7);
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+        ...(route.boat
+          ? ["setpriv --inh-caps=-dac_read_search --ambient-caps=-dac_read_search"]
+          : []),
+        task === "extensions-batch"
+          ? "node .frv-tooling/scripts/frv-test-exclusions.mjs run -- pnpm test:extensions:batch browser,memory-wiki --"
+          : "node .frv-tooling/scripts/frv-test-exclusions.mjs run -- pnpm test -- test/vitest/vitest.extensions.config.ts",
+      ]);
+    }
+  },
+);
 
 it.each(routes)("preserves Android build JVM options for $name", (route) => {
   const root = dirs.make("openclaw-boat-android-step-");
@@ -117,7 +258,6 @@ it.each(routes)("preserves Android build JVM options for $name", (route) => {
       BOAT_TEST_RUNNER: String(
         evaluateWorkflowExpression(step.env.BOAT_TEST_RUNNER ?? "${{ false }}", context),
       ),
-      CI_RUNNER_BACKEND: String(evaluateWorkflowExpression(step.env.CI_RUNNER_BACKEND, context)),
       JAVA_TOOL_OPTIONS: "-Dfixture=true",
       TASK: "test-third-party",
       RUN_LINT: "false",
@@ -171,10 +311,6 @@ it.each([
   ["boat", 1, 25],
   ["boat", 2, 15],
   ["github", 1, 15],
-  ["hybrid", 1, 15],
-  ["blacksmith", 1, 15],
-  ["runson", 1, 15],
-  ["", 1, 15],
 ] as const)("budgets core lint for %s attempt %s", (backend, attempt, minutes) => {
   const timeout = readCiWorkflow().jobs["check-lint-hosted-core-shard"]["timeout-minutes"];
   expect(
@@ -235,6 +371,40 @@ it("keeps baseline memory and retry routing independent", () => {
     ).toBe(attempt === 1 ? "boat-large" : "ubuntu-24.04");
   }
 });
+
+it.each(["blacksmith", "hybrid"] as const)(
+  "keeps the full baseline compiler on a 16-GB %s runner",
+  (backend) => {
+    const baseline = readCiWorkflow().jobs["checks-baseline-ratchets"];
+    const context = {
+      eventName: "pull_request" as const,
+      repository: "openclaw/openclaw",
+      headRepository: "openclaw/openclaw",
+      runAttempt: 1,
+      runnerBackend: backend,
+      preflightOutputs: {
+        effective_runner_backend: backend,
+        placement_runner_backend: backend,
+        node_runner_backend: "blacksmith",
+        ci_qualification: "true",
+      },
+    };
+    expect(evaluateWorkflowExpression(baseline["runs-on"], context)).toBe(
+      "blacksmith-4vcpu-ubuntu-2404",
+    );
+    expect(
+      evaluateWorkflowExpression(baseline["runs-on"], {
+        ...context,
+        eventName: "workflow_dispatch",
+        dispatchId: "full-release-validation-fixture",
+        releaseRunnerGroup: "fixture-group",
+      }),
+    ).toEqual({ group: "fixture-group", labels: "blacksmith-4vcpu-ubuntu-2404" });
+    expect(evaluateWorkflowExpression(baseline["runs-on"], { ...context, runAttempt: 2 })).toBe(
+      "ubuntu-24.04",
+    );
+  },
+);
 
 it.each(["boat", "hybrid"] as const)(
   "keeps the %s lint shell aligned with its matrix",

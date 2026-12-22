@@ -54,8 +54,6 @@ export async function waitForReadyOneShotHostExit(
       });
     }
   })();
-  // The fixture-owned IPC channel gates the exit deadline. Once removed,
-  // only the managed service's diagnostic pipes can keep this host alive.
   child.disconnect();
   return await exitPromise;
 }
@@ -73,7 +71,6 @@ export function createProviderLocalServiceTestFixture() {
       return claim.port;
     },
     async cleanup(this: void): Promise<void> {
-      // Keep claims through shutdown; failed cleanup must not lend a live port to another file.
       await stopManagedProviderLocalServices();
       for (const ports of claims.values()) {
         for (const port of ports) {

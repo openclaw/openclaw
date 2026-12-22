@@ -1,4 +1,3 @@
-// Skill discovery helpers preserve name matching and prompt/command exposure.
 import { describe, expect, it } from "vitest";
 import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
 import {

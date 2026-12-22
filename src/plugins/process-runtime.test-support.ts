@@ -2,7 +2,6 @@ import { createTestEntrypoint } from "../infra/runtime-entrypoint.test-support.t
 
 const entrypoint = createTestEntrypoint(import.meta.url, "plugins");
 
-// The child probes share invocation-owned preparation and module state.
 export const pluginProcessRuntimeEntrypoints = {
   nativeRequire: entrypoint("native-module-require"),
   sourceBuild: entrypoint("plugin-source-build"),
@@ -13,6 +12,7 @@ export const pluginProcessRuntimeEntrypoints = {
   installedPluginIndexWrite: entrypoint("installed-plugin-index-store-write"),
   sourceSnapshot: entrypoint("plugin-source-snapshot-artifact"),
   sourceCapture: entrypoint("plugin-generation-capture"),
+  loadedAddon: entrypoint("plugin-capture-loaded-addon.test-support"),
   snapshotPreparation: entrypoint("plugin-generation-worker"),
   nativeLifecycle: entrypoint(
     "../infra/worker-native-lifecycle",

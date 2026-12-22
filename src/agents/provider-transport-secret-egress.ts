@@ -4,7 +4,6 @@ function headersContainSecretSentinel(headers: HeadersInit | undefined): boolean
   if (!headers) {
     return false;
   }
-  // Read SDK-prepared headers directly; custom iterators still need HeadersInit conversion.
   const normalized =
     headers instanceof Headers && headers[Symbol.iterator] === Headers.prototype.entries
       ? headers
@@ -24,7 +23,6 @@ export function swapSecretSentinelsForEgress(params: { url: string; headers?: He
   if (!containsSecretSentinel(params.url) && !headersContainSecretSentinel(params.headers)) {
     return { url: params.url };
   }
-  // Sentinels are URL-safe placeholders. Encode the real bytes so query/path structure is stable.
   const urlSwap = swapSecretSentinelsInText(params.url, encodeURIComponent);
   const headers = params.headers ? new Headers(params.headers) : undefined;
   const unknown = new Set(urlSwap.unknown);

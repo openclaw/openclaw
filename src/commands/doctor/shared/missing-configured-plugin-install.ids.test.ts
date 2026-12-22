@@ -3,11 +3,25 @@ import * as channelCatalog from "../../../channels/plugins/catalog.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { initializeNativeSessionCatalogPreferences } from "../../../plugins/native-session-catalog-config.js";
 import * as providerInstallCatalog from "../../../plugins/provider-install-catalog.js";
+import {
+  collectConfiguredOfficialProviderPluginIds,
+  collectConfiguredWebSearchPluginIds,
+} from "./configured-provider-plugin-ids.js";
 import { collectUpdateDeferredPluginIds } from "./missing-configured-plugin-install.candidates.js";
 import { collectConfiguredPluginIds } from "./missing-configured-plugin-install.ids.js";
 
 describe("Doctor plugin installation intent", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("keeps explicit Moonshot selection scoped to inference or search", () => {
+    const plugins = { entries: { kimi: { enabled: true } } };
+    const env = { KIMI_API_KEY: "test-shared-key" };
+    const search = { plugins, tools: { web: { search: { provider: "kimi" } } } };
+    const model = { plugins, agents: { defaults: { model: "moonshot/kimi-k3" } } };
+    expect(collectConfiguredOfficialProviderPluginIds({ cfg: search, env })).toEqual(["kimi"]);
+    expect(collectConfiguredWebSearchPluginIds(model, env, "selected")).toEqual([]);
+    expect(collectConfiguredWebSearchPluginIds(model, env, "backfill")).toEqual([]);
+  });
 
   it.each<{
     name: string;
@@ -65,6 +79,15 @@ describe("Doctor plugin installation intent", () => {
       cfg: {
         plugins: { entries: { kimi: { enabled: true } } },
         tools: { web: { search: { provider: "kimi" } } },
+      },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      expected: ["kimi", "moonshot"],
+    },
+    {
+      name: "retains a Moonshot auth profile",
+      cfg: {
+        plugins: { entries: { kimi: { enabled: true } } },
+        auth: { profiles: { other: { provider: "moonshot", mode: "api_key" } } },
       },
       env: { KIMI_API_KEY: "test-shared-key" },
       expected: ["kimi", "moonshot"],

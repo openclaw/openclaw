@@ -58,7 +58,6 @@ function paintedCounterLuminance(
   face: HTMLElement,
   { image, context, bounds }: Awaited<ReturnType<typeof captureFace>>,
 ): number {
-  // Sample below the text, clear of the unread badge and circular border.
   const scale = image.width / bounds.width;
   const rect = face.getBoundingClientRect();
   return pixelLuminance(
@@ -87,10 +86,10 @@ function contrastRatio(first: number, second: number): number {
 const originalAttributes = ["data-theme-mode", "data-theme"].map(
   (name) => [name, document.documentElement.getAttribute(name)] as const,
 );
-function sidebarFixture(pinned: boolean) {
+function sidebarFixture() {
   const sidebar = document.createElement("aside");
   sidebar.className = "sidebar";
-  sidebar.innerHTML = `<div class="sidebar-shell"><section class="sidebar-sessions sidebar-recent-sessions${pinned ? " sidebar-zone-entry" : ""}">
+  sidebar.innerHTML = `<div class="sidebar-shell"><section class="sidebar-sessions sidebar-recent-sessions">
     <div class="sidebar-recent-session"><a class="sidebar-recent-session__link">
       <span class="sidebar-session-indicator"></span><span class="sidebar-recent-session__title">Shared session</span>
     </a></div></section></div>`;
@@ -134,7 +133,6 @@ async function expectCenteredInk(face: HTMLElement) {
     bottom = -1;
   for (let y = 0; y < image.height; y += 1) {
     for (let x = 0; x < image.width; x += 1) {
-      // Exclude the circular edge and the peer behind this topmost face.
       if (Math.hypot(x + 0.5 - image.width / 2, y + 0.5 - image.height / 2) > image.width * 0.375) {
         continue;
       }
@@ -187,27 +185,21 @@ describe.skipIf(!hasBrowserLayout)("session owner stack layout", () => {
     BUILTIN_THEME_IDS.flatMap((theme) =>
       modes.flatMap((mode) =>
         (theme === "claw" ? [2, 3, 5, 12, 13] : [12]).flatMap((ownerCount) =>
-          // Run/unread share fixed geometry; retain the avatar pair and widest overflow.
           (theme === "claw" && (ownerCount === 2 || ownerCount === 13)
             ? ["present", "running", "away", "unread"]
             : ["present", "away"]
-          ).flatMap((presence) =>
-            (presence === "present" && ownerCount === 12 ? [false, true] : [false]).map(
-              (pinned) => ({ theme, mode, ownerCount, presence, pinned }),
-            ),
-          ),
+          ).map((presence) => ({ theme, mode, ownerCount, presence })),
         ),
       ),
     ),
   )(
-    "lays out $ownerCount owners: $theme/$mode, $presence, pinned=$pinned",
-    async ({ theme, mode, ownerCount, presence, pinned }) => {
+    "lays out $ownerCount owners: $theme/$mode, $presence",
+    async ({ theme, mode, ownerCount, presence }) => {
       await applyTheme(theme, mode);
-      const { sidebar, row: rowTemplate } = sidebarFixture(pinned);
+      const { sidebar, row: rowTemplate } = sidebarFixture();
       const rows = ["idle", "hover", "active", "selected"].map((state) => {
         const row = rowTemplate.cloneNode(true) as HTMLElement;
         rowTemplate.before(row);
-        // Measure each interaction endpoint outside its transition.
         row.style.transition = "none";
         row.classList.toggle("sidebar-recent-session--active", state === "active");
         row.classList.toggle("sidebar-recent-session--selected", state === "selected");
@@ -247,7 +239,6 @@ describe.skipIf(!hasBrowserLayout)("session owner stack layout", () => {
       rowTemplate.remove();
       await readyAvatars(sidebar);
       await userEvent.hover(rows[1]!.row, { force: true });
-      // One real browser capture contains all four states; sample each counter's pixels below.
       const capture = ownerCount > 2 && presence !== "away" ? await captureFace(sidebar) : null;
       for (const { state, row, stack, primary, peer } of rows) {
         expect(primary.getAttribute("aria-label")).toBe("Owned by Ada");
@@ -397,7 +388,7 @@ describe.skipIf(!hasBrowserLayout)("session owner stack layout", () => {
       chip.style.zoom = "4";
       await expectCenteredInk(owner);
       if (size === "row") {
-        const { row } = sidebarFixture(false);
+        const { row } = sidebarFixture();
         row.append(chip);
         expect(getComputedStyle(owner)).toMatchObject({ borderTopWidth: "0px", boxShadow: "none" });
       }

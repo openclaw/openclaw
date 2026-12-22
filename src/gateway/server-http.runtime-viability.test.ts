@@ -1,11 +1,7 @@
 import fsp from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createMockServerResponse } from "../test-utils/mock-http-response.js";
 import { readHttp } from "./control-ui-fixture.test-support.js";
@@ -29,6 +25,7 @@ it("serves repeated readyz probes without synchronous runtime filesystem checks"
     response: createMockServerResponse(),
   }));
   const handled: boolean[] = [];
+  using runtimeStats = vi.spyOn(fsp, "stat");
   let syncCalls: number;
   let apis: Record<string, number>;
   {
@@ -60,15 +57,12 @@ it("serves repeated readyz probes without synchronous runtime filesystem checks"
     });
   }
   expect(syncCalls, JSON.stringify(apis)).toBe(0);
+  expect(runtimeStats.mock.calls.filter(([file]) => file === process.execPath)).toHaveLength(0);
 });
 
-it("serves HTTP liveness while runtime IO is held and publishes current draining state", async ({
-  signal,
-}) => {
-  const entered = createDeferred();
-  const resume = createDeferred();
+it("serves all HTTP probes while runtime IO is held and reports draining", async ({ signal }) => {
+  const gate = createEnteredGate();
   let draining = false;
-  let readyResponded = false;
   const getReadiness = createReadinessChecker({
     startedAt: Date.now(),
     getGatewayDraining: () => draining,
@@ -94,32 +88,21 @@ it("serves HTTP liveness while runtime IO is held and publishes current draining
         using _ = vi.spyOn(fsp, "stat").mockImplementation(async (...args) => {
           const identity = await stat(...args);
           if (args[0] === process.execPath) {
-            entered.resolve();
-            await resume.promise;
+            await gate.hold();
           }
           return identity;
         });
-        const ready = probe("/readyz").then((response) => {
-          readyResponded = true;
-          return response;
-        });
+        const inspection = getReadiness.prepare();
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              entered.promise,
-              ready,
-              "Readiness skipped async runtime preparation",
-            ),
-            signal,
-          );
-          await withinTest(nextEventLoopTurn(), signal);
-          const live = await withinTest(probe("/healthz"), signal);
-          expect(live.status).toBe(200);
-          expect(live.json()).toEqual({ ok: true, status: "live" });
-          expect(readyResponded).toBe(false);
+          await withinTest(gate.entered, signal);
+          for (const pathname of ["/healthz", "/startupz", "/readyz"]) {
+            const response = await readHttp(new URL(pathname, origin).href, {
+              signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
+            });
+            expect(response.status).toBe(200);
+          }
           draining = true;
-          resume.resolve();
-          const response = await withinTest(ready, signal);
+          const response = await probe("/readyz");
           expect(response.status).toBe(503);
           expect(response.json()).toMatchObject({
             ready: false,
@@ -127,8 +110,8 @@ it("serves HTTP liveness while runtime IO is held and publishes current draining
             failing: ["gateway-draining"],
           });
         } finally {
-          resume.resolve();
-          await Promise.allSettled([ready]);
+          gate.release();
+          await inspection;
         }
       } finally {
         server.closeAllConnections();

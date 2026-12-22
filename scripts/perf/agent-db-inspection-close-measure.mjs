@@ -1,14 +1,3 @@
-// Bounded owner reproduction, not a whole-Gateway or production-duration benchmark.
-// node --import ./scripts/tsx.mjs scripts/perf/agent-db-inspection-close-measure.mjs \
-//   [--source-file .local/baseline-lifecycle.ts] [--iterations 12] [--rows 10000]
-// Run baseline/candidate in separate alternating processes. The frozen lifecycle
-// source loads at its original URL, preserving its real relative imports.
-// Fixtures are fresh synthetic cache rows (not sessions), created under .local.
-// Each measured cycle overlaps real scheduled WAL inspection with worker settlement,
-// then reopens and reads. Failed settlement models native exit by closing the handle
-// after inspection and invoking the real unknown-outcome lease cleanup. It excludes
-// Worker startup, IPC, termination and production scan-duration claims.
-// Two complete cycles warm imports and admission before measurements begin.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -58,7 +47,7 @@ const { settleOpenClawAgentDatabaseWorkerClose, readOpenClawAgentDatabaseWorkerL
 const { openOpenClawStateDatabase, closeOpenClawStateDatabaseAsync } =
   await import("../../src/state/openclaw-state-db.js");
 const { releaseExitedOpenClawAgentDatabaseLeaseInDatabase } =
-  await import("../../src/state/openclaw-agent-db-lease.js");
+  await import("../../src/state/openclaw-agent-db-lease-rows.js");
 const { getOpenClawAgentDatabaseValidation } =
   await import("../../src/state/openclaw-agent-db-validation-cache.js");
 const { observeSqliteWalPeriodicWork } =
@@ -96,7 +85,6 @@ try {
     const scheduled = observeSqliteWalPeriodicWork();
     let database;
     try {
-      // Enable the Linux tripwire on this synthetic connection only.
       Object.defineProperty(process, "platform", { ...originalPlatform, value: "linux" });
       database = openOpenClawAgentDatabase(options);
     } finally {
@@ -137,7 +125,6 @@ try {
     if (!outcome.settled) {
       assert.equal(outcome.errors.length, 2);
       assert(outcome.errors.every((error) => error.message.includes("WAL inspection is pending")));
-      // Stand in for confirmed native Worker exit; keep real orphan cleanup and re-admission.
       database.db.close();
       releaseExitedOpenClawAgentDatabaseLeaseInDatabase(state.db, lease, "unknown");
       await settleOpenClawAgentDatabaseWorkerClose(database.path);

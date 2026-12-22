@@ -43,7 +43,7 @@ export function createAgentRunEventHandler(params: {
     params.messageToolDeliveryState.completed &&
     params.turn.opts?.allowProgressCallbacksWhenSourceDeliverySuppressed !== true;
 
-  let modelWaitActive = false;
+  let modelWaitText: string | undefined;
   const currentMessageId =
     params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid;
   const deliverCompactionNoticePayload = async (noticePayload: ReplyPayload, label: string) => {
@@ -66,23 +66,40 @@ export function createAgentRunEventHandler(params: {
       }
       params.notifyAgentRunStart(evt.transcriptStart);
     }
-    if (evt.stream === "run_status" && !shouldSuppressProgressAfterMessageToolDelivery()) {
-      const waiting = evt.data.phase === "waiting_for_model";
-      if (waiting || (modelWaitActive && evt.data.phase === "starting_model")) {
-        modelWaitActive = waiting;
+    if (!shouldSuppressProgressAfterMessageToolDelivery()) {
+      const status = evt.stream === "run_status";
+      const { phase, reason } = evt.data;
+      const progressText = !status
+        ? undefined
+        : phase === "retrying"
+          ? reason === "timeout"
+            ? "Connection dropped, retrying…"
+            : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
+              ? "Model busy, retrying…"
+              : "Still working. Retrying…"
+          : phase === "waiting_for_model"
+            ? reason === "slot"
+              ? "Waiting for a free model slot"
+              : "Waiting for the local model to respond"
+            : undefined;
+      const modelResumed = status
+        ? phase === "starting_model"
+        : evt.stream === "assistant" ||
+          evt.stream === "thinking" ||
+          evt.stream === "tool" ||
+          evt.stream === "item";
+      if (
+        (status && phase === "waiting_for_model") ||
+        (progressText && progressText !== modelWaitText) ||
+        (modelWaitText && modelResumed)
+      ) {
+        modelWaitText = progressText;
         await params.turn.opts?.onItemEvent?.({
           itemId: "model-wait",
           kind: "model-wait",
           suppressDurableProgress: true,
-          phase: waiting ? "update" : "end",
-          ...(waiting
-            ? {
-                progressText:
-                  evt.data.reason === "slot"
-                    ? "Waiting for a free model slot"
-                    : "Waiting for the local model to respond",
-              }
-            : {}),
+          phase: progressText ? "update" : "end",
+          ...(progressText ? { progressText } : {}),
         });
       }
     }
@@ -250,15 +267,12 @@ export function createAgentRunEventHandler(params: {
       if (!noticePhase) {
         return;
       }
-      if (
-        noticePhase === "degraded" ||
-        noticePhase === "context_bounded" ||
-        params.notifyUserAboutCompaction
-      ) {
+      if (noticePhase === "context_bounded" || params.notifyUserAboutCompaction) {
         await deliverCompactionNoticePayload(
           createCompactionNoticePayload({
             phase: noticePhase,
             summaryRefused: evt.data.summaryRefused === true,
+            historyDropped: evt.data.historyDropped === true,
             currentMessageId,
             applyReplyToMode: params.turn.applyReplyToMode,
           }),

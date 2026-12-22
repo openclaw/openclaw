@@ -131,7 +131,6 @@ describeLive("progress refresh through the live embedded runtime", () => {
                 async () => {
                   await body?.catch(() => {});
                 },
-                // A pending connection can hand off its client while the body unwinds.
                 stopClients,
                 async () => {
                   if (barrierReady) {
@@ -263,7 +262,6 @@ describeLive("progress refresh through the live embedded runtime", () => {
             "READY",
           );
           await waitRun(warmupRunId);
-          // The previous completed turn must not fence steering of the next active parent.
           signal.throwIfAborted();
           const ready = receipts.waitFor("barrier", "ready").then(() => {
             barrierReady = true;
@@ -346,13 +344,12 @@ describeLive("progress refresh through the live embedded runtime", () => {
               ? [data]
               : [];
           });
-          const barrierCallId = toolEvents.find(
+          const barrierCalls = toolEvents.filter(
             (data) =>
               data.phase === "start" &&
               data.name === "exec" &&
               asOptionalRecord(data.args)?.command === command,
-          )?.toolCallId;
-          expect(barrierCallId).toBeTypeOf("string");
+          );
           const toolResults = toolEvents.flatMap((data) => {
             const details = asOptionalRecord(asOptionalRecord(data.result)?.details);
             return data.phase === "result" && data.isError !== true && details
@@ -362,7 +359,8 @@ describeLive("progress refresh through the live embedded runtime", () => {
           const processId = toolResults.find(
             ({ name, toolCallId, details }) =>
               name === "exec" &&
-              toolCallId === barrierCallId &&
+              typeof toolCallId === "string" &&
+              barrierCalls.some((call) => call.toolCallId === toolCallId) &&
               details.status === "running" &&
               typeof details.sessionId === "string",
           )?.details.sessionId;

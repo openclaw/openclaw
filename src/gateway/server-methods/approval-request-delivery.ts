@@ -1,15 +1,8 @@
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
-import type { ApprovalPushTarget as ApprovalRequestDeliveryTarget } from "../exec-approval-ios-push.js";
-import {
-  buildRequestedApprovalEvent,
-  handlePendingApprovalRequest,
-  isApprovalRecordVisibleToClient,
-} from "./approval-shared.js";
-import type { GatewayClient } from "./types.js";
+import { buildRequestedApprovalEvent, handlePendingApprovalRequest } from "./approval-shared.js";
 
 type ApprovalPayloadByKind = {
   exec: ExecApprovalRequestPayload;
@@ -22,7 +15,6 @@ type RequestedApproval<TKind extends keyof ApprovalPayloadByKind> = ReturnType<
   typeof buildRequestedApprovalEvent<ApprovalPayloadByKind[TKind], TKind>
 >;
 
-/** Request producers share delivery and expiry handling while retaining their typed payloads. */
 export function handlePendingApprovalRequestWithDelivery<TKind extends keyof ApprovalPayloadByKind>(
   params: Pick<
     PendingApproval<TKind>,
@@ -43,10 +35,7 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
     forwardRequest?: (event: RequestedApproval<TKind>) => Promise<boolean>;
     getIosPushDelivery: () =>
       | {
-          handleRequested?: (
-            event: RequestedApproval<TKind>,
-            options?: { isTargetVisible?: (target: ApprovalRequestDeliveryTarget) => boolean },
-          ) => Promise<boolean>;
+          handleRequested?: (record: PendingApproval<TKind>["record"]) => Promise<boolean>;
           handleExpired?: (event: RequestedApproval<TKind>) => Promise<void>;
         }
       | undefined;
@@ -66,23 +55,14 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
   const iosPushRequest = iosPushDelivery?.handleRequested?.bind(iosPushDelivery);
   const logContext = source === "node-policy" ? "node policy " : "";
   const logPrefix = `${approvalKind} approvals:`;
+  const expireErrorLabel =
+    afterDecisionErrorLabel ?? `${logPrefix} iOS push ${logContext}expire failed`;
   return handlePendingApprovalRequest({
     ...pending,
     approvalKind,
     requestEventName: `${approvalKind}.approval.requested`,
     requestEvent,
     deliverRequest: () => {
-      const isTargetVisible = (target: ApprovalRequestDeliveryTarget) =>
-        isApprovalRecordVisibleToClient({
-          record: pending.record,
-          client: {
-            connect: {
-              client: { id: GATEWAY_CLIENT_IDS.IOS_APP },
-              device: { id: target.deviceId },
-              scopes: [...target.scopes],
-            },
-          } as GatewayClient,
-        });
       const deliveryTasks: Promise<boolean>[] = [];
       const startDelivery = (run: () => Promise<boolean>, errorLabel: string) => {
         deliveryTasks.push(
@@ -100,7 +80,7 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
       }
       if (iosPushRequest) {
         startDelivery(
-          () => iosPushRequest(requestEvent, { isTargetVisible }),
+          () => iosPushRequest(pending.record),
           `${logPrefix} iOS push ${logContext}request failed`,
         );
       }
@@ -114,11 +94,16 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
       } catch (err) {
         pending.context.logGateway?.error?.(`approval Web Push request failed: ${String(err)}`);
       }
+      const channelDelivery = pending.context.approvalChannelDelivery;
+      if (channelDelivery) {
+        startDelivery(
+          () => channelDelivery.handleApprovalRequested(pending.record, approvalKind),
+          `${logPrefix} chat app ${logContext}request failed`,
+        );
+      }
       if (deliveryTasks.length === 0) {
         return false;
       }
-      // A delivered route must unblock approval while other started routes keep
-      // their error handlers and can finish without delaying the requester.
       return new Promise<boolean>((resolve) => {
         let remaining = deliveryTasks.length;
         for (const delivery of deliveryTasks) {
@@ -131,14 +116,19 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
         }
       });
     },
+    afterNoRoute: () => {
+      void trackAsyncWork(() =>
+        runWithRetainedGatewayRootWork(() => getIosPushDelivery()?.handleExpired?.(requestEvent)),
+      ).catch((err: unknown) => {
+        pending.context.logGateway?.error?.(`${expireErrorLabel}: ${String(err)}`);
+      });
+    },
     afterDecision: async (decision) => {
       if (decision === null) {
-        // Expiration uses the current delivery owner after the approval wait.
         await getIosPushDelivery()?.handleExpired?.(requestEvent);
       }
       await afterDecision?.(decision, requestEvent);
     },
-    afterDecisionErrorLabel:
-      afterDecisionErrorLabel ?? `${logPrefix} iOS push ${logContext}expire failed`,
+    afterDecisionErrorLabel: expireErrorLabel,
   });
 }

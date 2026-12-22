@@ -15,29 +15,32 @@ import {
   collectConfiguredModelProviderSelectionIds,
 } from "./configured-provider-selection-ids.js";
 
-function shouldSkipAmbiguousMoonshotEnvDiscovery(
+function filterMoonshotEnvDiscovery(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): boolean {
+  pluginIds: string[],
+  selectedProviderPlugins?: string[],
+): string[] {
   if (
     !env.KIMI_API_KEY?.trim() ||
     env.MOONSHOT_API_KEY?.trim() ||
+    !pluginIds.includes("moonshot") ||
     cfg.plugins?.entries?.kimi?.enabled === false ||
     cfg.plugins?.deny?.includes("kimi")
   ) {
-    return false;
+    return pluginIds;
   }
-  // Kimi Code and Moonshot share this legacy variable, but not their credentials.
-  // Explicit selections are collected separately; only ambiguous discovery yields.
-  return (
+  const kimiConfigured =
     cfg.plugins?.entries?.kimi !== undefined ||
-    resolveOfficialExternalProviderPluginIds({
-      providerIds: collectConfiguredModelProviderSelectionIds(cfg),
-    }).includes("kimi")
-  );
+    (
+      selectedProviderPlugins ??
+      resolveOfficialExternalProviderPluginIds({
+        providerIds: collectConfiguredModelProviderSelectionIds(cfg),
+      })
+    ).includes("kimi");
+  return kimiConfigured ? pluginIds.filter((id) => id !== "moonshot") : pluginIds;
 }
 
-/** Lists official external provider plugins without loading installed plugin registries. */
 export function collectConfiguredOfficialProviderPluginIds(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -45,11 +48,14 @@ export function collectConfiguredOfficialProviderPluginIds(params: {
   const configuredProviderIds = collectConfiguredModelProviderSelectionIds(params.cfg);
   const configuredMediaProviderIds = collectConfiguredMediaProviderSelectionIds(params.cfg);
   const env = params.env ?? process.env;
-  const skipMoonshot = shouldSkipAmbiguousMoonshotEnvDiscovery(params.cfg, env);
+  const selected = resolveOfficialExternalProviderPluginIds({ providerIds: configuredProviderIds });
   const pluginIds = new Set([
-    ...resolveOfficialExternalProviderPluginIds({ providerIds: configuredProviderIds }),
-    ...resolveOfficialExternalProviderPluginIdsForEnv(env).filter(
-      (pluginId) => pluginId !== "moonshot" || !skipMoonshot,
+    ...selected,
+    ...filterMoonshotEnvDiscovery(
+      params.cfg,
+      env,
+      resolveOfficialExternalProviderPluginIdsForEnv(env),
+      selected,
     ),
     ...resolveOfficialExternalProviderContractPluginIds({
       contract: "mediaUnderstandingProviders",
@@ -72,7 +78,6 @@ export function collectConfiguredWebSearchPluginIds(
   if (search?.enabled === false) {
     return [];
   }
-  // Release backfill preserves raw selections and also discovers environment providers.
   const providerId =
     mode === "backfill"
       ? typeof search?.provider === "string"
@@ -81,13 +86,14 @@ export function collectConfiguredWebSearchPluginIds(
       : normalizeOptionalLowercaseString(search?.provider);
   const entry =
     providerId !== undefined ? resolveWebSearchInstallCatalogEntry({ providerId }) : undefined;
-  const skipMoonshot = shouldSkipAmbiguousMoonshotEnvDiscovery(cfg, env);
   return [
     ...(entry?.pluginId ? [entry.pluginId] : []),
     ...(mode === "backfill" || !providerId
-      ? resolveWebSearchInstallCatalogEntriesForEnv(env)
-          .filter((candidate) => candidate.pluginId !== "moonshot" || !skipMoonshot)
-          .map((candidate) => candidate.pluginId)
+      ? filterMoonshotEnvDiscovery(
+          cfg,
+          env,
+          resolveWebSearchInstallCatalogEntriesForEnv(env).map((candidate) => candidate.pluginId),
+        )
       : []),
   ];
 }

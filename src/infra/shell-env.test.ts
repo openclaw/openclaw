@@ -233,7 +233,6 @@ describe("async login-shell PATH preparation", () => {
     expect(options?.env?.ZDOTDIR).toBeUndefined();
     expect(options?.env?.BASH_ENV).toBeUndefined();
     const finishFirst = probe.finish;
-    // Settle the first child before checking a different key; its promise remains in flight.
     finishFirst(null);
     const second = api.prepareShellPathFromLoginShell({
       env,
@@ -401,10 +400,14 @@ describe("shell env fallback", () => {
       }),
     ).toEqual(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
     expect(api.getShellEnvAppliedKeys()).toEqual(["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
+    expect(api.isShellEnvAppliedKey("OPENAI_API_KEY")).toBe(true);
     api.clearShellEnvAppliedKeys(["OPENAI_API_KEY"]);
+    expect(api.isShellEnvAppliedKey("OPENAI_API_KEY")).toBe(false);
+    expect(api.isShellEnvAppliedKey("ANTHROPIC_API_KEY")).toBe(true);
     expect(api.getShellEnvAppliedKeys()).toEqual(["ANTHROPIC_API_KEY"]);
 
     expect(runShellEnvFallback({ env: successEnv })).toEqual([]);
+    expect(api.isShellEnvAppliedKey("ANTHROPIC_API_KEY")).toBe(false);
     expect(api.getShellEnvAppliedKeys()).toStrictEqual([]);
 
     exec.mockImplementation(() => {

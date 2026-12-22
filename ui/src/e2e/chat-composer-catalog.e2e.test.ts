@@ -1,4 +1,3 @@
-// Control UI E2E tests cover chat composer catalog discovery.
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../api/types.ts";
@@ -194,8 +193,6 @@ suite.define(() => {
         .toEqual(["OpenAI"]);
       await expectText(composer.locator('[data-chat-model-provider-group="openai"]'), "GPT-5.5");
       await expectCount(composer.locator('[data-chat-model-provider-group="codex"]'), 0);
-      // The advertised default stays visible but disabled while the usable
-      // model remains selectable.
       const unavailableDefault = composer.locator('[data-chat-model-default="true"]');
       await expectCount(unavailableDefault, 1);
       await expect.poll(() => unavailableDefault.isDisabled()).toBe(true);
@@ -313,7 +310,10 @@ suite.define(() => {
             otherModel,
             [
               sessionRow(workModel, { key: "agent:work:main" }),
-              sessionRow(otherModel, { key: "agent:other:main" }),
+              sessionRow(otherModel, {
+                key: "agent:other:main",
+                modelDisplayName: otherModel.name,
+              }),
             ],
             200_000,
           ),
@@ -337,11 +337,8 @@ suite.define(() => {
       await navigateToControlUiSession(page, "agent:other:main");
       await gateway.waitForRequest("chat.startup", { after: 1 });
       const targetModelTrigger = activeComposer().locator('[data-chat-model-select="true"]');
-      await expectText(targetModelTrigger, "other-model");
+      await expect.poll(() => targetModelTrigger.textContent()).toBe(otherModel.name);
       expect(await targetModelTrigger.getAttribute("aria-busy")).toBe("false");
-      expect(
-        await targetModelTrigger.locator(".chat-controls__model-trigger-skeleton").count(),
-      ).toBe(0);
       expect(await activeComposer().locator("[data-chat-model-option]").count()).toBe(0);
       expect(
         await activeComposer()
@@ -360,6 +357,7 @@ suite.define(() => {
         ),
       ).toHaveLength(1);
       expect(await gateway.getRequests("chat.metadata")).toHaveLength(0);
+      await expect.poll(() => targetModelTrigger.textContent()).toBe(otherModel.name);
       await targetModelTrigger.click();
       await expect
         .poll(() => modelOption(activeComposer(), "anthropic/other-model").count())
@@ -408,7 +406,7 @@ suite.define(() => {
       await expect.poll(async () => (await gateway.getRequests("models.list")).length).toBe(2);
       await expectText(
         composer.locator("[data-chat-model-catalog-state]"),
-        "Couldn’t refresh some models.",
+        "Couldn’t refresh the model list. Reopen the model picker to try again.",
       );
       await expectVisible(modelOption(composer, "openai/startup-model"));
 
@@ -428,7 +426,7 @@ suite.define(() => {
     });
   });
 
-  it("retires an empty picker snapshot when the Gateway reconnects", async () => {
+  it("retires an empty catalog snapshot when the Gateway reconnects", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const routedModel = catalogModel("openai", "gpt-5.6-luna", "GPT-5.6 Luna");
       const gateway = await installMockGateway(page, {
@@ -453,10 +451,9 @@ suite.define(() => {
 
       const composer = page.locator(".agent-chat__input");
       const pickerTrigger = composer.locator('[data-chat-model-select="true"]');
-      await pickerTrigger.click();
       await gateway.waitForRequest("models.list");
-      await expectText(composer.locator("[data-chat-model-catalog-state]"), "No models available");
-      await pickerTrigger.click();
+      await expectVisible(composer.getByRole("button", { name: "Set up a model", exact: true }));
+      await expectCount(pickerTrigger, 0);
 
       const startupCount = (await gateway.getRequests("chat.startup")).length;
       await gateway.setOnline(false);
@@ -545,7 +542,6 @@ suite.define(() => {
             if (!details.open) {
               throw new Error("Expected native reopen activation to open the picker");
             }
-            // A catalog publication must preserve native open before its queued toggle publishes.
             mockGateway.resolveDeferred(
               "models.list",
               { models },

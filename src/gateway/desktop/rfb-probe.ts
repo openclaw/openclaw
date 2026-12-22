@@ -20,8 +20,6 @@ export type RfbProbeResult =
 const MAX_RFB_DESKTOP_NAME_BYTES = 4096;
 const RFB_SERVER_INIT_BYTES = 24;
 
-export { parseRfbVersionBanner };
-
 class SocketEndedError extends Error {
   constructor(readonly buffered: Buffer) {
     super("RFB server closed the handshake early");
@@ -42,7 +40,6 @@ function createSocketReader(socket: net.Socket) {
     failure = error;
     wake();
   };
-  // Readable mode leaves unread bytes in the socket's bounded buffer for handoff.
   socket.on("readable", wake);
   socket.once("end", onEnd);
   socket.once("close", onEnd);
@@ -76,17 +73,16 @@ function createSocketReader(socket: net.Socket) {
   };
 }
 
-/** Replays the inspected prefix while keeping authentication on the same TCP connection. */
 class ConnectedRfbStream extends Duplex {
   private version = Buffer.alloc(0);
+  private writing = false;
+  private finishDestroy: (() => void) | undefined;
 
   constructor(
     private readonly socket: net.Socket,
     private readonly versionReply: Buffer,
   ) {
     super({ allowHalfOpen: false });
-    // The caller may still be reading credentials when the peer closes. Retain an
-    // error listener through that handoff; the transport checks destroyed/errored.
     this.on("error", () => undefined);
     socket.on("data", (chunk: Buffer) => {
       if (!this.push(chunk)) {
@@ -95,12 +91,9 @@ class ConnectedRfbStream extends Duplex {
     });
     socket.once("end", () => {
       this.push(null);
-      // Stop client writes at native EOF even if the readable tail is still paused.
       this.end();
     });
     socket.once("close", () => {
-      // Normal EOF may leave unread bytes in this Duplex while its consumer is paused.
-      // Let them drain before auto-destroy; only a premature close discards the stream.
       if (!socket.readableEnded) {
         this.destroy(new Error("RFB peer closed before ending the stream"));
       }
@@ -128,7 +121,12 @@ class ConnectedRfbStream extends Duplex {
       }
     }
     if (remaining.length) {
-      this.socket.write(remaining, callback);
+      this.writing = true;
+      this.socket.write(remaining, (error) => {
+        this.writing = false;
+        callback(this.errored ?? error);
+        this.finishDestroy?.();
+      });
     } else {
       callback();
     }
@@ -139,12 +137,17 @@ class ConnectedRfbStream extends Duplex {
   }
 
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    this.finishDestroy = () => {
+      this.finishDestroy = undefined;
+      callback(error);
+    };
     this.socket.destroy();
-    callback(error);
+    if (!this.writing) {
+      this.finishDestroy?.();
+    }
   }
 }
 
-/** Inspects an RFB offer and retains that connection for its authenticated stream. */
 export async function connectRfbServer(params: {
   host: "127.0.0.1";
   port: number;
@@ -159,8 +162,6 @@ export async function connectRfbServer(params: {
   | Exclude<RfbProbeResult, { kind: "rfb" }>
 > {
   params.signal?.throwIfAborted();
-  // ConnectedRfbStream alone drains and ends writes; native auto-finalization
-  // would race the wrapper's queued writes when FIN arrives with unread output.
   const socket = net.createConnection({
     port: params.port,
     host: params.host,
@@ -172,8 +173,9 @@ export async function connectRfbServer(params: {
   deadline.unref();
   const reader = createSocketReader(socket);
   let retained = false;
+  let stream: ConnectedRfbStream | undefined;
   const onAbort = () =>
-    socket.destroy(
+    (stream ?? socket).destroy(
       params.signal?.reason instanceof Error
         ? params.signal.reason
         : new Error("RFB connection aborted"),
@@ -216,9 +218,7 @@ export async function connectRfbServer(params: {
     }
     params.signal?.throwIfAborted();
     reader.detach();
-    const stream = new ConnectedRfbStream(socket, version.reply);
-    // The Gateway still receives the original RFB wire contract. Only its version
-    // reply is consumed locally, since inspection already sent it to this peer.
+    stream = new ConnectedRfbStream(socket, version.reply);
     const inspectedPrefix = Buffer.concat([bannerBytes, securityBuffer]);
     socket.unshift(inspectedPrefix);
     retained = true;
@@ -242,11 +242,6 @@ export async function connectRfbServer(params: {
   }
 }
 
-/**
- * TigerVNC blacklists a loopback client that disconnects after the security
- * offer. A configured password finishes upstream VncAuth on that same socket,
- * then ClientInit and ServerInit, before the probe closes it.
- */
 async function finishConfiguredVncAuth(params: {
   stream: Duplex;
   password: string;
@@ -255,7 +250,6 @@ async function finishConfiguredVncAuth(params: {
 }): Promise<void> {
   const attached = attachRfbPreauthStream(params.stream);
   const signal = params.signal ?? new AbortController().signal;
-  // The VNC response is the credential. Revocation fails before that write is sent.
   const peer: RfbPreauthPeer = {
     readExactly: (length, requestSignal) => attached.peer.readExactly(length, requestSignal),
     async write(bytes, requestSignal) {
@@ -269,7 +263,6 @@ async function finishConfiguredVncAuth(params: {
       preauth: { auth: "vnc-password", credentials: { password: params.password } },
       signal,
     });
-    // Shared ClientInit keeps an existing viewer attached while readiness checks the server.
     await peer.write(Buffer.from([1]), signal);
     const header = await peer.readExactly(RFB_SERVER_INIT_BYTES, signal);
     const nameLength = header.readUInt32BE(20);
@@ -284,7 +277,6 @@ async function finishConfiguredVncAuth(params: {
   }
 }
 
-/** Status-only inspection. Streaming callers retain connectRfbServer instead. */
 export async function probeRfbServer(params: {
   host: "127.0.0.1";
   port: number;
@@ -341,13 +333,9 @@ export async function probeRfbServer(params: {
   }
 }
 
-/** Maps standard RFB security numbers into the credential UX supported by OpenClaw. */
 export function classifyRfbSecurity(
   securityTypes: readonly number[],
 ): "none" | "vnc-password" | "ard-account" | "unsupported" {
-  // noVNC selects the first security type it supports in the server's order.
-  // Mirror that choice so the Gateway credential flow cannot disagree with the
-  // browser (macOS advertises ARD before its VncAuth compatibility option).
   for (const securityType of securityTypes) {
     if (securityType === 1) {
       return "none";
@@ -359,8 +347,6 @@ export function classifyRfbSecurity(
       return "ard-account";
     }
     if ([6, 16, 19, 22, 113].includes(securityType)) {
-      // noVNC supports these schemes and stops here, but OpenClaw has no matching credential UX.
-      // Scanning onward would make the probe choose a route the browser never selects.
       return "unsupported";
     }
   }
