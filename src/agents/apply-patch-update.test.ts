@@ -129,6 +129,36 @@ it("applies a real deletion of the sole blank line", async () => {
   expect(memory.writeFile).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  [
+    "mid-file deleted blank line",
+    "const a = 1;\nconst b = 2;\n",
+    "@@\n const a = 1;\n-\n+const x = 99;",
+  ],
+  [
+    "mid-file trailing blank context line",
+    "const a = 1;\nconst b = 2;\n",
+    "@@\n-const a = 1;\n+const a = 2;\n ",
+  ],
+  [
+    "EOF deleted blank line",
+    "const a = 1;\n",
+    "@@\n const a = 1;\n-\n+const x = 99;\n*** End of File",
+  ],
+  [
+    "EOF blank context line without trailing newline",
+    "const a = 1;",
+    "@@\n-const a = 1;\n+const a = 2;\n \n*** End of File",
+  ],
+])("rejects missing trailing blank line for %s", async (_case, initial, hunk) => {
+  const memory = createMemoryPatchSandbox({ "source.txt": initial });
+  const patch = `*** Begin Patch\n*** Update File: source.txt\n${hunk}\n*** End Patch`;
+
+  await expect(applyPatch(patch, memory.options)).rejects.toThrow(/Failed to find expected lines/);
+  expect(memory.writeFile).not.toHaveBeenCalled();
+  expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
+});
+
 it("applies a hunk larger than the engine's call argument limit", async () => {
   const added = Array.from({ length: 200_000 }, (_, index) => `+line ${index}`);
   const output = await runUpdate("start\nend\n", ["@@", " start", ...added, " end"].join("\n"));
