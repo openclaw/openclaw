@@ -493,7 +493,7 @@ A job with an unresolved owner is skipped with an explanation in `state.lastErro
 
 When a job is waiting to retry admission, `list` and `show` display `waiting` and the reason; `Next` is the next attempt, not a guaranteed run time.
 
-`automations show` also accepts an exact job name, case-insensitively; job IDs take precedence. If several jobs match, it lists their IDs (in `error.matches` with `--json`); retry with the ID.
+`automations show` also accepts an exact job name or the full display name from `list`, case-insensitively; job IDs take precedence. If several jobs match, it lists their IDs (in `error.matches` with `--json`); retry with the ID.
 
 `automations list --json` and `automations show <job-id> --json` include a top-level `status` field on each job, computed from `enabled`, `state.runningAtMs`, and `state.lastRunStatus`. Values: `disabled`, `running`, `ok`, `error`, `skipped`, or `idle`. Human output may add a failure count to repeated `error` statuses.
 
