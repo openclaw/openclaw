@@ -1,4 +1,6 @@
 import { fileURLToPath } from "node:url";
+import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
+import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
 import { shortenHomePath } from "../utils.js";
 import type { BundledPluginSource } from "./bundled-sources.js";
 
@@ -15,7 +17,6 @@ export function resolveFileNpmSpecToLocalPath(
   }
   if (rest.startsWith("///") || rest.startsWith("//localhost/")) {
     try {
-      // Bun can preserve malformed escapes instead of rejecting them during conversion.
       decodeURIComponent(new URL(trimmed).pathname);
       return { ok: true, path: fileURLToPath(trimmed) };
     } catch {
@@ -47,6 +48,23 @@ export function parseNpmPackPrefixPath(raw: string): string | null {
   return trimmed.slice("npm-pack:".length).trim();
 }
 
+export function parseDefaultClawHubPluginSpec(raw: string) {
+  return raw.includes(":") ? null : parseClawHubPluginSpec(`clawhub:${raw}`);
+}
+
+export function shouldCheckLocalPluginInstallPath(raw: string): boolean {
+  const spec = raw.trim();
+  if (/^(?:npm|npm-pack|git|clawhub):/i.test(spec)) {
+    return false;
+  }
+  const scoped = spec.startsWith("@") ? parseDefaultClawHubPluginSpec(spec) : null;
+  return (
+    !scoped ||
+    !isCanonicalClawHubPackageName(scoped.name.toLowerCase()) ||
+    /[\\/]/.test(scoped.version ?? "")
+  );
+}
+
 export type BundledLookup = (params: {
   kind: "pluginId" | "npmSpec";
   value: string;
@@ -60,7 +78,6 @@ export function resolveBundledInstallPlanBeforeNpm(params: {
   rawSpec: string;
   findBundledSource: BundledLookup;
 }): { bundledSource: BundledPluginSource; warning: string } | null {
-  // Only bare plugin IDs select bundled copies; package specs default to ClawHub.
   const rawSpec = params.rawSpec.trim();
   if (!isBareNpmPackageName(rawSpec)) {
     return null;

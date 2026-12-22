@@ -1,81 +1,216 @@
-// Load the runtime before starting the bounded Gateway fixture.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { getRuntimeConfig } from "../config/io.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
+import {
+  listSessionPendingInputs,
+  readSessionPendingInput,
+} from "../config/sessions/session-pending-input-history.js";
+import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
+import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
+import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it(
-  "keeps the chat's client capabilities when its queued message replays after a restart",
-  { timeout: 90_000 },
-  async ({ signal }) =>
+it.for([false, true])(
+  "recovers the accepted script wake and queued chat message after an outage (human first: %s)",
+  { timeout: 165_000 },
+  async (humanFirst, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("queued-input-restart"), async () => {
-      const target = { agentId: "main", sessionKey: "agent:main:dashboard:queued-restart" };
+      const { readSessionEntryReadOnlyInWorker } = entryReads;
+      const parent = "agent:main:dashboard:queued-restart";
+      const target = { agentId: "main", sessionKey: `${parent}:thread:42` };
+      const deliveryContext = { channel: "discord", to: "channel:123" };
       const restartNotice = "The Gateway restarted while you were working.";
+      const running = "OWNER_RUNNING";
       const answer = "Resumed after restart.";
+      const wake = "The tomatoes need watering.";
+      const wakeAnswer = "The garden check is complete.";
+      const human = "OWNER_QUEUED";
+      const caseSuffix = humanFirst ? "-human-first" : "";
+      const queuedRunId = `owner-restart-queued${caseSuffix}`;
       const reached = createDeferred();
-      let restarted = false;
       const fixture = createChatFixture("queued-input-restart", {
-        // A Control UI client records a capability catalog beyond the WebChat default.
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
         configure: (cfg) => ({
           ...cfg,
           agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
+          cron: { ...cfg.cron, enabled: true },
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
-        async respond() {
-          if (restarted) {
-            return answer;
+        async respond(body) {
+          if (body.includes("conversationLabelSource")) {
+            return "Garden check";
           }
-          reached.resolve();
-          return undefined; // Keep the first turn live until the Gateway stops it.
+          if (body.includes(wake) || body.includes(human)) {
+            return body.lastIndexOf(wake) > body.lastIndexOf(human) ? wakeAnswer : answer;
+          }
+          if (body.includes(running) && !body.includes(restartNotice)) {
+            reached.resolve();
+            return undefined;
+          }
+          return "The interrupted turn resumed.";
         },
       });
       await runQaGatewayFixture(
         async () => {
           await fixture.start();
+          await replaceSessionEntry(
+            { agentId: target.agentId, sessionKey: parent },
+            {
+              sessionId: "queued-restart-parent",
+              updatedAt: Date.now(),
+              delivery: {
+                kind: "external",
+                context: deliveryContext,
+                origin: { provider: deliveryContext.channel },
+                route: { channel: deliveryContext.channel, target: { to: deliveryContext.to } },
+              },
+            },
+          );
           expect(
             await fixture.client.request("chat.send", {
               ...target,
-              message: "OWNER_RUNNING",
-              idempotencyKey: "owner-restart-running",
+              message: running,
+              idempotencyKey: `owner-restart-running${caseSuffix}`,
             }),
           ).toMatchObject({ status: "started" });
           await withinTest(reached.promise, signal);
-          await fixture.client.request("chat.send", {
-            ...target,
-            message: "OWNER_QUEUED",
-            queueMode: "followup",
-            idempotencyKey: "owner-restart-queued",
+          expect(
+            deliveryContextFromSession(await readSessionEntryReadOnlyInWorker(target)),
+          ).toBeUndefined();
+          await expect(
+            resolveCronStoredDeliveryContext({ cfg: getRuntimeConfig(), ...target }),
+          ).resolves.toMatchObject({ ...deliveryContext, threadId: "42" });
+          const queueHuman = () =>
+            fixture.client.request("chat.send", {
+              ...target,
+              message: human,
+              queueMode: "followup",
+              idempotencyKey: queuedRunId,
+            });
+          if (humanFirst) {
+            await queueHuman();
+          }
+          const job = await fixture.client.request<{ id: string }>("cron.add", {
+            name: "Garden check",
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            owner: target,
+            enabled: false,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: {
+              kind: "script",
+              toolsAllow: [],
+              script: `return { wake: "now", notify: ${JSON.stringify(wake)} };`,
+            },
+            delivery: { mode: "none" },
           });
-          const recorded = (await readSessionEntryReadOnlyInWorker(target))?.clientCapabilities;
+          expect(
+            await fixture.client.request("cron.run", {
+              id: job.id,
+              mode: "force",
+              waitTimeoutMs: 30_000,
+            }),
+          ).toMatchObject({ run: { status: "ok" } });
+          const entry = expectDefined(await readSessionEntryReadOnlyInWorker(target), "thread");
+          const session = { ...target, sessionId: entry.sessionId };
+          const { items } = await listSessionPendingInputs(session);
+          const queuedWake = expectDefined(
+            items.find((input) => JSON.stringify(input.message).includes(wake)),
+            "accepted script wake",
+          );
+          expect(queuedWake.state).toBe("queued");
+          const inputKey = expectDefined(queuedWake.message.idempotencyKey, "accepted input key");
+          if (!humanFirst) {
+            await queueHuman();
+          }
+          const recorded = entry.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
-          restarted = true;
+          const routeRetry = createDeferred();
+          let routeRefused = false;
+          const readRoute = entryReads.readSessionEntriesFromStoreInWorker;
+          using routeReads = vi.spyOn(entryReads, "readSessionEntriesFromStoreInWorker");
+          routeReads.mockImplementation((input, prepareSource) => {
+            if (
+              input.sessionKeys?.includes(parent) &&
+              input.sessionKeys.includes(target.sessionKey)
+            ) {
+              if (!routeRefused) {
+                routeRefused = true;
+                return Promise.reject(
+                  new SqliteWorkerError("parent route unavailable", "unavailable"),
+                );
+              }
+              routeRetry.resolve();
+            }
+            return readRoute(input, prepareSource);
+          });
+          using requester = vi.spyOn(dashboardAuthority, "createChatSendDashboardAuthority");
+          const start = chatDispatch.startChatDispatch;
+          using dispatch = vi.spyOn(chatDispatch, "startChatDispatch");
+          if (humanFirst) {
+            requester.mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError());
+            dispatch.mockImplementationOnce(async (params) => {
+              await withinTest(routeRetry.promise, signal);
+              return start(params);
+            });
+          }
           await fixture.restart();
-          // The replayed input reports pending until its queued turn starts.
+          const lastInput = humanFirst ? wake : human;
+          const order = [human, answer, wake, wakeAnswer];
+          // A ready person may pass an earlier wake, but a later wake cannot pass the person.
+          const expectedOrders = humanFirst ? [order] : [order, [wake, wakeAnswer, human, answer]];
           await vi.waitFor(
-            async () =>
+            async () => {
+              expect(
+                fixture.requests.slice(before).some((body) => body.includes(lastInput)),
+                "the younger queued turn reaches the provider without a client request",
+              ).toBe(true);
               expect(
                 await fixture.client.request("agent.wait", {
-                  runId: "owner-restart-queued",
+                  runId: queuedRunId,
                   timeoutMs: 5_000,
                 }),
-              ).toMatchObject({ status: "ok" }),
-            { timeout: 30_000 },
+              ).toMatchObject({ status: "ok" });
+              const history = await fixture.client.request<{ messages: unknown[] }>(
+                "chat.history",
+                target,
+              );
+              const messages = history.messages.map((message) => JSON.stringify(message));
+              expect(expectedOrders).toContainEqual(
+                messages.flatMap((row) => order.filter((text) => row.includes(text))),
+              );
+            },
+            { timeout: 30_000, interval: 250 },
           );
-          const history = await fixture.client.request<{ messages: unknown[] }>(
-            "chat.history",
-            target,
-          );
-          expect(JSON.stringify(history.messages)).toContain("OWNER_QUEUED");
-          expect(JSON.stringify(history.messages)).toContain(answer);
+          expect(routeRefused).toBe(true);
+          expect(await readSessionPendingInput(session, queuedWake.id)).toBeUndefined();
+          expect(
+            await findTranscriptEvent(session, { kind: "idempotency", key: inputKey }),
+          ).toMatchObject({
+            event: { id: queuedWake.id, message: { content: queuedWake.message.content } },
+          });
+          expect(
+            await fixture.client.request("cron.runs", { id: job.id, limit: 10 }),
+          ).toMatchObject({
+            total: 1,
+          });
           expect(
             fixture.requests.slice(before).some((body) => body.includes(restartNotice)),
             "running turn resumed",

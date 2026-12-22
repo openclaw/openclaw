@@ -223,13 +223,11 @@ describe("in-flight run selection and snapshot", async () => {
     );
     await claimRpcSourceForTest(source);
     if (opts?.aborted) {
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
     }
     return source;
   };
 
-  // Most cases request with requestedKey === canonicalKey; default canonical to
-  // the requested key unless a case exercises the requested/canonical split.
   const resolveSnap = (p: {
     sources: Map<string, RpcSourceRef>;
     buffers?: Record<string, string>;
@@ -298,7 +296,7 @@ describe("in-flight run selection and snapshot", async () => {
       runId,
       events: [{ data: { phase: "preparing_worktree_base" } }],
     });
-    requestRpcSourceCancellation(source);
+    requestRpcSourceCancellation(source, undefined);
     expect(resolve()).toBeUndefined();
   });
 

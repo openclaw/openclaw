@@ -13,6 +13,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { questionPanelIn } from "../chat/components/chat-question-card.test-support.ts";
 import "./question-page.tsx";
@@ -33,7 +34,11 @@ async function mount(request: GatewayRequestHandler) {
   const { gateway, publish } = createApplicationGateway();
   const update = (patch: Partial<ApplicationGatewaySnapshot>) =>
     publish({ ...gateway.snapshot, ...patch });
-  update({ client: createTestGatewayClient(request), phase: "connected" });
+  update({
+    client: createTestGatewayClient(request),
+    phase: "connected",
+    hello: gatewayHelloForMethods([], ["operator.questions"]),
+  });
   const provider = createApplicationContextProvider({ gateway } as ApplicationContext);
   const page = document.createElement("openclaw-question-page");
   page.questionId = "q1";
@@ -119,7 +124,8 @@ it("keeps safe form Markdown across fields and with the recorded answers", async
     expect(page.querySelector(".chat-question-message :is(img, [onerror], script)")).toBeNull();
   };
   await waitForSolid(expectMessage);
-  expect(page.textContent).toMatch(/Move draft\.txt\?.*Choose \*\*scope\*\*/s);
+  expect(page.textContent).toMatch(/Move draft\.txt\?.*Choose scope/s);
+  expect(page.querySelector(".chat-question-panel__prompt strong")?.textContent).toBe("scope");
   const first = page.querySelector<HTMLButtonElement>('[role="radio"]')!;
   expect(first.textContent).toContain("**One**");
   first.click();

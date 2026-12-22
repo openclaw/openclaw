@@ -63,7 +63,51 @@ describe("vLLM provider thinking policy", () => {
     expect(profile({ modelId, reasoning: true })).toEqual(binaryProfile);
   });
 
+  const supplied = {
+    modelId: "nemotron-3-super",
+    api: "openai-completions",
+    agentRuntime: "openclaw",
+    reasoning: true,
+    modelProfileDefaultThinkingLevel: "low",
+  } as const;
+
+  it("accepts a supplied default for the exact Nemotron Super completions route", () => {
+    expect(profile(supplied)).toStrictEqual({
+      ...binaryProfile,
+      defaultLevel: "low",
+      requestedDefaultLevel: "low",
+    });
+  });
+
+  it("keeps disabled and unsupported levels subject to ordinary default normalization", () => {
+    expect(profile({ ...supplied, thinkingLevelMap: { low: null } })).toStrictEqual({
+      ...binaryProfile,
+      defaultLevel: "low",
+    });
+    expect(profile({ ...supplied, modelProfileDefaultThinkingLevel: "high" })).toStrictEqual({
+      ...binaryProfile,
+      defaultLevel: "high",
+    });
+  });
+
   it.each([
+    { api: undefined },
+    { api: "openai-responses" },
+    { modelId: "yk_nemotron-3-super" },
+    { modelId: "nemotron-3-nano" },
+  ])("retains the binary default outside the admitted route %j", (override) => {
+    expect(profile({ ...supplied, ...override })).toStrictEqual(binaryProfile);
+  });
+
+  it.each(["openai", "openrouter", "deepseek", "together", "qwen", "qwen-chat-template", "zai"])(
+    "preserves explicit %s format policy over the supplied default",
+    (thinkingFormat) => {
+      expect(profile({ ...supplied, compat: { thinkingFormat } })).toStrictEqual(binaryProfile);
+    },
+  );
+
+  it.each([
+    { modelId: "nemotron-3-super" },
     { modelId: "yk_nemotron-3-super", reasoning: false },
     { modelId: "yk_deepseek_v4", reasoning: false },
     { modelId: "Qwen/Qwen3-8B", reasoning: true },

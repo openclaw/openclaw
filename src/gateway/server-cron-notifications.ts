@@ -1,4 +1,3 @@
-// Sends announce and webhook notifications for cron completion/failure events.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -8,11 +7,16 @@ import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -20,6 +24,7 @@ import {
 } from "../cron/isolated-agent/delivery-target.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
+import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
@@ -42,6 +47,11 @@ import {
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import {
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -72,7 +82,6 @@ type GatewayCronFailureRepairDeps = {
   runCronFailureRepair: NonNullable<CronServiceDeps["runCronFailureRepair"]>;
 };
 
-/** The owner turn that receives a failing job's notice gets the configured agent timeout. */
 export function createGatewayCronFailureRepair(
   cfg: OpenClawConfig,
   resolveGatewayContext: GatewayContextResolver | undefined,
@@ -83,19 +92,11 @@ export function createGatewayCronFailureRepair(
   };
 }
 
-/**
- * The owner conversation receives the repair request as a host system turn, with the reply
- * delivered to its last route (thread included). The turn acts for the job's requester, as
- * the job's own runs do, so an owner requester can inspect and update the job it repairs.
- * Runtime error payloads (timeouts, provider errors) are not posted; a turn that failed
- * without delivering a reply hands the notice back to the plain alert.
- */
 async function runGatewayCronFailureRepair(
   request: CronFailureRepairRequest,
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): Promise<void> {
   const deadlineAtMs = performance.now() + request.timeoutMs;
-  // The cron run may retire its async scope before this independent repair settles.
   await runWithGatewayDetachedWorkContinuation(async () => {
     const context = resolveGatewayContext?.();
     const job = context?.cron.getJob(request.jobId);
@@ -111,6 +112,7 @@ async function runGatewayCronFailureRepair(
       agentId,
       sessionKey: request.sessionKey,
       context,
+      purpose: "notice",
     });
     const receipt = enqueueSessionEventForHost(request.message, {
       agentId,
@@ -118,9 +120,7 @@ async function runGatewayCronFailureRepair(
       source: "cron_failure_repair",
       contextKey: `cron-failure-repair:${request.repairId}`,
       expectedTarget: target,
-      // Only the agent's authored reply reaches the chat; the next alert owns escalation.
       suppressErrorDelivery: true,
-      // The scheduler's repair brief permits silence; public provenance does not grant it.
       replyExpectation: "optional",
     });
     const accepted = await receipt.accepted;
@@ -130,6 +130,7 @@ async function runGatewayCronFailureRepair(
       }
       throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
     }
+    request.onAccepted?.();
     const outcome = await withTimeout(
       receipt.settled,
       Math.max(1, deadlineAtMs - performance.now()),
@@ -138,8 +139,6 @@ async function runGatewayCronFailureRepair(
       receipt.cancel();
       throw error;
     });
-    // A turn that ran handled the notice whatever it concluded; the next run verifies it. A turn
-    // that failed before telling anyone (its models are out of quota too) did not (#208152).
     if (
       outcome.status === "cancelled" ||
       !outcome.executionStarted ||
@@ -247,7 +246,67 @@ function appendCronFailureAlertDetails(
   return text;
 }
 
-function buildCronFinishedWebhookPayload(evt: CronEvent) {
+function cronErrorWithoutProviderDetails(text: string, agentTurn: boolean): string {
+  const stripped = stripProviderErrorDetails(text);
+  return !agentTurn || stripped !== text || text.startsWith("cron: ")
+    ? stripped
+    : renderProviderErrorWithoutDetails(text);
+}
+
+const CRON_ALERT_GUIDANCE_LINE =
+  /^(?:Next run: |OpenClaw will check again |Your model provider needs a new login\. |Couldn't sign in to the AI service\.)/u;
+
+function cronAlertWithoutProviderDetails(text: string, agentTurn: boolean): string {
+  const stripped = stripProviderErrorDetails(text);
+  if (!agentTurn || stripped !== text) {
+    return stripped;
+  }
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith("Last error: "));
+  if (start < 0) {
+    return text;
+  }
+  let end = start + 1;
+  while (end < lines.length && !CRON_ALERT_GUIDANCE_LINE.test(lines[end] ?? "")) {
+    end += 1;
+  }
+  const value = lines.slice(start, end).join("\n").slice("Last error: ".length);
+  return [
+    ...lines.slice(0, start),
+    `Last error: ${cronErrorWithoutProviderDetails(value, true)}`,
+    ...lines.slice(end),
+  ].join("\n");
+}
+
+function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
+  let evt = event;
+  if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
+    const externalError = (text: string) =>
+      cronErrorWithoutProviderDetails(text, job?.payload.kind === "agentTurn");
+    evt = {
+      ...evt,
+      ...(evt.error ? { error: externalError(evt.error) } : {}),
+      ...(evt.deliveryError ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) } : {}),
+      ...(evt.job
+        ? {
+            job: {
+              ...evt.job,
+              state: {
+                ...evt.job.state,
+                ...(evt.job.state.lastError
+                  ? { lastError: externalError(evt.job.state.lastError) }
+                  : {}),
+                ...(evt.job.state.lastDeliveryError
+                  ? {
+                      lastDeliveryError: stripProviderErrorDetails(evt.job.state.lastDeliveryError),
+                    }
+                  : {}),
+              },
+            },
+          }
+        : {}),
+    };
+  }
   if (evt.status !== "error") {
     return evt;
   }
@@ -303,7 +362,6 @@ async function postCronWebhookStrict(params: {
       body: JSON.stringify(params.payload),
     },
   }).catch((error: unknown) => {
-    // A connect error after a redirect does not disprove the earlier POST.
     if (params.onDeliveryState && !receivedResponse && isProvenDeliveryNotSentError(error)) {
       params.onDeliveryState({ status: "not-delivered", error: formatErrorMessage(error) });
     }
@@ -320,8 +378,6 @@ async function postCronWebhookStrict(params: {
     params.onDeliveryState?.({ status: "delivered" });
   } finally {
     const cleanup = async () => {
-      // Keep response cleanup before guard release inside the request deadline; a non-settling
-      // stream cancellation must not retain the dispatcher or Gateway root.
       if (!result.response.bodyUsed) {
         const cancellation = result.response.body?.cancel();
         if (cancellation) {
@@ -335,8 +391,6 @@ async function postCronWebhookStrict(params: {
       await result.release();
     };
     if (accepted) {
-      // A 2xx acknowledgement is the terminal delivery fact. Cleanup must not
-      // rewrite it after the receiver has accepted the webhook.
       await cleanup().catch(() => undefined);
     } else {
       await cleanup();
@@ -344,7 +398,6 @@ async function postCronWebhookStrict(params: {
   }
 }
 
-/** Posts a detached cron webhook without throwing back into scheduler completion flow. */
 async function postCronWebhook(params: {
   webhookUrl: string;
   webhookToken?: string;
@@ -369,7 +422,6 @@ async function postCronWebhook(params: {
   }
 }
 
-/** Delivers the primary webhook while the cron run still owns its terminal outcome. */
 export async function sendGatewayCronWebhook(params: {
   event: CronEvent;
   job: CronJob;
@@ -402,7 +454,7 @@ export async function sendGatewayCronWebhook(params: {
           webhookUrl,
           webhookToken: normalizeOptionalString(params.webhookToken),
           ssrfPolicy: params.ssrfPolicy,
-          payload: buildCronFinishedWebhookPayload(event),
+          payload: buildCronFinishedWebhookPayload(event, params.job),
           signal: params.abortSignal,
           deadlineAtMs: params.deadlineAtMs,
           onDeliveryState: publish,
@@ -413,7 +465,6 @@ export async function sendGatewayCronWebhook(params: {
     });
     return outcome;
   } catch (error) {
-    // Keep an HTTP acknowledgement/rejection even if cleanup fails afterward.
     if (outcome.status !== "delivered" && !outcome.error) {
       publish({ ...outcome, error: formatErrorMessage(error) });
     }
@@ -421,10 +472,6 @@ export async function sendGatewayCronWebhook(params: {
   }
 }
 
-/**
- * Transports a scheduler-authorized cron failure alert. Like the owner repair it can replace,
- * it may start after the failed run's async scope closed, so it must not inherit that abort.
- */
 export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams): Promise<void> {
   let enteredAdmission = false;
   await runWithGatewayDetachedWorkContinuation(async () => {
@@ -435,7 +482,6 @@ export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams
       throw settled.error;
     }
   }, "cron:failure-alert").catch(async (error: unknown) => {
-    // Refused admission proves no send ran; admitted transports own their outcomes.
     if (!enteredAdmission) {
       await params.onDeliverySettled({
         delivered: false,
@@ -454,9 +500,9 @@ type FailureAlertTransportResult =
 async function sendGatewayCronFailureAlertUnderAdmission(
   params: CronFailureAlertParams,
 ): Promise<FailureAlertTransportResult> {
-  let mayHaveReachedRecipient = false;
-  const onDeliveryAttempt = (reachedRecipient: boolean) => {
-    mayHaveReachedRecipient ||= reachedRecipient;
+  const delivery: CronWebhookDeliveryOutcome = { status: "not-delivered" };
+  const onDeliveryState = (status: CronWebhookDeliveryOutcome["status"]) => {
+    delivery.status = status;
   };
   try {
     const requestedAgentId = resolveCronJobEffectiveAgentId(
@@ -476,13 +522,16 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         webhookUrl,
         webhookToken: normalizeOptionalString(params.webhookToken),
         ssrfPolicy: params.ssrfPolicy,
-        onDeliveryState: (outcome) => {
-          mayHaveReachedRecipient = outcome.status !== "not-delivered";
-        },
+        onDeliveryState: (outcome) => onDeliveryState(outcome.status),
         payload: {
           jobId: params.job.id,
           jobName: params.job.name,
-          message: params.payload.text ?? "",
+          message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
+            ? (params.payload.text ?? "")
+            : cronAlertWithoutProviderDetails(
+                params.payload.text ?? "",
+                params.job.payloadKind === "agentTurn",
+              ),
           runAtMs: params.runAtMs,
         },
       });
@@ -491,12 +540,10 @@ async function sendGatewayCronFailureAlertUnderAdmission(
 
     const abortController = new AbortController();
     const deliveryTimeoutError = new Error("cron: failure alert announcement timed out");
-    const sessionKey = resolveCronDeliverySessionKey(params.job);
     const payload = {
       ...params.payload,
       text: appendCronFailureAlertDetails(params.payload.text ?? "", params.runAtMs, runtimeConfig),
     };
-    // Release Gateway admission on deadline even when a transport ignores abort.
     const result = await withTimeout(
       (async () => {
         const route = {
@@ -510,19 +557,30 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           accountId: params.accountId,
           threadId: params.threadId,
         };
+        const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
+        const conversationKey =
+          session.conversationKey ??
+          (params.job.sessionTarget === "current" ? session.sessionKey : undefined);
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
           agentId,
-          { ...route, sessionKey, sessionTarget: params.job.sessionTarget },
-          { inheritSessionThread: params.inheritSessionThread },
+          {
+            ...route,
+            sessionKey: session.sessionKey,
+            sessionTarget: params.job.sessionTarget,
+            sourceConversation: session.sourceConversation,
+          },
+          {
+            inheritSessionThread: params.inheritSessionThread,
+            boundConversationKey: session.conversationKey,
+          },
         );
         if (!resolved.ok) {
-          // Like its results, a conversation-bound job without an external route is
-          // notified in the conversation that created it.
           if (
-            requiresExternalCronDelivery(route, resolved) ||
-            params.job.sessionTarget !== "current" ||
-            !sessionKey
+            !conversationKey ||
+            (parseAgentSessionKey(conversationKey)?.agentId ?? agentId) !== agentId ||
+            resolved.sourceConversationUnavailable ||
+            requiresExternalCronDelivery(route, resolved)
           ) {
             throw resolved.error;
           }
@@ -532,7 +590,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             jobId: params.job.id,
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
             idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
-            conversation: { sessionKey },
+            conversation: { sessionKey: conversationKey },
             payloads: [payload],
             signal: abortController.signal,
             deliveryAttemptFence: null,
@@ -547,6 +605,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           cfg: runtimeConfig,
           agentId,
           jobId: params.job.id,
+          jobName: params.job.name,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
           payload,
@@ -558,7 +617,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
                 : createCronExecutionId(params.job.id, params.runAtMs),
           }),
           abortSignal: abortController.signal,
-          onDeliveryAttempt,
+          onDeliveryState,
         });
       })(),
       CRON_WEBHOOK_TIMEOUT_MS,
@@ -583,19 +642,21 @@ async function sendGatewayCronFailureAlertUnderAdmission(
     };
   } catch (err) {
     const error = formatErrorMessage(err);
+    if (delivery.status === "delivered") {
+      return { kind: "settled", outcome: { delivered: true, status: "delivered" } };
+    }
     return {
       kind: "failed",
       error: err,
       outcome: {
-        delivered: mayHaveReachedRecipient ? undefined : false,
-        status: mayHaveReachedRecipient ? "unknown" : "not-delivered",
+        delivered: delivery.status === "unknown" ? undefined : false,
+        status: delivery.status,
         error,
       },
     };
   }
 }
 
-/** Records unstarted outcomes and fans out completion webhooks. */
 export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
@@ -611,10 +672,14 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     params.job &&
     params.resolveCronAgent &&
     !params.quietTrigger &&
-    // Active-hours and idle-only deferrals are scheduled behavior, not a failure to resolve.
-    // In a job's own session the notice would also feed the next run's context.
     !params.admissionDeferredReason &&
-    (params.evt.status === "skipped" || (params.evt.status === "error" && params.runNotStarted))
+    ((params.evt.status === "skipped" &&
+      !(
+        params.runNotStarted &&
+        (params.evt.error === CRON_QUEUED_JOB_REMOVED ||
+          params.evt.error === CRON_QUEUED_JOB_RESCHEDULED)
+      )) ||
+      (params.evt.status === "error" && params.runNotStarted))
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;
@@ -683,10 +748,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     );
   }
 
-  // Script notify is carried as the prepared completion summary.
   if (completionWebhookUrl && (completionSummary || params.evt.completionStatus === "failed")) {
-    const payload = buildCronFinishedWebhookPayload(redactedWebhookEvent);
-    // Detached sends own roots so suspension cannot snapshot mid-delivery.
+    const payload = buildCronFinishedWebhookPayload(redactedWebhookEvent, params.job);
     void runWithGatewayIndependentRootWorkContinuation(
       () =>
         postCronWebhook({

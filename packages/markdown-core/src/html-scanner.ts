@@ -1,4 +1,3 @@
-// Rendering and visibility retain their malformed-input policies over one tag scanner.
 type HtmlTagMode = "render" | "visibility";
 export const RAW_TEXT_TAGS = new Set(["script", "style", "noscript"]);
 
@@ -207,12 +206,10 @@ export function readRawTextBounds(
   mode: HtmlTagMode = "render",
 ) {
   if (tagName === "script") {
-    // In double-escaped script data, </script> is text that returns to the escaped state.
     let state: "data" | "escaped" | "double-escaped" = "data";
     for (let cursor = contentStart; cursor < html.length; cursor += 1) {
       if (state === "data" && html.startsWith("<!--", cursor)) {
         state = "escaped";
-        // Revisit the dashes so <!--> also returns to normal script data.
         cursor += 1;
         continue;
       }

@@ -5,7 +5,6 @@ export class RequiredWorkerProfileError extends Error {
   readonly code = "invalid_profile";
 }
 
-/** Configuration is intent; only the placement owner can attest an admitted destination. */
 export function assertRequiredWorkerSelection(
   config: Pick<OpenClawConfig, "cloudWorkers">,
   selection: {
@@ -51,11 +50,9 @@ export function assertRequiredWorkerDispatch(
   if (!required) {
     return;
   }
-  // A recorded profile may carry its original device and settings through recovery.
-  // New dispatches cannot use that internal snapshot to choose another profile.
   if (
     request.profileId !== required ||
-    request.executionMode !== "worker-turn" ||
+    request.executionMode !== "remote-exec" ||
     request.machineClass !== undefined ||
     request.os !== undefined
   ) {
@@ -81,7 +78,6 @@ export function assertRequiredWorkerMove(
   }
 }
 
-/** Sessionless helpers cannot acquire provider auth under a mandatory placement policy. */
 export function requiredWorkerHelperError(
   config: Pick<OpenClawConfig, "cloudWorkers">,
   workerAdmitted = false,

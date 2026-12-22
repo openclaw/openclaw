@@ -12,7 +12,6 @@ export type ContextEngineHostSupport = {
   capabilities: readonly ContextEngineHostCapability[];
 };
 
-/** Return whether an engine implements the durable method matching its declared contract. */
 export function supportsContextEngineDurableTurnAdvancement(engine: ContextEngine): boolean {
   return (
     engine.info.transcriptSemantics?.turnAdvancementIdempotency === "atomic-idempotent-v1" &&
@@ -63,7 +62,6 @@ type ContextEngineHostSupportEvaluation =
       missingCapabilities: ContextEngineHostCapability[];
     };
 
-/** Build the default host support advertised by the generic CLI runner. */
 export function buildGenericCliContextEngineHostSupport(params: {
   backendId: string;
   capabilities?: readonly ContextEngineHostCapability[];
@@ -75,7 +73,6 @@ export function buildGenericCliContextEngineHostSupport(params: {
   };
 }
 
-/** Evaluate whether a context-engine host can safely run the requested operation. */
 export function evaluateContextEngineHostSupport(params: {
   contextEngineInfo: ContextEngineInfo;
   operation: ContextEngineOperation;
@@ -87,7 +84,6 @@ export function evaluateContextEngineHostSupport(params: {
   }
 
   const supported = new Set(params.host.capabilities);
-  // Capabilities are host-advertised facts; requirements stay engine-authored per operation.
   const missingCapabilities = requirements.requiredCapabilities.filter(
     (capability) => !supported.has(capability),
   );
@@ -102,7 +98,6 @@ export function evaluateContextEngineHostSupport(params: {
   };
 }
 
-/** Assert that a context engine can safely run under the supplied host. */
 export function assertContextEngineHostSupport(params: {
   contextEngine: ContextEngine;
   operation: ContextEngineOperation;

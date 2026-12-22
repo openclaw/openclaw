@@ -10,3 +10,18 @@ export class TranscriptSessionConflictError extends Error {
     this.name = "TranscriptSessionConflictError";
   }
 }
+
+export class TranscriptLibraryError extends Error {
+  constructor(
+    readonly type:
+      | "transcript_invalid_cursor"
+      | "transcript_invalid_filter"
+      | "transcript_session_not_found"
+      | "transcript_result_too_large"
+      | "transcript_export_too_large",
+    message: string,
+    readonly maxBytes?: number,
+  ) {
+    super(message);
+  }
+}

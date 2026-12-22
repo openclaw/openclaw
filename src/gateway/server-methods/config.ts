@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
@@ -22,6 +23,7 @@ import { isBuiltInModelProviderOverlayId } from "../../config/model-provider-ove
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
+import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
@@ -37,11 +39,12 @@ import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
+import { hasSameCredentialInputs } from "../../secrets/runtime-source-contract.js";
 import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../../secrets/runtime.js";
-import { diffGatewayReloadPaths } from "../config-diff.js";
+import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
   listConfigReloadRefinementPrefixes,
@@ -56,6 +59,7 @@ import {
   summarizeChangedPaths,
 } from "../control-plane-audit.js";
 import { resolveOperatorRoleSelfLockout } from "../operator-role-policy.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
 import { resolveBaseHashParam } from "./base-hash.js";
 import {
@@ -110,8 +114,6 @@ function configReadPayload(snapshot: object, acceptsSerializedJson: boolean | un
   if (!acceptsSerializedJson) {
     return snapshot;
   }
-  // Config/schema owners replace their snapshots on invalidation. Keep encoded
-  // bytes with that exact snapshot, independently of each request's envelope.
   let payload = serializedConfigReads.get(snapshot);
   if (!payload) {
     payload = new SerializedJsonPayload(snapshot);
@@ -143,7 +145,6 @@ function stripBundledProviderRuntimeDefaults(params: {
 
   let nextProviders: Record<string, unknown> | undefined;
   for (const [providerId, provider] of Object.entries(models.providers)) {
-    // Runtime overlays can materialize empty defaults that should not become persisted config.
     if (!isBuiltInModelProviderOverlayId(providerId) || !isRecord(provider)) {
       continue;
     }
@@ -203,7 +204,6 @@ async function prepareConfigReplacementOrRespond(
     );
     return null;
   }
-  // Full replacements may echo runtime defaults; keep only edits over the source snapshot.
   const sourceCandidate = snapshot.valid
     ? projectRuntimeChangesOntoSource(snapshot.resolved, snapshot.config, restored.result)
     : restored.result;
@@ -318,7 +318,7 @@ async function commitConfigRestartWrite(params: {
   summary?: boolean;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
-  const changedPaths = diffGatewayReloadPaths(
+  const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
     snapshot.config,
     params.nextConfig,
     listConfigReloadRefinementPrefixes(),
@@ -326,7 +326,6 @@ async function commitConfigRestartWrite(params: {
   params.context?.logGateway?.info(
     `${params.mode} write ${formatControlPlaneActor(resolveControlPlaneActor(params.client))} changedPaths=${summarizeChangedPaths(changedPaths)} restartReason=${params.mode}`,
   );
-  // Compare before the write so successful publication invalidates the previous shared secret.
   const disconnectSharedAuthClients =
     didSharedGatewayAuthChange(snapshot.config, params.nextConfig) ||
     didActiveSharedGatewayAuthChange({
@@ -342,7 +341,7 @@ async function commitConfigRestartWrite(params: {
     client: params.client,
     disconnectSharedAuthClients,
     awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
-      changedPaths,
+      changedPaths: reloadPaths,
       previousConfig: snapshot.config,
       nextConfig: params.nextConfig,
     }),
@@ -372,7 +371,7 @@ async function commitConfigRestartWrite(params: {
     return;
   }
   const noopReload = isNoopGatewayReloadPlan(
-    buildGatewayReloadPlan(changedPaths, {
+    buildGatewayReloadPlan(reloadPaths, {
       previousConfig: snapshot.config,
       candidateConfig: params.nextConfig,
     }),
@@ -390,7 +389,7 @@ async function commitConfigRestartWrite(params: {
     kind: params.mode === "config.patch" ? "config-patch" : "config-apply",
     mode: params.mode,
     configPath: writeResult.path,
-    changedPaths,
+    changedPaths: reloadPaths,
     previousConfig: snapshot.config,
     nextConfig: params.nextConfig,
     client: params.client,
@@ -401,8 +400,6 @@ async function commitConfigRestartWrite(params: {
     {
       ok: true,
       path: writeResult.path,
-      // Additive ack hash: matches the hash config.get would report for the
-      // persisted bytes, so writers can adopt it without a reload.
       ...persistedConfig,
       ...(params.mode === "config.patch" ? { changedPaths } : {}),
       ...preparedSecretDegradationPayload(params.preparedSecretsSnapshot),
@@ -424,7 +421,6 @@ async function commitGatewayConfigWriteOrRespond(
     client: GatewayClient | null;
   },
 ): Promise<Awaited<ReturnType<typeof commitGatewayConfigWrite>> | null> {
-  // Checked once at the point of effect: a role edit must not strip its author's admin access.
   const lockout = resolveOperatorRoleSelfLockout({
     client: params.client,
     config: params.nextConfig,
@@ -432,6 +428,27 @@ async function commitGatewayConfigWriteOrRespond(
   if (lockout) {
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
     return null;
+  }
+  for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
+    if (isDeepStrictEqual(settings, params.snapshot.config.gateway?.nodes?.ssh?.[name])) {
+      continue;
+    }
+    const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+    const checked = await runSshMachineCommand({
+      machine: { name, settings },
+      argv: ["/bin/sh", "-c", ":"],
+      timeoutMs: 10_000,
+    }).catch(() => undefined);
+    if (!checked?.success) {
+      respondError(
+        params.respond,
+        ErrorCodes.INVALID_REQUEST,
+        checked?.hostKeyFailed
+          ? "SSH host key verification failed. Check the saved host key before retrying."
+          : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
+      );
+      return null;
+    }
   }
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);
@@ -459,7 +476,6 @@ async function commitGatewayConfigWriteOrRespond(
       );
       if (error.rollbackStatus !== "restored") {
         configWriteRecovery.set(gateway, { configPath: error.configPath, error: outcome });
-        // A pre-publication cached read must not admit a fresh tab after this failure.
         invalidateConfigGetResponseCache();
       }
       params.respond(false, undefined, outcome);
@@ -471,14 +487,14 @@ async function commitGatewayConfigWriteOrRespond(
     if (error.retryable) {
       invalidateConfigGetResponseCache();
     }
-    // Non-retryable conflicts (e.g. path ownership) will fail the retry too;
-    // only advise it when a fresh base hash can actually resolve the conflict.
     params.respond(
       false,
       undefined,
       errorShape(
         ErrorCodes.INVALID_REQUEST,
-        error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+        redactToolDetail(
+          error.retryable ? `${error.message}; re-run config.get and retry` : error.message,
+        ),
       ),
     );
     return null;
@@ -486,19 +502,19 @@ async function commitGatewayConfigWriteOrRespond(
 }
 
 export const configHandlers: GatewayRequestHandlers = {
-  "config.get": async ({ params, respond, context, acceptsSerializedJson }) => {
+  "config.get": async ({ params, respond, context, client, acceptsSerializedJson }) => {
     if (!assertValidParams(params, validateConfigGetParams, "config.get", respond)) {
       return;
     }
     const gateway = context.configRevisionProjector;
     const recoveryAtStart = configWriteRecovery.get(gateway);
     const snapshot = await readConfigGetResponse({
+      disclosure: hasGatewayAdminScope(client) ? "admin" : "read",
       getHotReloadStatus: context.getConfigReloaderHotReloadStatus,
       revisionProjector: context.configRevisionProjector,
     });
     const recovery = configWriteRecovery.get(gateway);
     if (recovery?.configPath === snapshot.path) {
-      // Only a read started after this failure can reconcile its recorded outcome.
       if (recovery === recoveryAtStart && snapshot.exists && snapshot.valid) {
         configWriteRecovery.delete(gateway);
       } else {
@@ -591,9 +607,6 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const hashlessPatch = resolveBaseHashParam(params) === null;
-    // Hash-free writes do not retry: only the client can replay fresh intent after a lost race;
-    // server re-merge would replay frozen stale intent over the winner. A paused handler can still
-    // commit stale state, an accepted residual instead of adding connection-liveness plumbing.
     const writeSnapshot = hashlessPatch
       ? await readConfigFileSnapshotForWrite()
       : await readConfigWriteSnapshotOrRespond(params, respond, context.configRevisionProjector);
@@ -647,14 +660,11 @@ export const configHandlers: GatewayRequestHandlers = {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)));
       return;
     }
-    // Merge authored rows first; merging runtime rows would persist catalog defaults
-    // from untouched siblings whenever an ID-keyed array changes.
     const sourceConfig = normalizeSubmittedConfigModelRefs(
       snapshot.sourceConfig,
       modelIdNormalizationPolicies,
     );
     const mergedSource = applyMergePatch(sourceConfig, normalizedPatch, {
-      // Arrays with stable ids behave like maps for partial control-plane edits.
       mergeObjectArraysById: true,
       replaceArrayPaths: replacePaths,
     });
@@ -682,7 +692,6 @@ export const configHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    // Patch presence is authored intent even when its value equals a runtime default.
     const restoredChangedPaths = diffConfigLeafPaths(sourceConfig, restoredMerge.result);
     if (hashlessPatch && !restoredChangedPaths.every(isHashlessPatchLwwPath)) {
       const guardedPaths = restoredChangedPaths.filter((path) => !isHashlessPatchLwwPath(path));
@@ -723,6 +732,9 @@ export const configHandlers: GatewayRequestHandlers = {
     }
     const writeConfig = validatedSubmission.validationCandidate;
     const validatedConfig = validatedSubmission.config;
+    if (hasSameCredentialInputs(sourceConfig, writeConfig)) {
+      copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
+    }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
       config: validatedConfig,
       respond,
@@ -730,7 +742,6 @@ export const configHandlers: GatewayRequestHandlers = {
     if (!preparedSecretsSnapshot) {
       return;
     }
-    // Only explicit keyed nulls populate the writer's roster-removal grant.
     const allowedAgentRosterRemovals: string[] = [];
     const sourceEntries = sourceConfig.agents?.entries;
     const patchEntries = normalizedPatch.agents?.entries;
@@ -749,8 +760,6 @@ export const configHandlers: GatewayRequestHandlers = {
         writeOptions: {
           ...writeOptions,
           allowedAgentRosterRemovals,
-          // The committed policy may revoke this requester before canonical reread.
-          // Admit publication synchronously; retain the writer's own guards through completion.
           assertBeforePublish: () => {
             writeOptions.assertBeforePublish?.();
             authority.assertCurrent();
@@ -821,4 +830,3 @@ export const configHandlers: GatewayRequestHandlers = {
     }
   },
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

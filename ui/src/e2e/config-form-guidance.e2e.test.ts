@@ -1,5 +1,3 @@
-// Control UI tests cover form support for transform-backed config fields.
-
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {

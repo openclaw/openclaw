@@ -110,7 +110,6 @@ function acquirePresentation(host: OpenClawModalDialog): () => void {
 }
 
 function restoreFocus(target: HTMLElement) {
-  // Native close may already have returned focus here with the browser's own ring decision.
   focusProgrammatically(target, { preventScroll: true });
   target.dispatchEvent(new Event("openclaw:restore-focus"));
 }
@@ -173,7 +172,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       containsComposed(dialog, active) &&
       (!initial || active === autofocus)
     ) {
-      // Native autofocus chose this control; the ring still follows the opening input.
       if (initial) {
         focusProgrammatically(active, { preventScroll: true });
       }
@@ -183,7 +181,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       focusBeforeChrome?.isConnected && containsComposed(dialog, focusBeforeChrome)
         ? focusBeforeChrome
         : (autofocus ?? dialog);
-    // Refocusing the dialog from its own focusin would loop.
     if (initial || target !== active) {
       focusProgrammatically(target, { preventScroll: true });
     }
@@ -222,11 +219,9 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       restoreFocus(target);
       return;
     }
-    // Teardown can take over before the containing render makes the target focusable.
     returnFocusPending = true;
     const version = ++focusReturnVersion;
     const connected = host.isConnected;
-    // A containing render may enable the target or release inertness after removal.
     queueMicrotask(() => {
       if (version !== focusReturnVersion || host.isConnected !== connected || dialog.open) {
         return;
@@ -289,7 +284,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       isOpen: () => dialog.open,
       show: () => {
         focusReturnVersion += 1;
-        // Reversing a pending close preserves the native dialog's original opener.
         if (!dialog.open) {
           if (returnFocusPending) {
             clearReturnFocus();
@@ -304,7 +298,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
         initialFocusPending = true;
         focusBeforeChrome = null;
         dialog.showModal();
-        // Native focus can reconcile this opening before request() resumes.
         if (overlay.open) {
           finishInitialFocus();
         }
@@ -327,7 +320,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
       reportedOpen = open;
       publication += 1;
     }
-    // Host writes reenter request(); commit the publication before that callback.
     host.open = open;
     if (changed) {
       host.onOpenChange?.(open);
@@ -408,9 +400,7 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
     }
   };
   const mousedown = (event: MouseEvent) => {
-    // A second press can land on the backdrop of the modal the first press opened.
     if (event.target === dialog && event.button === 0 && event.detail === 1) {
-      // A caller can remove the modal synchronously; native focus must not overwrite its return.
       event.preventDefault();
       request(false, false);
     }
@@ -475,7 +465,6 @@ function createModalPolicy(host: OpenClawModalDialog): ModalPolicy {
     ];
     overlay.bindSurface(dialog);
     overlay.setParent(findOverlayParent(host));
-    // Modal layering and return focus settle with the accepted transition, before completion events.
     overlay.subscribe((open) => {
       setModalLayer(host, open && host.isConnected);
       if (!open) {

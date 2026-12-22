@@ -28,7 +28,7 @@ describe("configSettingId", () => {
 });
 
 describe("hintForPath", () => {
-  it("localizes the matched wildcard while preserving direct precedence and metadata", async () => {
+  it("localizes the first matching wildcard across interleaved lengths with direct precedence", async () => {
     const wildcard = {
       label: "Plugin Enabled",
       help: "Enable this plugin",
@@ -37,8 +37,13 @@ describe("hintForPath", () => {
     };
     const path = ["plugins", "entries", "demo", "enabled"];
     const direct = { label: "Specific plugin", sensitive: true };
+    const parent = { label: "Plugin" };
+    const nested = { label: "Display label" };
     const hints = {
+      "plugins.*": parent,
       "plugins.entries.*.enabled": wildcard,
+      "plugins.entries.*.display.label": nested,
+      "plugins.*.*.enabled": { label: "Later overlapping hint" },
       "plugins.entries.specific.enabled": direct,
     };
     const key = configHintTranslationKey("plugins.entries.*.enabled", "label", wildcard.label);
@@ -57,6 +62,9 @@ describe("hintForPath", () => {
         direct,
       );
       expect(hintForPath(path, hints)).toBe(wildcard);
+      expect(hintForPath(["plugins", "entries", 0, "enabled"], hints)).toBe(wildcard);
+      expect(hintForPath(["plugins", "demo"], hints)).toBe(parent);
+      expect(hintForPath(["plugins", "entries", "demo", "display", "label"], hints)).toBe(nested);
       expect(localizedHintForPath(["missing"], hints)).toBeUndefined();
       expect(
         localizedHintForPath(path, {

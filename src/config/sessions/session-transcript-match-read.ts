@@ -21,15 +21,11 @@ import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import type { SessionTranscriptEventMatchRequest } from "./session-transcript-worker-read.types.js";
 
-/** Select one record inside the caller's existing SQLite snapshot. */
 export function findTranscriptEventMatchingInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   request: SessionTranscriptEventMatchRequest,
 ): { event: TranscriptEvent } | undefined {
   const { target, match } = request;
-  // A present owner need not be the newest historical match, so retain that scan.
-  // ID-less keyed rows exist only in preserved legacy v2/v3 transcripts; current
-  // producers always assign event IDs, so retry keys always have an owner.
   if (
     match.kind === "idempotency" &&
     match.key.length > 0 &&

@@ -35,12 +35,8 @@ function pragmaNumber(database: DatabaseSync, name: "auto_vacuum" | "page_count"
   return value;
 }
 
-/** VACUUM may place its temporary database on a different volume from its WAL. */
 function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.ProcessEnv) {
   const databaseDirectory = path.dirname(sqlitePath);
-  // node:sqlite does not expose SQLITE_FCNTL_TEMPFILENAME. Unix SQLite caches
-  // environment choices at initialization; Windows uses native temp APIs.
-  // Check possible volumes conservatively rather than guessing the selected one.
   const candidates = new Set([
     databaseDirectory,
     ...[env.SQLITE_TMPDIR, env.TMPDIR, env.TMP, env.TEMP, os.tmpdir()].filter(
@@ -49,8 +45,6 @@ function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.Proces
     ...(process.platform === "win32" ? [] : ["/var/tmp", "/usr/tmp", "/tmp", process.cwd()]),
   ]);
   const devices = new Set<bigint>();
-  // SQLite documents up to twice the original database size for VACUUM's
-  // temporary database and rollback journal/WAL. Keep the updater's metadata allowance.
   const required = bytes * 2 + 64 * 1024 * 1024;
   for (const candidate of candidates) {
     let stat: fs.BigIntStats;
@@ -82,7 +76,6 @@ function assertVacuumSpace(sqlitePath: string, bytes: number, env: NodeJS.Proces
   }
 }
 
-/** The existing Doctor owner calls this only after its readers and writers have drained. */
 export async function enableDoctorSqliteReclamation(params: {
   env: NodeJS.ProcessEnv;
   agents: readonly AgentDatabaseMigrationTarget[];
@@ -102,8 +95,6 @@ export async function enableDoctorSqliteReclamation(params: {
     params.assertCurrent();
   };
   for (const target of targets) {
-    // Native SQLite is synchronous. Deliver signals queued during the previous
-    // operation before admitting another file, without interrupting an admitted VACUUM.
     await setImmediate();
     assertAdmission();
     const sqlitePath = path.resolve(target.path);
@@ -147,8 +138,6 @@ export async function enableDoctorSqliteReclamation(params: {
     let verified = false;
     try {
       assertIdentity();
-      // Drainage makes the main file authoritative when no recovery pages remain.
-      // An immutable reader preserves the absent WAL index without copying the database.
       const requiresConversion = await withArtifactPreservingStateReads(
         async () => {
           const recoveryPending =

@@ -1,4 +1,3 @@
-// Google Meet tests cover request deadlines across Google API surfaces.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listGoogleMeetCalendarEvents } from "./calendar.js";
 import { exportGoogleDriveDocumentText } from "./drive.js";

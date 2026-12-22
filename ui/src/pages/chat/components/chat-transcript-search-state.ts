@@ -1,13 +1,14 @@
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
+import type { TranscriptSearchQuery } from "../chat-transcript-query.ts";
 
 export class TranscriptSearchState {
-  private value = { open: false, query: "" };
+  private value: TranscriptSearchQuery & { open: boolean } = { open: false, query: "" };
   private readonly listeners = createChangeListeners();
   resumeEarlierHistory?: () => Promise<void>;
   private focusPending = false;
   private restoreFocus: (() => void) | undefined;
 
-  get snapshot(): Readonly<{ open: boolean; query: string }> {
+  get snapshot(): Readonly<TranscriptSearchQuery & { open: boolean }> {
     return this.value;
   }
 
@@ -16,7 +17,7 @@ export class TranscriptSearchState {
   reset(): void {
     this.focusPending = false;
     this.restoreFocus = undefined;
-    this.publish(false, "");
+    this.publish(false);
   }
 
   toggle(restoreFocus?: () => void): void {
@@ -26,7 +27,7 @@ export class TranscriptSearchState {
     }
     this.restoreFocus = restoreFocus;
     this.focusPending = true;
-    this.publish(true, "");
+    this.publish(true);
   }
 
   close(): void {
@@ -37,7 +38,7 @@ export class TranscriptSearchState {
     }
   }
 
-  setQuery(query: string): void {
+  setQuery(query: TranscriptSearchQuery): void {
     this.publish(this.value.open, query);
   }
 
@@ -53,11 +54,11 @@ export class TranscriptSearchState {
     });
   }
 
-  private publish(open: boolean, query: string): void {
-    if (this.value.open === open && this.value.query === query) {
+  private publish(open: boolean, query: TranscriptSearchQuery = { query: "" }): void {
+    if (this.value.open === open && this.value.query === query.query) {
       return;
     }
-    this.value = { open, query };
+    this.value = { open, ...query };
     this.listeners.publish();
   }
 }

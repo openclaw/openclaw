@@ -1,5 +1,5 @@
 ---
-summary: "Enable and test browser or macOS notifications from the Control UI"
+summary: "Get OpenClaw notifications in your browser, the macOS app, and chat apps"
 title: "Notifications"
 read_when:
   - Enabling notifications from Settings
@@ -8,165 +8,206 @@ read_when:
   - Enabling browser alerts when another person mentions you
 ---
 
-OpenClaw can ping you when something needs your attention, including an exec or plugin approval request. The ping arrives in the browser that runs the Control UI. It can also arrive through native macOS notifications when you use the OpenClaw macOS app. Your first chat send may request permission automatically. **Settings → Notifications** remains the place to enable or repair the current device. Use the same page to check its status and send a test.
+OpenClaw can notify you when something needs your attention, such as an approval request or a finished reply. Set this up in **Settings → Notifications**.
 
-This page covers those two surfaces. It does not control channel reaction notifications, Android notification forwarding, or iOS background push. The mobile apps register for push through their own node paths. See [iOS](/platforms/ios) and [Nodes](/nodes).
+| Where                                            | What you get                                              |
+| ------------------------------------------------ | --------------------------------------------------------- |
+| Supported browser or installed Control UI        | Browser push for approvals and the categories you turn on |
+| OpenClaw macOS app                               | Native macOS notifications                                |
+| [Chat apps](#receive-notifications-in-chat-apps) | Direct messages in the chat apps linked to your profile   |
+| Browser without push support                     | Status only                                               |
 
-## Which surface you get
-
-What the Notifications page controls depends on where you opened it:
-
-| Where Settings is open                            | Transport                                          | What you can do                                                                                         |
-| ------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Supported web browser or installed Control UI PWA | Browser Push API via the Control UI service worker | Receive approvals and enabled attention categories, manage this browser's subscription, and send a test |
-| OpenClaw macOS app                                | Native macOS notifications                         | Grant app permission, jump to System Settings when blocked, send a local test                           |
-| Browser without Push API support                  | None                                               | Status only. Enable and test stay unavailable                                                           |
-
-The macOS app deliberately uses the native permission flow instead of browser push. That is the notification system your Mac already respects.
+The iOS and Android apps have their own push. See [iOS](/platforms/ios) and [Nodes](/nodes).
 
 ## Enable browser notifications
 
-The Control UI asks for notification permission automatically the first time you send a chat message when your current Gateway access permits browser notification setup. That includes sends from **New Session** or **Start in background**. The prompt appears once per browser and origin. **Settings → Notifications** remains the manual path for enabling or repairing notifications, including after you deny the automatic prompt.
+The Control UI asks for permission the first time you send a chat message. To enable or repair notifications yourself:
 
-1. Open the Control UI in a browser that supports service workers, `PushManager`, and notifications.
-2. Make sure the Control UI is connected to the Gateway.
-3. Open **Settings → Notifications** and select **Enable notifications**.
-4. Allow notifications when the browser asks.
-5. Select **Test all browsers** — this sends a test to every registered browser on the Gateway, including other people’s browsers.
+1. Open the Control UI and check that it is connected to the Gateway.
+2. Open **Settings → Notifications** and select **Enable notifications**.
+3. Allow notifications when the browser asks.
+4. Select **Test all browsers**. The test goes to every registered browser that has access, including other people's browsers.
 
-Behind the scenes, enabling creates a push subscription in this browser and registers its endpoint and keys with the Gateway. The Gateway binds the subscription to the browser's paired device and, when operator roles are enabled, its authenticated user profile. The Gateway keeps browser subscriptions and its VAPID signing key in `state/openclaw.sqlite` — there is no `openclaw.json` key to edit. When the Control UI reconnects, existing subscriptions are reconciled with the Gateway automatically.
+You need `operator.write` access. **Unsubscribe** stops notifications in this browser.
 
-Browser registration and notification settings reads do not wait for background notifications to load conversation access data. The Gateway still rechecks current access before sending each notification.
+**iPhone and iPad.** Install the Control UI with **Share → Add to Home Screen**, then open the installed app. A normal Safari tab cannot receive push.
 
-Approval notifications use generic lock-screen text. Command, working-directory, prompt, and plugin details stay out of the push payload. Selecting the notification opens the authenticated `/approve/<approvalId>` page. Before each send, the Gateway rechecks the paired device's current approval scopes, operator role, user profile, and approval visibility. A revoked or downgraded browser stops receiving approval pushes without needing to unsubscribe first.
+**Network.** The Gateway sends push directly to your browser vendor's push service, through its HTTP proxy if one is configured (`NODE_USE_ENV_PROXY` or the managed proxy). It refuses push endpoints on loopback, private, and link-local addresses, but allows the `198.18.0.0/15` range that fake-IP proxies use.
+
+**Access.** The Gateway checks your current access before each notification. If your access is revoked, notifications stop. A browser that connects through OpenClaw ID stops when its device or access is removed, or when OpenClaw ID is turned off.
 
 ### Choose what reaches each device
 
-After subscribing, **Settings → Notifications** exposes two preference layers:
+- **Account defaults** apply to all your devices.
+- **This browser or app** can mute this device, add a source label, or override single categories.
 
-- **Account defaults** follow a durable authenticated user profile across devices. They control approval requests and updates, agent completion, agent questions, and human mentions. They also control scheduled-task failures, background-task failures, lock-screen detail, quiet hours, timezone, and an optional agent allowlist.
-- **This browser or app** can mute one browser profile or installed Home Screen app. It can also add a source label or override individual categories. The account defaults stay unchanged. Native OpenClaw app notifications are configured separately.
+| Setting          | Notes                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Approvals        | On by default.                                                                                                                                                                                    |
+| Account security | On by default. See [OpenClaw ID owner alerts](#openclaw-id-owner-alerts).                                                                                                                         |
+| Other categories | Off by default: **Agent finished**, agent questions, **Someone mentions me**, and **Scheduled task failures**.                                                                                    |
+| Quiet hours      | Notifications in this period are dropped, not sent later.                                                                                                                                         |
+| **Agents**       | **All agents** includes agents you add later. **Specific agents** does not. **Use account default** on a device follows later account changes.                                                    |
+| **Sessions**     | **Sessions involving me** (default) covers sessions you own, prompted, or were mentioned in. **All sessions** covers every session you can see. Applies to **Agent finished** and questions only. |
+| Message detail   | **Private** by default. See [message detail](#message-detail).                                                                                                                                    |
 
-Use **Agents** to choose from the Gateway’s available agents by name. Search the list when needed, then save the selection. The picker closes immediately. While **Saving…** is shown, the agent names are a preview. If the save cannot be confirmed, the row returns to the last confirmed scope. Reopen the picker to review your choices and retry. **All agents** includes agents added later; choosing every currently listed agent under **Specific agents** does not. Removing the last specific agent does not save an empty selection: choose another agent or explicitly switch to **All agents**. On a device, **Use account default** follows later account changes rather than copying today’s list. Saved agents that are not in the current list remain selected until you deliberately remove them. Cancel closes the picker without changing your preferences.
+Without a signed-in profile, these settings apply only to this browser.
 
-Single-user Gateways use their durable owner profile for account defaults, so those preferences follow the owner across devices. Connections without a profile keep the controls but store preferences only with the current browser subscription. Preferences never grant access: every delivery still rechecks the paired device, current role and scopes, authenticated profile, and session visibility. Multi-user events without an authoritative session owner are suppressed instead of being broadcast to every operator.
+**Agent finished** is sent when an agent replies and its child agents are done. The device that shows the conversation does not get it. Automations never send it; turn on **Scheduled task failures** for those.
 
-Browsers managed through OpenClaw ID use their current membership role for notifications, even when their linked local profile has a different role. Removing the device or turning off OpenClaw ID stops its notifications. Signing in locally again in that same browser does not remove its ID device binding; a separate locally paired browser keeps its local role. If the Gateway cannot establish the ID binding during registration, reconnect before enabling notifications again.
+Selecting a notification opens its approval, question, conversation, or automation run. You always approve or answer in the Control UI.
 
-By default, approval request and resolution notifications are enabled, and every other attention category is opt-in. Quiet hours suppress matching sends rather than queueing stale alerts for later delivery.
+### Message detail
 
-Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
+| Level          | What a notification shows                                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Private**    | Generic text only, such as "Agent finished".                                                                                                               |
+| **Names only** | The session's label, or the agent's name. May also name the person, device, task, or automation.                                                           |
+| **Detailed**   | Adds a short description: a one- or two-sentence summary of the reply, the question, an excerpt of the message that mentions you, or the approval command. |
 
-The detail levels are:
-
-- **Private** — generic attention text only.
-- **Names only** — may include a sanitized person, session, device, agent, task, or automation label.
-- **Detailed** — currently uses the same bounded, sanitized producer-owned labels. Message excerpts, raw prompts, command arguments, output, environment values, and errors never enter the push payload.
-
-For browser **Agent finished** alerts, **Names only** and **Detailed** include the
-current explicit session label when the event has exactly one authoritative
-session target and the browser can read it. The label is sanitized and bounded
-by the existing notification-label policy. Unnamed sessions, multiple targets,
-and unavailable label metadata retain the agent-only fallback. Raw session keys,
-generated titles, and message text are never used as label fallbacks. **Private**
-remains generic. This does not change native macOS or mobile notifications.
-
-On iPhone and iPad, Web Push is available only after two steps. First, install the Control UI with **Share → Add to Home Screen**. Then open that installed app. A normal Safari tab remains usable for the Control UI. In that tab, the Notifications page reports the install requirement. It does not attempt to dereference an unavailable `PushManager`.
-
-**Test all browsers** asks the Gateway to push a test message to every registered browser subscription. Tests intentionally check transport only. Approval requests are targeted to authorized device bindings. **Unsubscribe** removes the current browser's endpoint from the Gateway only when its paired device and user profile still own the subscription. It then unsubscribes locally. Reconnecting under another profile can transfer the browser subscription only with its existing subscription keys. Knowing an endpoint alone cannot change its owner or remove it.
-
-The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay.
+OpenClaw redacts secrets from detailed text. Summaries come from your [utility model](/gateway/config-agents/models). If it does not answer within 4 seconds, you get the **Names only** text. At **Detailed**, approval commands can appear on your lock screen.
 
 ### Receive human mention alerts
 
-After subscribing in a supported browser or installed Control UI PWA, turn on **Someone mentions me** under **Settings → Notifications**. The category is **off by default** and requires a signed-in Gateway profile. Account defaults can enable it across your devices. The current browser can override or mute it. These category controls appear for subscribed web clients, not the native macOS notification settings.
+Turn on **Someone mentions me** in **Settings → Notifications**. It is **off by default** and needs a signed-in Gateway profile. It works in browsers and chat apps, not in the native macOS, iOS, or Android notifications.
 
-Only browsers bound to the mentioned profile receive the alert. Each delivery rechecks the device, current profile and role, read scope, and session visibility. It then applies the category setting, quiet hours, and agent filter. Being online is not required. With **Private** detail, the alert says only that someone mentioned you in a conversation. **Names only** and **Detailed** may include the sanitized sender and session labels, never the message excerpt. Selecting it opens the session through the normal authenticated Control UI route.
+You get an alert when someone picks you from the `@` list in a chat you can access. You do not need to be online. Delivery is best-effort.
 
-Your [mentions Inbox](/concepts/multi-user#temporary-mentions-inbox) does not depend on Web Push permission or this setting. Its entries and dismissals survive Gateway restarts within the seven-day retention window. Opening the Inbox, reconnecting, or restarting the Gateway does not resend old entries as browser notifications. The service worker shows browser alerts. The live Inbox update does not create a second OS notification. Human mention alerts are not implemented through the native macOS or iOS/Android push paths.
+The [Mentions tab](/concepts/multi-user#temporary-mentions-inbox) works without this setting.
 
-To check targeting, have another eligible signed-in person select you from the chat `@` picker and send a normal message. Check **Inbox → Mentions**, then check the enabled browser alert. **Test all browsers** only checks browser push transport and can reach every registered subscription. It does not prove that a human mention was selected, committed, or addressed to your profile. Delivery is best-effort, not an exactly-once guarantee.
+To test it, ask another signed-in person to pick you from the `@` list and send a message. **Test all browsers** does not test mentions.
 
 ### Use more than one Gateway on one phone
 
-The recommended self-hosted setup is one Control UI service-worker scope per Gateway. Open or install each Gateway's PWA from its own HTTPS origin or base path. Enable notifications there. Reconnect once after upgrades. Each scope then owns an independent browser subscription, and approval links return to the Gateway that created them.
+We recommend one installed app per Gateway. Open each Gateway at its own HTTPS address or base path, install it, and enable notifications there.
 
-A single installed PWA can also switch among remote Gateways. Every Gateway behind that PWA must then use the same VAPID keypair. Each must also set `gateway.publicOrigin` to its browser-reachable HTTPS origin. Reconnect the PWA to each Gateway once so each one registers the shared browser subscription and current device/profile binding. Approval notification links stay inside the installed PWA's scope and carry the owning Gateway URL in their fragment. The Control UI removes the fragment before authentication and uses the normal remote-Gateway handoff.
+One installed app can also switch between Gateways. Then:
 
-The browser Push API permits only one application-server key per service-worker registration. If a PWA subscription belongs to a different VAPID key, OpenClaw removes the unusable row from the current Gateway. OpenClaw also shows **Unavailable** and **Not subscribed**, with an error explaining the mismatch. To switch that PWA scope to the current Gateway, select **Unsubscribe**, then **Enable notifications** and **Test all browsers**. Unsubscribing deactivates the shared browser subscription for every Gateway registered through that scope. After re-enabling, reconnect to each Gateway once.
+- Every Gateway must use the same VAPID key pair. Do this only for Gateways that you trust equally. Set the keys through each Gateway's secure environment or secret manager, never in URLs or command arguments.
+- Each Gateway must set `gateway.publicOrigin` to its browser-reachable HTTPS address.
+- Connect the app to each Gateway once.
 
-Sharing a private VAPID key and browser endpoint makes those Gateways one push-signing trust domain. Use that layout only for Gateways you trust equally. Configure VAPID values through each Gateway process's secure environment or secret manager. Do not place private keys in URLs or command arguments.
+If the page shows **Unavailable** and **Not subscribed** with a key mismatch, select **Unsubscribe**, then **Enable notifications** and **Test all browsers**. Unsubscribing stops notifications from every Gateway in that app. Afterwards, reconnect to each Gateway once.
+
+## Receive notifications in chat apps
+
+You can get the same notifications as direct messages in Slack, Telegram, Discord, Microsoft Teams, Google Chat, or Matrix. You need a signed-in profile with a [linked channel account](/concepts/user-model#channel-identity-links). You do not need browser permission.
+
+Open **Settings → Notifications → Chat apps** and turn on an account. If you are an administrator without linked accounts, OpenClaw may offer to link one. Nothing is linked until you select **Link**.
+
+- Every account is **off** until you turn it on.
+- Categories use your **Account defaults** unless you override them for the account. Quiet hours and the agent filter always use the account defaults.
+- **Message detail** starts at **Private**, whatever your browser setting is.
+- Messages go only to your direct messages, never to groups, channels, or shared threads.
+- Some apps need a conversation first. In Telegram, start the bot. In Discord, share a server with the bot. Matrix and Google Chat need an existing direct message.
+- OpenClaw does not retry a message that fails.
+
+Without named operator roles (`gateway.roles`), chat apps get only alerts that need no access, such as OpenClaw ID owner alerts.
+
+**When you get no message.** OpenClaw skips a notification when you already see it:
+
+- The conversation is in that same chat account.
+- You are viewing the session in the Control UI.
+- [Approval forwarding](/tools/exec-approvals) or the channel's own approval messages cover that account.
+
+Approval alerts go to the person who asked and to administrators. OpenClaw does not send another message when an approval is resolved.
+
+### Message layout
+
+A message has a bold title that links to the Control UI, then the text. The link uses your OpenClaw ID address while [remote access](/concepts/experimental-features#openclaw-id-remote-access) is running, or else `gateway.publicOrigin`. Without either, there is no link.
+
+```text
+Login fix
+Fixed the redirect loop and pushed the branch. Nothing is needed from you.
+https://claw.example/chat/research/login-fix
+```
+
+## OpenClaw ID owner alerts
+
+When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access) is on, owners get these alerts:
+
+| Alert                                                                                         | Category               | Opens                                        |
+| --------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------- |
+| A member's browser asks to sign in                                                            | **Approval requested** | The browser approval dialog                  |
+| A member or node asks to join                                                                 | **Approval requested** | **Access → People**                          |
+| A member used a recovery kit to add a browser                                                 | **Account security**   | That member in **Access → People**           |
+| Remote access is off because a key file is missing or doesn't match, or newer keys are in use | **Account security**   | **Move to new keys**, on the claw's computer |
+
+- Browser alerts go only to browsers that are OpenClaw ID owner devices. A browser paired directly with the Gateway shows these alerts only in the **Notifications** panel.
+- Chat apps need your profile linked to the OpenClaw ID owner account (**Settings → Profile → Identity**).
+- The agent filter does not apply to these alerts. Quiet hours do.
+- Approve or deny on an owner device in the Control UI.
 
 ## Enable notifications in the macOS app
-
-The macOS app also asks automatically on your first chat send, but only while permission is **Not requested**. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
 
 1. Open **Settings → Notifications** in the OpenClaw macOS app.
 2. Select **Enable notifications** while the permission shows **Not requested**.
 3. Approve the macOS permission prompt.
-4. Select **Send test** to post a local OpenClaw notification.
+4. Select **Send test**.
 
-If the permission shows **Denied**, macOS will not re-prompt. Select **Open System Settings**. Allow notifications for OpenClaw there. Then switch back. The page rechecks permission when the app regains focus. This permission belongs to macOS, not to Gateway config.
+The app also asks after your first chat reply. If the permission shows **Denied**, select **Open System Settings** and allow notifications for OpenClaw there.
 
 ### Background session completion
 
-You can start a session in the background from **New Session**. The macOS app then posts a native notification after that run finishes. This requires notification permission to be already granted. Keep the originating dashboard loaded while it runs. You can minimize its window or work in another app. An in-app completion message also appears. Selecting the session before it finishes suppresses its completion notice.
-
-The native notification uses generic text, without the session title, prompt, or response. Select it to open the session on its originating Gateway, including when that window has since closed. If that Gateway connection changed, open the session from the correct Gateway's session list instead. Do the same if the notification expired after an app restart.
-
-This is the **New Session** background-start flow, not a native notification for every chat response. Browser **Agent finished** preferences remain separate. Completing a background run never opens a new permission prompt. Enable notifications in Settings first.
+When you start a session in the background from **New Session**, the macOS app notifies you when it finishes. Keep the dashboard open; you can minimize its window. Select the notification to open the session. Other chat replies do not send native notifications.
 
 ## Troubleshooting
 
 ### Enable is unavailable
 
-Check **Browser support**, the Gateway connection, and **Gateway access** separately. Notification setup and preference changes require broad `operator.write` access; session-only guest scopes do not permit them. The page shows **Unavailable** and does not ask for browser permission when this access is missing.
-
-A connection with only `operator.read` can read preferences for an existing subscription, but cannot change them or enable notifications. **Unsubscribe** still removes an existing local browser subscription when remote removal is denied. Browser permission is independent and remains unchanged.
+Check **Browser support**, the Gateway connection, and **Gateway access**. You need `operator.write`; session-only guest access is not enough. With only `operator.read`, you can see settings but not change them.
 
 ### Browser permission is blocked
 
-A denied browser permission cannot be reopened from the page. Allow notifications for the Control UI origin in the browser's site settings, then reload Settings.
+The page cannot ask again. Allow notifications for the Control UI in the browser's site settings, then reload Settings.
 
 ### Permission is granted but the browser is not subscribed
 
-Browser permission and the Gateway subscription are separate. Select **Enable notifications** to register this browser, then enable the categories you want, such as **Someone mentions me**. Reloading or sending another message does not automatically subscribe a browser whose permission is already granted. This preserves an intentional unsubscribe.
+Select **Enable notifications**, then turn on the categories you want.
 
 ### Service worker is not ready
 
-The Control UI waits up to 10 seconds for its service worker. If that times out right after an update, hard-refresh the page. If an old worker sticks around, clear site data for the dashboard origin and reconnect.
+Hard-refresh the page. If that does not help, clear site data for the dashboard address and reconnect. Clearing site data also deletes unsent drafts.
 
 ### Web Push asks for a Doctor migration
 
-Run `openclaw doctor --fix` with the Gateway stopped. Web Push refuses to use the retired JSON stores until Doctor imports them into SQLite.
+Stop the Gateway, then run `openclaw doctor --fix`.
 
 ### An enabled notification does not arrive
 
-Check the Gateway's `gateway/web-push` logs. Preparation failures include the
-category, stage (`subscriptions`, `sender`, or `authority`), error class, cause,
-and stack. Push-service failures include the subscription ID, endpoint host,
-HTTP status, response body, and whether the subscription will be pruned or
-retained. These diagnostics are written raw to local logs; review them before
-sharing.
+Check quiet hours, mute settings, and the agent filter first. Then check the Gateway's `gateway/web-push` logs. They show the endpoint host and the HTTP status or refusal reason. Review these logs before you share them.
 
-HTTP 404 and 410 responses remove the dead subscription unless a newer
-registration has replaced it. Re-enable notifications in that browser to
-subscribe again. Other failures retain the subscription. Failed events are not
-automatically retried; `retry=false` records that decision. A cleanup warning
-means removal failed, so the stale subscription may be attempted on the next
-event. Correct the reported storage problem before testing again.
+HTTP 404 and 410 mean the browser's subscription is dead, and OpenClaw removes it. Enable notifications again in that browser. OpenClaw does not retry a failed notification.
+
+### A chat app account says Not delivered
+
+For Telegram:
+
+- **Open it in Telegram and press Start**: open the bot and press **Start**. With [several bots](/channels/telegram#multi-agent-account-ownership), do this for each one.
+- **You blocked this Telegram bot**: unblock the bot in Telegram.
+- **Use the numeric user ID**: the account was linked by username. Link the numeric user ID instead.
+
+For Discord:
+
+- **Allow direct messages from members of a server you share with the bot, or unblock it**: in the server you share with the bot, open **Privacy settings** and turn on **Direct Messages**, or unblock the bot.
+- **You don't share a server with it**: join a server the bot is in.
+- **Discord has no user with this ID** or **link the numeric Discord user ID**: link your numeric Discord user ID.
+
+See [Set up Discord notifications](/channels/discord/sessions-and-events#receive-openclaw-notifications).
 
 ### Tests arrive but approval requests do not
 
-Reconnect or reload the Control UI once so an older subscription is bound to the current paired device. The device must still have `operator.approvals` and `operator.read`. When Gateway roles are enabled, the current user profile's role must allow those scopes too. Approval visibility and session-sharing rules can intentionally exclude a request that the same Gateway sends to another operator.
+Reload the Control UI once. Your device and your role need `operator.approvals` and `operator.read`, and you must be allowed to see that request.
 
-For a single PWA that switches among Gateways, also check two things. Every Gateway must use the same VAPID keypair. Every Gateway must have a browser-reachable `gateway.publicOrigin`. Separate PWA origins or base-path scopes do not need to share VAPID keys.
+If one app switches between Gateways, check the [shared key and public address](#use-more-than-one-gateway-on-one-phone).
 
 ### A mention is missing or produces no browser alert
 
-Check that the sender selected your profile from the picker, rather than only typing your name. Check that the original message reached the transcript. Sign in with the same profile and check that you still have access to the session. Incognito, Goal, catalog, suggestion-only, and command-send modes do not support human mentions.
-
-If the entry is in **Inbox → Mentions**, check this browser's subscription and **Someone mentions me**. Also check quiet hours, mute overrides, and the agent filter. An Inbox entry does not imply permission to show a browser notification. If the entry disappeared, it may have been dismissed from another browser using your profile. It may also have expired, been evicted, or become inaccessible after a session access change. Gateway restarts preserve retained entries and dismissals. The retained chat message is independent of the Inbox entry. Entries already lost before durable storage was introduced are not recovered from old messages.
+- The sender must pick you from the `@` list. Typing your name is not enough.
+- Sign in with the profile that was mentioned, and check that you can still open the session.
+- Incognito and Goal messages do not support mentions.
+- If the mention is in **Notifications → Mentions**, check this browser's subscription, **Someone mentions me**, quiet hours, mute settings, and the agent filter.
+- A mention disappears from the list when you dismiss it on another device, when it expires, or when you lose access to the session.
 
 ## Related
 

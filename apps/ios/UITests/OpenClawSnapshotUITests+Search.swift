@@ -6,12 +6,10 @@ extension OpenClawSnapshotUITests {
         let address = ProcessInfo.processInfo.environment["OPENCLAW_IOS_SEARCH_FIXTURE_URL"]
         try XCTSkipIf(address == nil, "Requires test-ios-shell-gateway.mjs --search-order")
         let fixture = try XCTUnwrap(address.flatMap(URL.init(string:)))
-        let app = try self.startPairedLiveGatewayApp(
+        let app = try self.launchPairedLiveGatewayApp(
             initialTab: "chat",
             initialDestination: "chat",
             appearance: appearance)
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
         self.openSearch(in: app)
         let field = app.textFields["Search.Field"]
         field.typeText("ios")
@@ -74,6 +72,9 @@ extension OpenClawSnapshotUITests {
         let updated = rows["iOS Release notes updated"]
         XCTAssertTrue(updated.waitForExistence(timeout: 10))
         XCTAssertEqual(updated.frame.midY < checklist.frame.midY, notesFirst)
+        XCTAssertTrue(rows["iOS Release discussion"].waitForExistence(timeout: 5))
+
+        self.waitForValue("1", of: app.buttons["Search.Tab.messages"], timeout: 5)
 
         // A fresh query picks up the new recency; switching filters must not do that.
         app.buttons["Search.Tab.all"].tap()

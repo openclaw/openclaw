@@ -1,4 +1,3 @@
-// Vitest contracts plugin config wires the contracts plugin test shard.
 import { createContractsVitestConfig, pluginContractPatterns } from "./vitest.contracts-shared.ts";
 
 export function createContractsPluginVitestConfig(

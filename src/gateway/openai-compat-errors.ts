@@ -11,6 +11,8 @@ import {
   type SessionWorkStartChangedError,
 } from "../config/sessions/work-start-error.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
+import { AGENT_DATABASE_STARTING_MESSAGE } from "./http-common.js";
 
 export type OpenAiCompatError = {
   status: number;
@@ -54,6 +56,16 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (err instanceof ToolAuthorizationError) {
     return { status: 403, error: { message: err.message, type: "permission_error" } };
   }
+  if (isAgentDatabaseInspectionPendingError(err)) {
+    return {
+      status: 503,
+      error: {
+        message: AGENT_DATABASE_STARTING_MESSAGE,
+        type: "service_unavailable",
+        code: "agent_database_starting",
+      },
+    };
+  }
   const conflict = collectNestedErrorCandidates(err).find(
     (error): error is Pick<SessionWorkStartChangedError, "code" | "message"> =>
       isRecord(error) &&
@@ -79,7 +91,10 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (!type) {
     return undefined;
   }
-  let status = described.status ?? resolveFailoverStatus(reason) ?? 500;
+  let status =
+    described.status ??
+    (reason === "route_unavailable" ? 503 : resolveFailoverStatus(reason)) ??
+    500;
   let message: string;
   if (reason === "tls_certificate") {
     message = TLS_CERTIFICATE_ERROR_USER_TEXT;
@@ -107,7 +122,6 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   };
 }
 
-/** Validates sampling ranges after the HTTP request schema admits numeric fields. */
 export function validateOpenAiSamplingParams(params: {
   temperature?: number | null;
   topP?: number | null;
@@ -167,7 +181,6 @@ export function resolveStopSequences(
     return undefined;
   }
   const list = typeof value === "string" ? [value] : value;
-  // OpenAI Chat Completions accepts at most 4 stop sequences.
   if (list.length > 4) {
     throw new Error("stop supports at most 4 sequences");
   }

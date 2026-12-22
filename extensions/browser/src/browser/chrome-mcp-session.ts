@@ -1,4 +1,3 @@
-// Owns Chrome MCP attachment, admission, and retained cleanup per profile configuration.
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createChromeMcpSession, waitForChromeMcpReady } from "./chrome-mcp-connect.js";
 import type {
@@ -80,7 +79,6 @@ class ChromeMcpSessionOwner {
     if (existing) {
       return existing;
     }
-    // Revoke sends and publish the exact handle before process discovery yields.
     session.transport.send = async () => {
       throw new Error("Chrome MCP session is closing");
     };
@@ -172,7 +170,6 @@ class ChromeMcpSessionOwner {
     };
     let abortRelease: Promise<void> | undefined;
     const abort = () => {
-      // Last-waiter cancellation publishes its cleanup barrier during the abort event.
       abortRelease ??= release(true);
       void abortRelease.catch(() => {});
     };
@@ -302,7 +299,6 @@ async function stopOwners(profileName: string, keep?: ChromeMcpSessionOwner): Pr
   return results.some((result) => result.status === "fulfilled" && result.value);
 }
 
-/** Read the selected session's last observation without creating or probing an attachment. */
 export function getChromeMcpStatus(profileName: string, profile?: ChromeMcpProfileOptions) {
   const key = buildChromeMcpSessionCacheKey(profileName, normalizeChromeMcpOptions(profile));
   return owners.get(key)?.status ?? { running: false, tabCount: null };

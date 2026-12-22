@@ -55,10 +55,6 @@ function parseSmsIngressForm(
         "SMS ingress payload has an invalid Twilio Messaging Service.",
       );
     }
-    // Shipped fromNumber-only RCS callbacks use an agent address in `To`, so
-    // they cannot be bound to the phone number without a new RCS config contract.
-    // MMS support must not change shipped RCS text behavior. Ignore unsupported
-    // RCS media fields until the RCS owner defines its media contract.
     const { unavailableMediaCount: _unavailableMediaCount, ...textMessage } = message;
     return { ...textMessage, media: [] };
   }
@@ -153,8 +149,6 @@ export function createSmsIngressSpool(params: {
     },
     appendRetryDelaysMs: [0],
     waitForDeliveryIdleBeforeRepump: false,
-    // Route replacement must not wait forever for a handler that ignores lifecycle abort.
-    // SMS historically disposed immediately; the next route recovers any unsettled claim.
     waitForDeliveryIdleOnStop: false,
     runPumpTask: runDetachedWebhookWork,
     admissionMode: "durable-after-stop",

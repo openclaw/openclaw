@@ -39,7 +39,6 @@ const getFireAndForgetHookState = () =>
     }),
   );
 
-/** Format hook errors as bounded single-line log messages with secrets redacted upstream. */
 export function formatHookErrorForLog(err: unknown): string {
   const formatted = formatErrorMessage(err)
     .replace(/\p{Cc}/gu, (char) => (char.charCodeAt(0) <= 0x7f ? " " : char))
@@ -63,12 +62,9 @@ function runFireAndForgetHookJob(
   { task, ...job }: FireAndForgetHookJob,
   maxConcurrency: number,
 ): void {
-  // Pending observers need logging metadata, not the invoked factory's captured inputs.
   state.active += 1;
   let didLogTimeout = false;
   const timeout = setTimeout(() => {
-    // Timeout is informational only; the hook promise may still settle
-    // later, but the log should not double-report an eventual rejection.
     didLogTimeout = true;
     job.logger(`${job.label}: timed out after ${job.timeoutMs}ms`);
   }, job.timeoutMs);
@@ -97,7 +93,6 @@ function drainFireAndForgetHookQueue(state: FireAndForgetHookState, maxConcurren
   }
 }
 
-/** Queue a fire-and-forget hook with bounded concurrency, queue depth, and timeout logs. */
 export function fireAndForgetBoundedHook(
   task: () => Promise<unknown>,
   label: string,

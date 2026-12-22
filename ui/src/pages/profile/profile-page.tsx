@@ -7,7 +7,6 @@ import {
   createSignal,
   Errored,
   For,
-  isPending,
   latest,
   Loading,
   onSettled,
@@ -17,6 +16,7 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/index.ts";
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ScopeUpgradeOwner } from "../../app/device-scope-upgrade-owner.runtime.ts";
 import { ScopeUpgradeActions, scopeUpgradeText } from "../../components/scope-upgrade-actions.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -52,6 +52,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createScrollPosition } from "../../lib/reactive/scroll-state.ts";
 import { uploadsEnabled } from "../../lib/uploads.ts";
 import { PROFILE_SETTINGS_TARGET_IDS } from "../config/settings-targets.ts";
+import { ChannelAccounts } from "./channel-accounts.tsx";
 import { DiscordIdentity } from "./discord-identity.tsx";
 import { ModelAccounts } from "./model-accounts.tsx";
 import { OpenClawIdIdentity } from "./openclaw-id-identity.tsx";
@@ -173,17 +174,14 @@ export function ProfilePage(route: { routeData?: string | null }) {
     if (state.identityBusy !== change.kind) {
       return pending;
     }
-    // Let the owner's admission publish before joining the presentation action.
     await Promise.resolve();
     return presentMutation(current, pending, retired, change);
   }
   onSettled(() => {
-    // Retire before route rendering; pending actions can park reactive cleanup.
     const stopRoute = context.router.subscribe(() => {
       state.retirePresentation();
       state.publish();
     });
-    // Retire identity requests synchronously when connection authority changes.
     const stopGateway = context.gateway.subscribe((snapshot) =>
       state.applyGatewaySnapshot(snapshot),
     );
@@ -207,7 +205,6 @@ export function ProfilePage(route: { routeData?: string | null }) {
   const connected = () => view().connected && view().client !== null;
   const hasPresentation = () =>
     connected() || view().connectionScopes !== null || view().selfUser !== null;
-  // Reveal the lower sections with the profile, before its preferences finish loading.
   const initialIdentityPending = () =>
     view().ownProfile === null &&
     (view().identityLoading || (view().connected && !view().identityReady));
@@ -442,6 +439,15 @@ export function ProfilePage(route: { routeData?: string | null }) {
                     </form>
                   }
                 />
+                <Show when={profile().ssoEmail}>
+                  {(email) => (
+                    <SettingsRow
+                      info
+                      title={t("profilePage.identity.ssoEmail")}
+                      control={<span class="identity-account">{email()}</span>}
+                    />
+                  )}
+                </Show>
                 <Show when={!isOwnerProfile() && profile().emails.length > 0}>
                   <SettingsRow
                     info
@@ -493,6 +499,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 />
                 <Show when={!isOwnerProfile()}>
                   <OpenClawIdIdentity />
+                  <ChannelAccounts />
                 </Show>
                 <Show when={view().identityError}>
                   <div class="settings-row identity-error" role="alert" data-settings-info>
@@ -572,10 +579,10 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   </>
                 )}
               >
-                <Loading on={latest(identityScope)} fallback={<IdentityContent pending={true} />}>
+                <Loading on={latest(identityScope)} fallback={null}>
                   {(latest(identityRead), null)}
-                  <IdentityContent pending={isPending(identityRead)} />
                 </Loading>
+                <IdentityContent pending={view().identityLoading} />
               </Errored>
             </Show>
           </Show>
@@ -610,7 +617,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
               onSave={saveIdentity}
             />
           </Show>
-          {/* Unidentified readers need Access even when no identity read can finish. */}
+          {}
           <Show when={hasPresentation() && (!view().selfUser || !initialIdentityPending())}>
             <div id="settings-profile-access">
               <SettingsSection title={t("profilePage.access.title")}>
@@ -686,6 +693,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
             <SettingsGroup>
               <SettingsNavRow
                 setting="profile.usageStatistics"
+                href={pathForRoute("usage", context.basePath)}
                 title={t("profilePage.usageStatistics")}
                 description={t("profilePage.usageStatisticsDescription")}
                 onClick={() => context.navigate("usage")}

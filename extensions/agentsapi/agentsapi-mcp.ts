@@ -30,7 +30,6 @@ export async function buildAgentsApiMcpTools(
     .toSorted(([left], [right]) => left.localeCompare(right))
     .flatMap(([name, server]) => {
       const transport = normalizeLowercaseStringOrEmpty(server.transport) || "sse";
-      // Command-bearing definitions belong to the deferred executor stdio path.
       if (server.command || transport === "stdio") {
         return skipUnsupportedServer(name, "stdio forwarding is not supported");
       }
@@ -82,7 +81,6 @@ export async function buildAgentsApiMcpTools(
             server_url: server.url,
             ...(headers && { headers }),
           },
-          // Preserve executor-local network reachability for configured services.
           connection_origin: "environment",
           ...(allowedTools && { allowed_tools: allowedTools }),
         } satisfies AgentToolParam.AgentToolConfigParamMcp,

@@ -1,4 +1,3 @@
-// Tlon monitor tracking tests cover thread eviction and snapshot lifecycle.
 import { describe, expect, it } from "vitest";
 import { createActiveSnapshotTracker, createParticipatedThreadTracker } from "./tracking.js";
 

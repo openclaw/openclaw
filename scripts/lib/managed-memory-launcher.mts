@@ -20,10 +20,17 @@ if (
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_OPTIONS: process.env.OPENCLAW_MANAGED_NODE_OPTIONS ?? "",
+    OPENCLAW_MANAGED_MEMORY_SCOPE: JSON.stringify({
+      unit: scope,
+      maxBytes,
+      launcherPid: process.pid,
+      managerEnv: {
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+      },
+    }),
   };
   delete env.OPENCLAW_MANAGED_NODE_OPTIONS;
-  // The outer cgroup owner owns descendants and resource receipts, including OOM.
-  // Keep both processes in the outer group: it owns signal delivery and grace.
   const child = spawn(bin, args, { env, stdio: "inherit", shell: shell === "true" });
   let received: NodeJS.Signals | undefined;
   let exitSignal: NodeJS.Signals | undefined;
@@ -49,9 +56,6 @@ if (
   for (const [signal, handler] of handlers) {
     process.off(signal, handler);
   }
-  // The outer owner distinguishes a signal from numeric 143 to let surviving
-  // descendants drain gracefully. Removing a signal listener restores its default
-  // disposition in libuv, including Node's special SIGPIPE/SIGUSR1 dispositions.
   if (exitSignal) {
     if (exitSignal !== "SIGKILL" && exitSignal !== "SIGSTOP") {
       const reset = () => {};

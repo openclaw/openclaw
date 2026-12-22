@@ -23,9 +23,6 @@ import { setupSecretsRuntimeSnapshotTestHooks } from "../../src/secrets/runtime.
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-// A source checkout does not contain release binaries. Install one pinned
-// process fixture so this credential test takes the production registration,
-// executable verification and child-process path.
 const cleaner = vi.hoisted(
   () =>
     "#!" +
@@ -99,9 +96,15 @@ async function startMirror(config: OpenClawConfig, read?: SessionCatalogProvider
   const packaged = process.env.BEAM_TEST_CLEANER_PLUGIN_ROOT;
   const rootDir = packaged ?? tempDirs.make("beam-credential-plugin-");
   if (!packaged) {
-    const platform = path.join(rootDir, "native", process.platform + "-" + process.arch);
-    await fs.mkdir(platform, { recursive: true });
-    await fs.writeFile(path.join(platform, "beam-clean"), cleaner, { mode: 0o700 });
+    const cleanerPackage = path.join(
+      rootDir,
+      "node_modules",
+      "@openclaw",
+      "beam-clean-" + process.platform + "-" + process.arch,
+    );
+    await fs.mkdir(path.join(cleanerPackage, "bin"), { recursive: true });
+    await fs.writeFile(path.join(cleanerPackage, "package.json"), "{}");
+    await fs.writeFile(path.join(cleanerPackage, "bin", "beam-clean"), cleaner, { mode: 0o700 });
   }
   const record = createPluginRecord({
     id: "beam",

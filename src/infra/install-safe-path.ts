@@ -1,4 +1,3 @@
-// Provides safe path helpers for plugin installation targets.
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -9,13 +8,11 @@ export {
   safePathSegmentHashed,
 } from "@openclaw/fs-safe/advanced";
 
-/** Returns the package basename for scoped npm names while preserving plain ids. */
 export function unscopedPackageName(name: string): string {
   const trimmed = name.trim();
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 
-/** Matches a requested install id against either the full package name or unscoped basename. */
 export function packageNameMatchesId(packageName: string, id: string): boolean {
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -29,6 +26,10 @@ export function packageNameMatchesId(packageName: string, id: string): boolean {
 
   return trimmedId === trimmedPackageName || trimmedId === unscopedPackageName(trimmedPackageName);
 }
+
+export const INSTALL_TRANSACTION_DIR_PREFIX = ".openclaw-install-";
+export const INSTALL_STAGE_DIR_PREFIX = `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`;
+export const INSTALL_ROLLBACK_DIR_PREFIX = `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`;
 
 export const INSTALL_BASE_CHANGED_ERROR_MESSAGE = "install base directory changed during install";
 

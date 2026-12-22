@@ -12,7 +12,7 @@ import {
   controlUiE2eTestGlobs,
   controlUiTestGlobs,
   isControlUiSourcePath,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { listTrackedTestPlanFiles } from "../lib/extension-test-plan.mts";
 import {
@@ -104,7 +104,7 @@ export function createCrabboxGatePlan({
     if (!inventory) {
       const files = listTrackedTestPlanFiles(cwd, [
         ...(e2e ? controlUiE2eTestGlobs : controlUiTestGlobs).map((pattern) => `:(glob)${pattern}`),
-        ...(e2e ? uiE2eRealGatewayTestFiles : []),
+        ...(e2e ? getUiE2eRealGatewayTestFiles(cwd) : []),
       ]);
       if (!files) {
         throw new Error(`Crabbox gate cannot inventory Control UI tests for ${target}`);

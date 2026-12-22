@@ -2,7 +2,10 @@ import {
   maybeRepairOwnedChromeExtensionNativeHosts,
   collectBrowserReadinessFindings,
 } from "../commands/doctor-browser.js";
-import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
+import {
+  formatCommandOwnerExample,
+  hasConfiguredCommandOwners,
+} from "../commands/doctor-command-owner.js";
 import {
   checkShellCompletionStatus,
   shellCompletionStatusToHealthFindings,
@@ -27,7 +30,7 @@ import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
 import { bootstrapSizeCheck } from "./doctor-core-bootstrap-size-check.js";
-import { cronInferenceCheck, legacyCronStoreCheck } from "./doctor-cron-checks.js";
+import { legacyCronStoreCheck } from "./doctor-cron-checks.js";
 import { detectGatewayAuthHealth } from "./doctor-gateway-auth.js";
 import { gatewayServicesExtraCheck } from "./doctor-gateway-services-check.js";
 import type { DoctorHealthCheckContext } from "./doctor-health-contribution-types.js";
@@ -91,6 +94,7 @@ const commandOwnerCheck: CoreHealthCheck = {
     if (hasConfiguredCommandOwners(ctx.cfg)) {
       return [];
     }
+    const command = formatCommandOwnerExample();
     return [
       {
         checkId: "core/doctor/command-owner",
@@ -100,8 +104,7 @@ const commandOwnerCheck: CoreHealthCheck = {
         message:
           "No command owner is configured. Owner-only commands (/diagnostics, /export-trajectory, /config, exec approvals) have no allowed sender.",
         path: "commands.ownerAllowFrom",
-        fixHint:
-          "Set commands.ownerAllowFrom to your channel user id, e.g. `openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'`.",
+        fixHint: `Set commands.ownerAllowFrom to your channel user id, e.g. \`${command}\`.`,
       },
     ];
   },
@@ -628,7 +631,6 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     sessionArchiveCacheCheck,
     legacyWhatsAppCrontabCheck,
     legacyCronStoreCheck,
-    cronInferenceCheck,
     staleRuntimeBuildCheck,
     codexSessionRoutesCheck,
     telegramGeneralTopicConversationsCheck,

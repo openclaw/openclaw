@@ -44,7 +44,6 @@ export function CronScratchEditor(props: Props) {
     getGateway: () => props.gateway,
     invalidateRequests: retire,
     onSnapshot: ({ snapshot }) => {
-      // An access loss retires the read even if access returns before it settles.
       if (!readGatewayOperatorAccess(snapshot).canAdmin) {
         retire();
         page.invalidate();
@@ -136,7 +135,6 @@ function ScratchFields(props: {
       setSaving(true);
       affects(snapshotRead);
     }
-    // The completion reader presents failures; this action only owns saving.
     yield Promise.race([result.catch(() => undefined), retired]);
     if (ownsPresentation()) {
       yield refresh(snapshotRead);
@@ -181,7 +179,6 @@ function ScratchFields(props: {
       });
       return undefined;
     }
-    // Guard duplicate admission synchronously; signals publish on the next Solid flush.
     pending = true;
     setView((state) => {
       state.message = "";
@@ -210,7 +207,6 @@ function ScratchFields(props: {
         const raw = result.scratch?.content ?? "";
         const draft = redactToolDetail(raw);
         setView((state) => {
-          // Retain revision metadata only; raw scratch must not enter diagnostic state dumps.
           state.snapshot = {
             ...result,
             scratch: result.scratch ? { ...result.scratch, content: "" } : null,
@@ -240,7 +236,6 @@ function ScratchFields(props: {
           ? "reloadFailed"
           : "loadFailed",
     });
-    // A retired or disposed editor may no longer consume its completion.
     void completion.catch(() => undefined);
     return completion;
   }
@@ -253,11 +248,11 @@ function ScratchFields(props: {
 
   return (
     <Loading>
-      <section class="settings-section">
-        <details>
-          <summary class="settings-section__heading">
-            {t("cron.scratch.title")} <Icon name="chevronDown" class="cron-scratch-chevron" />
-          </summary>
+      <details class="cron-scratch">
+        <summary class="cron-advanced__summary">
+          {t("cron.scratch.title")} <Icon name="chevronDown" />
+        </summary>
+        <section class="settings-section">
           <p class="settings-section__desc">{t("cron.scratch.help")}</p>
           <button
             type="button"
@@ -349,8 +344,8 @@ function ScratchFields(props: {
               {view.message}
             </p>
           </Show>
-        </details>
-      </section>
+        </section>
+      </details>
     </Loading>
   );
 }

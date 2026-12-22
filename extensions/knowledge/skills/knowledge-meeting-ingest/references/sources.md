@@ -31,8 +31,9 @@
   read aloud. Redact them and label the result as a redacted derivative, not the
   original.
 
-Keep the original plus any normalized, OCR or redacted text as separate, labeled
-files. Record source, author or speaker, source date if known, acquisition date
+Retain the original only when it is safe to store. When redaction is required,
+retain the labeled derivative instead. Keep safe originals and OCR or normalized
+versions separately labeled. Record source, author or speaker, source date if known, acquisition date
 and source ID or URL. Ingestion time is not the event date.
 
 ## Cite

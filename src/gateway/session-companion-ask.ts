@@ -1,413 +1,265 @@
 import type { SessionCompanionExchange } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import {
-  SESSION_COMPANION_MAX_MS,
-  SESSION_COMPANION_SLOW_MS,
-} from "../../packages/gateway-protocol/src/session-companion-contract.js";
+import { SESSION_COMPANION_MAX_MS } from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { isTimeoutError, isFailoverError } from "../agents/failover/error.js";
-import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.js";
+import { resolveAgentDir } from "../agents/agent-scope.js";
+import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
+import { isTimeoutError } from "../agents/failover/error.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { resolveChatAttachmentMaxBytes } from "./chat-attachment-policy.js";
 import { parseMessageWithAttachments, type ChatAttachment } from "./chat-attachments.js";
-import type { SessionCompanionContextReader } from "./session-companion-context.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
 import {
-  buildSessionCompanionSystemPrompt,
-  resolveSessionCompanionModel,
-  resolveSessionCompanionRoute,
-  type SessionCompanionAskSelection,
-} from "./session-companion-policy.js";
-import {
-  buildReferenceContext,
-  composePromptMessages,
-  formatObserverDigest,
-  sanitizeAnswer,
-  selectDeltaNotes,
-} from "./session-companion-prompt.js";
-import {
-  runSessionCompanionModel,
-  type SessionCompanionRunParams,
-} from "./session-companion-run.js";
-import {
+  boundSessionCompanionAnswer,
   sessionCompanionThreadKey,
   trimSessionCompanionExchanges,
   type SessionCompanionThread,
 } from "./session-companion-state.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
-import type { SessionObserverCompanionSnapshot } from "./session-observer-contract.js";
 
 const companionLog = createSubsystemLogger("gateway/session-companion");
 
+type SessionCompanionCancellation = "explicit-reset" | "stopped" | "revoked" | "timeout";
+
+// Each question prepares a billable fork, so bound them per Gateway and per connection.
 const MAX_CONCURRENT_ASKS = 6;
 const ASK_RATE_WINDOW_MS = 60_000;
 const MAX_ASKS_PER_RATE_WINDOW = 12;
 const MAX_ASKS_PER_CONNECTION_RATE_WINDOW = 4;
 
-export type SessionCompanionAskDeps = {
-  getConfig: () => OpenClawConfig;
-  sessionObserver: {
-    getCompanionSnapshotAsync: (
-      sessionKey: string,
-      agentId?: string,
-    ) => Promise<SessionObserverCompanionSnapshot>;
-  };
-  contextReader: SessionCompanionContextReader;
-};
+/**
+ * Side chat questions run as read-only forks of the session, like /btw: the session's model,
+ * system prompt, tools and history, so the parent's prompt cache serves them. Earlier exchanges of
+ * this person's side thread and any selected text ride in the appended question.
+ */
+function formatSessionCompanionQuestion(params: {
+  question: string;
+  exchanges: readonly SessionCompanionExchange[];
+  selectionContext?: string;
+}): string {
+  const history = params.exchanges.flatMap(({ question, answer }) => [
+    `Q: ${question}`,
+    `A: ${answer}`,
+  ]);
+  const selection = params.selectionContext?.trim();
+  return [
+    ...(history.length
+      ? [
+          "Earlier questions in this side chat (reference only):",
+          "<side_chat_history>",
+          ...history,
+          "</side_chat_history>",
+          "",
+        ]
+      : []),
+    ...(selection
+      ? [
+          "Text the user selected in the conversation (reference only):",
+          "<selection>",
+          selection,
+          "</selection>",
+          "",
+        ]
+      : []),
+    params.question,
+  ].join("\n");
+}
 
-type SessionCompanionAskRuntimeParams = SessionCompanionAskDeps & {
+// Loaded on first use so Gateway startup does not pull in the agent runner. One shared
+// load also covers an ask stopped before its load settled.
+let sideForkLoad: Promise<typeof import("../agents/session-side-fork.js")> | undefined;
+const loadSideFork = () => (sideForkLoad ??= import("../agents/session-side-fork.js"));
+
+export function createSessionCompanionAskRuntime(params: {
+  getConfig: () => OpenClawConfig;
   threads: Map<string, SessionCompanionThread>;
   now: () => number;
-  isDisposed: () => boolean;
-};
-
-type SessionCompanionCancellationKind =
-  | "backing-session-revoked"
-  | "disposed"
-  | "explicit-reset"
-  | "stopped"
-  | "request-aborted"
-  | "timeout";
-
-type SessionCompanionActiveAsk = {
-  askId?: string;
-  cancellation?: SessionCompanionCancellationKind;
-  controller: AbortController;
-};
-
-export function createSessionCompanionAskRuntime(params: SessionCompanionAskRuntimeParams) {
-  const contextReader = params.contextReader;
-  const activeAsks = new Map<string, SessionCompanionActiveAsk>();
-  const admissions: Array<{ connId: string; admittedAt: number }> = [];
-
-  const currentSessionId = (sessionKey: string, agentId: string) =>
-    contextReader.currentSessionId({ agentId, sessionKey });
-
-  const prepareThread = async (
-    threadKey: string,
-    { sessionKey, agentId }: { sessionKey: string; agentId: string },
-    signal: AbortSignal,
-    assertSourceCurrent?: () => void,
-  ): Promise<SessionCompanionThread> => {
-    const existing = params.threads.get(threadKey);
-    const observerSnapshot = await params.sessionObserver.getCompanionSnapshotAsync(
-      sessionKey,
-      agentId,
-    );
-    const existingSessionId = existing ? await currentSessionId(sessionKey, agentId) : undefined;
-    if (signal.aborted) {
-      throw new Error("session companion preparation was cancelled");
-    }
-    assertSourceCurrent?.();
-    if (existing && existingSessionId === existing.context.sessionId) {
-      return existing;
-    }
-    if (existing) {
-      params.threads.delete(threadKey);
-    }
-    const result = await contextReader.read({ agentId, sessionKey, signal });
-    if (signal.aborted || params.isDisposed()) {
-      throw new Error("session companion preparation was cancelled");
-    }
-    assertSourceCurrent?.();
-    if (result.kind === "missing") {
-      throw new SessionCompanionAskError(
-        "session-missing",
-        "The selected session is no longer available.",
-      );
-    }
-    if (result.kind === "unavailable") {
-      throw new SessionCompanionAskError(
-        "context-unavailable",
-        "The selected session history could not be loaded.",
-      );
-    }
-    const thread: SessionCompanionThread = {
-      context: result.context,
-      digestText: formatObserverDigest(observerSnapshot),
-      exchanges: [],
-      lastNoteSequence: 0,
-      busy: false,
-      lastUsedAt: params.now(),
-    };
-    params.threads.set(threadKey, thread);
-    return thread;
-  };
+}) {
+  const active = new Map<
+    string,
+    { askId?: string; controller: AbortController; cancellation?: SessionCompanionCancellation }
+  >();
+  const admissions: { connId: string; admittedAt: number }[] = [];
 
   const ask = async (request: {
     agentId: string;
     sessionKey: string;
+    storePath: string;
+    /** Read after the ask registers, so Stop and the deadline cover a stalled read. */
+    readEntry: () => Promise<SessionEntry | undefined>;
     question: string;
     askId?: string;
     selectionContext?: string;
     attachments?: ChatAttachment[];
-    selection?: SessionCompanionAskSelection;
-    entry?: SessionEntry;
-    connId: string;
+    /** Resolves an explicit model override after the ask registers (it may load the catalog). */
+    resolveModel?: () => Promise<{ provider: string; model: string }>;
     ownerId: string;
+    connId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
-    assertSourceCurrent?: () => void;
-    followRegistration?: SessionEntryCreateWithTranscriptOptions["followRegistration"];
+    /** Viewers and invited participants get conversation-only answers; see companionAllowsTools. */
+    readOnlyViewer: boolean;
+    modelSupportsImages: (model: { provider: string; model: string }) => Promise<boolean>;
+    assertSourceCurrent: () => void;
     assertInputCurrent?: () => void;
     signal?: AbortSignal;
   }): Promise<{ answer: string; ts: number }> => {
-    const sessionKey = request.sessionKey.trim();
-    const agentId = request.agentId.trim();
+    const { agentId, sessionKey } = request;
     const question = request.question.trim();
-    if (!sessionKey || !agentId || !question || params.isDisposed() || request.signal?.aborted) {
-      throw new SessionCompanionAskError("unavailable", "Side chat is unavailable.");
-    }
-    const assertSourceCurrent = request.assertSourceCurrent;
-    assertSourceCurrent?.();
-    const requestSignal = request.operatorAuthority?.signal
-      ? request.signal
-        ? AbortSignal.any([request.signal, request.operatorAuthority.signal])
-        : request.operatorAuthority.signal
-      : request.signal;
     const threadKey = sessionCompanionThreadKey(sessionKey, agentId, request.ownerId);
-    const existing = params.threads.get(threadKey);
-    if (existing?.busy || activeAsks.has(threadKey)) {
+    if (active.has(threadKey)) {
       throw new SessionCompanionAskError("busy", "Side chat is answering another question.");
     }
     const admittedAt = params.now();
-    const cutoff = admittedAt - ASK_RATE_WINDOW_MS;
-    while ((admissions[0]?.admittedAt ?? admittedAt) < cutoff) {
+    while ((admissions[0]?.admittedAt ?? admittedAt) <= admittedAt - ASK_RATE_WINDOW_MS) {
       admissions.shift();
     }
-    const connectionAdmissions = admissions.filter(
-      (admission) => admission.connId === request.connId,
-    );
-    const globalRetryAfterMs =
-      admissions.length >= MAX_ASKS_PER_RATE_WINDOW
-        ? Math.max(1, (admissions[0]?.admittedAt ?? admittedAt) + ASK_RATE_WINDOW_MS - admittedAt)
-        : 0;
-    const connectionRetryAfterMs =
+    const connectionAdmissions = admissions.filter(({ connId }) => connId === request.connId);
+    const retryAfter = (oldest: number | undefined) =>
+      Math.max(1, (oldest ?? admittedAt) + ASK_RATE_WINDOW_MS - admittedAt);
+    const retryAfterMs = Math.max(
+      active.size >= MAX_CONCURRENT_ASKS ? ASK_RATE_WINDOW_MS : 0,
+      admissions.length >= MAX_ASKS_PER_RATE_WINDOW ? retryAfter(admissions[0]?.admittedAt) : 0,
       connectionAdmissions.length >= MAX_ASKS_PER_CONNECTION_RATE_WINDOW
-        ? Math.max(
-            1,
-            (connectionAdmissions[0]?.admittedAt ?? admittedAt) + ASK_RATE_WINDOW_MS - admittedAt,
-          )
-        : 0;
-    if (
-      activeAsks.size >= MAX_CONCURRENT_ASKS ||
-      globalRetryAfterMs > 0 ||
-      connectionRetryAfterMs > 0
-    ) {
+        ? retryAfter(connectionAdmissions[0]?.admittedAt)
+        : 0,
+    );
+    if (retryAfterMs > 0) {
       throw new SessionCompanionAskError(
         "rate-limited",
         "Side chat has reached its question limit. Try again shortly.",
-        Math.max(
-          activeAsks.size >= MAX_CONCURRENT_ASKS ? ASK_RATE_WINDOW_MS : 0,
-          globalRetryAfterMs,
-          connectionRetryAfterMs,
-        ),
+        retryAfterMs,
       );
     }
-
     admissions.push({ connId: request.connId, admittedAt });
     const controller = new AbortController();
-    const activeAsk: SessionCompanionActiveAsk = { controller, askId: request.askId };
-    activeAsks.set(threadKey, activeAsk);
-    const abort = (cancellation: SessionCompanionCancellationKind) => {
-      if (activeAsks.get(threadKey) !== activeAsk || activeAsk.cancellation) {
-        return;
-      }
-      activeAsk.cancellation = cancellation;
+    const run: {
+      askId?: string;
+      controller: AbortController;
+      cancellation?: SessionCompanionCancellation;
+    } = { askId: request.askId, controller };
+    active.set(threadKey, run);
+    const signal = AbortSignal.any(
+      [controller.signal, request.signal, request.operatorAuthority?.signal].filter(
+        (candidate): candidate is AbortSignal => candidate !== undefined,
+      ),
+    );
+    const timeout = setTimeout(() => {
+      run.cancellation ??= "timeout";
       controller.abort();
-    };
-    const abortRequest = () => abort("request-aborted");
-    if (requestSignal?.aborted) {
-      abortRequest();
-    } else {
-      requestSignal?.addEventListener("abort", abortRequest, { once: true });
-    }
-    // Once execution starts, the runner owns provider/CLI inactivity. Its watchdog
-    // follows actual work; a second wall clock here would kill healthy streams.
-    const preparationTimeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_SLOW_MS);
-    const timeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_MAX_MS);
-    const aborted = createDeferredCore<never>();
-    const onAbort = () =>
-      aborted.reject(new Error("session companion ask timed out or was cancelled"));
-    controller.signal.addEventListener("abort", onAbort, { once: true });
-    let ownedThread: SessionCompanionThread | undefined;
-    let mustSettleExecution = isIncognitoSessionKey(sessionKey);
-    const discardOwnedThread = () => {
-      if (ownedThread && params.threads.get(threadKey) === ownedThread) {
-        params.threads.delete(threadKey);
-      }
-    };
-    // Preparation shares the model's cancellation race. Late completions must
-    // still pass the ownership checks before dispatching or committing an answer.
-    const execute = async () => {
-      const thread = await prepareThread(
-        threadKey,
-        { sessionKey, agentId },
-        controller.signal,
-        assertSourceCurrent,
-      );
-      ownedThread = thread;
-      if (controller.signal.aborted) {
-        throw new Error("session companion preparation was cancelled");
-      }
-      thread.busy = true;
-      thread.lastUsedAt = admittedAt;
-      const currentSnapshot = await params.sessionObserver.getCompanionSnapshotAsync(
-        sessionKey,
-        agentId,
-      );
-      controller.signal.throwIfAborted();
-      assertSourceCurrent?.();
-      request.assertInputCurrent?.();
-      const cfg = params.getConfig();
-      const { modelRef, fallbacks, cliPrimary } = resolveSessionCompanionRoute(
-        cfg,
-        agentId,
-        request.entry,
-        request.selection,
-      );
-      if (!modelRef) {
+    }, SESSION_COMPANION_MAX_MS);
+    const sideForkModule = loadSideFork();
+    let sideFork: Awaited<typeof sideForkModule> | undefined;
+    try {
+      const entry = await racePromiseWithAbortSignal(request.readEntry(), signal);
+      if (!entry?.sessionId) {
         throw new SessionCompanionAskError(
-          "utility-model-unavailable",
-          "No utility model is configured for this session.",
+          "session-missing",
+          "The selected session is no longer available.",
         );
       }
-      const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
-      thread.digestText = formatObserverDigest(currentSnapshot);
-      const delta = selectDeltaNotes(currentSnapshot, thread.lastNoteSequence);
-      const referenceContext = buildReferenceContext({
-        thread,
-        deltaNotes: delta.notes,
-      });
-      const messages = composePromptMessages({
-        thread,
-        question,
-        selectionContext: request.selectionContext,
-        referenceContext,
-        now: admittedAt,
-      });
+      const sessionId = entry.sessionId;
+      sideFork = await racePromiseWithAbortSignal(sideForkModule, signal);
+      let thread = selectBySessionId(params.threads.get(threadKey), sessionId);
+      if (!thread) {
+        thread = { sessionId, exchanges: [], lastUsedAt: params.now() };
+        params.threads.set(threadKey, thread);
+      }
+      const cfg = params.getConfig();
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        request.assertSourceCurrent();
+        request.assertInputCurrent?.();
+      };
       const input = await parseMessageWithAttachments(question, request.attachments, {
         maxBytes: resolveChatAttachmentMaxBytes(cfg),
         acceptNonImage: false,
         imageStorage: "inline",
-        signal: controller.signal,
-        assertCurrent: () => {
-          assertSourceCurrent?.();
-          request.assertInputCurrent?.();
-        },
+        signal,
+        assertCurrent,
       });
-      const executionSessionId = await currentSessionId(sessionKey, agentId);
-      controller.signal.throwIfAborted();
-      assertSourceCurrent?.();
-      request.assertInputCurrent?.();
-      if (executionSessionId !== thread.context.sessionId) {
-        discardOwnedThread();
+      const model = request.resolveModel
+        ? await racePromiseWithAbortSignal(request.resolveModel(), signal)
+        : resolveSessionModelRef(cfg, entry, agentId);
+      if (!model) {
         throw new SessionCompanionAskError(
-          "context-unavailable",
-          "The selected session changed before Side chat could answer.",
+          "model-unavailable",
+          "This session has no model. Choose one in the Side chat model picker.",
         );
       }
-      const runParams: SessionCompanionRunParams = {
-        cfg,
-        agentId,
-        modelRef,
-        cliPrimary,
-        ...(request.selection?.controls ? { controls: request.selection.controls } : {}),
-        sessionKey,
-        workspaceDir,
-        systemPrompt: buildSessionCompanionSystemPrompt(sessionKey),
-        messages,
-        ...(input.images.length ? { images: input.images } : {}),
-        ...(request.operatorAuthority ? { operatorAuthority: request.operatorAuthority } : {}),
-        assertSourceCurrent,
-        followRegistration: request.followRegistration,
-        ...(request.assertInputCurrent ? { assertInputCurrent: request.assertInputCurrent } : {}),
-        signal: controller.signal,
-        onExecutionStarted: () => clearTimeout(preparationTimeout),
-      };
-      let rawAnswer: string;
-      mustSettleExecution = true;
-      if (fallbacks.length) {
-        // The fallback owner filters the whole chain before choosing a permitted route.
-        const selection = resolveSessionCompanionModel({
-          ...runParams,
-          operatorAuthority: undefined,
-        });
-        const [{ runWithModelFallback }, { resolveModelCandidateChain }] = await Promise.all([
-          import("../agents/model-fallback-runner.js"),
-          import("../agents/model-fallback-candidates.js"),
-        ]);
-        const candidateParams = {
+      // The asker's role can forbid the session's model or the override; retrying would not help.
+      if (request.operatorAuthority?.modelPolicy?.allows(model) === false) {
+        throw new SessionCompanionAskError(
+          "model-unavailable",
+          "Your role can't use this model. Choose an allowed model in the Side chat model picker.",
+        );
+      }
+      const sideQuestion = formatSessionCompanionQuestion({
+        question,
+        exchanges: thread.exchanges,
+        selectionContext: request.selectionContext,
+      });
+      // The fork would silently drop images on a text-only model, so refuse before it runs.
+      // Same decision chat.send uses; Stop and the timeout must not wait on a slow catalog.
+      if (
+        input.images.length &&
+        !(await racePromiseWithAbortSignal(request.modelSupportsImages(model), signal))
+      ) {
+        throw new SessionCompanionAskError(
+          "image-input-unsupported",
+          "This model can't read images. Choose an image-capable model in the Side chat model picker.",
+        );
+      }
+      assertCurrent();
+      // Stop and the timeout must settle even when the fork stalls before it watches the signal
+      // (for example while acquiring the prepared runtime); a late answer is then dropped.
+      const result = await racePromiseWithAbortSignal(
+        sideFork.runSessionSideFork({
+          owner: "side-chat",
+          concurrentOwner: true,
+          readOnly: true,
+          ...(request.resolveModel ? { explicitModel: true } : {}),
+          prompt: { sideQuestion },
+          question: sideQuestion,
+          tools: [],
+          optionalTools: request.readOnlyViewer ? [] : listReadOnlyCoreToolIds(),
+          requester: { senderIsOwner: request.operatorAuthority?.grant.owner === true },
           cfg,
           agentId,
-          provider: selection.provider,
-          model: selection.modelId,
-          requestedRouteResolution: "resolved" as const,
-          fallbacksOverride: fallbacks,
-        };
-        const modelPolicy = request.operatorAuthority?.modelPolicy;
-        if (modelPolicy && !resolveModelCandidateChain(candidateParams).some(modelPolicy.allows)) {
-          // Preserve Side chat's permitted-model recovery when the entire utility chain is denied.
-          rawAnswer = await runSessionCompanionModel(runParams);
-        } else {
-          const result = await runWithModelFallback({
-            ...candidateParams,
-            abortSignal: controller.signal,
-            operatorAuthority: request.operatorAuthority,
-            skipAuthProfileRuntime: true,
-            resolveAgentHarnessRuntimeOverride: () => "openclaw",
-            run: (provider, model, options) => {
-              controller.signal.throwIfAborted();
-              assertSourceCurrent?.();
-              request.assertInputCurrent?.();
-              if (options?.modelRoutingProvenance.stage !== "fallback") {
-                return runSessionCompanionModel(runParams);
-              }
-              const profile =
-                options.configuredFallbackProfileId ??
-                (provider === selection.provider ? selection.profileId : undefined);
-              return runSessionCompanionModel({
-                ...runParams,
-                cliPrimary: undefined,
-                modelRef: `${provider}/${model}${profile ? `@${profile}` : ""}`,
-              });
-            },
-          });
-          rawAnswer = result.result;
-        }
-      } else {
-        rawAnswer = await runSessionCompanionModel(runParams);
-      }
-      const replySessionId = await currentSessionId(sessionKey, agentId);
-      if (activeAsk.cancellation || params.isDisposed()) {
-        throw new Error("session companion ask was cancelled");
-      }
-      assertSourceCurrent?.();
-      if (params.threads.get(threadKey) !== thread || replySessionId !== thread.context.sessionId) {
-        discardOwnedThread();
+          agentDir: resolveAgentDir(cfg, agentId),
+          provider: model.provider,
+          model: model.model,
+          ...(input.images.length ? { images: input.images } : {}),
+          sessionEntry: entry,
+          sessionKey,
+          storePath: request.storePath,
+          isNewSession: false,
+          resolvedThinkLevel: normalizeThinkLevel(entry.thinkingLevel),
+          resolvedReasoningLevel: "off",
+          allowGatewaySubagentBinding: true,
+          assertCurrent,
+          operatorAuthority: request.operatorAuthority,
+          opts: { abortSignal: signal, timeoutOverrideMs: SESSION_COMPANION_MAX_MS },
+        }),
+        signal,
+      );
+      assertCurrent();
+      if (params.threads.get(threadKey) !== thread) {
         throw new SessionCompanionAskError(
           "context-unavailable",
           "The selected session changed before Side chat could answer.",
         );
       }
-      const answer = sanitizeAnswer(rawAnswer, question);
-      if (!answer) {
-        throw new Error("session companion returned an empty answer");
-      }
       const ts = params.now();
-      const exchange: SessionCompanionExchange = { question, answer, ts };
-      thread.exchanges.push(exchange);
+      const answer = boundSessionCompanionAnswer(result.text, question);
+      thread.exchanges.push({ question, answer, ts });
       trimSessionCompanionExchanges(thread.exchanges);
-      thread.lastNoteSequence = delta.lastSequence;
       thread.lastUsedAt = ts;
       return { answer, ts };
-    };
-    const execution = execute();
-    try {
-      return await Promise.race([execution, aborted.promise]);
     } catch (error) {
       if (
         error instanceof SessionCompanionAskError ||
@@ -415,77 +267,73 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       ) {
         throw error;
       }
-      if (activeAsk.cancellation === "backing-session-revoked") {
-        discardOwnedThread();
+      if (run.cancellation === "stopped") {
+        throw new SessionCompanionAskError("stopped", "Side chat answer stopped.");
+      }
+      if (run.cancellation === "timeout" || (!run.cancellation && isTimeoutError(error))) {
+        throw new SessionCompanionAskError("timeout", "Side chat timed out. Try again.");
+      }
+      if (run.cancellation === "revoked") {
         throw new SessionCompanionAskError(
           "context-unavailable",
           "The selected session changed before Side chat could answer.",
         );
       }
-      if (activeAsk.cancellation === "stopped") {
-        throw new SessionCompanionAskError("stopped", "Side chat answer stopped.");
+      if (sideFork && error instanceof sideFork.SideQuestionUnavailableError) {
+        if (error.reason === "context-limit") {
+          throw new SessionCompanionAskError("context-unavailable", error.message);
+        }
+        throw new SessionCompanionAskError(
+          error.reason === "no-context"
+            ? "context-unavailable"
+            : error.reason === "empty-answer"
+              ? "unavailable"
+              : "model-unavailable",
+          error.reason === "no-context"
+            ? "Nothing in this session is saved yet. Send a message first, then ask again."
+            : error.reason === "empty-answer"
+              ? "Side chat produced no answer. Try again."
+              : "This session's model can't answer side questions. Choose another model in the Side chat model picker.",
+        );
       }
-      const timedOut =
-        activeAsk.cancellation === "timeout" ||
-        (!activeAsk.cancellation &&
-          (isTimeoutError(error) || (isFailoverError(error) && error.reason === "timeout")));
       companionLog.warn("session companion ask failed", { sessionKey, error });
       throw new SessionCompanionAskError(
-        timedOut ? "timeout" : "unavailable",
-        timedOut
-          ? "Side chat timed out. Try again."
-          : activeAsk.cancellation === "explicit-reset"
-            ? "The Side chat request was cancelled."
-            : "Side chat could not answer right now.",
+        "unavailable",
+        run.cancellation === "explicit-reset"
+          ? "The Side chat request was cancelled."
+          : "Side chat could not answer right now.",
       );
     } finally {
-      // Keep RPC source facts and the busy slot until internal-session writes and cleanup
-      // settle. Ordinary context reads still time out without waiting for a model run.
-      if (mustSettleExecution) {
-        await execution.catch(() => undefined);
-      }
-      clearTimeout(preparationTimeout);
       clearTimeout(timeout);
-      controller.signal.removeEventListener("abort", onAbort);
-      requestSignal?.removeEventListener("abort", abortRequest);
-      if (activeAsks.get(threadKey) === activeAsk) {
-        activeAsks.delete(threadKey);
-      }
-      if (ownedThread && params.threads.get(threadKey) === ownedThread) {
-        ownedThread.busy = false;
+      if (active.get(threadKey) === run) {
+        active.delete(threadKey);
       }
     }
   };
 
   return {
     ask,
-    activeKeys: () => activeAsks.keys(),
+    activeKeys: () => active.keys(),
+    /** Stops the running question of a thread; `stopped` only matches the named ask. */
     cancel(
       threadKey: string,
-      cancellation: Extract<
-        SessionCompanionCancellationKind,
-        "backing-session-revoked" | "explicit-reset" | "stopped"
-      >,
+      cancellation: Exclude<SessionCompanionCancellation, "timeout">,
       askId?: string,
     ) {
-      const activeAsk = activeAsks.get(threadKey);
-      if (!activeAsk || (cancellation === "stopped" && activeAsk.askId !== askId)) {
+      const run = active.get(threadKey);
+      if (!run || (cancellation === "stopped" && run.askId !== askId)) {
         return false;
       }
-      if (activeAsk.cancellation) {
-        return activeAsk.cancellation === cancellation;
-      }
-      activeAsk.cancellation = cancellation;
-      activeAsk.controller.abort();
-      return true;
+      run.cancellation ??= cancellation;
+      run.controller.abort();
+      return run.cancellation === cancellation;
     },
     dispose() {
-      for (const activeAsk of activeAsks.values()) {
-        activeAsk.cancellation ??= "disposed";
-        activeAsk.controller.abort();
+      for (const run of active.values()) {
+        run.cancellation ??= "explicit-reset";
+        run.controller.abort();
       }
-      activeAsks.clear();
-      admissions.length = 0;
+      active.clear();
     },
   };
 }
