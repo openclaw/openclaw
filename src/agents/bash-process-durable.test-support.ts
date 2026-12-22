@@ -990,7 +990,6 @@ for (const expired of [false, true]) {
 for (const attempt of ["succeeds", "fails", "is not made"] as const) {
   void it(`handles a result owed for over three hours when its delivery ${attempt}`, async (t) => {
     await withResultOwedToNextStart(1, async ({ state, store, logPath, stop }) => {
-      const later = Date.now() + 4 * 60 * 60_000;
       const [owed] = await store.list();
       await store.upsert({ ...owed!, endedAt: Date.now() - 4 * 60 * 60_000 });
       const file = path.join(state.stateDir, "retention.log");
@@ -998,9 +997,8 @@ for (const attempt of ["succeeds", "fails", "is not made"] as const) {
       const reads = attempt === "succeeds" ? undefined : fillSessionReadQueue();
       try {
         await initializeDurableProcesses();
-        // The first refused lookup starts the three hours; only then may the clock move.
-        await delay(500);
         if (attempt === "is not made") {
+          await delay(500);
           await settleExecCompletionSaves(250);
           await stop();
           assert.equal((await store.list())[0]?.notificationSettled, false);
@@ -1008,7 +1006,14 @@ for (const attempt of ["succeeds", "fails", "is not made"] as const) {
           return;
         }
         if (attempt === "fails") {
-          t.mock.method(Date, "now", () => later);
+          // Every look moves the clock on, so three hours pass whenever the first lookup was refused.
+          const now = Date.now.bind(Date);
+          let hours = 0;
+          t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
+          await waitUntil(async () => {
+            hours += 1;
+            return (await store.list()).length === 0;
+          });
         }
         await waitUntil(async () => (await store.list()).length === 0);
         t.mock.restoreAll();
