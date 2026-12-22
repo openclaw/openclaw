@@ -228,6 +228,7 @@ describe("Sign in with Google (AI Ultra)", () => {
         createHash("sha256").update("auth-code").digest("base64url"),
       );
       expect(exchange.claims.nonce).toBeUndefined();
+      expect(result.defaultModel).toBe("google/gemini-helium");
       expect(result.profiles).toEqual([
         {
           profileId: "google:1076915035",

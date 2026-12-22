@@ -36,7 +36,7 @@ import type { WebSearchProviderToolDefinition } from "openclaw/plugin-sdk/provid
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
-import { GOOGLE_PLAN_DEFAULT_MODEL_ID, GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
+import { GOOGLE_PLAN_SEARCH_DEFAULT_MODEL_ID, GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
 import { executeGeminiPlanSearch } from "./gemini-web-search-plan.js";
 import {
   isOfficialGoogleAiStudioBaseUrl,
@@ -270,7 +270,7 @@ export async function executeGeminiSearch(
   const model = planAuth
     ? configuredModel && GOOGLE_PLAN_MODEL_IDS.has(configuredModel)
       ? configuredModel
-      : GOOGLE_PLAN_DEFAULT_MODEL_ID
+      : GOOGLE_PLAN_SEARCH_DEFAULT_MODEL_ID
     : (configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL);
   const baseUrl = normalizeGoogleApiBaseUrl(
     normalizeOptionalString(geminiConfig?.baseUrl) ??

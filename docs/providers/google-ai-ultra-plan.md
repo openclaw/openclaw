@@ -57,13 +57,13 @@ Check that Google's consent screen shows **OpenClaw**, never Antigravity. Don't 
         openclaw models auth login --provider google
         ```
 
-        Sign in with Google is the default method for `google`. Add `--set-default` to also make `google/gemini-4-hydrogen` your default model. To add a Gemini API key instead, pass `--method api-key`.
+        Sign in with Google is the default method for `google`. Add `--set-default` to also make `google/gemini-helium` your default model. To add a Gemini API key instead, pass `--method api-key`.
       </Step>
       <Step title="Approve access in your browser">
         OpenClaw opens Google's sign-in page, or prints the link on a remote host. Sign in with your Google AI Ultra account, keep **Use your Google Account to access generative AI capabilities** checked, and approve access. While it waits for the browser to return, the terminal also asks for the page's address, so a browser on another computer can finish sign-in too (see [Signing in from another computer](#signing-in-from-another-computer)).
       </Step>
       <Step title="Check the result">
-        The terminal prints `Google AI Ultra plan connected (<email>)`. Without `--set-default`, it also prints the command that makes `google/gemini-4-hydrogen` your default.
+        The terminal prints `Google AI Ultra plan connected (<email>)`. Without `--set-default`, it also prints the command that makes `google/gemini-helium` your default.
       </Step>
     </Steps>
 
@@ -107,14 +107,14 @@ A run that starts after the sign-in has ended, for example a cron job, fails wit
 
 The plan serves six model IDs:
 
-| Model                 | Model ref                         | Also on a Gemini API key | When to pick it                                              |
-| --------------------- | --------------------------------- | ------------------------ | ------------------------------------------------------------ |
-| Gemini Helium         | `google/gemini-helium`            | Yes                      | Reasoning tasks that need `xhigh`.                           |
-| Gemini Hydrogen       | `google/gemini-4-hydrogen`        | Yes                      | Default choice for coding, tool use, and balanced reasoning. |
-| Gemini Neon           | `google/gemini-4-neon`            | Yes                      | Harder reasoning tasks.                                      |
-| Gemini Carbon         | `google/gemini-4-carbon`          | Yes                      | Fast everyday work.                                          |
-| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks.                    |
-| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite.                          |
+| Model                 | Model ref                         | Also on a Gemini API key | When to pick it                           |
+| --------------------- | --------------------------------- | ------------------------ | ----------------------------------------- |
+| Gemini Helium         | `google/gemini-helium`            | Yes                      | Plan default for coding and reasoning.    |
+| Gemini Hydrogen       | `google/gemini-4-hydrogen`        | Yes                      | Coding, tool use, and balanced reasoning. |
+| Gemini Neon           | `google/gemini-4-neon`            | Yes                      | Harder reasoning tasks.                   |
+| Gemini Carbon         | `google/gemini-4-carbon`          | Yes                      | Fast everyday work.                       |
+| Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks. |
+| Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite.       |
 
 Each model has a 1,048,576-token context window and up to 65,536 output tokens.
 
@@ -124,7 +124,7 @@ To make a plan model your default in `openclaw.json`:
 {
   agents: {
     defaults: {
-      model: { primary: "google/gemini-4-hydrogen" },
+      model: { primary: "google/gemini-helium" },
     },
   },
 }
