@@ -31,6 +31,7 @@ const managerSource = `#!${process.execPath}
 const fs = require("node:fs");
 const file = process.env.OPENCLAW_DURABLE_MANAGER_FIXTURE;
 const args = process.argv.slice(2);
+fs.appendFileSync(file + ".calls", args.join(" ").slice(0, 200) + "\\n");
 const unit = args.find((arg) => arg.startsWith("--unit="));
 if (args.includes("--version")) console.log("systemd 250");
 else if (args.includes("--property=Version")) console.log("Version=250");
@@ -72,7 +73,10 @@ it.skipIf(process.platform !== "linux")(
         const agentTurn = restartToolNames(body).includes("exec");
         if (agentTurn) {
           calls += 1;
-          lastInput = input.slice(-1_500);
+          const items = Array.isArray(body.input) ? body.input : [];
+          lastInput = JSON.stringify(
+            items.filter((item) => JSON.stringify(item).includes("function_call")),
+          );
           noticeCounts.push(input.match(NOTICE)?.length ?? 0);
         }
         if (agentTurn && calls === 1) {
@@ -172,7 +176,7 @@ it.skipIf(process.platform !== "linux")(
         assert.equal(
           await readFile(manager, "utf8"),
           "running",
-          `the command must be a service: ${lastInput}`,
+          `the command must be a service: ${lastInput}\nmanager calls:\n${await readFile(`${manager}.calls`, "utf8").catch(() => "none")}`,
         );
 
         await writeFile(manager, "exited");
