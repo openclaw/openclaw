@@ -50,8 +50,9 @@ import { getChatSessionProjection, readChatSessionProjectionScope } from "./hist
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
+import { publishGuardianNotice } from "./tool-stream-state.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
-import { handleAgentEvent, upsertChatNotice } from "./tool-stream.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 type ChatPanePresentation = () => boolean;
 type ChatFailureFeedback = Pick<ChatEventPayload, "errorKind" | "errorDetail" | "stopReason">;
@@ -183,7 +184,7 @@ function separateBoundedNotice(
   }
   const content = message.content.filter((part: unknown) => !isBoundedNotice(part));
   if (state) {
-    upsertChatNotice(state, {
+    publishGuardianNotice(state, {
       key: `system:${payload.runId}:context_bounded`,
       runId: payload.runId,
       timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),

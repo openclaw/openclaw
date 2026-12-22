@@ -1,9 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
+import type { ChatGuardianNotice } from "../../lib/chat/chat-types.ts";
 import { readToolStreamCanvasPreview } from "../../lib/chat/tool-cards.ts";
 import { liveToolDisplays } from "../../lib/chat/tool-live-output.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
-import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts";
+import type { ToolStreamEntry, ToolStreamHost, ToolStreamState } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export function closeWidgetInput(host: ToolStreamState, entry: ToolStreamEntry, failed: boolean) {
@@ -233,4 +234,19 @@ export function resetToolStreamRun(
       host.waitingApprovalStatuses?.delete(approvalId);
     }
   }
+}
+
+export function publishGuardianNotice(
+  host: Pick<ToolStreamHost, "guardianNotices">,
+  notice: ChatGuardianNotice,
+): void {
+  const current = host.guardianNotices ?? [];
+  const existingIndex = current.findIndex((candidate) => candidate.key === notice.key);
+  if (current[existingIndex]?.source === "webchat") {
+    return;
+  }
+  host.guardianNotices =
+    existingIndex === -1
+      ? [...current.slice(-49), notice]
+      : current.map((candidate, index) => (index === existingIndex ? notice : candidate));
 }
