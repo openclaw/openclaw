@@ -371,6 +371,7 @@ See [Prometheus metrics](/gateway/prometheus) for buckets and label rules.
 - `sessions.list` journal lines and `slow session list` records add `source`, `rowMode` (`compact` or `full`), `limit`, `offset`, and `filterKind`. Fast responses of at least 200 KiB are also journaled.
 - `openclaw_sessions_list_requests_total`, `openclaw_sessions_list_response_bytes_total`, `openclaw_sessions_list_baseline_retirements_total{cause}`, and `openclaw_sessions_list_base_misses_total{reason}`: `sessions.list` request, conditional-reply, and baseline-cache attribution.
 - `openclaw_chat_history_requests_total` and `openclaw_chat_history_response_bytes_total`: successful `chat.history` responses by `client_kind`, `source`, `shape`, `limit_bucket`, and `outcome` (`delta`, `reset`, or `page`).
+- `openclaw_chat_history_resets_total{shape,reason}`: replies that made the client reload its history, by [reason](/gateway/prometheus#chat-history-reset-reasons).
 - `openclaw_gateway_rpc_handler_heap_delta_bytes` and `openclaw_gateway_rpc_handler_heap_delta_exclusive_total{method}`: signed main-thread heap change around handlers that ran with no other RPC handler active. Overlapping handlers produce no sample. Samples can be negative, so use bucket counts or quantiles, not `rate()` on `_sum`, and do not sum across methods.
 
 Session projection and session-event retention gauges have no labels and return
