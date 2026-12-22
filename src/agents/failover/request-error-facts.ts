@@ -4,6 +4,7 @@ import {
   extractErrorHttpStatus,
   formatTransportErrorCopy,
 } from "../../shared/assistant-error-format.js";
+import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { describeFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
@@ -22,11 +23,24 @@ export function resolveReplyFailoverFacts(
 ) {
   const described = describeFailoverError(error);
   const rawError = described.rawError ?? message;
-  const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
+  const diagnosticStatus = extractErrorHttpStatus(rawError)?.code;
+  const status = diagnosticStatus ?? described.status;
   const reason =
     described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
-  const transportCopy =
+  const runtimeKind =
     reason === "timeout" && (status === undefined || status === 408)
+      ? classifyProviderRuntimeFailureKind(
+          {
+            provider: described.provider,
+            message: rawError,
+            code: described.code,
+            status: diagnosticStatus,
+          },
+          { providerPlugin: null },
+        )
+      : undefined;
+  const transportCopy =
+    runtimeKind === "connection" || runtimeKind === "dns" || runtimeKind === "unclassified"
       ? formatTransportErrorCopy([rawError, described.code].filter(Boolean).join(" "))
       : undefined;
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
