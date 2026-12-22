@@ -46,11 +46,6 @@ If the command cannot tell which package owns a plugin, run `openclaw plugins re
 
 Stop the Gateway before you update. `--dry-run` works while it runs.
 
-Repair hints give the steps to stop the Gateway, update, and start it again. If the
-plugin is pinned to a version, a hint can name the new version in
-`openclaw plugins install <source>@<version> --force --no-enable` instead, because
-a running Gateway can apply that.
-
 ```bash
 openclaw plugins update <ids-or-npm-specs...>
 openclaw plugins update --all

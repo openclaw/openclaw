@@ -30,7 +30,7 @@ import { isWSLEnv } from "../../infra/wsl.js";
 import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateHint,
+  resolvePluginVersionDriftUpdateTarget,
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
@@ -636,22 +636,13 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           `- ${warnText(terminalText`${entry.pluginId}`)}${terminalText`: ${entry.installedVersion} (${sourceLabel}) → expected ${expectedVersion}${resolvedTarget}`}`,
         );
       }
-      const updateHints: string[] = [];
-      const offlineIds: string[] = [];
-      const offlineCommands: string[] = [];
+      const updateTargets: string[] = [];
       const unresolvedRepairs: typeof drift.drifts = [];
       for (const entry of drift.drifts) {
-        const updateHint = resolvePluginVersionDriftUpdateHint(
-          entry,
-          status.gateway?.version ?? undefined,
-        );
+        const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
         const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-        if (updateHint?.command) {
-          offlineCommands.push(updateHint.command);
-        } else if (updateHint?.kind === "offline") {
-          offlineIds.push(entry.pluginId);
-        } else if (updateHint) {
-          updateHints.push(terminalText`${updateHint.text}`);
+        if (updateTarget) {
+          updateTargets.push(updateTarget);
         } else if (!registryLag) {
           unresolvedRepairs.push(entry);
         }
@@ -660,12 +651,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
             terminalText`- ${entry.pluginId}: registry version ${registryLag.registryVersion} is already installed; no release reaches ${registryLag.expectedVersion} yet, so no update command applies.`,
           );
         }
-      }
-      if (offlineIds.length > 0 || offlineCommands.length > 0) {
-        // One stop and start covers every plugin that needs the Gateway offline.
-        updateHints.push(
-          terminalText`${formatOfflinePluginUpdateHint(offlineIds, { commands: offlineCommands })}`,
-        );
       }
       const hasUnresolvedTargets = unresolvedRepairs.length > 0;
       if (hasUnresolvedTargets) {
@@ -682,16 +667,15 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           "No install command was generated for unresolved plugin targets. Retry gateway status --deep after checking registry availability.",
         );
       }
-      if (updateHints.length === 1 && !hasUnresolvedTargets) {
-        defaultRuntime.log(`${label("Fix:")} ${updateHints[0]}`);
-      } else if (updateHints.length > 0) {
-        defaultRuntime.log(
-          hasUnresolvedTargets
-            ? "Confirmed plugin updates. Wait to apply them until every target above resolves:"
-            : `${label("Fix:")} update each drifted plugin:`,
-        );
-        for (const hint of updateHints) {
-          defaultRuntime.log(`- ${hint}`);
+      if (updateTargets.length > 0) {
+        const updateHint = terminalText`${formatOfflinePluginUpdateHint(updateTargets)}`;
+        if (hasUnresolvedTargets) {
+          defaultRuntime.log(
+            "Confirmed plugin updates. Wait to apply them until every target above resolves:",
+          );
+          defaultRuntime.log(`- ${updateHint}`);
+        } else {
+          defaultRuntime.log(`${label("Fix:")} ${updateHint}`);
         }
       }
     } else {

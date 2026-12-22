@@ -4,9 +4,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveOpenClawReleaseCohortVersion } from "../infra/npm-registry-spec.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateHint,
+  resolvePluginVersionDriftUpdateTarget,
   type PluginVersionRestartReadiness,
 } from "../plugins/plugin-version-drift.js";
 import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
@@ -99,7 +100,7 @@ function pluginVersionReadinessToHealthFindings(
           "No plugin repair is available. Keep the current plugin and check its official registry for a compatible release before changing versions.",
       };
     }
-    const updateHint = resolvePluginVersionDriftUpdateHint(entry, runningGatewayVersion);
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const targetResolution = entry.targetResolution;
     const targetError =
       entry.targetResolution?.status === "unresolved"
@@ -110,13 +111,13 @@ function pluginVersionReadinessToHealthFindings(
       severity: "warning",
       category: "fix-now",
       docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
-      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateHint ? "" : ` Repair target resolution failed: ${targetError}.`}`,
+      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateTarget ? "" : ` Repair target resolution failed: ${targetError}.`}`,
       path: `plugins.entries.${entry.pluginId}`,
       target: entry.pluginId,
       requirement: "plugin-version-drift",
-      fixHint:
-        updateHint?.text ??
-        `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
+      fixHint: updateTarget
+        ? formatOfflinePluginUpdateHint([updateTarget])
+        : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
     };
   });
 }

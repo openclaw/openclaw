@@ -7,13 +7,8 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
  */
 export function formatOfflinePluginUpdateHint(
   targets: readonly string[],
-  {
-    purpose,
-    env,
-    commands = [],
-  }: { purpose?: string; env?: NodeJS.ProcessEnv; commands?: readonly string[] } = {},
+  { purpose, env }: { purpose?: string; env?: NodeJS.ProcessEnv } = {},
 ): string {
   const update = ["openclaw plugins update", ...targets.map(quoteCliArg)].join(" ");
-  const steps = [...(targets.length > 0 ? [formatCliCommand(update, env)] : []), ...commands];
-  return `Stop the Gateway, run ${steps.map((step) => `\`${step}\``).join(", then ")}${purpose ? ` ${purpose}` : ""}, then start the Gateway again, even if the update fails.`;
+  return `Stop the Gateway, run \`${formatCliCommand(update, env)}\`${purpose ? ` ${purpose}` : ""}, then start the Gateway again, even if the update fails.`;
 }

@@ -15,8 +15,8 @@ import { UpdateRequesterRevokedError } from "../../infra/update-requester-author
 import type { UpdateOwedStepId } from "../../infra/update-run-owed-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
+import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
-import { resolveInstalledPluginUpdateHint } from "../../plugins/plugin-update-hint.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { formatCliCommand } from "../command-format.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
@@ -118,8 +118,7 @@ export function createPluginUpdateWarning(params: {
   );
   const updateHint =
     params.pluginId && params.kind !== "load"
-      ? resolveInstalledPluginUpdateHint(params.pluginId, { purpose: "to retry", env: params.env })
-          .text
+      ? formatOfflinePluginUpdateHint([params.pluginId], { purpose: "to retry", env: params.env })
       : undefined;
   const nextAction =
     updateHint ??

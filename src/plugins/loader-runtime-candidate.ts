@@ -52,6 +52,7 @@ import { isMemoryBackendRequested } from "./memory-backend.js";
 import { resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { openPluginRootFileSync } from "./path-safety.js";
 import { pluginCacheExistsSync } from "./plugin-cache-files.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
@@ -68,7 +69,6 @@ import {
   getPluginSetupModuleLoader,
   preparePluginSetupModuleLoader,
 } from "./plugin-setup-module.js";
-import { resolvePluginUpdateHint } from "./plugin-update-hint.js";
 import type { createPluginRegistry, PluginRecord } from "./registry.js";
 import {
   clearActiveDegradedPlugin,
@@ -180,8 +180,6 @@ export function* loadRuntimePluginCandidate(params: {
       error: message,
     });
   };
-  const installOwner = resolvePluginCandidateInstallOwner(candidate);
-  const installRecord = installOwner ? context.installRecords[installOwner] : undefined;
   const missingDependencyHint = resolveExternalPluginRuntimeDependencyRepairHint({
     origin: candidate.origin,
     pluginId,
@@ -251,7 +249,7 @@ export function* loadRuntimePluginCandidate(params: {
     pushPluginLoadError(
       `Official runtime plugin ${pluginId} ${packageVersion} is incompatible with OpenClaw ${hostVersion} ` +
         `(minimum compatible plugin version is ${minimumCompatibleVersion}); it is unavailable until repaired. ` +
-        `${resolvePluginUpdateHint({ pluginId, record: installRecord }).text} Or run \`${formatCliCommand("openclaw update repair")}\`. ` +
+        `${formatOfflinePluginUpdateHint([pluginId])} Or run \`${formatCliCommand("openclaw update repair")}\`. ` +
         "For a linked plugin, update the linked source or remove its load-path override before retrying.",
     );
     return;
@@ -702,7 +700,6 @@ export function* loadRuntimePluginCandidate(params: {
       logPrefix: `[plugins] ${record.id} failed during ${failurePhase} from ${record.source}: `,
       diagnosticMessagePrefix: `plugin failed during ${failurePhase}: `,
       missingDependencyHint,
-      installRecord,
       ...(error instanceof PluginDashboardDeclarationError
         ? { diagnosticCode: "dashboard-declaration-invalid" }
         : {}),

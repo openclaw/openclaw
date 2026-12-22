@@ -66,14 +66,9 @@ type Drift = PluginVersionDriftReport["drifts"][number];
 const gatewayVersion = "2026.9.4";
 const packageName = "@openclaw/whatsapp";
 const target = { packageName, requestedTarget: gatewayVersion };
-function report(
-  source: Drift["source"],
-  targetResolution: Drift["targetResolution"],
-  runningGatewayVersion: string | undefined = gatewayVersion,
-) {
+function report(source: Drift["source"], targetResolution: Drift["targetResolution"]) {
   return findings({
     status: "resolved",
-    runningGatewayVersion,
     report: {
       gatewayVersion,
       drifts: [
@@ -102,25 +97,11 @@ it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (sou
       message: expect.stringContaining("confirmed plugin target is 2026.9.4"),
       fixHint:
         source === "npm"
-          ? "Run `openclaw plugins install npm:@openclaw/whatsapp@2026.9.4 --force --no-enable`."
+          ? "Stop the Gateway, run `openclaw plugins update @openclaw/whatsapp@2026.9.4`, then start the Gateway again, even if the update fails."
           : "Stop the Gateway, run `openclaw plugins update whatsapp`, then start the Gateway again, even if the update fails.",
     }),
   ]);
 });
-
-it.each(["npm", "clawhub"] as const)(
-  "updates %s plugins offline while an older Gateway runs",
-  (source) => {
-    const command =
-      source === "npm"
-        ? "install npm:@openclaw/whatsapp@2026.9.4 --force --no-enable"
-        : "update whatsapp";
-    const resolved = { ...target, status: "resolved", version: gatewayVersion } as const;
-    expect(report(source, resolved, "2026.9.2")[0]?.fixHint).toBe(
-      `Stop the Gateway, run \`openclaw plugins ${command}\`, then start the Gateway again, even if the update fails.`,
-    );
-  },
-);
 
 it("explains registry lag without offering an unavailable update", () => {
   const result = report("clawhub", { ...target, status: "registry-current", version: "2026.9.3" });

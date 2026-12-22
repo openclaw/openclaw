@@ -23,7 +23,6 @@ import {
   resolveTrustedSourceLinkedOfficialNpmInstall,
 } from "./official-external-install-records.js";
 import { satisfiesPluginApiRange } from "./package-compat.js";
-import { resolvePluginUpdateHint, type PluginUpdateHint } from "./plugin-update-hint.js";
 import { resolveClawHubUpdateSpecs } from "./update-source.js";
 
 type PluginVersionDriftTargetResolution = {
@@ -77,36 +76,33 @@ function resolveExactNpmPinPackageName(entry: PluginVersionDriftEntry): string |
   return parsed.name;
 }
 
-export function resolvePluginVersionDriftUpdateHint(
+export function resolvePluginVersionDriftUpdateTarget(
   entry: PluginVersionDriftEntry,
-  /** Undefined when unknown; the Gateway may then still run an older release. */
-  runningGatewayVersion: string | undefined,
-): PluginUpdateHint | undefined {
-  const target = entry.targetResolution;
+): string | undefined {
   if (
     entry.source === "clawhub" &&
-    (target?.status === "unresolved" || target?.status === "registry-current")
+    (entry.targetResolution?.status === "unresolved" ||
+      entry.targetResolution?.status === "registry-current")
   ) {
     return undefined;
   }
   const exactNpmPackageName = resolveExactNpmPinPackageName(entry);
-  if (
-    exactNpmPackageName &&
-    (target?.status !== "resolved" ||
-      target.packageName !== exactNpmPackageName ||
-      target.requestedTarget !== resolveOpenClawReleaseCohortVersion(entry.gatewayVersion))
-  ) {
+  if (exactNpmPackageName) {
+    if (
+      entry.targetResolution?.status !== "resolved" ||
+      entry.targetResolution.packageName !== exactNpmPackageName ||
+      entry.targetResolution.requestedTarget !==
+        resolveOpenClawReleaseCohortVersion(entry.gatewayVersion)
+    ) {
+      return undefined;
+    }
+    const exactNpmTarget = `${exactNpmPackageName}@${entry.targetResolution.version}`;
+    if (parseRegistryNpmSpec(exactNpmTarget)?.selectorKind === "exact-version") {
+      return exactNpmTarget;
+    }
     return undefined;
   }
-  return resolvePluginUpdateHint({
-    pluginId: entry.pluginId,
-    record: entry,
-    targetVersion: target?.status === "resolved" ? target.version : undefined,
-    gatewayOnTargetRelease:
-      runningGatewayVersion !== undefined &&
-      resolveOpenClawReleaseCohortVersion(runningGatewayVersion) ===
-        resolveOpenClawReleaseCohortVersion(entry.gatewayVersion),
-  });
+  return entry.pluginId;
 }
 
 export function resolvePluginVersionDriftRegistryLag(

@@ -46,13 +46,13 @@ import {
 import { listPersistedBundledPluginLocationBridges } from "../../plugins/location-bridges.js";
 import { isTrustedOfficialPluginInstallRecord } from "../../plugins/official-external-install-records.js";
 import { VERSION_BOUND_RUNTIME_PLUGIN_IDS } from "../../plugins/official-runtime-plugins.js";
+import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
 import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import {
   withPluginLifecycleLease,
   type PluginLifecycleLeaseContext,
 } from "../../plugins/plugin-lifecycle-lease.js";
-import { resolvePluginUpdateHint } from "../../plugins/plugin-update-hint.js";
 import { refreshPluginRegistryAfterConfigMutation } from "../../plugins/registry-refresh.js";
 import { createPluginCohortPublication } from "../../plugins/update-cohort-recovery.js";
 import { convergePluginReleaseCohort } from "../../plugins/update-cohort.js";
@@ -450,7 +450,6 @@ async function updatePluginsAfterCoreUpdateWithLease(
     ) {
       continue;
     }
-    const updateHint = resolvePluginUpdateHint({ pluginId: outcome.pluginId, record });
     const message = unavailable
       ? outcome.message
       : `Plugin update retained an official plugin pin: ${outcome.message}`;
@@ -460,9 +459,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
       message,
       guidance: unavailable
         ? [
-            updateHint.kind === "pinned"
-              ? "Retry after the target is published or registry access recovers."
-              : `After the target is published or registry access recovers: ${updateHint.text}`,
+            `After the target is published or registry access recovers: ${formatOfflinePluginUpdateHint([outcome.pluginId])}`,
           ]
         : ["Keep the pin if intentional; replacing it is an explicit operator choice."],
     });

@@ -352,33 +352,6 @@ describe("printDaemonStatus", () => {
     expect(transcript).toMatchSnapshot();
   });
 
-  it.each([undefined, "2026.9.2", "2026.9.4"])(
-    "keeps a confirmed pin target in one offline step list (running Gateway=%s)",
-    (version) => {
-      const pin = {
-        ...snapshotPluginDrifts[0]!,
-        spec: "clawhub:@openclaw/whatsapp@2026.9.1",
-      };
-      const floating = { ...snapshotPluginDrifts[1]!, spec: "clawhub:@openclaw/matrix" };
-      printDaemonStatus(
-        {
-          service: runningService,
-          gateway: { ...gateway, version },
-          pluginVersionDrift: { gatewayVersion: "2026.9.4", drifts: [pin, floating] },
-        },
-        { json: false, deep: true },
-      );
-      const command = "openclaw plugins install clawhub:@openclaw/whatsapp@2026.9.4";
-      const offline = `Stop the Gateway, run \`openclaw plugins update matrix\`, then \`${command} --force --no-enable\`, then start`;
-      const online = `Run \`${command} --force --no-enable\`.`;
-      const update = "Stop the Gateway, run `openclaw plugins update matrix`, then start";
-      for (const hint of version === "2026.9.4" ? [online, update] : [offline]) {
-        expect(output(runtime.log)).toContain(hint);
-      }
-      expect(output(runtime.log).match(/Stop the Gateway/gu)).toHaveLength(1);
-    },
-  );
-
   it.each([false, true])(
     "renders real port diagnostics and listening addresses (RPC ok=%s)",
     (rpcOk) => {
@@ -864,7 +837,6 @@ describe("printDaemonStatus", () => {
     printDaemonStatus(
       {
         service: runningService,
-        gateway: { ...gateway, version: entry.gatewayVersion },
         pluginVersionDrift: { gatewayVersion: entry.gatewayVersion, drifts: [entry] },
       },
       { json: false, deep: true },
@@ -881,7 +853,6 @@ describe("printDaemonStatus", () => {
       installedVersion,
       gatewayVersion: "2026.9.4",
       source: "clawhub",
-      spec: "clawhub:@openclaw/whatsapp",
       targetResolution: {
         status,
         requestedTarget,
@@ -945,7 +916,6 @@ describe("printDaemonStatus", () => {
     printDaemonStatus(
       {
         service: runningService,
-        gateway: { ...gateway, version: "2026.9.4" },
         pluginVersionDrift: {
           gatewayVersion: "2026.9.4",
           drifts: [
@@ -954,7 +924,6 @@ describe("printDaemonStatus", () => {
               installedVersion: "2026.9.2",
               gatewayVersion: "2026.9.4",
               source: "clawhub",
-              spec: "clawhub:@openclaw/whatsapp",
               targetResolution: {
                 status: "resolved",
                 requestedTarget: "latest",

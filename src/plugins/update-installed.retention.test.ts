@@ -74,7 +74,7 @@ it.each([
     if (retained) {
       expect(result.outcomes[0]?.message).toContain(coreVersion);
       expect(result.outcomes[0]?.message).toContain(
-        "recovers: Run `openclaw plugins install npm:@acme/demo@2.0.0 --force --no-enable`",
+        "recovers: Stop the Gateway, run `openclaw plugins update demo`, then start the Gateway again",
       );
       expect(warn).toHaveBeenCalledWith(result.outcomes[0]?.message);
     }

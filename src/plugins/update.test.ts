@@ -1963,7 +1963,7 @@ describe("updateNpmInstalledPlugins", () => {
       expect(message).toContain("2026.9.4");
       expect(message).toContain(stderr.startsWith("E404") ? "Package not found" : "ECONNREFUSED");
       expect(message).toContain(
-        `recovers: Run \`openclaw plugins install npm:${spec} --force --no-enable\``,
+        "recovers: Stop the Gateway, run `openclaw plugins update demo`, then start the Gateway again",
       );
       expect(warn).toHaveBeenCalledWith(message);
       expect(result.config).toBe(config);

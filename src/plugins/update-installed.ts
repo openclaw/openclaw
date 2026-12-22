@@ -39,12 +39,12 @@ import {
   resolveTrustedSourceLinkedOfficialClawHubInstall as resolveOfficialClawHubInstall,
   resolveTrustedSourceLinkedOfficialNpmInstall as resolveOfficialNpmInstall,
 } from "./official-external-install-records.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import {
   auditDeclaredOpenClawHostDependency,
   repairInstalledOpenClawHostLinks,
 } from "./plugin-peer-link.js";
-import { resolvePluginUpdateHint } from "./plugin-update-hint.js";
 import {
   buildManagedPluginDependencyStatus,
   normalizePluginDependencySpecs,
@@ -76,8 +76,6 @@ import {
   isPluginInstallRecordUpdateSource,
   resolveClawHubNpmUpdateFallback,
   resolveClawHubUpdateSpecs,
-  resolveExactNpmSpecVersion,
-  resolveNpmSpecPackageName,
   resolveNpmUpdateTarget,
   shouldSkipUnchangedNpmInstall,
   type PluginUpdateOutcome,
@@ -402,14 +400,10 @@ async function runInstalledPluginUpdate(
         });
       }
       if (retainOnUnavailable && installedPayloadRunnable) {
-        const targetVersion =
-          resolveNpmSpecPackageName(effectiveSpec) === resolveNpmSpecPackageName(record.spec)
-            ? resolveExactNpmSpecVersion(effectiveSpec)
-            : undefined;
         const retainedMessage =
           `Retained "${pluginId}" at ${currentVersion}: target ${effectiveSpec}` +
           `${params.coreVersion ? ` for OpenClaw ${params.coreVersion}` : ""} is unavailable. ${message} ` +
-          `After the target is published or registry access recovers: ${resolvePluginUpdateHint({ pluginId, record, targetVersion }).text}`;
+          `After the target is published or registry access recovers: ${formatOfflinePluginUpdateHint([pluginId])}`;
         logger.warn?.(retainedMessage);
         outcomes.push({
           pluginId,
