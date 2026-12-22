@@ -575,8 +575,9 @@ function isDisabledOptInAssertion(assertion: Record<string, unknown>) {
 
 function buildFilePassEvidence(result: Record<string, unknown>) {
   const statuses: string[] = [];
+  const disabledOptInTitles: unknown[] = [];
   const evidence = {
-    disabledOptInPassed: 0,
+    disabledOptInTitles,
     passed: 0,
     statuses,
   };
@@ -590,7 +591,7 @@ function buildFilePassEvidence(result: Record<string, unknown>) {
       if (status === "passed") {
         evidence.passed += 1;
         if (isDisabledOptInAssertion(assertion)) {
-          evidence.disabledOptInPassed += 1;
+          disabledOptInTitles.push(assertion.title);
         }
       }
     }
@@ -607,7 +608,7 @@ type FilePassEvidence = ReturnType<typeof buildFilePassEvidence>;
 
 function mergeFilePassEvidence(left: FilePassEvidence, right: FilePassEvidence) {
   return {
-    disabledOptInPassed: left.disabledOptInPassed + right.disabledOptInPassed,
+    disabledOptInTitles: [...left.disabledOptInTitles, ...right.disabledOptInTitles],
     passed: left.passed + right.passed,
     statuses: [...left.statuses, ...right.statuses],
   };
@@ -633,6 +634,8 @@ function collectReportedLiveTestFileEvidence(payload: unknown, repoRoot = proces
   return evidenceByFile;
 }
 
+const DECISION_FILE = "test/decision-index-providers.live.test.ts";
+const DECISION_OPT_OUT_TITLE = "Decision provider live coverage disabled (opt-in)";
 function isDisabledOptionalLiveShardFile(
   file: string,
   evidence: FilePassEvidence | undefined,
@@ -643,14 +646,19 @@ function isDisabledOptionalLiveShardFile(
   const enabled = booleanOptIns
     ? booleanOptIns.some((name) => parsePermissiveBooleanToken(env[name]) === true)
     : (nonemptyPrerequisites?.every((name) => Boolean(env[name]?.trim())) ?? true);
-  if (enabled) {
+  const titles = evidence?.disabledOptInTitles;
+  const optedOut =
+    file === DECISION_FILE
+      ? titles?.length === 1 && titles[0] === DECISION_OPT_OUT_TITLE
+      : !enabled;
+  if (!optedOut) {
     return false;
   }
   const statuses = evidence?.statuses ?? [];
   const nonSentinelStatuses = statuses.filter((status) => status !== "passed");
   return (
     statuses.length > 0 &&
-    evidence?.passed === evidence?.disabledOptInPassed &&
+    evidence?.passed === evidence?.disabledOptInTitles.length &&
     nonSentinelStatuses.every((status) => SKIPPED_ASSERTION_STATUSES.has(status))
   );
 }
@@ -663,7 +671,7 @@ function countEnabledLivePasses(
   if (isDisabledOptionalLiveShardFile(file, evidence, env)) {
     return 0;
   }
-  return Math.max(0, (evidence?.passed ?? 0) - (evidence?.disabledOptInPassed ?? 0));
+  return Math.max(0, (evidence?.passed ?? 0) - (evidence?.disabledOptInTitles.length ?? 0));
 }
 
 /**
