@@ -379,6 +379,8 @@ Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”
 
 Official plugins install in chat. For community plugins and skills, open the card and install from the overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured.
 
+A plugin installed from a card becomes the default for each tool it is ready to serve: web search, web fetch, image, video, music, or speech. The agent tells you what each default replaced and can switch it back if you ask. Tools you disabled stay off, and a provider that still needs setup, such as an API key, is not selected.
+
 The agent requests cards through `message`:
 
 ```json
