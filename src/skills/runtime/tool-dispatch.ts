@@ -180,6 +180,8 @@ export async function resolveSkillDispatchTools(params: {
     sessionConfigSource: "runtime",
     allowGatewaySubagentBinding: true,
     sandboxed: sandboxRuntime.sandboxed,
+    skillSessionAllowsWorkspaceWrite:
+      Boolean(params.sessionEntry) && sandboxRuntime.sandboxed && !sandboxRuntime.sandboxRequired,
     requesterAgentIdOverride: params.agentId,
     requesterSenderId: params.senderId,
     senderIsOwner: params.senderIsOwner,

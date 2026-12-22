@@ -63,6 +63,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "allowGatewaySubagentBinding"
   | "toolBindings"
   | "sandbox"
+  | "skillSessionAllowsWorkspaceWrite"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
   | "resolveSessionExec"
@@ -131,9 +132,9 @@ export function resolveOpenClawPluginToolInputs(params: {
   const sandboxConfig = runtimeConfig ?? config;
   const sandboxWorkspaceWritable = Boolean(
     sessionKey &&
-    sandbox?.enabled &&
-    !sandbox.required &&
-    sandbox.workspaceAccess === "rw" &&
+    (sandbox
+      ? sandbox.enabled && !sandbox.required && sandbox.workspaceAccess === "rw"
+      : options?.skillSessionAllowsWorkspaceWrite === true) &&
     resolveSandboxRuntimeSettings(
       sandboxConfig.agents?.defaults?.sandbox,
       readAgentConfigEntry(sandboxConfig, sessionAgentId)?.sandbox,

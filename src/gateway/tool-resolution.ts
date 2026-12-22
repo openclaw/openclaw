@@ -464,6 +464,7 @@ export async function resolveGatewayScopedTools(
     progressCardVisibleInChat:
       surface === "loopback" ? params.progressCardVisibleInChat : undefined,
     sandboxed,
+    sandbox: sandboxRuntime.sandboxRequired ? undefined : sandbox,
     pluginToolSandbox:
       params.memoryImportRead && sandbox
         ? { context: sandbox, pluginId: "knowledge", toolName: "knowledge_memory_import_progress" }
