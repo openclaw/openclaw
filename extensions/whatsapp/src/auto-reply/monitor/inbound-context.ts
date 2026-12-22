@@ -12,11 +12,20 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage, WhatsAppGroupText } from "../../inbound/types.js";
+import type { GroupHistorySnapshot } from "../../inbound/durable-receive.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppGroupText,
+  groupText,
+} from "../../inbound/types.js";
+
+type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
-  batchedMessages?: WhatsAppGroupText[];
+  quoteOnly?: true;
+  batchedMessages?: GroupHistoryPart[];
+  pendingWithdrawals?: Set<string>;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -24,12 +33,17 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
+type SaveHistory = () => void | Promise<void>;
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
-  windows: Map<string, Set<PendingWindow>>;
+  windows: Map<string, Map<PendingWindow, SaveHistory | undefined>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
+
+function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) {
+  return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
+}
 
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
@@ -37,6 +51,8 @@ export function groupHistoryScope(
   authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+  replyTarget?: ReturnType<typeof resolveVisibleWhatsAppReplyContext>,
+  savedReplyTarget?: GroupHistorySnapshot["replyTarget"],
 ) {
   const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
@@ -51,14 +67,91 @@ export function groupHistoryScope(
       return [entry, visible[i]!.senderIds] as const;
     }),
   );
+  const replyId = replyTarget?.id;
+  const targetIndex = replyId
+    ? visible.findIndex(({ entry }) =>
+        matchesGroupHistoryEdit(entry, {
+          messageId: replyId,
+          sender: replyTarget?.sender,
+          authDir,
+        }),
+      )
+    : -1;
+  const target = visible[targetIndex]?.entry;
+  const selectedCaption: GroupHistoryPart | undefined = target?.batchedMessages
+    ? target.batchedMessages.find((part) => part.id === replyId)
+    : target?.id === replyId
+      ? target
+      : undefined;
+  const originalCaption = replyTarget?.body;
+  const senderIds = replyId ? getComparableIdentityValues(replyTarget?.sender, authDir) : undefined;
+  const restored =
+    senderIds &&
+    savedReplyTarget &&
+    savedReplyTarget.messageId === replyId &&
+    savedReplyTarget.senderIds.some((sender) => senderIds.includes(sender))
+      ? savedReplyTarget
+      : undefined;
+  const quoteSource: GroupHistoryEntry | undefined =
+    replyId && replyTarget && senderIds?.length
+      ? {
+          quoteOnly: true,
+          id: restored?.body === null ? undefined : replyId,
+          sender: replyTarget.sender?.label ?? replyTarget.sender?.e164 ?? "unknown sender",
+          senderJid: replyTarget.sender?.jid ?? replyTarget.sender?.lid ?? undefined,
+          senderE164: replyTarget.sender?.e164 ?? undefined,
+          body:
+            restored?.body === null
+              ? ""
+              : (restored?.body ??
+                (replyTarget.rawBody === "[quoted message unavailable]" &&
+                !selectedCaption?.omission
+                  ? selectedCaption?.body
+                  : undefined) ??
+                replyTarget.rawBody),
+        }
+      : undefined;
+  const quoteEntry: HistoryEntry | undefined = quoteSource
+    ? { messageId: replyId, sender: quoteSource.sender, body: quoteSource.body }
+    : undefined;
+  if (quoteEntry && quoteSource) {
+    sources.set(quoteEntry, quoteSource);
+  }
   return {
     owner: id,
     key: scope,
     senders,
-    retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
-      const active = windows.get(scope) ?? new Set<PendingWindow>();
+    replyTarget:
+      quoteSource && quoteEntry && replyId && replyTarget && senderIds
+        ? {
+            entry: entries[targetIndex] ?? quoteEntry,
+            retainedEntry: quoteEntry,
+            snapshot(): GroupHistorySnapshot["replyTarget"] {
+              const body = quoteSource.id ? quoteSource.body : null;
+              return body === replyTarget.rawBody
+                ? undefined
+                : { messageId: replyId, senderIds, body };
+            },
+            readNewerCaption() {
+              const body = quoteSource.id
+                ? formatReplyCaption(quoteSource.body, replyTarget.media)
+                : "";
+              return body === originalCaption
+                ? undefined
+                : {
+                    body,
+                    historyWithoutCaption: joinGroupText(
+                      target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
+                    ).body,
+                  };
+            },
+          }
+        : undefined,
+    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
+      const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
       windows.set(scope, active);
-      active.add(pending);
+      active.set(pending, onEdit);
       until.addEventListener(
         "abort",
         () => {
@@ -69,99 +162,172 @@ export function groupHistoryScope(
         },
         { once: true },
       );
-      return (entry: HistoryEntry) => sources.get(entry)?.body ?? entry.body;
+      return (entry: HistoryEntry) => {
+        const source = sources.get(entry);
+        if (!source) {
+          return entry.body;
+        }
+        entry.structuredContext = source.structuredContext;
+        if (source.batchedMessages && source.id !== entry.messageId) {
+          entry.messageId = source.id;
+          entry.timestamp = source.timestamp;
+          delete entry.media;
+        }
+        return source.body;
+      };
     },
   };
 }
 
+export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEntry[] {
+  return saved.entries.map(({ sender, timestamp, mediaType, parts, senderIds }) => ({
+    sender,
+    timestamp,
+    id: parts.at(-1)?.id,
+    media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...joinGroupText(parts),
+    batchedMessages: parts.map((part) => ({ ...part })),
+    senderJid: senderIds.find((value) => value.includes("@")),
+  }));
+}
+
+type GroupHistoryEdit = {
+  messageId: string;
+  sender: Parameters<typeof identitiesOverlap>[1];
+  authDir?: string;
+};
+
 function matchesGroupHistoryEdit(
-  entry: GroupHistoryEntry,
-  messageId: string,
-  sender: Parameters<typeof identitiesOverlap>[1],
-  authDir?: string,
-): boolean {
-  const matchesId = entry.batchedMessages
-    ? entry.batchedMessages.some((part) => part.id === messageId)
-    : entry.id === messageId;
+  row: GroupHistoryEntry,
+  { messageId, sender, authDir }: GroupHistoryEdit,
+  withdrawing = false,
+) {
+  const matchesId =
+    (withdrawing && row.pendingWithdrawals?.has(messageId)) ||
+    (row.batchedMessages
+      ? row.batchedMessages.some((part) => part.id === messageId)
+      : row.id === messageId);
   return (
-    matchesId &&
-    identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, sender, authDir)
+    matchesId && identitiesOverlap({ jid: row.senderJid, e164: row.senderE164 }, sender, authDir)
   );
 }
 
-export function editGroupHistory(
+export async function editGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
-  authDir: string | undefined,
-  sender: Parameters<typeof identitiesOverlap>[1],
-  messageId: string,
-  body: string,
-): boolean {
-  const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  edit: GroupHistoryEdit,
+  replacement: ReturnType<typeof groupText> | null,
+) {
+  const { messageId, authDir } = edit;
+  const matches = (row: GroupHistoryEntry) =>
+    matchesGroupHistoryEdit(row, edit, replacement === null);
+  const rows = new Set(
+    histories.get(key)?.filter((row) => !inFlightHistory.has(row) && matches(row)),
+  );
+  const writes = new Set<SaveHistory>();
   const owner = historyOwners.get(histories);
-  for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+  for (const [pending, onEdit] of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
     for (const entry of pending()) {
       const row = owner?.sources.get(entry);
-      if (row) {
+      if (row && matches(row)) {
         rows.add(row);
+        if (onEdit) {
+          if (replacement === null) {
+            (row.pendingWithdrawals ??= new Set()).add(messageId);
+          }
+          writes.add(onEdit);
+        }
       }
     }
   }
-  let changed = false;
+  let matchedHistory = false;
   for (const row of rows) {
-    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      editGroupHistoryEntry(row, messageId, body);
-      changed = true;
+    matchedHistory ||= !row.quoteOnly;
+    if (replacement !== null) {
+      editGroupHistoryEntry(row, messageId, replacement);
+    } else {
+      const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
+      if (row.id === messageId) {
+        delete row.media;
+      }
+      row.batchedMessages = siblings;
+      Object.assign(row, joinGroupText(siblings));
+      const last = siblings.at(-1);
+      if (last) {
+        row.id = last.id;
+        row.timestamp = last.timestamp;
+      } else {
+        delete row.id;
+        delete row.timestamp;
+        const current = histories.get(key);
+        if (current?.includes(row)) {
+          histories.set(
+            key,
+            current.filter((entry) => entry !== row),
+          );
+        }
+      }
     }
   }
-  return changed;
+  for (const write of writes) {
+    await write();
+  }
+  if (replacement === null) {
+    for (const row of rows) {
+      row.pendingWithdrawals?.delete(messageId);
+    }
+  }
+  return rows.size ? (matchedHistory ? "history" : "quote") : undefined;
 }
 
-function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): void {
+function joinGroupText(parts: GroupHistoryPart[]) {
+  const gap = parts.find((part) => part.omission);
+  return {
+    body: parts
+      .map((part) => (part === gap && part.omission === "hidden" ? "…[omitted]…" : "") + part.body)
+      .join("\n"),
+    structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
+  };
+}
+
+function editGroupHistoryEntry(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  replacement: ReturnType<typeof groupText>,
+): void {
   if (!entry.batchedMessages) {
-    entry.body = body;
-  } else {
-    for (const part of entry.batchedMessages) {
-      if (part.id === messageId) {
-        part.body = body;
-      }
-    }
-    entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
+    Object.assign(entry, replacement);
+    return;
   }
+  for (const part of entry.batchedMessages) {
+    if (part.id === messageId) {
+      Object.assign(part, replacement);
+      delete part.omission;
+    }
+  }
+  Object.assign(entry, joinGroupText(entry.batchedMessages));
 }
 
 export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
-  edit?: AdmittedWebInboundMessage,
-  authDir?: string,
+  edit?: GroupHistoryEdit,
 ) {
-  const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
-  if (!entries?.length) {
-    return undefined;
-  }
+  const entries =
+    histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
   let contextEntries = entries;
-  if (edit) {
-    const messageId = edit.event.id;
-    if (!reserve || !messageId) {
-      return undefined;
-    }
-    const rowIndex = entries.findIndex((entry) =>
-      matchesGroupHistoryEdit(entry, messageId, edit.platform.sender, authDir),
-    );
-    const row = entries[rowIndex];
-    if (!row) {
-      return undefined;
-    }
-    editGroupHistoryEntry(row, messageId, edit.payload.body);
+  const rowIndex = edit ? entries.findIndex((row) => matchesGroupHistoryEdit(row, edit)) : -1;
+  if (edit && rowIndex >= 0) {
+    const { messageId } = edit;
+    const row = entries[rowIndex]!;
     const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
     const lastSibling = siblings.at(-1);
     contextEntries = lastSibling
       ? entries.with(rowIndex, {
           ...row,
           ...lastSibling,
-          body: siblings.map((part) => part.body).join("\n"),
+          ...joinGroupText(siblings),
           batchedMessages: siblings,
         })
       : entries.toSpliced(rowIndex, 1);
@@ -172,8 +338,16 @@ export function snapshotGroupHistory(
     }
   }
   let consumed = false;
+  let unread: { rows: GroupHistoryEntry[]; limit: number } | undefined;
   return {
     entries: contextEntries,
+    keepUnread(rows: GroupHistoryEntry[], limit: number) {
+      const local = new Set(contextEntries);
+      const restored = rows.filter((row) => !local.has(row));
+      if (restored.length) {
+        unread = { rows: [...entries, ...restored], limit };
+      }
+    },
     markConsumed: () => {
       consumed = true;
     },
@@ -184,11 +358,12 @@ export function snapshotGroupHistory(
         }
       }
       const current = histories.get(key);
-      if (consumed && current) {
+      if ((consumed && current) || unread) {
         const read = new Set(entries);
+        const remaining = current?.filter((entry) => !read.has(entry)) ?? [];
         histories.set(
           key,
-          current.filter((entry) => !read.has(entry)),
+          !consumed && unread ? [...unread.rows, ...remaining].slice(-unread.limit) : remaining,
         );
       }
     },
@@ -252,8 +427,6 @@ export function resolveVisibleWhatsAppGroupHistory(
 ) {
   const needsSender = !isWhatsAppGroupHistorySenderVisible(params, []);
   return params.history.flatMap((entry) => {
-    // Open groups already captured their native sender at ingress. Do not read a LID
-    // mapping file for every visible row just in case the queue later overflows.
     const senderIds = getComparableIdentityValues(
       entry.senderJid
         ? { jid: entry.senderJid, e164: needsSender ? undefined : entry.senderE164 }
@@ -267,18 +440,13 @@ export function resolveVisibleWhatsAppGroupHistory(
 
 export function resolveVisibleWhatsAppReplyContext(
   params: ContextVisibilityOptions & { msg: AdmittedWebInboundMessage },
-): WhatsAppReplyContext | null {
+): (WhatsAppReplyContext & { rawBody: string }) | null {
   const replyTo = getReplyContext(params.msg, params.authDir);
   if (!replyTo) {
     return null;
   }
   const admission = params.msg.admission;
-  const previewBody = [
-    replyTo.body,
-    formatMediaPlaceholderText(replyTo.media ? [replyTo.media] : []),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const previewBody = formatReplyCaption(replyTo.body, replyTo.media);
   const senderAllowed = isWhatsAppContextSenderAllowed(
     params,
     admission.conversation.kind === "group",
@@ -290,5 +458,5 @@ export function resolveVisibleWhatsAppReplyContext(
     sender: replyTo.sender?.label ?? undefined,
     senderAllowed,
   });
-  return visible ? { ...replyTo, body: visible.body ?? "" } : null;
+  return visible ? { ...replyTo, body: visible.body ?? "", rawBody: replyTo.body } : null;
 }

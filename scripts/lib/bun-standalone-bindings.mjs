@@ -1,4 +1,3 @@
-// Native pseudo-globals and import witnesses share one lexical binding owner.
 export function createStandaloneLexicalBindings(ast) {
   const scopes = new WeakMap();
   const root = { names: new Set(), callable: true };

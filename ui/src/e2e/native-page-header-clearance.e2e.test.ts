@@ -3,6 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeWebChrome } from "./native-nav.test-support.ts";
@@ -50,7 +51,6 @@ suite.define(() => {
     if (native) {
       await page.locator(".macos-titlebar-controls__sidebar").click();
     } else {
-      // The keyboard toggle works on every route, including settings takeovers.
       await page.keyboard.press("ControlOrMeta+B");
     }
     await expect
@@ -75,7 +75,6 @@ suite.define(() => {
       })
       .toBeLessThanOrEqual(axis === "x" ? 1 : 0.5);
   }
-  // Built-in Pages use the stacked hub header; Memory import keeps the toolbar-row title.
   it.each([true, false])("centers page titles and clears controls (native: %s)", async (native) => {
     const { page, toolbar } = await openPage(
       "memory-import",
@@ -101,6 +100,24 @@ suite.define(() => {
         titleBox.x >= toolbar.x + toolbar.width || titleBox.x + titleBox.width <= toolbar.x,
       ).toBe(true);
     }
+  });
+
+  it("keeps the Systems header below the macOS controls without moving the chat frame", async () => {
+    const { page, toolbar } = await openPage("new", installNativeWebChrome, "#control-ui-main");
+    await waitForControlUiRoute(page, { routeId: "new-session" });
+    const main = page.locator("#control-ui-main");
+    const frame = await main.boundingBox();
+    await page.evaluate(() => window.openclawControlUi!.navigate("systems"));
+    await waitForControlUiRoute(page, { routeId: "systems" });
+    const systems = main.locator("openclaw-systems-page");
+    for (const item of [
+      systems.getByRole("heading", { level: 1 }),
+      systems.locator(".systems-actions"),
+    ]) {
+      await item.waitFor();
+      expect((await item.boundingBox())!.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    }
+    expect(await main.boundingBox()).toEqual(frame);
   });
 
   it.each([
@@ -134,7 +151,6 @@ suite.define(() => {
       );
       await page.setViewportSize({ width, height });
       if (narrowColumn) {
-        // Match the content width left during the tablet sidebar transition.
         await page.locator(".templates-catalog-header").evaluate((element) => {
           (element as HTMLElement).style.width = "430px";
         });
@@ -153,7 +169,6 @@ suite.define(() => {
           return heading && intro ? Math.abs(heading.x - intro.x) : Infinity;
         })
         .toBeLessThanOrEqual(1);
-      // A viewport change can move the header between separate boundingBox calls.
       const { heading, intro } = await header.evaluate((element) => {
         const box = (selector: string): Box => {
           const rect = element.querySelector(selector)!.getBoundingClientRect();

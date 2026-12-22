@@ -11,11 +11,6 @@ import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 export type { NodePairingGeneration, NodePairingState } from "./device-pairing-core.types.js";
 
-/**
- * The stored operator grant an OpenClaw ID member device needs so it holds exactly its role's
- * scopes, or null when it already does or has no approved operator grant on this key. Other
- * roles' approved scopes are kept.
- */
 export function resolveMemberOperatorGrantChange(
   device: PairedDevice | null | undefined,
   publicKey: string,
@@ -42,13 +37,11 @@ export function resolveMemberOperatorGrantChange(
     : { approvedScopes, tokenScopes };
 }
 
-/** Use the same persisted approval ceiling for token verification and retained authority. */
 export function resolveApprovedDeviceScopeBaseline(device: PairedDevice): string[] | null {
   const baseline = device.approvedScopes ?? device.scopes;
   return Array.isArray(baseline) ? normalizeDeviceAuthScopes(baseline) : null;
 }
 
-/** Pin the credential actually accepted or issued, never a successor found on a later read. */
 export function resolveAuthenticatedDeviceTokenIdentity(
   device: PairedDevice | null,
   authenticated: { role: string; publicKey: string; token: string; scopes: readonly string[] },
@@ -82,32 +75,23 @@ function listActiveTokenRoles(
   );
 }
 
-/** List the durable roles an owner approved for a paired device record. */
 export function listApprovedPairedDeviceRoles(
   device: Pick<PairedDevice, "role" | "roles">,
 ): string[] {
-  // Approved roles come from the pairing record itself. This is the durable
-  // contract the owner approved, independent of any currently active tokens.
   return mergeDevicePairingRoles(device.roles, device.role) ?? [];
 }
 
-/** List active-token roles, bounded by the durable approved pairing roles. */
 export function listEffectivePairedDeviceRoles(
   device: Pick<PairedDevice, "role" | "roles" | "tokens">,
 ): string[] {
   const activeTokenRoles = listActiveTokenRoles(device.tokens);
   if (activeTokenRoles && activeTokenRoles.length > 0) {
-    // Effective roles are the active token roles, bounded by the approved
-    // pairing contract. A stray token entry must not grant new access.
     const approvedRoles = new Set(listApprovedPairedDeviceRoles(device));
     return activeTokenRoles.filter((role) => approvedRoles.has(role));
   }
-  // Token entries are authoritative. Tokenless legacy records fail closed so
-  // sticky historical role fields cannot retain access after token migration.
   return [];
 }
 
-/** Return whether a paired device currently has an active token for one role. */
 export function hasEffectivePairedDeviceRole(
   device: Pick<PairedDevice, "role" | "roles" | "tokens">,
   role: string,
@@ -119,7 +103,6 @@ export function hasEffectivePairedDeviceRole(
   return listEffectivePairedDeviceRoles(device).includes(normalized);
 }
 
-/** Resolve one exact active role-token generation without exposing its credential. */
 function resolvePairedDeviceTokenIdentity(
   device: PairedDevice | null,
   role: string,
@@ -135,7 +118,6 @@ function resolvePairedDeviceTokenIdentity(
   }
   if (scopes) {
     const approvedScopes = resolveApprovedDeviceScopeBaseline(device);
-    // The whole token must remain approved, not just this request's scopes.
     if (
       approvedScopes === null ||
       !roleScopesAllow({
@@ -165,7 +147,6 @@ function resolvePairedDeviceTokenIdentity(
   return { deviceId: device.deviceId, key };
 }
 
-/** Re-admission retains the original token generation and current approved scope ceiling. */
 export function isPairedDeviceTokenIdentityCurrent(
   device: PairedDevice | null,
   role: string,
@@ -176,7 +157,6 @@ export function isPairedDeviceTokenIdentityCurrent(
   return current !== null && current.deviceId === identity.deviceId && current.key === identity.key;
 }
 
-/** Resolve the durable node-owned identity used to admit asynchronous work. */
 export function resolveNodePairingGeneration(
   device: PairedDevice | null,
 ): NodePairingGeneration | null {
@@ -185,8 +165,6 @@ export function resolveNodePairingGeneration(
   }
   const nodeToken = device.tokens?.node;
   const nodeSurface = device.nodeSurface;
-  // Device-wide approval also changes for unrelated operator upgrades, so only
-  // node-owned identity participates in the generation.
   const key = sha256Hex(
     [
       device.publicKey,
@@ -200,7 +178,6 @@ export function resolveNodePairingGeneration(
   return { nodeId: device.deviceId, key };
 }
 
-/** Clear node runtime facts when their owning pairing generation changes. */
 export function clearNodePairingGenerationState(
   device: PairedDevice,
   previousGeneration: NodePairingGeneration | null,
@@ -213,7 +190,6 @@ export function clearNodePairingGenerationState(
   delete device.nodeSurface.sessionHost;
 }
 
-/** Resolve connection identity and optional approved surface generation from one row. */
 export function resolveNodePairingState(device: PairedDevice | null): NodePairingState | null {
   const identity = resolvePairedDeviceTokenIdentity(device, "node");
   if (!identity) {
@@ -223,4 +199,19 @@ export function resolveNodePairingState(device: PairedDevice | null): NodePairin
     identity: { nodeId: identity.deviceId, key: identity.key },
     generation: resolveNodePairingGeneration(device),
   };
+}
+
+// Bind retries to the enrollment, not activity timestamps or the device key alone.
+export function resolveBootstrapRecoveryGeneration(
+  device: PairedDevice | null,
+): string | undefined {
+  if (!device) {
+    return undefined;
+  }
+  const tokens = Object.entries(device.tokens ?? {})
+    .toSorted(([a], [b]) => a.localeCompare(b))
+    .map(([role, entry]) => [role, entry.token, entry.revokedAtMs]);
+  return sha256Hex(
+    JSON.stringify([device.deviceId, device.publicKey, device.approvedAtMs, tokens]),
+  );
 }

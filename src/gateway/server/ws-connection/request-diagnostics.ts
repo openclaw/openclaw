@@ -11,6 +11,7 @@ import {
   WORKER_TOOL_ADMISSION_METHOD,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { WORKER_TURN_STEER_RECEIPT_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { hasInternalDiagnosticEventInterest } from "../../../infra/diagnostic-event-listener-presence.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -22,6 +23,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
+import { getChatHistoryResetReason } from "../../chat-history-diagnostics.js";
 import { isCoreGatewayMethodClassified } from "../../methods/core-method-policy.js";
 import type { GatewayMethodRegistry } from "../../methods/registry.js";
 import type { GatewayRequestHandlers } from "../../server-methods/types.js";
@@ -42,6 +44,7 @@ const workerMethods = new Set<string>([
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
 ]);
 const rpcDiagnostics = channel("openclaw.gateway.rpc");
 let activeHandlers = 0;
@@ -51,7 +54,6 @@ const sharedResponseFields = new WeakMap<
   { rowsUnchanged: boolean; rowsDelta: true | undefined }
 >();
 
-/** Retain only bounded diagnostic facts for the lifetime of the encoded response. */
 export function retainGatewayRpcResponseDiagnostics(
   method: string,
   payload: unknown,
@@ -107,7 +109,6 @@ export class GatewayRpcDiagnostics {
     if (rpcDiagnostics.hasSubscribers) {
       rpcDiagnostics.publish({ ...event, operation: `${event.method}.${event.phase}` });
     }
-    // A retained response can run under another request; preserve captured absence too.
     runWithDiagnosticTraceContext(this.trace, () => emitTrustedDiagnosticEvent(event));
   }
 
@@ -143,9 +144,6 @@ export class GatewayRpcDiagnostics {
         this.responseState = outcome;
       }
     }
-    // Acceptance and final frames can share one request and outlive its handler.
-    // Keep first-response timing separate from each encoded frame's byte count.
-    // Successful replies have passed method validation; never attribute rejected params.
     let result =
       outcome === "ok" && (this.sessionsList || this.chatHistoryClient)
         ? asOptionalRecord(response?.payload)
@@ -174,6 +172,7 @@ export class GatewayRpcDiagnostics {
                     : "tail",
         limitBucket: limit <= 20 ? "<=20" : limit <= 80 ? "<=80" : limit <= 200 ? "<=200" : ">200",
         outcome: result.kind === "delta" ? "delta" : result.kind === "reset" ? "reset" : "page",
+        ...(result.kind === "reset" ? { resetReason: getChatHistoryResetReason(result) } : {}),
       };
     }
     const rowsOutcome =
@@ -212,8 +211,6 @@ export class GatewayRpcDiagnostics {
     invoke: () => Promise<void> | void,
     diagnostics?: GatewayRpcDiagnostics,
   ): Promise<void> {
-    // All handler entries participate, including in-process calls without diagnostics.
-    // Another start permanently invalidates the sole candidate until all handlers settle.
     exclusiveHandler = ++activeHandlers === 1 ? diagnostics : undefined;
     const heapUsedAtStart =
       diagnostics && exclusiveHandler === diagnostics && isMainThread
@@ -265,7 +262,6 @@ export class GatewayRpcDiagnostics {
   }
 }
 
-/** Capture receipt before a socket FIFO, without work when diagnostics are unused. */
 export function captureGatewayRpcReceivedAt(): number | undefined {
   return rpcDiagnostics.hasSubscribers ||
     (areDiagnosticsEnabledForProcess() && hasInternalDiagnosticEventInterest("gateway.rpc", true))
@@ -280,8 +276,6 @@ export function createWorkerRpcDiagnostics(
   if (!timing) {
     return undefined;
   }
-  // Dedicated worker ingress bypasses the generic registry. Never let a caller's
-  // unknown method become an unbounded metric dimension.
   return new GatewayRpcDiagnostics(
     workerMethods.has(method) ? method : "unknown",
     "node",
@@ -306,7 +300,6 @@ export function createGatewayRpcDiagnostics(
   ) {
     return undefined;
   }
-  // Only catalog-owned names become dimensions, never arbitrary request values.
   const label =
     isCoreGatewayMethodClassified(method) ||
     getMethodRegistry?.().getHandler(method) ||
@@ -315,7 +308,6 @@ export function createGatewayRpcDiagnostics(
       : "other";
   let modelsList: ModelsListAttribution;
   if (method === "models.list" && listRequest) {
-    // Only the frame has been validated here; reduce method params to bounded shape facts.
     const params = asOptionalRecord(listRequest.params);
     const view = params?.view;
     modelsList = {
@@ -423,7 +415,6 @@ function rpcClientKind(
     case "openclaw-worker":
       return "node";
     default:
-      // Generic gateway clients and scoped plugin calls do not identify a plugin.
       return "other";
   }
 }

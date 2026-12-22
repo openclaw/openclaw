@@ -13,7 +13,17 @@ extension OpenClawChatSQLiteTranscriptCache {
     static func cacheableMessage(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
         var cached = message.retiringPrivateCommandDisplay
         cached.activity = nil
-        cached.details = self.cacheableDetails(message.details)
+        if let conflict = ChatWorkspaceConflict(message) {
+            cached.details = conflict.cacheDetails
+        } else {
+            cached.details = self.cacheableDetails(message.details)
+        }
+        #if os(iOS)
+        if message.isToolResult {
+            cached.details = ChatCreatedAutomations.cachedReceipt(
+                name: message.toolName, failed: message.isError, details: message.details) ?? cached.details
+        }
+        #endif
         cached.content = cached.content.map { item in
             var cached = item
             cached.thinkingSignature = nil
@@ -29,6 +39,15 @@ extension OpenClawChatSQLiteTranscriptCache {
             cached.runId = nil
             cached.arguments = self.cacheableToolArguments(item)
             cached.details = self.cacheableDetails(item.details)
+            #if os(iOS)
+            if message.role == "assistant" || message.isNestedToolActivity {
+                cached.arguments = ChatCreatedAutomations.cachedArguments(item) ?? cached.arguments
+                if message.isNestedToolActivity, item.isToolResult {
+                    cached.details = ChatCreatedAutomations.cachedReceipt(
+                        name: item.name, failed: item.isError, details: item.details) ?? cached.details
+                }
+            }
+            #endif
             return cached
         }
         return cached

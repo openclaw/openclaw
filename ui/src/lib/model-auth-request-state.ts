@@ -13,7 +13,6 @@ type ModelAuthRequestState = {
   refreshes: number;
 };
 
-// Startup invalidation must not load auth presentation or provider helpers.
 export const authReads = new WeakMap<GatewayBrowserClient, ModelAuthRequestState>();
 
 export function modelAuthEventInvalidates(
@@ -24,14 +23,12 @@ export function modelAuthEventInvalidates(
     return false;
   }
   const payload = asNullableRecord(event.payload);
-  // Config commits precede prepared auth publication; only its committed facts retire reads.
   return (
     payload?.authChanged !== false &&
     (agentId === undefined || typeof payload?.agentId !== "string" || payload.agentId === agentId)
   );
 }
 
-/** Retire sharing eligibility without cancelling existing consumers' own reads. */
 export function invalidateModelAuthStatusRequests(
   client: GatewayBrowserClient,
   agentId?: string,

@@ -27,8 +27,6 @@ type WorkboardAutomationNudgeState = {
 
 const WORKBOARD_AUTOMATION_NUDGE_STATE_KEY = Symbol.for("openclaw.workboard.automationNudgeState");
 
-// Prepared model generations register fresh hook closures without starting their services.
-// Shared state lets those closures reach the active service owner and its debounce fence.
 function clearPendingBoardNudges(state: WorkboardAutomationNudgeState): void {
   for (const timer of state.pendingByBoard.values()) {
     if (timer) {
@@ -51,8 +49,6 @@ function getWorkboardAutomationNudgeState(): WorkboardAutomationNudgeState {
 
 function isCronOriginSession(sessionKey: string | undefined): boolean {
   const normalized = sessionKey?.trim();
-  // Cron keys are raw `cron:*` before store canonicalization and agent-scoped
-  // `agent:*:cron:*:run:*` afterward; accepting either here would self-trigger.
   return normalized?.startsWith("cron:") === true || isCronSessionKey(normalized);
 }
 
@@ -73,8 +69,6 @@ export function createWorkboardAutomationNudgeService(params: {
       return;
     }
     const expiresAt = performance.now() + WORKBOARD_AUTOMATION_NUDGE_DEBOUNCE_MS;
-    // The board entry owns both the in-flight request and its cooldown, so a
-    // second lifecycle event can never overlap the first automation run request.
     state.pendingByBoard.set(boardId, undefined);
     try {
       const enqueueRun = owner.getCron?.()?.enqueueRun;
@@ -94,8 +88,6 @@ export function createWorkboardAutomationNudgeService(params: {
         `workboard automation nudge requested for board ${boardId}: job ${jobId}${runId ? ` run ${runId}` : ""}`,
       );
     } catch (error) {
-      // The automation schedule is the backstop; a nudge failure must not alter
-      // lifecycle synchronization or card state.
       owner.logger.warn(`workboard automation nudge failed for board ${boardId}: ${String(error)}`);
     } finally {
       if (state.owner === owner) {

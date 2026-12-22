@@ -22,7 +22,7 @@ function execResult(details: Record<string, unknown>, payload: Record<string, un
   return { payloads: [{ toolName: "exec", details, ...payload }] };
 }
 
-function terminalResult(extra: Record<string, unknown> = {}) {
+function terminalResult(extra: Record<string, unknown>) {
   return {
     meta: {
       terminalToolFailure: { source: "tool", toolName: "exec", code: "UNKNOWN_TOOL_ID", ...extra },
@@ -30,7 +30,7 @@ function terminalResult(extra: Record<string, unknown> = {}) {
   };
 }
 
-function diagnostic(message: string, overrides: Partial<CronRunDiagnostic> = {}) {
+function diagnostic(message: string, overrides: Partial<CronRunDiagnostic>) {
   return { summary: message, entries: [entry(message, overrides)] };
 }
 

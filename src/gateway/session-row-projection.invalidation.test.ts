@@ -67,6 +67,7 @@ import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.j
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import * as materialization from "./session-row-projection-materialize.js";
+import * as records from "./session-row-projection-record.js";
 import {
   createTestProjection,
   holdForeground,
@@ -117,9 +118,16 @@ it("keeps session rows clean during lease-only worktree finalization", async () 
     await projection.ensureMaterialized();
     expect(projection.materializedCount).toBe(warmCount);
 
+    await updateRegistryWorktree(state.env, claim.worktreeId, {
+      snapshotRef: "refs/openclaw/snapshots/first",
+    });
+    expect(projection.dirtyRowCount).toBe(0);
+    expect(await worktreeStates()).toEqual({ first: "ready", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount);
+
     await updateRegistryWorktree(state.env, claim.worktreeId, { removedAt: 2 });
-    expect(projection.dirtyRowCount).toBe(1);
-    expect(await worktreeStates()).toEqual({ first: "removed-fresh", second: "ready" });
+    expect(await worktreeStates()).toEqual({ first: "removed-snapshot", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount + 1);
   });
 });
 
@@ -243,7 +251,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
         catalog = view("original");
         notifyPreparedModelRuntimePublication({ phase: "published" });
         await projection.ensureMaterialized();
-        // An ordinary exact refresh must reuse the retained catalog's prepared facts too.
         sessionChanges.emit({ agentId: "main", sessionKey: keys[0]!, scope: "automation" });
         await projection.ensureMaterialized();
         expect(projection.state.rowContext.thinkingFactsByModelRef).toBe(thinkingFacts);
@@ -251,7 +258,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
         expect(JSON.stringify((await list()).sessions)).toBe(originalBytes);
       }
       const afterEquivalent = sequences();
-      // Captured code changes still invalidate policy even with the same registration shape.
       const beforeCodeChange = projection.state.rowContext.thinkingFactsByModelRef;
       catalog = view("original", "changed-code");
       notifyPreparedModelRuntimePublication({ phase: "published" });
@@ -260,7 +266,6 @@ it("reuses resident rows across plugin reloads while adopting changed model norm
       expect(sequences()).not.toEqual(afterEquivalent);
       expect(projection.state.rowContext.thinkingFactsByModelRef).not.toBe(beforeCodeChange);
       const beforeNormalization = sequences();
-      // A manifest policy edit still changes rows even when catalog entries stay identical.
       catalog = view("replacement", "changed-code");
       notifyPreparedModelRuntimePublication({ phase: "published" });
       await projection.ensureMaterialized();
@@ -643,7 +648,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A source-only restamp is a full no-op for runtime publication and resident rows.
           const previousSource = getRuntimeConfigSourceSnapshot();
           const previousMetadata = getRuntimeConfigSnapshotMetadata();
           const rewritten = source("2");
@@ -662,18 +666,14 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await listProjectedSessions({ projection, opts: {} });
           expect(projection.dirtyRowCount).toBe(0);
 
-          // The first publication of a config is a real change: every row is invalidated.
           setRuntimeConfigSnapshot(structuredClone(cfg));
           expect(projection.dirtyRowCount).toBeGreaterThan(0);
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // The same config published again is not a session-data change, so no row is
-          // invalidated and no drain starts.
           setRuntimeConfigSnapshot(structuredClone(cfg));
           expect(projection.dirtyRowCount).toBe(0);
 
-          // Equal values with different resolution provenance can resolve differently, so rows refresh.
           const reresolved = structuredClone(cfg);
           setConfigResolutionFacts(
             reresolved,
@@ -686,8 +686,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A source-only republish that changes provenance copies it onto the published object in
-          // place, so it reaches rows through the same-object path.
           expect(
             setRuntimeConfigSourceSnapshotIfCurrent({
               expectedRevision: getRuntimeConfigSnapshotMetadata()?.revision ?? 0,
@@ -698,7 +696,6 @@ it.each(["source rewrite", "resolved snapshot"] as const)(
           await projection.ensureMaterialized();
           expect(projection.dirtyRowCount).toBe(0);
 
-          // A real config change still dirties every row.
           setRuntimeConfigSnapshot({
             ...structuredClone(cfg),
             agents: { ...cfg.agents, defaults: { model: "unit-test/model" } },
@@ -791,5 +788,72 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     ]);
     expect(projection.materializedCount - beforeMove).toBe(1);
     expect(describe(unrelated).materialized).toBe(other);
+  });
+});
+
+it("refreshes a wide parent without rebuilding or comparing its unchanged children", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const agentId = "main";
+    const parent = "agent:main:dashboard:wide-parent";
+    const children = Array.from(
+      { length: 40 },
+      (_child, index) => `agent:main:subagent:wide-${String(index).padStart(2, "0")}`,
+    );
+    const write = (sessionKey: string, entry: SessionEntry) =>
+      replaceSessionEntrySync({ agentId, sessionKey }, entry);
+    const writeParent = (updatedAt: number) =>
+      write(parent, { sessionId: "wide-parent", updatedAt, label: `Parent ${updatedAt}` });
+    const writeChild = (index: number, updatedAt: number) =>
+      write(children[index]!, {
+        sessionId: `wide-${index}`,
+        parentSessionKey: parent,
+        spawnedBy: parent,
+        updatedAt,
+      });
+    writeParent(1);
+    children.forEach((_child, index) => writeChild(index, 1));
+
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const describe = () => projection.describe({ agentId, key: parent })!;
+    const initial = describe().materialized.source.childLinks!;
+    expect(initial.map((link) => link.key)).toEqual(children);
+
+    // Children handed to a rebuild of the wide parent's list; a maintained list visits none.
+    const walked = vi.spyOn(records, "dependents");
+    const visited = vi.spyOn(records, "hasEntry");
+    const childrenWalked = () =>
+      walked.mock.calls.reduce(
+        (total, [row], index) =>
+          row.key === parent
+            ? total + [...(walked.mock.results[index]!.value as Iterable<string>)].length
+            : total,
+        0,
+      );
+    for (let updatedAt = 2; updatedAt <= 4; updatedAt++) {
+      writeParent(updatedAt);
+      await projection.ensureMaterialized();
+      expect(projection.present(describe()).label).toBe(`Parent ${updatedAt}`);
+      expect(describe().materialized.source.childLinks).toBe(initial);
+    }
+    expect(childrenWalked()).toBe(0);
+    expect(visited.mock.calls.length).toBeLessThan(children.length);
+
+    for (const index of [3, 7, 9]) {
+      writeChild(index, 50 + index);
+    }
+    writeParent(5);
+    await projection.ensureMaterialized();
+    const patched = describe().materialized.source.childLinks!;
+    expect(patched.map((link) => link.entry.updatedAt)).toEqual(
+      children.map((_child, index) => ([3, 7, 9].includes(index) ? 50 + index : 1)),
+    );
+    expect(patched.filter((link, index) => link !== initial[index])).toHaveLength(3);
+    // The published snapshot stays intact after its siblings change.
+    expect(initial.every((link) => link.entry.updatedAt === 1)).toBe(true);
+    expect(childrenWalked()).toBe(0);
   });
 });

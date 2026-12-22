@@ -77,7 +77,6 @@ async function fixture(
     schemaPrefix: "search_test",
     schema,
   });
-  // The synchronous bridge runs before an async test yields; no admission scope spans an await.
   const { result } = withEngineStoreAdmission(() => ({
     result: test({ db: store.open(), open: store.open, invalidate: store.invalidate }),
   }));

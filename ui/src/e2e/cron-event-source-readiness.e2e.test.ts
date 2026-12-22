@@ -131,7 +131,6 @@ suite.define(() => {
       ]);
       await expect.poll(() => save.isEnabled()).toBe(true);
       expect(await schemaBody.isVisible()).toBe(true);
-      // Start another read, switch the server before it answers, then return the old replies last.
       await holdRefresh();
       const other = {
         serverName: "reviews",

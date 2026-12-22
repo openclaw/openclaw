@@ -63,7 +63,6 @@ const DAY_MS = 24 * 60 * 60_000;
 const ARTIFACT_A = "00000000-0000-4000-8000-000000000001.ogg";
 const ARTIFACT_B = "00000000-0000-4000-8000-000000000002.ogg";
 const PART_ARTIFACT = "00000000-0000-4000-8000-000000000003.ogg.part";
-// Published 2026.9.6 recognizes only this grammar for both GC and explicit release.
 const PUBLISHED_ARTIFACT_NAME_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[A-Za-z0-9]{1,10})?(?:\.part)?$/;
 
@@ -288,8 +287,6 @@ it("stages local media while a competing writer needs the host to release its lo
   const writer = new DatabaseSync(database.path);
   try {
     writer.exec("BEGIN IMMEDIATE");
-    // A worker can hold this lock while waiting for host admission. Staging
-    // must yield so the host can let that writer finish.
     const staged = stage();
     writer.exec("COMMIT");
     const result = await staged;
@@ -328,7 +325,6 @@ it("replays converted PNG bytes with a matching public name and unchanged spool 
   }
   const replayPath = queued.payload.mediaUrl;
   expect(replayPath).toBe(staged.artifacts[0]);
-  // SQLite owns this preplanned path; only public image metadata changes.
   expect(path.extname(replayPath)).toBe(".webp");
   const encodedBytes = await fs.readFile(replayPath);
   expect(encodedBytes.subarray(0, 8)).toEqual(

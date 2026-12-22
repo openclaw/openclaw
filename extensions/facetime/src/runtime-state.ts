@@ -163,7 +163,6 @@ export class ActiveFaceTimeCall {
     return this.generation;
   }
 
-  // Carrier proof releases startup before local media teardown can be joined.
   markCarrierClosed(): void {
     this.beginClosing();
     this.carrierMode = "closed";

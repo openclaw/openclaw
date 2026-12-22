@@ -5,6 +5,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { handleChatInputHistoryKey, recordNonTranscriptInputHistory } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
@@ -37,7 +38,7 @@ it.each([
     ...(action === "read-only" ? readOnly : {}),
   });
   await (action === "toolbar"
-    ? handleAbortChat(host, { preserveDraft: true })
+    ? handleAbortChat(host, { preserveDraft: true, scope: "session" })
     : handleSendChat(host));
   if (action === "read-only") {
     expect(host.request).not.toHaveBeenCalled();
@@ -52,17 +53,48 @@ it.each([
       conversation: { sessionKey: "agent:main" },
     });
     expect(host.request).not.toHaveBeenCalled();
-  } else if (action === "typed") {
-    expect(host.request).toHaveBeenCalledWith("sessions.abort", sessionAbort);
-    expect(host.request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
   } else {
-    expect(host.request).toHaveBeenCalledWith("chat.abort", {
-      ...abortTarget,
-      userInitiated: true,
-    });
+    expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
   }
   expect(host.chatMessage).toBe(action === "toolbar" || action === "read-only" ? message : "");
   expect(host.chatRunId).toBe("run-main");
+});
+
+it("restores the draft, mention and paste card after sending a recalled /stop", async () => {
+  const draft = {
+    chatMessage: "@Alex please review",
+    chatMentions: [{ profileId: "alex", start: 0, end: 5 }],
+    chatAttachments: [
+      { id: "notes", origin: "paste" as const, mimeType: "text/plain", dataUrl: "data:,notes" },
+    ],
+  };
+  const host = makeChatHost({
+    ...draft,
+    chatRunId: "run-main",
+    requestHandlers: { "sessions.abort": { status: "aborted" } },
+  });
+  recordNonTranscriptInputHistory(host, "/stop");
+  await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+  await handleSendChat(host);
+
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
+  expect(host).toMatchObject(draft);
+});
+
+it("stops from the inline slash menu without discarding the surrounding draft", async () => {
+  const reply = { messageId: "budget", text: "Budget review" };
+  const host = makeChatHost({
+    requestHandlers: { "sessions.abort": { status: "aborted" } },
+    chatRunId: "run-main",
+    chatMessage: "Keep the budget figures for Friday.",
+    chatReplyTarget: reply,
+  });
+
+  await handleSendChat(host, "/stop");
+
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
+  expect(host.chatMessage).toBe("Keep the budget figures for Friday.");
+  expect(host.chatReplyTarget).toEqual(reply);
 });
 
 it.each(["current", "terminal", "replacement"] as const)("stop errors: %s", async (scenario) => {

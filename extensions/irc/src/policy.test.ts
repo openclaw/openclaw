@@ -1,4 +1,3 @@
-// Irc tests cover policy plugin behavior.
 import { resolveChannelGroupPolicy } from "openclaw/plugin-sdk/channel-policy";
 import { describe, expect, it } from "vitest";
 import {
@@ -84,7 +83,6 @@ describe("irc policy", () => {
     };
 
     expect(resolveIrcGroupRequireMention({ groups, target: "#ops" })).toBe(false);
-    // The matched group's own toolsBySender outranks the wildcard group's tools.
     expect(resolveIrcGroupToolPolicy({ groups, target: "#ops" })).toEqual({
       allow: ["sessions.list"],
     });

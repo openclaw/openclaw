@@ -16,11 +16,9 @@ function resolveDefaultAgentMaxConcurrent(): number {
   return defaultAgentMaxConcurrent;
 }
 
-/** Default maximum concurrent child-agent runs per immediate spawning/controller session. */
 export const DEFAULT_SUBAGENT_MAX_CONCURRENT = 8;
 export const DEFAULT_SUBAGENT_MAX_CHILDREN_PER_AGENT = 5;
 export const DEFAULT_SUBAGENT_ARCHIVE_AFTER_MINUTES = 60;
-// Allow recursive delegation by default while bounding each spawn lineage.
 export const DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH = 5;
 export function isSubagentSpawnDepthAllowed(
   depth: number,
@@ -29,7 +27,6 @@ export function isSubagentSpawnDepthAllowed(
   return depth < maxSpawnDepth;
 }
 
-/** Resolves top-level agent concurrency, flooring finite values and clamping to at least one. */
 export function resolveAgentMaxConcurrent(cfg?: OpenClawConfig): number {
   return (
     resolveOptionalIntegerOption(cfg?.agents?.defaults?.maxConcurrent, { min: 1 }) ??
@@ -37,7 +34,6 @@ export function resolveAgentMaxConcurrent(cfg?: OpenClawConfig): number {
   );
 }
 
-/** Resolves per-session subagent concurrency, flooring finite values and clamping to at least one. */
 export function resolveSubagentMaxConcurrent(cfg?: OpenClawConfig): number {
   return (
     resolveOptionalIntegerOption(cfg?.agents?.defaults?.subagents?.maxConcurrent, { min: 1 }) ??

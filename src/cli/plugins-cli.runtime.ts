@@ -1,5 +1,3 @@
-// Runtime implementations for `openclaw plugins` subcommands. Heavy plugin modules stay
-// lazy-loaded so the base CLI can start without activating the plugin registry.
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
@@ -481,7 +479,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
           : healthyMessage;
         lines.push("", summary);
       }
-      const docs = formatDocsLink("/plugin", "docs.openclaw.ai/plugin");
+      const docs = formatDocsLink("/tools/plugin", "docs.openclaw.ai/tools/plugin");
       lines.push("");
       lines.push(`${theme.muted("Docs:")} ${docs}`);
       return lines.join("\n");

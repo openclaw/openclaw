@@ -99,7 +99,6 @@ class GatewaySummaryRuntimeTest {
         listOf(
           runtime.channelsState.value,
           runtime.skillsState.value,
-          runtime.dreamingState.value,
           runtime.healthLogsState.value,
           runtime.usageState.value,
         )

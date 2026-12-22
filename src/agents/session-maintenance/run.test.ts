@@ -21,6 +21,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -85,7 +86,7 @@ it.each([false, true])(
           );
           schedule(waitForOwner ? ownerSettles : undefined);
           const checkpoint = waitForSessionMaintenance(scope.sessionKey).then(() => record("read"));
-          await drainContinuations(); // Drain no-I/O admission/checkpoint continuations.
+          await drainContinuations();
           expect(events).toEqual(["read"]);
           await checkpoint;
         });
@@ -153,4 +154,20 @@ it("admits maintenance on its Gateway successor after the foreground plugin scop
       restoreActivePluginRegistrySnapshot(snapshot);
     }
   });
+});
+
+it("keeps an explicitly passed operator authority on the maintenance run", () => {
+  const model = { provider: "test-provider", model: "test-model" };
+  const { run } = createTestFollowupRun({ ...model });
+  const operatorAuthority = createTestOperatorAuthority({ profileId: "proof", scopes: [] });
+  const maintenance = createSessionMaintenanceFollowup({
+    run,
+    ...model,
+    sessionEntry: { sessionId: "maintenance-authority", updatedAt: 1 },
+    sessionKey: "agent:main:maintenance-authority",
+    cfg: run.config,
+    auth: {},
+    operatorAuthority,
+  });
+  expect(maintenance.operatorAuthority).toBe(operatorAuthority);
 });

@@ -75,7 +75,6 @@ function mergeDoctorAdapters(
       continue;
     }
     for (const [key, value] of Object.entries(adapter)) {
-      // Earlier adapters win so read-only installed plugins can override bundled fallbacks.
       if (value !== undefined && !(key in merged)) {
         Object.assign(merged, { [key]: value });
       }
@@ -168,7 +167,6 @@ async function collectChannelDoctorMutations(
   return mutations;
 }
 
-/** Build cached empty-allowlist hooks backed by channel doctor adapters. */
 export async function createChannelDoctorEmptyAllowlistPolicyHooks(
   context: ChannelDoctorLookupContext,
 ): Promise<ChannelDoctorEmptyAllowlistPolicyHooks> {
@@ -195,7 +193,6 @@ export async function createChannelDoctorEmptyAllowlistPolicyHooks(
   };
 }
 
-/** Run interactive/non-interactive channel setup repair sequences and collect notes. */
 export async function runChannelDoctorConfigSequences(
   params: Parameters<NonNullable<ChannelDoctorAdapter["runConfigSequence"]>>[0],
 ): Promise<ChannelDoctorSequenceResult> {
@@ -218,7 +215,6 @@ export async function runChannelDoctorConfigSequences(
   return { changeNotes, warningNotes, ...(infoNotes.length > 0 ? { infoNotes } : {}) };
 }
 
-/** Collect compatibility migrations from configured channel doctor adapters in order. */
 export async function collectChannelDoctorCompatibilityMutations(
   cfg: OpenClawConfig,
   options: { env?: NodeJS.ProcessEnv } = {},
@@ -272,7 +268,6 @@ export async function collectChannelDoctorPreviewWarnings(
   return warnings;
 }
 
-/** Collect warnings for mutable channel allowlists that doctor cannot safely edit. */
 export async function collectChannelDoctorMutableAllowlistWarnings(
   params: ChannelDoctorLookupContext,
 ): Promise<string[]> {
@@ -286,13 +281,13 @@ export async function collectChannelDoctorMutableAllowlistWarnings(
   return warnings;
 }
 
-/** Collect channel repair mutations and warning-only repair results from doctor adapters. */
 export async function collectChannelDoctorRepairMutations(
   params: Parameters<NonNullable<ChannelDoctorAdapter["repairConfig"]>>[0],
 ): Promise<ChannelDoctorConfigMutation[]> {
   return collectChannelDoctorMutations(params, (doctor, nextCfg) =>
     doctor.repairConfig?.({
       cfg: nextCfg,
+      ...(params.requestText && { requestText: params.requestText }),
       doctorFixCommand: params.doctorFixCommand,
       ...(params.env ? { env: params.env } : {}),
     }),

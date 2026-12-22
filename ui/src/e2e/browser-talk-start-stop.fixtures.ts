@@ -8,7 +8,6 @@ export const TALK_READY_HISTORY_MESSAGE = {
 };
 
 export async function waitForTalkReady(page: Page): Promise<void> {
-  // Dictation keeps the microphone enabled before Talk's history/catalog admission.
   await page.getByText(TALK_READY_HISTORY_MESSAGE.content, { exact: true }).waitFor();
   await page.locator('[data-chat-talk-capability="realtime"]').waitFor({ state: "detached" });
 }
@@ -300,8 +299,6 @@ export async function installMicrophoneLossWebRtcFixture(page: Page) {
       get trackState() {
         return microphone?.readyState ?? null;
       },
-      // Browser fault injection: exercise the native track event boundary,
-      // without claiming a physical microphone removal or permission revocation.
       endMicrophone: () => microphone?.dispatchEvent(new Event("ended")),
     };
     Object.defineProperty(window, "openclawMicrophoneLossE2e", { value: proof });
@@ -504,7 +501,6 @@ export async function captureMicrophoneLossProof(
   fileName: string,
 ) {
   const artifactDir = path.join(owner.artifactDir, "voice-controls");
-  // The error floats above the composer bounds; retain the real chat context.
   await page.screenshot({ path: path.join(artifactDir, fileName), fullPage: true });
 }
 

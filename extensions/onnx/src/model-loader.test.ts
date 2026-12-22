@@ -115,7 +115,6 @@ describe("ONNX resident model cache", () => {
       expect(release).not.toHaveBeenCalled();
       expect(create).toHaveBeenCalledOnce();
 
-      // A valid replacement still releases the resident before creating another session.
       create.mockImplementationOnce(async () => {
         expect(release).toHaveBeenCalledOnce();
         return { release: vi.fn(), run };
@@ -283,4 +282,46 @@ describe("GLiNER2.5 classification adapter", () => {
       await expect(adapter.classify(input)).rejects.toThrow(/classification/);
     },
   );
+});
+
+it("limits each DeBERTa state and criterion pair and counts tokens before padding", async () => {
+  const vocabulary = "[UNK] [CLS] [SEP] [PAD] Classify holiday travel card charge extra";
+  const { adapter, run } = await classificationFixture(
+    "deberta-v3-base-zeroshot-v2.0",
+    {
+      model: {
+        type: "WordPiece",
+        vocab: Object.fromEntries(vocabulary.split(" ").map((token, id) => [token, id])),
+        unk_token: "[UNK]",
+      },
+      added_tokens: [],
+      decoder: null,
+      normalizer: null,
+      pre_tokenizer: { type: "Whitespace" },
+      post_processor: { type: "BertProcessing", cls: ["[CLS]", 1], sep: ["[SEP]", 2] },
+    },
+    { logits: new Tensor("float32", [2, -4, -1, 5], [2, 2]) },
+    7,
+  );
+  const classify = (billing: string) =>
+    adapter.classify({
+      task: "decision",
+      instructions: "Classify",
+      text: "holiday",
+      labels: ["trip", "billing"],
+      descriptions: { trip: "travel", billing },
+    });
+
+  await expect(classify("extra card charge")).rejects.toBeInstanceOf(UnsupportedInputError);
+  expect(run).not.toHaveBeenCalled();
+
+  await expect(classify("card charge")).resolves.toEqual({ logits: [2, -1], inputTokens: 13 });
+  const feeds = run.mock.calls[0]![0];
+  expect(feeds.input_ids!.dims).toEqual([2, 7]);
+  expect(Array.from(feeds.input_ids!.data, Number)).toEqual([
+    1, 4, 5, 2, 6, 2, 3, 1, 4, 5, 2, 7, 8, 2,
+  ]);
+  expect(Array.from(feeds.attention_mask!.data, Number)).toEqual([
+    1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1,
+  ]);
 });

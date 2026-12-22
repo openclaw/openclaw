@@ -9,8 +9,6 @@ import type { PortListener, PortListenerKind, PortUsage } from "./ports-types.js
 
 export function classifyPortListener(listener: PortListener): PortListenerKind {
   const command = normalizeLowercaseStringOrEmpty(listener.command ?? "");
-  // The inspected command identifies the listener owner. Check it before argv,
-  // where a socat forward may name OpenClaw. Observed macOS output also uses `socat1`.
   if (command === "socat" || command === "socat1" || command === "socat.exe") {
     return "non_gateway";
   }
@@ -26,8 +24,6 @@ export function classifyPortListener(listener: PortListener): PortListenerKind {
   const hasSshExecutable =
     /(?:^|[/\\])ssh(?:\.exe)?$/.test(command) || /(?:^|[/\\])ssh(?:\.exe)?$/.test(executable);
   if (hasSshExecutable) {
-    // The probe row already proves this process owns the queried port. Exact
-    // ssh executables may get their forwards from ssh_config or host aliases.
     return "ssh";
   }
   if (
@@ -41,8 +37,6 @@ export function classifyPortListener(listener: PortListener): PortListenerKind {
   return "unknown";
 }
 
-// The parser folds one mapped prefix but does not validate host syntax.
-// Preserve the classification of any mapped-loopback spelling that remains.
 function classifyLoopbackAddressFamily(host: string): "ipv4" | "ipv6" | null {
   if (host === "127.0.0.1" || host === "localhost") {
     return "ipv4";

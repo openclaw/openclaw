@@ -5,12 +5,12 @@ import {
   TREE_LISTING_MAX_OUTPUT_BYTES,
   type runPublicationCommand,
 } from "./github-publication-git-transport.js";
-import type { GitHubPublicationRequesterPolicy } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
 const workflowDirectory = ".github/workflows/";
 
 export function assertGitHubPublicationWorkflowChangesAllowed(
-  requester: GitHubPublicationRequesterPolicy,
+  requester: GitHubPublicationRequesterV2,
 ): void {
   requester.assertCurrent();
   if (
@@ -32,7 +32,6 @@ function isGitHubPublicationWorkflowPath(file: string): boolean {
   );
 }
 
-/** Full-authority publishers need no extra GitHub tree reads; restricted requests prove their delta. */
 export async function prepareGitHubPublicationWorkflowGuard(
   assertWorkflowChangesAllowed: () => void,
   hasWorkflowChanges: () => Promise<boolean>,
@@ -50,7 +49,6 @@ export async function prepareGitHubPublicationWorkflowGuard(
 
 type WorkflowTree = ReadonlyMap<string, string>;
 
-/** Only an unchanged published definition or an unambiguous target-only update is exempt. */
 async function hasUnapprovedGitHubPublicationWorkflowChanges(params: {
   before: WorkflowTree;
   accepted: WorkflowTree;
@@ -71,10 +69,6 @@ async function hasUnapprovedGitHubPublicationWorkflowChanges(params: {
     return false;
   }
   const upstream = await params.readUpstream();
-  // Absence is a value too: additions, deletions, renames and mode changes all
-  // follow the same rule. Never overwrite a branch-owned change just because
-  // the accepted definition matches main (including a revert to the old base).
-  // The accepted source and the preceding publication are distinct baselines.
   return changed.some(
     (file) =>
       !upstream ||

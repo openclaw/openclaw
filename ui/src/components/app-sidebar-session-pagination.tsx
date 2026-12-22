@@ -17,6 +17,8 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
+  const running = () => host().connected && section().hiddenRunning;
+  const attention = () => host().connected && section().hiddenAttention;
   let primaryButton: HTMLButtonElement | undefined;
   const primaryLabel = () =>
     t(canShowMore() ? "chat.selectors.loadMoreSessions" : "usage.details.collapse");
@@ -38,8 +40,6 @@ export default function SessionPagination(params: {
     if (!scroller) {
       return;
     }
-    // The viewport must scroll down across the list's end. A layout change
-    // (like Collapse) can move the end into view without crossing it by scroll.
     const viewportTop = scroller.getBoundingClientRect().top;
     const viewportBottom = viewportTop + scroller.clientHeight;
     const bounds = end.getBoundingClientRect();
@@ -60,9 +60,34 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={primaryLabel()}
+          aria-description={
+            [
+              running() && t("sessionsView.activeRun"),
+              attention() && t("sessionsView.attentionRequired"),
+            ]
+              .filter(Boolean)
+              .join(", ") || undefined
+          }
           onClick={() => (canShowMore() ? showMore() : collapse())}
         >
           {primaryLabel()}
+          {canShowMore() && section().id === "ungrouped" ? (
+            <>
+              <span
+                aria-hidden="true"
+                class="session-run-spinner sidebar-session-group-running"
+                style={{
+                  visibility: running() ? "visible" : "hidden",
+                  "animation-play-state": running() ? "running" : "paused",
+                }}
+              />
+              <span
+                aria-hidden="true"
+                class="sidebar-session-group-attention"
+                style={{ visibility: attention() ? "visible" : "hidden" }}
+              />
+            </>
+          ) : undefined}
         </button>
       ) : undefined}
       {canShowMore() && canShowLess() ? (

@@ -10,6 +10,7 @@ import {
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
   createAgentRunDirectAbortError,
+  isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
   readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
@@ -20,7 +21,6 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
-  onAgentEventForRun,
   withAgentRunLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
@@ -54,19 +54,19 @@ import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
+import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
-import { createCronScriptEvidenceCollector, scriptEvidenceDefinition } from "../script-offer.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
-import type { CronAgentExecutionPhaseUpdate } from "../types.js";
+import type { CronAgentExecutionPhaseUpdate, CronRunErrorClassification } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
   finalizeCronRun,
@@ -84,7 +84,6 @@ import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
 
 const cronExecutorRuntimeLoader = createLazyImportLoader(() => import("./run-executor.runtime.js"));
 
-// Release the full session snapshot after persistence and delivery to avoid retaining skill prompts.
 async function disposeCronRunContext(params: {
   runId: string;
   sessionId: string;
@@ -107,7 +106,6 @@ async function disposeCronRunContext(params: {
   params.cronSession.store = {};
 }
 
-/** Runs one isolated cron agent turn, including setup, execution, delivery, and persistence. */
 export async function runCronIsolatedAgentTurn(
   params: RunCronAgentTurnParams,
 ): Promise<RunCronAgentTurnResult> {
@@ -139,14 +137,16 @@ async function runCronIsolatedAgentTurnInTrace(
     preparation = await prepareCronRunContext({
       input: { ...params, abortSignal },
       isFastTestEnv,
-      // The session controller names the cause (operator Stop, delete, reset, restart), as it
-      // does for its own effects; restart drains always pass the restart error.
-      onLifecycleInterrupt: (reason) =>
-        lifecycleAbortController.abort(
+      onLifecycleInterrupt: (reason) => {
+        const error =
           reason instanceof Error
             ? reason
-            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason)),
-        ),
+            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason));
+        if (!abortSignal.aborted && isAgentRunDirectAbortReason(error)) {
+          params.onSessionAbort?.(error);
+        }
+        lifecycleAbortController.abort(error);
+      },
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
@@ -179,7 +179,6 @@ async function runCronIsolatedAgentTurnInTrace(
         admissionDisposition: err.admissionDisposition,
       };
     }
-    // Stopped while queued or preparing: a cancellation. A restart keeps its own recovery.
     if (
       lifecycleAbortController.signal.aborted &&
       !isAgentRunRestartAbortReason(lifecycleAbortController.signal.reason)
@@ -212,8 +211,6 @@ async function runCronIsolatedAgentTurnInTrace(
       },
     };
     const snapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(preparedRuntimeLease.snapshot);
-    // Accounting, delivery, and teardown use the same metadata as inference. Keep
-    // the lease open until cleanup finishes, then fence detached borrowed work.
     try {
       const runTurn: typeof withPreparedModelRuntimePluginGenerationScope = (
         generation,
@@ -227,7 +224,6 @@ async function runCronIsolatedAgentTurnInTrace(
         preparedRuntimeLease.pluginGeneration,
         () =>
           withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, async () => {
-            // One invocation owns retries and fallbacks; persistent transcripts outlive that identity.
             const runId = randomUUID();
             const initialSessionId = prepared.context.cronSession.sessionEntry.sessionId;
             const ownsSessionRuntime = params.job.sessionTarget === "isolated";
@@ -320,7 +316,6 @@ async function runCronIsolatedAgentTurnInTrace(
                   model: info?.model ?? prepared.context.liveSelection.model,
                 });
               };
-              // A fallback is already part of a started occurrence and cannot be deferred for replay.
               if (executionStarted) {
                 markStarted();
                 return;
@@ -382,14 +377,17 @@ async function runCronIsolatedAgentTurnInTrace(
 
             let outcome: "completed" | "error" = "completed";
             let outcomeError: string | undefined;
+            let interruptedByRestart = false;
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
+            let hadPotentialSideEffects = false;
             let promptAdmission:
               | Parameters<CronRunExecutionParams["onPromptAdmission"]>[0]
               | undefined;
             let usage: RunCronAgentTurnResult["usage"];
             let usageSettlement: Promise<void> | undefined;
+            let basePersisted = false;
             const settleUsage = async (contextTokens?: number) => {
               usageSettlement ??= (async () => {
                 usage = applyCronRunUsage(prepared.context, completedPromptRuns);
@@ -399,13 +397,12 @@ async function runCronIsolatedAgentTurnInTrace(
                   contextTokens,
                 });
                 await prepared.context.persistSessionEntry();
-                await prepared.context.runContinuationSession?.seal({ basePersisted: true });
+                basePersisted = true;
+                await prepared.context.runContinuationSession?.sync();
               })();
               await usageSettlement;
               return usage;
             };
-            // The execution owner spans model fallback retries. Individual
-            // attempts must not retire the shared run before that execution settles.
             let terminalOutcome: AgentRunTerminalOutcome | undefined;
             const lifecycle = createAgentLifecycleTerminalBackstop({
               runId,
@@ -478,6 +475,13 @@ async function runCronIsolatedAgentTurnInTrace(
                   onLaneWait: params.onLaneWait,
                   onPromptCompleted: (runs) => {
                     completedPromptRuns = runs;
+                    if (
+                      !hadPotentialSideEffects &&
+                      runs.at(-1)?.runResult.meta?.hadPotentialSideEffects
+                    ) {
+                      hadPotentialSideEffects = true;
+                      params.onPotentialSideEffects?.();
+                    }
                   },
                   abortReason,
                   isAborted,
@@ -489,31 +493,12 @@ async function runCronIsolatedAgentTurnInTrace(
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
                 });
-              const evidence =
-                params.job.payload.kind === "agentTurn"
-                  ? createCronScriptEvidenceCollector(scriptEvidenceDefinition(params.job.payload))
-                  : undefined;
-              const stopEvidence = onAgentEventForRun(runId, ({ stream, data }) => {
-                if (stream !== "tool" || typeof data.toolCallId !== "string") {
-                  return;
-                }
-                if (data.phase === "start" && typeof data.name === "string") {
-                  evidence?.started(data.toolCallId, data.name, data.args);
-                } else if (data.phase === "result" && data.isError !== true) {
-                  evidence?.finished(data.toolCallId, data.result);
-                }
-              });
-              const execution = await prepared.context.sessionPreparationEffect
-                .run(() =>
-                  withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
-                )
-                .finally(stopEvidence);
+              const execution = await prepared.context.sessionPreparationEffect.run(() =>
+                withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
+              );
               if (ownReplyOperation) {
-                // No retry can start another backend now. Finalization may await child results.
                 finishReplyOperationBackend(ownReplyOperation);
               }
-              // Publish the execution fact captured before bookkeeping; cron persistence
-              // and delivery retain their separate workflow outcome.
               terminalOutcome = resolveCronAgentTerminalOutcome({
                 phase: "end",
                 data: execution.runResult.meta,
@@ -544,30 +529,55 @@ async function runCronIsolatedAgentTurnInTrace(
                 markCronRunSessionCleanupHandled: () => {
                   cronRunSessionCleanupHandled = true;
                 },
-                // Self-deleting sessions must release before their own lifecycle mutation.
-                // Other runs retain admission through delivery and release in finally.
                 beforeSessionDelete: prepared.context.sessionPreparationEffect.release,
               });
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
-                finalized.errorClassification =
-                  resolveCronAgentErrorClassification(terminalOutcome);
+                finalized.hadPotentialSideEffects = hadPotentialSideEffects;
+                const runError = execution.runResult.meta?.error;
+                finalized.errorClassification = resolveCronAgentErrorClassification(
+                  terminalOutcome,
+                  runError?.reason,
+                );
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                   "restart";
-                // A session-controller interrupt (Stop, delete, reset, restart) is a
-                // cancellation whatever terminal the runner reports; only restart retries.
                 if (finalized.interruptedByRestart || lifecycleAbortController.signal.aborted) {
                   finalized.errorClassification = { kind: "aborted" };
                   finalized.agentTerminal = undefined;
+                } else if (
+                  finalized.errorClassification?.kind === "reason" &&
+                  finalized.errorClassification.reason === "rate_limit" &&
+                  typeof runError?.rateLimitResetAt === "number" &&
+                  Number.isFinite(runError.rateLimitResetAt)
+                ) {
+                  finalized.rateLimitResetAt = runError.rateLimitResetAt;
                 }
               }
+              if (finalized.result && automationRun?.checks) {
+                finalized.checks = automationRun.checks;
+              }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
-              const withEvidence = { ...finalized, scriptEvidence: evidence?.evidence() };
+              if (finalized.status === "ok" && params.onRunCompleted) {
+                const { operatorAuthority } = prepared.context;
+                try {
+                  params.onRunCompleted({
+                    job: params.job,
+                    cfg: prepared.context.cfgWithAgentDefaults,
+                    agentId: prepared.context.agentId,
+                    agentSessionKey: prepared.context.agentSessionKey,
+                    runSessionKey: prepared.context.runSessionKey,
+                    operatorAuthority,
+                    release: operatorAuthority?.retain?.() ?? (() => {}),
+                  });
+                } catch (error) {
+                  logWarn(`[cron:${params.job.id}] automation review skipped: ${String(error)}`);
+                }
+              }
               return finalized.status !== "ok" || delayMs === undefined
-                ? withEvidence
-                : { ...withEvidence, nextCheck: { delayMs } };
+                ? finalized
+                : { ...finalized, nextCheck: { delayMs } };
             } catch (err) {
               terminalOutcome ??= resolveCronAgentTerminalOutcome({
                 phase: "error",
@@ -577,7 +587,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 signal: abortSignal,
               });
               lifecycle.emit("error", err, resolveUnstartedTerminalMetadata());
-              const interruptedByRestart =
+              interruptedByRestart =
                 resolveAgentRunErrorLifecycleFields(err, abortSignal).stopReason === "restart";
               await promptAdmission?.finish();
               consumeCronNextCheckProposal(runId, params.job.id);
@@ -586,12 +596,6 @@ async function runCronIsolatedAgentTurnInTrace(
               }
               const isCronLaneTimeout =
                 isAborted() || isCommandLaneTaskTimeoutError(err, CommandLane.CronNested);
-              // A watchdog-cancelled run throws a generic abort. Surface the precise
-              // recovery cause (e.g. blocked_tool_call) on the persisted error so the run
-              // history (result.error -> job.state.lastError) and the chat/webhook alert
-              // (params.error) record it instead of a cause-free literal. Restart
-              // precedence is preserved, and a rate-limited stop keeps its own recovery
-              // text instead of the mechanical watchdog reason.
               const recoveryClassification = resolveRecoveryClassification();
               const error =
                 recoveryClassification?.trim() && !interruptedByRestart
@@ -599,9 +603,8 @@ async function runCronIsolatedAgentTurnInTrace(
                   : isCronLaneTimeout
                     ? abortReason()
                     : normalizeCronRunErrorText(err);
-              // Preserve the provider's closed reason before user-facing text replaces the error object.
-              const errorReason = findErrorProperty(err, (candidate) =>
-                isFailoverError(candidate) ? candidate.reason : undefined,
+              const failover = findErrorProperty(err, (candidate) =>
+                isFailoverError(candidate) ? candidate : undefined,
               );
               outcome = "error";
               outcomeError = error;
@@ -622,15 +625,29 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
+              const errorClassification: CronRunErrorClassification | undefined =
+                err instanceof CronOperatorSourceError
+                  ? { kind: "permanent" }
+                  : err instanceof CronSessionLifecycleClaimError
+                    ? { kind: "session-conflict" }
+                    : interruptedByRestart || lifecycleAbortController.signal.aborted
+                      ? { kind: "aborted" }
+                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+              const terminalAuthRecovery =
+                errorClassification?.kind === "reason" &&
+                (errorClassification.reason === "auth" ||
+                  errorClassification.reason === "auth_permanent")
+                  ? resolveCronAuthRecovery(
+                      !isCronLaneTimeout &&
+                        !recoveryClassification?.trim() &&
+                        terminalOutcome.stopReason !== "auth-revoked"
+                        ? failover
+                        : undefined,
+                    )
+                  : undefined;
               return prepared.context.withRunSession({
                 status: "error",
                 error,
-                // Project the controller-owned watchdog classification into this thrown
-                // outcome so a watchdog-cancelled CLI run (which throws instead of
-                // reaching finalizeCronRun) still records blocked_tool_call in the run
-                // history and chat alert. Restart precedence is preserved: when the
-                // failure was an interrupted restart, errorClassification already wins
-                // and we omit the stall detail.
                 failureNotificationDetail: interruptedByRestart
                   ? undefined
                   : resolveCronRecoveryFailureDetail(recoveryClassification),
@@ -643,21 +660,12 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
-                errorClassification:
-                  err instanceof CronOperatorSourceError
-                    ? { kind: "permanent" }
-                    : err instanceof CronSessionLifecycleClaimError
-                      ? { kind: "session-conflict" }
-                      : interruptedByRestart || lifecycleAbortController.signal.aborted
-                        ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(terminalOutcome, errorReason),
+                errorClassification,
+                ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,
                 usage,
+                hadPotentialSideEffects,
                 ...(admissionDisposition ? { admissionDisposition } : {}),
-                // Carry the already-resolved run model into the error/timeout row so
-                // Task-run history keeps provider/model attribution instead of looking like
-                // an un-attributed cron timeout. finalizeCronRun does the same via
-                // telemetry on the aborted path; this catch never reaches it.
                 provider: prepared.context.liveSelection.provider,
                 model: prepared.context.liveSelection.model,
                 diagnostics: mergeCronRunDiagnostics(
@@ -669,16 +677,23 @@ async function runCronIsolatedAgentTurnInTrace(
                 ),
               });
             } finally {
-              // Terminal persistence must settle before the continuation rejects late events.
               await promptAdmission?.finish();
+              const retainForRestart =
+                params.trigger === "cron" &&
+                !params.manualRun &&
+                (interruptedByRestart ||
+                  resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
+                    "restart") &&
+                !params.job.state?.restartRetryConsumed;
               try {
-                await prepared.context.runContinuationSession?.seal();
+                await prepared.context.runContinuationSession?.seal({
+                  basePersisted: basePersisted && !retainForRestart,
+                });
               } catch (sealError) {
                 logWarn(
                   `[cron:${params.job.id}] Failed to seal run continuation during cleanup: ${String(sealError)}`,
                 );
               }
-              // Final lifecycle events use the adopted run session when the agent persisted one.
               const finalSessionRef = {
                 sessionId: prepared.context.currentRunSessionId(),
                 sessionKey: prepared.context.runSessionKey,
@@ -703,7 +718,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 });
               } finally {
                 try {
-                  if (!cronRunSessionCleanupHandled) {
+                  if (!cronRunSessionCleanupHandled && !retainForRestart) {
                     await cleanupCronRunSessionAfterRun({
                       job: params.job,
                       agentSessionKey: prepared.context.agentSessionKey,
@@ -715,7 +730,6 @@ async function runCronIsolatedAgentTurnInTrace(
                     });
                   }
                 } finally {
-                  // Release admission before exact-run alias deletion starts its own lifecycle mutation.
                   try {
                     try {
                       await disposeCronRunContext({
@@ -729,7 +743,6 @@ async function runCronIsolatedAgentTurnInTrace(
                       prepared.context.sessionPreparationEffect.release();
                     }
                   } finally {
-                    // Only run-scoped browser identities end here; persistent targets keep tracked tabs.
                     if (prepared.context.runSessionKey !== prepared.context.agentSessionKey) {
                       await cleanupBrowserSessionsForLifecycleEnd({
                         cfg: prepared.context.cfgWithAgentDefaults,

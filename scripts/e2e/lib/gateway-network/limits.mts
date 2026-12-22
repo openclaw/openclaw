@@ -1,4 +1,3 @@
-// Limits shared by gateway network E2E fixtures.
 import { readPositiveIntEnv } from "../env-limits.mjs";
 
 export function readGatewayNetworkClientConnectTimeoutMs(env: NodeJS.ProcessEnv = process.env) {

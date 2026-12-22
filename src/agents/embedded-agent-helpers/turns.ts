@@ -1,3 +1,4 @@
+import { projectLegacyRuntimeContextMessage } from "@openclaw/ai/internal/shared";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -36,7 +37,6 @@ export function shouldAllowProviderOwnedThinkingReplay(params: {
   );
 }
 
-/** Bedrock Converse requires strict alternation; direct Messages preserves sent turns. */
 export function shouldMergeConsecutiveTurns(modelApi?: string | null): boolean {
   return modelApi !== "anthropic-messages";
 }
@@ -71,14 +71,7 @@ function extractToolResultMatchIds(record: object): Set<string> {
   return ids;
 }
 
-/**
- * Value access and transformations for the shared turn-validation owner. Accessors
- * preserve the array replay rules: call IDs/names and result aliases are trimmed,
- * but extractToolCalls recognizes nonempty raw IDs (including whitespace-only IDs).
- * Content is only an array; absent/non-array content returns undefined.
- */
 export interface ReplayTurnAdapter<T, B> {
-  /** Distinguish falsy rows, truthy nonobjects, and objects, including roleless rows. */
   messageKind(message: T): "empty" | "opaque" | "record";
   role(message: T): string | undefined;
   content(message: T): readonly B[] | undefined;
@@ -93,7 +86,6 @@ export interface ReplayTurnAdapter<T, B> {
   resultCanonicalId(message: T): string | null | undefined;
   toolName(message: T): string | undefined;
   stopReason(message: T): string | undefined;
-  /** "omitted" means one text block containing "[tool calls omitted]". */
   replaceContent(message: T, content: readonly B[] | "omitted"): T;
   mergeAssistant(previous: T, current: T): T;
   mergeUser(previous: T, current: T): T;
@@ -113,7 +105,6 @@ function collectFutureToolResults<T, B>(
       continue;
     }
     const role = adapter.role(candidate);
-    // Text-only assistant interruptions do not own the following tool results.
     if (role === "assistant" && adapter.extractToolCalls(candidate).length > 0) {
       break;
     }
@@ -124,7 +115,6 @@ function collectFutureToolResults<T, B>(
         }
       }
     }
-    // Signed thinking requires a real result turn; embedded user content is not proof.
     if (role !== "toolResult" && role !== "tool") {
       continue;
     }
@@ -150,7 +140,6 @@ function collectFutureToolResults<T, B>(
   return { ids, matches };
 }
 
-/** Remove unresolved calls, keeping signed thinking and its calls atomic. */
 function stripDanglingAnthropicToolUses<T, B>(
   messages: T[],
   adapter: ReplayTurnAdapter<T, B>,
@@ -291,7 +280,6 @@ function validateAnthropicTurnsWithAdapter<T, B>(
   adapter: ReplayTurnAdapter<T, B>,
   options: { mergeConsecutiveTurns?: boolean; mergeConsecutiveUserTurns?: boolean } = {},
 ): T[] {
-  // Direct Messages accepts consecutive roles; merging rewrites signed prefix bytes.
   if (options.mergeConsecutiveTurns === false) {
     return stripDanglingAnthropicToolUses(messages, adapter);
   }
@@ -302,7 +290,6 @@ function validateAnthropicTurnsWithAdapter<T, B>(
     : mergeConsecutiveUserMessagesWithAdapter(paired, adapter);
 }
 
-/** Shared decision owner for payload arrays and payload-free replay facts. */
 function validateReplayTurnsWithAdapter<T, B>(
   messages: T[],
   policy: Pick<TranscriptPolicy, "validateGeminiTurns" | "validateAnthropicTurns">,
@@ -329,7 +316,6 @@ function mergeConsecutiveAssistantTurns(
     ...(Array.isArray(previous.content) ? previous.content : []),
     ...(Array.isArray(current.content) ? current.content : []),
   ];
-  // A stopped partial has no billed usage, terminal state or provider identity of its own.
   if (isStoppedPartialMessage(current)) {
     return { ...previous, content: mergedContent };
   }
@@ -347,7 +333,6 @@ function mergeConsecutiveAssistantTurns(
   };
 }
 
-/** Merge consecutive assistant turns for Gemini's provider turn-order contract. */
 export function validateGeminiTurns(messages: AgentMessage[]): AgentMessage[] {
   return validateGeminiTurnsWithAdapter(messages, agentMessageReplayTurnAdapter);
 }
@@ -356,10 +341,9 @@ function mergeConsecutiveUserTurns(
   previous: PersistedUserTurnMessage,
   current: PersistedUserTurnMessage,
 ): Extract<AgentMessage, { role: "user" }> {
-  // Materialize each row before merging so the newest projection cannot replace
-  // the first text block of the combined turn on later replay.
-  const previousMessage = projectRecordedModelPrompt(previous);
-  const currentMessage = projectRecordedModelPrompt(current);
+  const previousMessage = projectLegacyRuntimeContextMessage(projectRecordedModelPrompt(previous));
+  const { operatorMessage: _operatorMessage, ...currentMessage } =
+    projectLegacyRuntimeContextMessage(projectRecordedModelPrompt(current));
   const mergedContent = [
     ...normalizeUserContentForMerge(previousMessage.content),
     ...normalizeUserContentForMerge(currentMessage.content),
@@ -426,7 +410,6 @@ const agentMessageReplayTurnAdapter: ReplayTurnAdapter<AgentMessage, ReplayConte
     previous.role === "user" && current.role === "user"
       ? mergeConsecutiveUserTurns(previous, current)
       : current,
-  // Context and fork questions keep their own boundaries instead of rewriting cached input.
   canMergeUser: (message) => {
     if (message.role !== "user") {
       return false;
@@ -447,10 +430,6 @@ export const mergeConsecutiveUserMessages = (
 ): AgentMessage[] =>
   mergeConsecutiveUserMessagesWithAdapter(messages, agentMessageReplayTurnAdapter, options);
 
-/**
- * Repair Anthropic tool-use/result pairing; turn merging stays optional
- * because prefix-bound signed replay must preserve the original turn bytes.
- */
 export function validateAnthropicTurns(
   messages: AgentMessage[],
   options: { mergeConsecutiveTurns?: boolean; mergeConsecutiveUserTurns?: boolean } = {},
@@ -458,7 +437,6 @@ export function validateAnthropicTurns(
   return validateAnthropicTurnsWithAdapter(messages, agentMessageReplayTurnAdapter, options);
 }
 
-/** Generic validation follows provider-owned rewrites in both ordinary and retained replay. */
 export function validateReplayTurnsForPolicy(
   messages: AgentMessage[],
   policy: TranscriptPolicy,

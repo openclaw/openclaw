@@ -18,7 +18,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
@@ -46,7 +46,7 @@ const nativeSessionId = "f1a63c45-3c40-4395-b97a-e1e43997c587";
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const sent: Array<
   Pick<
-    CliBackendExecuteContext,
+    CliBackendExecuteContextV2,
     | "args"
     | "sessionId"
     | "useResume"
@@ -70,13 +70,11 @@ function installBackend(args?: string[]) {
           command: process.execPath,
           ...(args ? { args, resumeArgs: [...args, "--resume", "{sessionId}"] } : {}),
         },
-        // Replace only final provider I/O; config, storage, preparation and
-        // session-reusing execution are exercised through their production paths.
         runtimeArtifact: undefined,
         validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push({
               args: [...input.args],
               sessionId: input.sessionId,
@@ -210,9 +208,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     },
   });
 
-  // This is a stored v2026.10.3-format binding, not a migration. Its digest is
-  // the stable loopback config hash: port-canonicalized, including Claude's
-  // managed timeout, with no MCP topology change between the two code versions.
   replaceSessionEntrySync(sessionTarget, {
     sessionId: sessionTarget.sessionId,
     updatedAt: 2,
@@ -332,8 +327,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     });
   };
 
-  // The stored binding predates the mediated catalog, so the first turn starts
-  // one fresh native session; Claude cannot refresh a resumed tool catalog.
   const upgraded = await prepareTurn(
     false,
     getCliSessionBinding(loadSessionEntry(sessionTarget), "claude-cli"),
@@ -349,7 +342,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
   } finally {
     await upgraded.preparedBackend.cleanup?.();
   }
-  // A verified completion then resumes that session with the same catalog.
   const completion = await prepareTurn(true, upgradedBinding);
   try {
     expect(completion.reusableCliSession).toEqual({ mode: "reuse", sessionId: nativeSessionId });
@@ -359,7 +351,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     await completion.preparedBackend.cleanup?.();
   }
 
-  // Discovery changes only loading hints; it must not override safe prompt drift.
   config.tools = { ...config.tools, toolSearch: true };
   const drifted = await prepareTurn(false, upgradedBinding, true);
   try {
@@ -398,7 +389,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     expect(turn.prompt).not.toContain("OpenClaw resumed this CLI session");
   }
   expect(nativeSkillsPlugin).not.toHaveBeenCalled();
-  // No other account ran this chat, so the fresh session receives its saved history.
   expect(sent[0]?.prompt).toContain("<conversation_history>");
   expect(sent[0]?.prompt).toContain("User: Remember UPGRADE-HISTORY-42.");
   expect(sent[0]?.prompt).toContain(

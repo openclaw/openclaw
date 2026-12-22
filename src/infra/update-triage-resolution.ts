@@ -83,13 +83,10 @@ const nextUpdate = "Next step: run `openclaw update status --json`, then retry `
 const nextRepair = "Next step: run `openclaw update status --json`, then `openclaw update repair`.";
 
 function unresolved(message: string, stop = true, nextStep = nextUpdate): UpdateRepairValidation {
-  // Triage bounds displayed diagnostics; retain the next action before long findings.
   const summary = `${nextStep} ${message}`;
   return { ok: false, score: -1, summary, ...(stop ? { stopReason: summary } : {}) };
 }
 
-// Pending plugin migrations are notices retried by the next start or update, not
-// an unresolved core update.
 function validateTriagePendingRecovery(installRoot: string): UpdateRepairValidation | undefined {
   try {
     assertNoPendingPackageActivation(resolveUpdateInstallRoot(installRoot));
@@ -103,7 +100,6 @@ function validateTriagePendingRecovery(installRoot: string): UpdateRepairValidat
   return undefined;
 }
 
-/** Resolve the attributed blocker without rewriting the updater's historical outcome. */
 export async function validateTriageUpdateResolution(params: {
   failure?: TriageUpdateFailure;
   implicit?: boolean;
@@ -172,8 +168,6 @@ export async function validateTriageUpdateResolution(params: {
     );
   }
 
-  // Do not reinterpret a terminal failed row. A later owner completion is the
-  // evidence for acquisition, schema admission, finalization, and recovery.
   if (
     !completion ||
     completion.finishedAtMs === null ||
@@ -272,7 +266,6 @@ export async function validateTriageUpdateResolution(params: {
       "The managed Gateway's installation, running version, and readiness are not verified.",
     );
   }
-  // This verdict describes the captured update; another update can run after verification.
   return {
     ok: true,
     score: 0,

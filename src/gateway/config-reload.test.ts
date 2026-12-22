@@ -1,5 +1,3 @@
-// Gateway config reload tests cover changed-path detection, reload planning,
-// plugin registry refresh, skill snapshot invalidation, and watcher behavior.
 import { mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
@@ -49,6 +47,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -482,6 +481,30 @@ describe("buildGatewayReloadPlan", () => {
     const plan = buildGatewayReloadPlan([path]);
     expect(isNoopGatewayReloadPlan(plan)).toBe(dynamic);
     expect(plan.restartChannels).toEqual(new Set(dynamic ? [] : ["mattermost"]));
+  });
+
+  it("refreshes a wildcard service for added and removed channel model maps without reconnecting live channels", () => {
+    const plugin = { ...telegramPlugin, reload: { noopPrefixes: ["channels.modelByChannel"] } };
+    setActivePluginRegistry(
+      exporterRegistry(
+        ["channels.modelByChannel.*.support"],
+        [{ pluginId: plugin.id, plugin, source: "test" }],
+      ),
+    );
+    const empty = { channels: { modelByChannel: {} } };
+    for (const key of ["support", "other"]) {
+      const mapped = { channels: { modelByChannel: { discord: { [key]: "fixture/next" } } } };
+      for (const [prev, next] of [
+        [empty, mapped],
+        [mapped, empty],
+      ] as const) {
+        const paths = diffGatewayReloadPaths(prev, next, listConfigReloadRefinementPrefixes());
+        const plan = buildGatewayReloadPlan(paths);
+        expect(plan.restartChannels).toEqual(new Set());
+        expect(plan.restartServices).toEqual(new Set(key === "support" ? ["exporter"] : []));
+        expect(isNoopGatewayReloadPlan(plan)).toBe(key === "other");
+      }
+    }
   });
 
   it("shared policy refresh subsumes scoped restarts", () => {
@@ -920,7 +943,6 @@ describe("startGatewayConfigReloader", () => {
         io,
       });
       if (storage === "root") {
-        // Saving without a primary model leaves an existing unstamped config unstamped.
         expect(write.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
         expect(config.agents?.defaults?.modelPolicy?.allow).toBeUndefined();
         expect(write.nextConfig.agents?.defaults?.modelPolicy?.allow).toEqual([
@@ -1049,7 +1071,6 @@ describe("startGatewayConfigReloader", () => {
           ),
         );
       }
-      // Neither the write timer nor the watcher reread has run yet.
       await expect(applyPluginChange(harness, config)).resolves.toBe(runtime);
       expect(harness.onHotReload).toHaveBeenCalledOnce();
       expect(harness.onHotReload.mock.calls[0]?.[1]).toBe(config);
@@ -1539,8 +1560,6 @@ describe("startGatewayConfigReloader", () => {
         gateway: { port: 18789 },
       }),
     };
-    // The unfiltered read still surfaces the foreign slot: it must become the
-    // CAS token so path B can take the slot over, without seeding reconcile.
     configAuditMocks.readLatestSnapshot.mockReturnValue(storedSnapshot);
     const initialConfig: OpenClawConfig = { gateway: { port: 18790 } };
     await createReadyWriteReloader({
@@ -1575,7 +1594,6 @@ describe("startGatewayConfigReloader", () => {
       const root = tempDirs.make("openclaw-config-receipt-");
       const bundledPluginsDir = tempDirs.make("openclaw-config-receipt-bundled-");
       const configPath = nodePath.join(root, "openclaw.json");
-      // Reloads discover plugins per operation; this admission fixture declares none.
       const configEnv = {
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_BUNDLED_PLUGINS_DIR: bundledPluginsDir,
@@ -1702,7 +1720,6 @@ describe("startGatewayConfigReloader", () => {
               });
               let fileApplication: Promise<void> | undefined;
               if (scenario === "watcher-first") {
-                // The physical rename is visible before the writer finishes its audit.
                 await awaitGateBeforeSettlement(
                   writeAuditStarted.promise,
                   writing,
@@ -1823,8 +1840,6 @@ describe("startGatewayConfigReloader", () => {
     await flushWatcherChange(harness);
     expect(harness.onReloadEnabledChange.mock.calls).toEqual([[true], [false]]);
 
-    // The effective runtime never changed while off, so returning to its
-    // original config must still re-enable independent reload owners.
     snapshot = snapshotOf(initialConfig, "mode-on-write");
     await flushWatcherChange(harness);
     expect(harness.onReloadEnabledChange.mock.calls).toEqual([[true], [false], [true]]);
@@ -1964,7 +1979,6 @@ describe("startGatewayConfigReloader", () => {
       };
       await harness.reloader.ready;
       emitWrite(appliedConfig, "runtime-a", 1);
-      // The committed owner settles in the next pass after its superseding observation.
       await clock.advanceBy(0);
       await clock.advanceBy(0);
       if (rejected) {
@@ -2371,6 +2385,31 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  it("finishes a delayed write receipt when restart drain starts inside its reload", async () => {
+    const write = makeZeroDebounceHookWrite("watcher-applied");
+    let drainOnRead = false;
+    const harness = await createReadyReloader(async () => write.snapshot, {
+      runTransaction: runWithGatewayIndependentRootWorkAdmission,
+      readPluginInstallRecords: async () => {
+        if (drainOnRead) {
+          markGatewayRestartDraining();
+        }
+        return {};
+      },
+    });
+    await flushWatcherChange(harness);
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+
+    drainOnRead = true;
+    const application = createRuntimeConfigWriteApplication();
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await flushReload(harness.reloader);
+    await expect(application.result).resolves.toBe("applied");
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+    expect(harness.onConfigAccepted).toHaveBeenCalledTimes(2);
+    expect(harness.log.error).not.toHaveBeenCalled();
+  });
+
   it("applies a committed snapshot without disk reads and does not reapply its watcher echo", async () => {
     const readSnapshot = vi.fn<() => Promise<ConfigFileSnapshot>>(async () => {
       throw new Error("disk reads unavailable during this commit");
@@ -2561,7 +2600,6 @@ describe("startGatewayConfigReloader", () => {
           },
         }),
       );
-      // Join the rolled-back publication, then the replacement it queued.
       await clock.advanceBy(0);
       await clock.advanceBy(0);
 
@@ -2711,7 +2749,6 @@ describe("startGatewayConfigReloader", () => {
         latestApplication,
       ),
     );
-    // Deliver the coalesced wake while A is active, then drive the retry it queues on completion.
     await clock.advanceBy(0);
     releasePluginRead();
     await activeReload;
@@ -2893,7 +2930,6 @@ describe("startGatewayConfigReloader", () => {
         });
         try {
           await withPluginLifecycleLease({}, async () => {
-            // The CLI is reviewing the next requirement after committing the first one.
             harness.watcher.emit("change");
             await delay(100);
             expectCalls(0, readSnapshot, harness.onHotReload);
@@ -2995,9 +3031,7 @@ describe("startGatewayConfigReloader", () => {
       expect(plan.reloadPlugins).toBe(true);
       expect(plan.disposeMcpRuntimes).toBe(false);
       expect(nextConfig).toBe(activeConfig);
-      expect(getCurrentPluginMetadataSnapshotState().snapshot).toBe(startupMetadata);
 
-      // The explicit receipt completes the operation; its unchanged watcher echo is inert.
       harness.watcher.emit("change");
       await flushReload(harness.reloader);
       expect(harness.onHotReload).toHaveBeenCalledOnce();

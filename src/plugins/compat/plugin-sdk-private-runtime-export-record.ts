@@ -1,9 +1,5 @@
 import type { PluginCompatRecord } from "./types.js";
 
-/**
- * JavaScript-only SDK facades are not typed contracts, but published plugins link these names;
- * the contract test asserts each surface stays exported from its packaged subpath.
- */
 export const PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD = {
   code: "plugin-sdk-private-runtime-shipped-exports",
   status: "deprecated",

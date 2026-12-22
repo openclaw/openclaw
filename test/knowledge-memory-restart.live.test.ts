@@ -140,8 +140,20 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
         );
         url.hash = `token=${instance.gatewayToken}`;
         await page.goto(url.href);
-        await page.getByRole("button", { name: "Import…", exact: true }).click();
-        await page.getByRole("button", { name: "Start import", exact: true }).click();
+        await page.getByRole("button", { name: "Copy memories…", exact: true }).click();
+        await page.getByRole("button", { name: "Copy to Knowledge", exact: true }).click();
+        // Copy resolves after tool preflight, session creation and chat.send admission.
+        const dialog = page.getByRole("dialog");
+        const rejected = dialog.locator(".knowledge-dialog-feedback.knowledge-error");
+        await vi.waitFor(
+          async () => {
+            expect((await dialog.isHidden()) || (await rejected.isVisible())).toBe(true);
+          },
+          { timeout: 30_000, interval: 100 },
+        );
+        if (await rejected.isVisible()) {
+          throw new Error(`Memory import rejected: ${await rejected.textContent()}`);
+        }
         const session = await vi.waitFor(async () => {
           const row = await findSession();
           expect(row).toBeDefined();

@@ -3,7 +3,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-// Machine-state mutations own serialization and the shared write transaction.
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
   normalizeConfigMachineStateKey,
@@ -76,7 +75,6 @@ export function writeConfigMachineState(
   );
 }
 
-/** Write an already-normalized key on the caller's admitted connection. */
 export function writeConfigMachineStateInDatabase(
   database: EngineConnection,
   stateKey: string,
@@ -87,13 +85,11 @@ export function writeConfigMachineStateInDatabase(
   return now;
 }
 
-/** Atomically update one machine-state value from its current database value. */
 export function updateConfigMachineState<T>(
   key: string,
   update: (current: T | undefined) => T,
   options?: OpenClawStateDatabaseOptions,
 ): T;
-/** Returning undefined removes the key within the same compare-and-update transaction. */
 export function updateConfigMachineState<T>(
   key: string,
   update: (current: T | undefined) => T | undefined,
@@ -113,7 +109,6 @@ export function updateConfigMachineState<T>(
   );
 }
 
-/** Update an already-normalized key on the caller's admitted transaction connection. */
 export function updateConfigMachineStateInDatabase<T>(
   database: EngineConnection,
   stateKey: string,
@@ -155,7 +150,6 @@ export function updateConfigMachineStateInDatabase<T>(
   return value;
 }
 
-/** Delete one machine-state value, reporting whether a stored value existed. */
 export function deleteConfigMachineState(
   key: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -178,7 +172,6 @@ export function deleteConfigMachineState(
   );
 }
 
-/** Import retired config values without replacing newer canonical database state. */
 export function importConfigMachineState(
   entries: ReadonlyArray<readonly [key: string, value: unknown]>,
   options: OpenClawStateDatabaseOptions = {},

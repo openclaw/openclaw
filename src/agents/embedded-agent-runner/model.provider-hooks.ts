@@ -49,7 +49,6 @@ export function resolveRuntimeHooks(params?: {
   if (params?.runtimeHooks) {
     return params.runtimeHooks;
   }
-  // Bind provider hooks only when model resolution requests them.
   targetProviderRuntimeHooks ??= {
     resolveToolSearchMode: (context) => {
       const metadataSnapshot = getCurrentPluginMetadataSnapshot({
@@ -71,8 +70,6 @@ export function resolveRuntimeHooks(params?: {
     runProviderDynamicModel,
     shouldPreferProviderRuntimeResolvedModel,
     normalizeProviderResolvedModelWithPlugin,
-    // Target-provider resolution keeps owner hooks, but avoids broad
-    // cross-provider hooks that can load unrelated bundled provider runtimes.
     applyProviderResolvedTransportWithPlugin: () => undefined,
     normalizeProviderTransportWithPlugin: () => undefined,
   };
@@ -86,7 +83,6 @@ export function resolveRuntimeHooks(params?: {
   });
 }
 
-/** A route that does not declare a model fact inherits it from the vendor's own row. */
 function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T): T {
   if (
     typeof model.id !== "string" ||
@@ -153,14 +149,13 @@ export function normalizeResolvedModel(params: {
   };
   const pluginNormalized = runtimeHooks.normalizeProviderResolvedModelWithPlugin({
     ...hookParams,
-    context: { ...modelContext },
+    context: { ...modelContext, phase: "configured" },
   }) as Model | undefined;
   const pluginModel = pluginNormalized ?? normalizedInputModel;
   let transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({
     ...hookParams,
     context: {
       ...modelContext,
-      // Provider normalizers can update the model in place.
       modelId: normalizedInputModel.id,
       model: pluginModel as never,
     },
@@ -185,8 +180,6 @@ export function normalizeResolvedModel(params: {
   const normalizedModel = withVendorModelFacts(
     normalizeModelCompat(transportNormalized ?? pluginModel) as Model & ProviderRuntimeModel,
   );
-  // Rebuilding provider hooks may drop the host-prepared timeout. Restore it
-  // only when the final model does not declare a provider-owned override.
   const modelWithProviderTimeout =
     normalizedModel.requestTimeoutMs === undefined &&
     normalizedInputModel.requestTimeoutMs !== undefined
@@ -210,9 +203,13 @@ export function normalizeResolvedModel(params: {
     )
       ? "tools"
       : undefined);
-  // Capture the final route's preference once; tool construction must not reload provider policy.
   const modelWithToolSearch = {
     ...modelWithProviderTimeout,
+    // Resolve this after transport hooks. A stale reasoning flag must not disable
+    // required thinking in session clamping or the checkpoint request.
+    reasoning:
+      modelWithProviderTimeout.reasoning ||
+      modelWithProviderTimeout.compat?.thinkingRequired === true,
     toolSearchMode,
     ...(providerConfig?.remote ? { remote: true as const } : {}),
   };
