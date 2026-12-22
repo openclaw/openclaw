@@ -12,6 +12,10 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createMissingReplyNotice, resolveReplyCompletion } from "../../agents/reply-completion.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunSupersededAbortError,
+} from "../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { PluginHookReplyDispatchEvent } from "../../plugins/hook-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -19,7 +23,6 @@ import {
   isSessionControllerWorkActive,
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
-import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -30,6 +33,7 @@ import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
 import { registerOriginRoutingCases } from "./dispatch-from-config.origin-routing.cases.js";
+import { registerAgentRefusalCases } from "./dispatch-from-config.refusal.cases.js";
 import {
   createDispatcher,
   emptyConfig,
@@ -76,50 +80,7 @@ beforeAll(dispatchHarness.globalBeforeAll0);
 describe("dispatchReplyFromConfig", () => {
   beforeEach(dispatchHarness.describe0BeforeEach0);
   registerOriginRoutingCases();
-
-  it.each([false, true])(
-    "reports agent refusal before runtime loading (aborted: %s)",
-    async (aborted) => {
-      const refusal = {
-        agentId: "cleaner",
-        paths: ["/synthetic/agents/cleaner/openclaw-agent.cleaner.sqlite"],
-        embeddedOwnerId: "main",
-        code: "agent-database-ownership-mismatch" as const,
-        reason: "Refused agent cleaner: its database belongs to main.",
-        repairHint: "Keep the main copy and quarantine the divergent cleaner copy, then restart.",
-      };
-      const cfg: OpenClawConfig = { agents: { entries: { main: {}, cleaner: {} } } };
-      const dispatcher = createDispatcher();
-      const replyResolver = vi.fn(async () => ({ text: "must not run" }));
-      const abort = new AbortController();
-      if (aborted) {
-        abort.abort();
-      }
-      recordAgentDatabaseAdmissions([refusal]);
-      try {
-        const result = await dispatchReplyFromConfig({
-          ctx: buildTestCtx({ AgentId: "cleaner", SessionKey: "agent:cleaner:main" }),
-          cfg,
-          dispatcher,
-          replyResolver,
-          replyOptions: { abortSignal: abort.signal },
-        });
-        expect(result.queuedFinal).toBe(!aborted);
-        if (aborted) {
-          expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-        } else {
-          expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
-            text: `${refusal.reason}\n${refusal.repairHint}`,
-            isError: true,
-          });
-        }
-        expect(replyResolver).not.toHaveBeenCalled();
-        expect(runtimePluginMocks.loadAgentRuntimePluginRegistryHandle).not.toHaveBeenCalled();
-      } finally {
-        recordAgentDatabaseAdmissions([]);
-      }
-    },
-  );
+  registerAgentRefusalCases();
 
   async function createActiveSlackThread(userId: string) {
     setNoAbort();
@@ -258,7 +219,11 @@ describe("dispatchReplyFromConfig", () => {
     ]);
   });
 
-  it("skips pre-dispatch admission when the caller already aborted", async () => {
+  it.each([
+    ["ordinary abort", undefined],
+    ["user stop", createAgentRunDirectAbortError(true)],
+    ["supersession", createAgentRunSupersededAbortError()],
+  ] as const)("skips pre-dispatch admission on %s", async (_name, reason) => {
     setNoAbort();
     const sessionKey = "agent:main:telegram:group:-1003774691294:topic:3731";
     const activeOperation = createReplyOperation({
@@ -271,7 +236,7 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    abortController.abort();
+    abortController.abort(reason);
 
     const result = await dispatchReplyFromConfig({
       ctx: buildTestCtx({

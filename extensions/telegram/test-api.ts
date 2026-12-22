@@ -4,6 +4,8 @@ export type { ReplyResolverOptions } from "./src/bot-message-dispatch.telegram-h
 // The Bot API dispatch fixture registers Vitest hooks, so host suites load it on demand.
 export const loadTelegramDispatchHttpFixture = () =>
   import("./src/bot-message-dispatch.telegram-http.test-support.js");
+export const loadTelegramNativePipelineFixture = () =>
+  import("./src/bot.create-telegram-bot.native-pipeline.test-support.js");
 export { renderTelegramProgressDraftPreview } from "./src/progress-draft-preview.js";
 export { telegramHtmlToPlainTextFallback } from "./src/format.js";
 export { resolveTelegramMessageCacheScope } from "./src/message-cache-persistence.js";
