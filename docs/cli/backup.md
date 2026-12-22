@@ -368,6 +368,10 @@ refuses the backup. A hook that changes artifacts fails the run. With `--all`,
 removed agents are pruned, and a broken agent database is reported as degraded
 while others proceed. Restoring a PostgreSQL store needs the Gateway stopped.
 
+Keep backups out of Git LFS. Restore needs original bytes, so creation rejects
+pointers or altered content before replacing files. Override matching rules or
+commit `.gitattributes` deletions before retrying. Verify the new backup.
+
 Verification restores into scratch and checks row counts, hashes, and integrity.
 Restore refuses sidecars; search and memory indexes rebuild after restore. Run
 `openclaw doctor --fix` when adopting an older database. If `log` hits its
