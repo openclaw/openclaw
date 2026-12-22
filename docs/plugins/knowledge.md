@@ -50,20 +50,20 @@ an agent uses conversation search, or its memory includes non-text files. It imp
 as Memory Core, including configured extra paths, even when memory search is off.
 File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 
-Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
-runs in a new conversation for each agent, using its default model. Each agent reads
-its own `MEMORY.md` and notes from its memory folders, including daily and reset notes.
-Saved LanceDB memories are copied directly.
-Each import goes to the agent's configured Knowledge store. If agents share a
-store, they can see memories copied into it.
+Knowledge starts searching immediately. [Learn from Memory](/plugins/knowledge/scribes)
+copies each agent’s notes in the background using that agent’s default model.
+You can close the page. If OpenClaw restarts, the import resumes and skips
+unchanged notes it already copied.
 
-If a note fails, OpenClaw keeps Knowledge on and continues with the other notes.
-Under **Knowledge → Scribes → Learn from Memory**, choose **Start again** to
-retry unfinished notes. OpenClaw skips unchanged notes it already finished.
+Each agent reads its own `MEMORY.md` and notes from its memory folders, including
+daily and reset notes. OpenClaw copies saved LanceDB memories directly. Agents
+that share a Knowledge store can see memories copied into it.
 
-If an agent can't run the import, OpenClaw tries to restore Memory Core without
-overwriting newer settings. Original files and saved facts stay in place.
-If the browser disconnects, check each agent under **Knowledge → Scribes**.
+Check each agent’s progress in **Settings → Memory → Overview** or **Knowledge**.
+If an import fails, the other agents continue. Knowledge stays on and may
+have only some of your memories. Your original files stay in place.
+Choose **Retry** to finish the failed imports or **Switch back to Memory Core**
+to search the originals again. Switching back keeps the facts already copied.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 
