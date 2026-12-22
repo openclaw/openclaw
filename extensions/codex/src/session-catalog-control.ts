@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -332,10 +333,34 @@ export function createCodexSessionCatalogControl(params: {
           }
         },
         readNative: async (query, remainingRows, foreground) => {
-          source?.assertCurrent();
+          let currentSource = source;
+          let options = requestOptions;
+          // Rediscover only background reads; never move a pinned request to another home.
+          if (!foreground && source && requestOptions.config !== params.getRuntimeConfig()) {
+            const next =
+              agentId === undefined || "codexHome" in source
+                ? await homeResolver.forNode(agentId)
+                : (await homeResolver.forAgent(agentId)).find(
+                    (home) => home.sourceHomeId === source.sourceHomeId,
+                  );
+            if (
+              !next ||
+              next.sourceHomeId !== source.sourceHomeId ||
+              next.agentDir !== source.agentDir ||
+              next.localSessionsRoot !== source.localSessionsRoot ||
+              !isDeepStrictEqual(next.appServer, source.appServer) ||
+              closed ||
+              indexes.get(homeId) !== index
+            ) {
+              throw new Error("Codex resident catalog is closed");
+            }
+            currentSource = next;
+            options = resolveRequestOptions(next.appServer.start, agentId, next);
+          }
+          currentSource?.assertCurrent();
           const requests = createRequestSnapshot(
             agentId,
-            source,
+            currentSource,
             true,
             query.useStateDbOnly
               ? (thread) => {
@@ -344,7 +369,7 @@ export function createCodexSessionCatalogControl(params: {
                 }
               : undefined,
             Math.min(64, remainingRows),
-            requestOptions,
+            options,
           );
           const attempt = foreground
             ? requests.beginList(foreground)
@@ -370,7 +395,7 @@ export function createCodexSessionCatalogControl(params: {
               let limit = Math.min(query.limit ?? 16, nativePageLimit);
               for (;;) {
                 foreground?.assertActive();
-                source?.assertCurrent();
+                currentSource?.assertCurrent();
                 if (diagnostics) {
                   diagnostics.fields.controlRequestCalls += 1;
                 }
