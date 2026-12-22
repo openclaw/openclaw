@@ -25,6 +25,7 @@ import type {
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import type { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -66,6 +67,7 @@ export type ProviderPromptState = {
   persistentReasoning?: PersistentResponsesTurn;
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
+  policyDenial?: AgentHarnessModelRequestPolicyError;
 };
 
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
