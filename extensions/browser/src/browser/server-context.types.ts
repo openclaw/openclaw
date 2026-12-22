@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import type { OperatorBrowserPagesOption } from "./cdp-target-filter.js";
 import type { ChromeMcpPageProbe } from "./chrome-mcp-contracts.js";
+import type { ChromeCdpDiagnostic } from "./chrome.diagnostics.js";
 import type { RunningChrome } from "./chrome.js";
 import type {
   BrowserOpenResult,
@@ -58,6 +59,7 @@ export type EnsureTabAvailableOptions = BrowserOperationOptions & {
 
 export type ProfileContext = {
   profile: ResolvedBrowserProfile;
+  diagnoseCdpTransport: (timeoutMs?: number, signal?: AbortSignal) => Promise<ChromeCdpDiagnostic>;
   ensureBrowserAvailable: (opts?: {
     headless?: boolean;
     prewarm?: true;

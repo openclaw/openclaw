@@ -4,7 +4,6 @@ import {
   normalizeHostname,
   type SsrFPolicy,
 } from "openclaw/plugin-sdk/security-runtime";
-import { isLoopbackHost, isPrivateIpAddress } from "openclaw/plugin-sdk/ssrf-runtime";
 
 const discoveredCdpAuthorityChangeByPolicy = new WeakMap<SsrFPolicy, boolean>();
 
@@ -51,26 +50,6 @@ export function isCdpHostnameBlockedByPolicy(
     return false;
   }
   return matchesHostnameAllowlist(normalizedHostname, blockedHostnames);
-}
-
-export function isCdpEndpointBlockedByPolicy(
-  cdpUrl: string,
-  ssrfPolicy: SsrFPolicy = {},
-): boolean {
-  const hostname = normalizeHostname(new URL(cdpUrl).hostname);
-  if (!hostname || isCdpHostnameBlockedByPolicy(ssrfPolicy, hostname)) {
-    return true;
-  }
-  if (isLoopbackHost(hostname)) {
-    return false;
-  }
-  if (isPrivateIpAddress(hostname)) {
-    return true;
-  }
-  const hostnameAllowlist = (ssrfPolicy.hostnameAllowlist ?? [])
-    .map((pattern) => normalizeHostname(pattern))
-    .filter(Boolean);
-  return hostnameAllowlist.length > 0 && !matchesHostnameAllowlist(hostname, hostnameAllowlist);
 }
 
 export function withExactHostnamePolicy(

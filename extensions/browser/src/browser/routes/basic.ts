@@ -1,5 +1,4 @@
 import { redactCdpUrl } from "../cdp.helpers.js";
-import { isCdpEndpointBlockedByPolicy } from "../ssrf-policy-helpers.js";
 import { countAriaSnapshotNodes } from "../cdp.js";
 import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";
 import { getBrowserExecutableError } from "../chrome.executable-probe.js";
@@ -10,7 +9,6 @@ import { buildBrowserDoctorReport } from "../doctor.js";
 import { listBrowserEngines, resolveBrowserEngine } from "../engines/registry.js";
 import { BrowserError } from "../errors.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
-import { resolveCdpReachabilityPolicy } from "../cdp-reachability-policy.js";
 import { createBrowserProfilesService } from "../profiles-service.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { getProfileLifecycle, isProfileRestartRequiredError } from "../server-context.lifecycle.js";
@@ -120,13 +118,27 @@ async function buildBrowserStatus(
   const profileState = current.profiles.get(profileCtx.profile.name);
   const lifecycle = profileState ? getProfileLifecycle(profileState) : null;
   const running = profileState?.running;
-  const cdpBlockedByPolicy =
-    !cdpReady && profileCtx.profile.cdpUrl
-      ? isCdpEndpointBlockedByPolicy(
-          profileCtx.profile.cdpUrl,
-          resolveCdpReachabilityPolicy(profileCtx.profile, current.resolved.ssrfPolicy),
-        )
-      : false;
+  let cdpBlockedByPolicy = false;
+  if (
+    !cdpReady &&
+    profileCtx.profile.cdpUrl &&
+    !capabilities.usesChromeMcp &&
+    capabilities.mode !== "local-extension"
+  ) {
+    try {
+      const diagnostic = await profileCtx.diagnoseCdpTransport(
+        STATUS_CDP_TRANSPORT_TIMEOUT_MS,
+        signal,
+      );
+      cdpBlockedByPolicy =
+        !diagnostic.ok &&
+        (diagnostic.code === "ssrf_blocked" || diagnostic.code === "websocket_ssrf_blocked");
+    } catch (err) {
+      if (isProfileRestartRequiredError(err)) {
+        throw err;
+      }
+    }
+  }
   const canInspectManagedGraphics =
     inspectGraphics &&
     capabilities.mode === "local-managed" &&

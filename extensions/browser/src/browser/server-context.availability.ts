@@ -73,6 +73,7 @@ type AvailabilityDeps = {
 
 type AvailabilityOps = Pick<
   ProfileContext,
+  | "diagnoseCdpTransport"
   | "isHttpReachable"
   | "isTransportAvailable"
   | "isReachable"
@@ -204,6 +205,7 @@ export function createProfileAvailability({
         `${formatChromeCdpDiagnostic(diagnostic)}`,
     );
   };
+  const diagnoseCdpTransport: AvailabilityOps["diagnoseCdpTransport"] = describeCdpDiagnostic;
   const readCdpPages = async (timeoutMs: number | undefined, signal?: AbortSignal) => {
     const targets = await fetchJson<{ type: string; url: string }[]>(
       appendCdpPath(normalizeCdpHttpBaseForJsonEndpoints(profile.cdpUrl), "/json/list"),
@@ -757,6 +759,7 @@ export function createProfileAvailability({
   };
 
   return {
+    diagnoseCdpTransport,
     isHttpReachable,
     isTransportAvailable,
     isReachable,
