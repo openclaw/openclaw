@@ -59,6 +59,9 @@ describe("plugin session-event boundary", () => {
       ...address,
       contextKey: "plugin:notice",
       deliveryContext: { channel: "discord", to: "channel:123" },
+      groupSpace: "guild-1",
+      groupParentId: "parent-1",
+      groupChannel: "#general",
       abortSignal: new AbortController().signal,
       createIfMissing: true as const,
     };

@@ -1,7 +1,14 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
+import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { buildSessionEventContext, prepareSessionEventContext } from "./session-event-context.js";
 
 it("keeps restart recovery intact for the agent and out of chat display", () => {
@@ -94,3 +101,38 @@ it.each([undefined, { version: 1 }, { version: 1, snapshot: null }])(
     ).rejects.toThrow("Restart recovery operator source");
   },
 );
+
+it("runs a channel event under the group policy of the conversation its producer named", () => {
+  const plugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: "discord" }),
+    groups: {
+      resolveToolPolicy: ({ groupId, groupSpace, groupParentId, groupChannel }) =>
+        groupId === "thread-1" &&
+        groupSpace === "guild-1" &&
+        groupParentId === "parent-1" &&
+        groupChannel === "#greetings"
+          ? { deny: ["exec"] }
+          : undefined,
+    },
+  };
+  setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+  onTestFinished(resetPluginRuntimeStateForTest);
+  const sessionKey = "agent:main:discord:channel:thread-1";
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey,
+    text: "A member came online.",
+    options: {
+      source: "plugin",
+      groupSpace: "guild-1",
+      groupParentId: "parent-1",
+      groupChannel: "#greetings",
+    },
+    occurrenceId: "presence-occurrence",
+    deliveryContext: { channel: "discord", to: "channel:thread-1", accountId: "default" },
+    target: { sessionId: "", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual({ deny: ["exec"] });
+});

@@ -99,6 +99,15 @@ keep the existing synchronous fallback.
     ownership across admission and effects. A reset or revoked target cannot be
     replaced silently with a new conversation.
 
+    A channel event that runs in a group conversation should pass the facts a
+    message turn in that conversation carries: `groupSpace` (for example the
+    guild or workspace id), `groupParentId` (the parent channel of a thread) and
+    `groupChannel` (the channel name). Your `groups.resolveToolPolicy` adapter
+    receives them, so the event turn runs under the same group tool policy as a
+    message. Omit them for events outside a group conversation. Hosts released
+    before these fields ignore them, so the event runs without the group policy
+    there.
+
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
     `createIfMissing: true`. Use `createIfMissing` only for authorized fresh

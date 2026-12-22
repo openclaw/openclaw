@@ -44,6 +44,9 @@ function enqueueSessionEvent(
     sessionKey: string;
     contextKey?: string;
     deliveryContext?: DeliveryContext;
+    groupSpace?: string;
+    groupParentId?: string;
+    groupChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
     /** Explicit fresh ingress may initialize an absent session after authorization. */
@@ -65,6 +68,9 @@ function enqueueSessionEvent(
     source: "plugin",
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,
+    groupSpace: options.groupSpace,
+    groupParentId: options.groupParentId,
+    groupChannel: options.groupChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
     createIfMissing: options.createIfMissing,

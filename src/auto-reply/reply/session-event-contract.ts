@@ -117,6 +117,10 @@ export type SessionEventOptions = {
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
   deliveryContext?: DeliveryContext;
+  /** Conversation scope the producer verified, read by channel group tool policy. */
+  groupSpace?: string;
+  groupParentId?: string;
+  groupChannel?: string;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
   /** Authorized fresh work may create an absent session; captured completions may not. */
