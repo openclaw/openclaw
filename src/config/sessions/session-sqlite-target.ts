@@ -11,6 +11,7 @@ import {
   createOpenClawAgentDatabasePathMatcher,
   isIncognitoOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.paths.js";
+import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
 import {
   listSqliteTargetCandidatePathsForSessionStorePath,
   parseSqliteTargetSuffixIndex,
@@ -71,6 +72,16 @@ export function readSessionStoreRegistryRows(
   return registry ?? listOpenClawRegisteredAgentDatabases({ env });
 }
 
+function needsNativeOwnerCheck(storePath: string, directoryId: string, agentId?: string) {
+  return Boolean(
+    agentId &&
+    normalizeAgentId(agentId) !== directoryId &&
+    storePath.endsWith(".sqlite") &&
+    directoryId !== LEGACY_IMPLICIT_AGENT_ID &&
+    !isReservedSystemAgentId(directoryId),
+  );
+}
+
 /** Resolve physical ownership before the transcript reader acquires database custody. */
 export async function prepareSqliteTargetFromSessionStorePath(
   storePath: string,
@@ -79,7 +90,10 @@ export async function prepareSqliteTargetFromSessionStorePath(
 ): Promise<ResolvedSqliteStoreTarget> {
   signal?.throwIfAborted();
   const unsuffixed = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
-  if (unsuffixed.agentId) {
+  if (
+    unsuffixed.agentId &&
+    !needsNativeOwnerCheck(storePath, unsuffixed.agentId, options.agentId)
+  ) {
     return unsuffixed;
   }
   const env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
@@ -300,6 +314,27 @@ export function resolveSqliteTargetFromSessionStorePath(
     return { agentId: requestedAgentId, path: unsuffixedTarget.path };
   }
   if (unsuffixedTarget.agentId) {
+    // Never redirect a logical sessions.json locator. An explicit historical SQLite
+    // file must agree with both the registry and its own schema before admission.
+    if (
+      requestedAgentId &&
+      needsNativeOwnerCheck(storePath, unsuffixedTarget.agentId, requestedAgentId)
+    ) {
+      const { registeredOwners } = resolvePersistedOwners(
+        unsuffixedTarget.path,
+        readSessionStoreRegistryRows(options.registeredDatabases, options.env, options.onReadError),
+        options.isSameDatabasePath ?? createOpenClawAgentDatabasePathMatcher(),
+        options,
+      );
+      if (
+        registeredOwners.length === 1 &&
+        registeredOwners[0] === requestedAgentId &&
+        resolveDatabaseOwner(unsuffixedTarget.path, options.readCandidates, options.onReadError) ===
+          requestedAgentId
+      ) {
+        return { agentId: requestedAgentId, path: unsuffixedTarget.path };
+      }
+    }
     return unsuffixedTarget;
   }
   if (unsuffixedTarget.shared) {

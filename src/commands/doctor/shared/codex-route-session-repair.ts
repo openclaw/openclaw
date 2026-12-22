@@ -19,10 +19,6 @@ import {
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
-import {
-  resolveAllAgentSessionStoreTargetsSync,
-  resolveConfiguredAgentDatabaseTargets,
-} from "../../../config/sessions/targets.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { readDeferredPluginMigrations } from "../../../infra/deferred-plugin-migrations.js";
@@ -36,7 +32,6 @@ import {
 import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-model-routes.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../../../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../../../sessions/model-overrides.js";
-import { createRetainedAgentDatabaseMatcher } from "../../../state/agent-deletion-discovery.js";
 import { isArtifactPreservingStateRead } from "../../../state/artifact-preserving-state-reads.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../../../state/openclaw-state-db-readonly.js";
 import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
@@ -63,6 +58,7 @@ import {
   resolveLegacyRuntimeModelProviderAlias,
 } from "./legacy-runtime-model-providers.js";
 import { createModelAliasCanonicalizer } from "./model-alias-canonicalization.js";
+import { resolveDoctorModelSessionTargets } from "./model-session-targets.js";
 import { rewriteRenamedSessionRoutes, type ProviderRename } from "./provider-rename.js";
 import type { SessionModelRetirement } from "./retired-model-ref-repair.js";
 import { createRetiredModelRefRepairResolver } from "./retired-model-ref-repair.js";
@@ -507,12 +503,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
   await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env });
   await prepareProviderModelPolicySurfaces();
   const pending = readDeferredPluginMigrations({ env });
-  const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
-    resolveConfiguredAgentDatabaseTargets(params.cfg, { env }),
-  );
-  const sessionTargets = resolveAllAgentSessionStoreTargetsSync(params.cfg, { env }).filter(
-    (target) => !isRetained(target.storePath, target.agentId),
-  );
+  const sessionTargets = resolveDoctorModelSessionTargets(params.cfg, env);
   const providerRenames = params.providerRenames;
   const resolveRetired =
     authProfileOnly || params.providerRenameOnly
@@ -556,11 +547,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
             : undefined,
         }
       : undefined;
-    const sessionScope = {
-      storePath: target.storePath,
-      agentId: target.agentId,
-      env,
-    };
+    const sessionScope = { ...target, env };
     const authProfileIdMap = params.providerRenameOnly
       ? undefined
       : resolveVerifiedSessionAuthProfileIdMap({
