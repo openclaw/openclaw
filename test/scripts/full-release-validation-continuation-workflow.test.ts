@@ -129,7 +129,7 @@ it("runs release tooling only from the trusted revision without persisted creden
         : "${{ github.sha }}";
     expect(checkout).toMatchObject({ ref, "persist-credentials": false });
     const sparseCheckout = checkout["sparse-checkout"];
-    if (sparseCheckout !== undefined) {
+    if (sparseCheckout !== undefined && entry.name !== "Checkout release state verifier") {
       assert(typeof sparseCheckout === "string");
       expect(sparseCheckout.split(/\s+/u)).toContain("scripts");
     }
@@ -487,7 +487,8 @@ describe("full release same-parent recovery workflow", () => {
               },
             },
           },
-          github: { workspace: "/workspace" },
+          github: { workspace: "/workspace", sha: "c".repeat(40) },
+          env: workflowJob("summary").env,
           inputs: { qualification_workflow_sha: verifierCheckedOut ? verifierSha : "" },
           fromJSON: JSON.parse,
           format: (pattern: string, value: string) => pattern.replace("{0}", value),
@@ -515,6 +516,16 @@ describe("full release same-parent recovery workflow", () => {
         expect(evaluate((checkout.with as Record<string, unknown>).ref), jobName).toBe(
           jobName === "watch" && !verifierCheckedOut ? "" : verifierSha,
         );
+        if (jobName === "summary") {
+          const controller = step(jobName, "Checkout release state verifier").with as Record<
+            string,
+            unknown
+          >;
+          expect(evaluate(controller.ref)).toBe("c".repeat(40));
+          expect(evaluate(controller["sparse-checkout"])).toBe(
+            verifierCheckedOut ? "scripts\n.github/actions/setup-pnpm-store-cache" : "",
+          );
+        }
         if (job.env?.RELEASE_STATE_SCRIPT) {
           expect(evaluate(job.env.RELEASE_STATE_SCRIPT), jobName).toBe(
             `${verifierRoot}/scripts/full-release-validation-state.mjs`,
