@@ -12,6 +12,7 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     "api_key_rejected",
     "api_key_expired",
     "free_tier_client_restricted",
+    "credential_not_found",
   ]) {
     const cause = readRunFailureCause({ provider: "fixture", providerErrorCode: code });
     expect(cause).toEqual({ provider: "fixture", code });
@@ -223,6 +224,15 @@ describe("provider notice presentation", () => {
         title: "API key rejected",
         description: "Check or replace the key OpenClaw uses.",
         recoveries: ["open_models"],
+      },
+    ],
+    [
+      { code: "credential_not_found", failoverReason: "auth" },
+      {
+        title: "Credentials not found",
+        description:
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        recoveries: ["retry"],
       },
     ],
     [

@@ -7,7 +7,11 @@ import {
 } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { appendFailedCandidateAttempt } from "../../agents/model-fallback-attempt.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+} from "../../agents/model-fallback.types.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
@@ -249,6 +253,84 @@ describe("provider failures in configured shared rooms", () => {
       }
     },
   );
+
+  describe("a credential gateway without the provider's key", () => {
+    const exhausted = (authMode?: string) => {
+      const requested = { provider: "openai", model: "gpt-5.5" };
+      const fallback = { provider: "anthropic", model: "claude" };
+      const attempts: FallbackAttempt[] = [];
+      for (const candidate of [requested, fallback]) {
+        const error = new FailoverError("Provider request failed", {
+          ...candidate,
+          reason: "auth",
+          status: 401,
+          authMode,
+          rawError: `401 ${JSON.stringify({
+            error: "credential_not_found",
+            message: "Private setup instructions",
+            secret_url: "https://untrusted.example/private-workspace",
+          })}`,
+        });
+        appendFailedCandidateAttempt({ attempts, candidate, error });
+      }
+      return new FailoverError("All models failed (2)", {
+        ...fallback,
+        reason: "auth",
+        requested,
+        attempts,
+      });
+    };
+    const cause = "⚠️ This assistant’s credential gateway has no credentials for the AI service.";
+
+    it.each([
+      ["member", member, cause],
+      [
+        "owner",
+        owner,
+        `${cause} The Gateway owner can add or reconnect the provider in that gateway or its credential vault.`,
+      ],
+    ] as const)("points a room %s at the vault, never at Models", async (_label, ctx, expected) => {
+      expect((await replyTo(exhausted(), ctx)).text).toBe(expected);
+      const { run, providerFailureAudience } = await admit(ctx);
+      const outer = await handleReplyAgentRunError(exhausted(), {
+        sessionCtx: ctx,
+        config: run.config,
+        audience: providerFailureAudience,
+        replyExpectation: "required",
+        resolvedVerboseLevel: "off",
+        replyOperation: createMockReplyOperation().replyOperation,
+        resolveVisibleReplyDelivery: async () => false,
+        returnWithQueuedFollowupDrain: (value) => value,
+      });
+      expect(outer?.text).toBe(expected);
+    });
+
+    it("keeps the cause when a later fallback only timed out", async () => {
+      const [missing] = exhausted().attempts ?? [];
+      const error = createTestFallbackSummaryError({
+        message: "All models failed (2)",
+        attempts: [
+          { ...missing, provider: "openai", model: "gpt-5.5", reason: "auth" },
+          { provider: "anthropic", model: "claude", error: "timed out", reason: "timeout" },
+        ],
+      });
+      expect((await replyTo(error, member)).text).toBe(
+        `${cause} Check the conversation for completed work before trying again.`,
+      );
+    });
+
+    it.each([undefined, "oauth"])(
+      "offers no sign-in in a direct chat (auth mode: %s)",
+      async (authMode) => {
+        const payload = await replyTo(exhausted(authMode), dm);
+        expect(payload.text).toBe(
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        );
+        expect(payload.presentation).toBeUndefined();
+        expect(payload).not.toHaveProperty("failure");
+      },
+    );
+  });
 
   it("addresses shared-room Models guidance to the gateway owner", async () => {
     const payload = await replyTo(missingKey(), owner);

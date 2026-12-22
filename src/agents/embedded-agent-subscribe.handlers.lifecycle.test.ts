@@ -190,6 +190,26 @@ describe("embedded lifecycle", () => {
     );
   });
 
+  it("reports a credential gateway's missing key to the live chat after its body was clipped", async () => {
+    const { ctx, onAgentEvent } = errorContext("401 status code (no body)", {
+      provider: "fixture",
+      model: "test-model",
+      errorCode: "no_service",
+    });
+    await handleAgentEnd(ctx);
+    expectEvent(
+      onAgentEvent,
+      expect.objectContaining({
+        error:
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        errorObservation: expect.objectContaining({
+          failoverReason: "auth",
+          providerErrorCode: "credential_not_found",
+        }),
+      }),
+    );
+  });
+
   it("sanitizes model and provider console control characters", async () => {
     const { ctx } = errorContext("connection refused", {
       provider: "anthropic\u009b\u001b]8;;https://evil.test\u0007",

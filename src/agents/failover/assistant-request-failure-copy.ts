@@ -121,7 +121,13 @@ export function renderContextOverflowReplyCopy(params: {
 }
 
 export function renderSharedProviderFailureCopy(params: {
-  reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
+  reason:
+    | FailoverReason
+    | "missing_auth"
+    | "expired_key"
+    | "gateway_credential"
+    | "login_refresh"
+    | undefined;
   owner: boolean;
   retryAt?: string;
   checkWork?: boolean;
@@ -146,6 +152,12 @@ export function renderSharedProviderFailureCopy(params: {
       cause = "The key this assistant uses for the AI service has expired.";
       action = owner
         ? "The Gateway owner can replace the expired key for this connection."
+        : undefined;
+      break;
+    case "gateway_credential":
+      cause = "This assistant’s credential gateway has no credentials for the AI service.";
+      action = owner
+        ? "The Gateway owner can add or reconnect the provider in that gateway or its credential vault."
         : undefined;
       break;
     case "login_refresh":

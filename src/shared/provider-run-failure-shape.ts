@@ -1,8 +1,10 @@
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
+export const GATEWAY_CREDENTIAL_ERROR_CODE = "credential_not_found";
 const OVERRIDE_CODES = [
   API_KEY_EXPIRED_ERROR_CODE,
   "api_key_rejected",
   "free_tier_client_restricted",
+  GATEWAY_CREDENTIAL_ERROR_CODE,
   "item_conflict",
   "persistent_chain_lost",
 ] as const;

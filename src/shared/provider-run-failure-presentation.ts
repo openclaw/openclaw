@@ -5,12 +5,15 @@ import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
+  GATEWAY_CREDENTIAL_ERROR_TITLE,
+  GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import bundledProviderNames from "./provider-names.generated.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
+  GATEWAY_CREDENTIAL_ERROR_CODE,
   PROVIDER_MODELS_TITLES,
   readProviderModelsTitle,
   readStoredRequestFailureId,
@@ -205,6 +208,13 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
+  },
+  [GATEWAY_CREDENTIAL_ERROR_CODE]: {
+    title: "Credentials not found",
+    description: `${GATEWAY_CREDENTIAL_ERROR_TITLE} ${GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE}`,
+    legacyTitle: GATEWAY_CREDENTIAL_ERROR_TITLE,
+    legacyDescription: GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE,
+    recoveries: ["retry"],
   },
   persistent_chain_lost: {
     title: "Persistent lost the response chain",

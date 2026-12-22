@@ -164,12 +164,6 @@ export function formatAssistantErrorText(
   if (classifiedFacts.storageFailure) {
     return renderAssistantRequestFailureCopy(classifiedFacts);
   }
-  const credentialCopy =
-    formatGatewayCredentialError(msg.errorBody ?? raw, msg.errorCode) ??
-    formatGatewayCredentialError(raw, msg.errorType);
-  if (credentialCopy) {
-    return credentialCopy;
-  }
   const {
     reason: failoverReason,
     status: formatStatus,

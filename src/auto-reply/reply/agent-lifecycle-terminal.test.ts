@@ -149,6 +149,29 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     });
   });
 
+  it.each(["credential_not_found", "no_service", "not_in_session"])(
+    "projects one public code for a credential gateway's %s",
+    (label) => {
+      const terminal = createTerminal();
+      terminal.emit(
+        "error",
+        new FailoverError("Could not finish", {
+          provider: "fixture",
+          model: "test-model",
+          reason: "auth",
+          status: 401,
+          rawError: `401 {"error":"${label}","message":"Private setup instructions"}`,
+        }),
+      );
+      const { errorObservation } = emitted().data;
+      expect(errorObservation).toMatchObject({
+        failoverReason: "auth",
+        providerErrorCode: "credential_not_found",
+      });
+      expect(JSON.stringify(errorObservation)).not.toContain("Private");
+    },
+  );
+
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};
     const terminal = await runWithAgentWorkspaceReadiness(

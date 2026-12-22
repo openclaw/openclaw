@@ -16,6 +16,7 @@ import {
   parseApiErrorInfo,
   parseApiErrorPayload,
 } from "../../shared/assistant-error-format.js";
+import { GATEWAY_CREDENTIAL_ERROR_CODE } from "../../shared/provider-run-failure-shape.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -445,7 +446,7 @@ export function resolveProviderRequestFailureCopy(params: {
 }) {
   const credentialCopy = formatGatewayCredentialError(params.rawError, params.code);
   if (credentialCopy) {
-    return { code: "credential_not_found", userMessage: credentialCopy };
+    return { code: GATEWAY_CREDENTIAL_ERROR_CODE, userMessage: credentialCopy };
   }
   const code = resolveProviderRequestFailureCode(params);
   if (!code) {

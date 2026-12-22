@@ -333,6 +333,10 @@ export function parseApiErrorInfo(raw?: string) {
   };
 }
 
+export const GATEWAY_CREDENTIAL_ERROR_TITLE =
+  "The credential gateway couldn't find credentials for this model provider.";
+export const GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE =
+  "Add or reconnect the provider in your gateway or credential vault, then try again.";
 // Machine labels a credential gateway answers with, in place of the provider's
 // auth failure, when it holds nothing to add to the request.
 const GATEWAY_CREDENTIAL_ERROR_LABELS = new Set([
@@ -345,17 +349,20 @@ function isGatewayCredentialErrorLabel(value: unknown): boolean {
   return typeof value === "string" && GATEWAY_CREDENTIAL_ERROR_LABELS.has(value);
 }
 
+export function isGatewayCredentialError(raw?: string, code?: unknown): boolean {
+  const response = raw ? extractErrorHttpStatus(raw) : null;
+  const info = parseApiErrorInfo(response?.rest ?? raw);
+  return [code, info?.code, info?.type].some(isGatewayCredentialErrorLabel);
+}
+
 /**
  * Gateway-owned credentials cannot be repaired by changing an OpenClaw login.
  * Never project the gateway's instructions, host, or setup URL into display copy.
  */
 export function formatGatewayCredentialError(raw?: string, code?: unknown): string | undefined {
-  const response = raw ? extractErrorHttpStatus(raw) : null;
-  const info = parseApiErrorInfo(response?.rest ?? raw);
-  if (![code, info?.code, info?.type].some(isGatewayCredentialErrorLabel)) {
-    return undefined;
-  }
-  return "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+  return isGatewayCredentialError(raw, code)
+    ? `${GATEWAY_CREDENTIAL_ERROR_TITLE} ${GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE}`
+    : undefined;
 }
 
 export function formatRawAssistantErrorForUi(raw?: string): string {
