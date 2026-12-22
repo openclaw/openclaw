@@ -26,6 +26,7 @@ import {
   holdSessionControllerSourceWithdrawal,
   abortSessionControllerInput,
   getExistingSessionControllerMailbox,
+  hasQueuedSessionControllerTurn,
   captureSessionControllerSourceSettlement,
   beginSessionControllerSourceInjection,
   claimSessionControllerTask,
@@ -37,6 +38,7 @@ import {
   getSessionControllerEntryForOperation,
 } from "./session-controller.state.js";
 import { captureSessionTarget } from "./session-controller.target.js";
+import { onSessionLifecycleEvent } from "./session-lifecycle-events.js";
 const key = "agent:mailbox:test";
 const ownedInjections: ReturnType<typeof beginSessionControllerSourceInjection>[] = [];
 const ownedInputs: ReturnType<typeof reserveSessionControllerSource>[] = [];
@@ -136,6 +138,38 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("publishes runnable turns through settlement, not unbound injections", async () => {
+    const run = source("steer");
+    const target = captureSessionTarget({
+      storeScope: "store",
+      sessionKey: key,
+      incarnation: run.run.sessionId,
+    });
+    const queued = () => hasQueuedSessionControllerTurn(key, target);
+    const states: boolean[] = [];
+    const stop = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === key && event.reason === "mailbox") {
+        states.push(queued());
+      }
+    });
+    try {
+      const input = reserveSource({ target });
+      bindSessionControllerSource(input, run);
+      const steer = inject(input);
+      expect.soft(queued()).toBe(false);
+      steer.finish(false);
+      await settleInputs(input);
+      expect(states).toEqual([]);
+      const direct = reserveSource({ target });
+      const claim = await claimSessionControllerTask(direct, () => {});
+      expect(queued()).toBe(true);
+      await releaseClaim(claim);
+      expect(states).toEqual([true, false]);
+    } finally {
+      stop();
+    }
+  });
+
   it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
     const active = activeOperation("publishing");
     const released = createDeferredCore();

@@ -76,6 +76,7 @@ import {
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { sendWebPushTest } from "../web-push-authority.js";
 
+// mock-isolation: Supply delivery outcomes without loading real pairing and push state.
 vi.mock("../web-push-authority.js", () => ({ sendWebPushTest: vi.fn() }));
 
 type ApnsPushResult = Awaited<ReturnType<typeof sendApnsAlert>>;

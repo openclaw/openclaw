@@ -126,7 +126,7 @@ export function createPageState(
   const presentedFields = {
     settings,
     inlineCommandPresentation: page.inlineCommandPresentation,
-    chatSessionCommandCatalog: undefined as ChatPageHost["chatSessionCommandCatalog"],
+    chatSessionCommandCatalog: undefined,
     assistantName: assistantIdentity.name,
     assistantAvatar: assistantIdentity.avatar,
     assistantAvatarStatus: assistantIdentity.avatarStatus ?? null,
