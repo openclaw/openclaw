@@ -15,7 +15,6 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
-  assertOpenClawAgentDatabaseIdentity,
   isOpenClawAgentDatabasePathCurrent,
   readOpenClawAgentDatabaseIdentity,
 } from "../../state/openclaw-agent-db-identity.js";
@@ -24,14 +23,12 @@ import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { SessionMetadataUnavailableError } from "../../state/session-metadata-unavailable-error.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { readSessionActivitySummary } from "./activity-summary.js";
 import { resolveSessionLifecycleTimestampsWithHeader } from "./lifecycle-timestamps.js";
 import { hasPendingSessionTranscriptArchives } from "./session-accessor.sqlite-archive-store-kernel.js";
 import { readSessionCreationSnapshotInDatabase } from "./session-accessor.sqlite-creation-read.js";
 import { readExactSessionEntryCandidatesInDatabase } from "./session-accessor.sqlite-entry-cache.js";
 import { readExactSessionEntryFactsInDatabase } from "./session-accessor.sqlite-entry-facts.worker.js";
-import { listSqliteSessionEntriesFromDatabase } from "./session-accessor.sqlite-entry-list.read.js";
 import {
   prepareExactSessionEntryRowReads,
   readExactSessionEntryRow,
@@ -40,7 +37,6 @@ import {
 } from "./session-accessor.sqlite-entry-read.js";
 import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
 import { participantRecordsBySessionKey } from "./session-accessor.sqlite-participant-projection.js";
-import { resolveSqliteScope } from "./session-accessor.sqlite-read-scope.js";
 import { readSessionEntryReplacementState } from "./session-accessor.sqlite-replacement-read.js";
 import { readTranscriptHeaderFromDatabase } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
@@ -63,55 +59,13 @@ import type {
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
 import { readSessionSourceChecks } from "./session-source-predicate.worker.js";
-import type { SessionStoreProjectionWorkerInput } from "./session-store-projection.types.js";
 import { readSessionEntryTranscriptFacts } from "./session-transcript-anchor-read.kernel.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionRowFactsWorkerInput,
   type SessionRowFactsWorkerResult,
-  type SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
-
-/** Hydrate a newly admitted resident store using the projection lane's native reader. */
-export function readSessionStoreProjection(
-  request: SessionStoreProjectionWorkerInput,
-): SessionTranscriptWorkerValues["session-store-projection"] {
-  const env = cloneEnvWithPlatformSemantics(request.env);
-  const scope = {
-    agentId: request.database.agentId,
-    databaseAgentId: request.database.agentId,
-    storePath: request.database.path,
-    projection: "list" as const,
-    clone: false,
-    env,
-  };
-  const result = withOpenClawAgentDatabaseReadOnly(
-    (database) => {
-      assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
-      const source = readOpenClawAgentDatabaseIdentity(database);
-      if (typeof source.identity !== "string") {
-        throw new Error("Resident session projection requires a durable store");
-      }
-      const entries = listSqliteSessionEntriesFromDatabase(
-        database,
-        resolveSqliteScope({ ...scope, sessionKey: "" }),
-        scope,
-        { deferParticipants: true },
-      );
-      return {
-        entries,
-        source: {
-          identity: source.identity,
-          birthtime: source.birthtime,
-          filename: source.filename,
-        },
-      };
-    },
-    { ...request.database, env },
-  );
-  return { kind: "session-store-projection", ...(result.found ? result.value : { entries: [] }) };
-}
 
 function selectsChildEntries(
   request: SessionExactEntriesWorkerInput,

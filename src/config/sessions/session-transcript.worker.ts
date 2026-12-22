@@ -1,11 +1,4 @@
-import { channel as diagnosticsChannel } from "node:diagnostics_channel";
-import { getHeapStatistics } from "node:v8";
-import { workerData } from "node:worker_threads";
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
-import {
-  installDatabaseEngineSelection,
-  type DatabaseEngineSelection,
-} from "../../infra/database-engine/context.js";
 import type {
   UsageCostWorkerInput,
   UsageCostWorkerReply,
@@ -20,6 +13,7 @@ import {
   withHistoryDatabase,
   pruneClosedHistoryDatabaseScopes,
 } from "./session-transcript-worker-scopes.js";
+import { publishTranscriptWorkerPressure } from "./session-transcript-worker-startup.js";
 import type {
   SessionTranscriptWorkerRequest,
   SessionTranscriptWorkerReply,
@@ -28,24 +22,12 @@ import type {
 
 type TranscriptReply = SessionTranscriptWorkerReply<keyof SessionTranscriptWorkerValues>;
 
-const startup: { databaseEngineSelection?: DatabaseEngineSelection } | undefined = workerData;
-if (startup?.databaseEngineSelection) {
-  installDatabaseEngineSelection(startup.databaseEngineSelection);
-}
-
 let releaseReadValidation:
   | typeof import("../../state/openclaw-agent-db-validation-cache.js").releaseOpenClawAgentDatabaseReadValidation
   | undefined;
-const memoryPressure = diagnosticsChannel("openclaw.memory.critical");
-
 serveOwnedWorkerTasks(
   async (input, channel, control): Promise<TranscriptReply | UsageCostWorkerReply> => {
-    // Pressure stays inside this isolate and drops decoded caches before the next snapshot.
-    // Bun's compatibility probe walks the heap instead of describing a V8 allocation limit.
-    const heap = process.versions.bun ? undefined : getHeapStatistics();
-    if (heap && heap.used_heap_size >= heap.heap_size_limit * 0.8) {
-      memoryPressure.publish(undefined);
-    }
+    publishTranscriptWorkerPressure();
     // Install cleanup before this worker can acquire either a cached or explicit reader.
     releaseReadValidation ??= (await import("../../state/openclaw-agent-db-validation-cache.js"))
       .releaseOpenClawAgentDatabaseReadValidation;
@@ -399,8 +381,18 @@ serveOwnedWorkerTasks(
         };
       }
       if (request.kind === "session-store-projection") {
-        const { readSessionStoreProjection } = await import("./session-entry-read.worker.js");
-        return readSessionStoreProjection(request);
+        if (!channel) {
+          throw new Error("Session store projection requires its host channel");
+        }
+        const { readSessionStoreProjection } = await import("./session-entry-list.worker.js");
+        return readSessionStoreProjection(
+          request,
+          async (entries) => {
+            const response = await channel.request(entries);
+            response.consumed();
+          },
+          control,
+        );
       }
       if (request.kind === "session-store-summary") {
         const { readSessionStoreSummaryReadOnly } =

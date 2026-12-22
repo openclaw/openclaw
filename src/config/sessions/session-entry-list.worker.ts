@@ -1,22 +1,45 @@
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
+import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
-import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import {
+  assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
+} from "../../state/openclaw-agent-db-identity.js";
+import {
+  retainOpenClawAgentDatabaseReadOnly,
+  withOpenClawAgentDatabaseReadOnly,
+} from "../../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
+import { isInternalSessionEffectsKey } from "./internal-session-key.js";
+import { validateDeliveryCanonicalSessionEntry } from "./session-accessor.sqlite-entry-read.js";
 import {
   cacheValidityTokensEqual,
   readSessionEntryCacheValidityToken,
 } from "./session-accessor.sqlite-entry-revision.js";
 import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
-import { readWithCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
+import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
+import type { SessionEntrySummary } from "./session-accessor.types.js";
+import {
+  assertCanonicalSqliteSessionKeysCurrent,
+  readWithCanonicalSessionReaderContinuation,
+} from "./session-canonical-key.js";
 import { captureSessionEntryReadSource } from "./session-entry-read-source.js";
 import type {
   SessionEntryListWorkerInput,
   SessionEntryListWorkerResult,
 } from "./session-entry-read.types.js";
+import type {
+  SessionStoreProjectionWorkerInput,
+  SessionStoreProjectionWorkerResult,
+} from "./session-store-projection.types.js";
 
 /** Cleanup selects identity columns before materializing metadata in the same worker snapshot. */
 export async function readSessionEntryList(
@@ -129,4 +152,72 @@ export async function readSessionEntryList(
     ...(scope.expiredCronRuns ? { nextCronRunUpdatedAt } : {}),
     ...(scope.cronRetention ? { nextCronRunSessionKey } : {}),
   };
+}
+
+export function readSessionStoreProjection(
+  request: SessionStoreProjectionWorkerInput,
+  sendPage: (entries: SessionEntrySummary[]) => Promise<void>,
+  control: WorkerTaskControl,
+): Promise<SessionStoreProjectionWorkerResult> {
+  return control.runNativeSection(async () => {
+    const { agentId, path } = request.database;
+    const env = cloneEnvWithPlatformSemantics(request.env);
+    const retained = retainOpenClawAgentDatabaseReadOnly({ agentId, path, env });
+    if (!retained.found) {
+      return { kind: "session-store-projection" };
+    }
+    const { database, claim } = retained;
+    try {
+      assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
+      const { identity, birthtime, filename } = readOpenClawAgentDatabaseIdentity(database);
+      if (typeof identity !== "string") {
+        throw new Error("Resident session projection requires a durable store");
+      }
+      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      try {
+        assertCanonicalSqliteSessionKeysCurrent(database);
+        const rows = selectSessionEntryRows(database, "list")
+          .select(["current_session_id", "updated_at"])
+          .orderBy("session_key")
+          .limit(128);
+        let after: string | undefined;
+        for (;;) {
+          control.throwIfCancelled();
+          const page = after === undefined ? rows : rows.where("session_key", ">", after);
+          const entries: SessionEntrySummary[] = [];
+          let bytes = 0;
+          let count = 0;
+          for (const row of iterateSqliteQuerySync(database.db, page)) {
+            // A single large row must still advance the cursor.
+            bytes += Buffer.byteLength(row.entry_json);
+            if (count && bytes > 1024 * 1024) {
+              break;
+            }
+            count++;
+            after = row.session_key;
+            if (isInternalSessionEffectsKey(row.session_key)) {
+              continue;
+            }
+            const entry = parseSessionEntryJson(row, "list");
+            if (entry) {
+              validateDeliveryCanonicalSessionEntry(row.session_key, entry);
+              entries.push({ sessionKey: row.session_key, entry });
+            }
+          }
+          if (entries.length) {
+            await sendPage(entries);
+          }
+          if (!count) {
+            break;
+          }
+        }
+        claim.assertCurrent();
+      } finally {
+        snapshot.close();
+      }
+      return { kind: "session-store-projection", source: { identity, birthtime, filename } };
+    } finally {
+      claim.release();
+    }
+  });
 }

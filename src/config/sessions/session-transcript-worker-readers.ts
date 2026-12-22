@@ -1,4 +1,5 @@
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -81,6 +82,20 @@ function shareSummaryRowStrings<T extends { entries: SessionEntrySummary[] }>(va
 }
 
 /** Share stateless methods; each retained read keeps its own admission runner. */
+function isSessionStoreProjectionPage(value: unknown): value is SessionEntrySummary[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        typeof row.sessionKey === "string" &&
+        isRecord(row.entry) &&
+        typeof row.entry.sessionId === "string" &&
+        typeof row.entry.updatedAt === "number",
+    )
+  );
+}
+
 export function createSessionHistoryWorkerReaders(
   runRequest: SessionHistoryWorkerRequestRunner,
 ): Readers {
@@ -500,10 +515,22 @@ const readers: Readers & ThisType<ReaderContext> = {
       shareSummaryRowStrings,
     );
   },
-  readStoreProjection: reader(
-    (input) => ({ kind: "session-store-projection", ...input }),
-    shareSummaryRowStrings,
-  ),
+  async readStoreProjection(input, signal) {
+    const captured = { ...input, env: { ...input.env } };
+    const entries: SessionEntrySummary[] = [];
+    return this.runRequest(
+      () => ({ kind: "session-store-projection", ...captured }),
+      JSON.stringify(captured).length * 2,
+      (value) => shareSummaryRowStrings({ ...value, entries }),
+      signal,
+      (page) => {
+        if (!isSessionStoreProjectionPage(page)) {
+          throw new Error("Invalid session store projection page");
+        }
+        entries.push(...page);
+      },
+    );
+  },
   readStoreSummary: reader(
     (input) => ({ kind: "session-store-summary", ...input }),
     (value) => value.summary,

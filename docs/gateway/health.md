@@ -169,8 +169,9 @@ The HTTP listener opens before the initial session projection is complete. Durin
 that build, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
 pending. Other HTTP requests and WebSocket upgrades wait for the complete
 roster metadata before authentication and routing; they never see a partial roster.
-Discovery and remote-skill listeners run alongside projection preparation. The
-initial fleet-wide skills scan runs in tracked maintenance after readiness;
+The session worker pages through each store's roster metadata in one database
+snapshot. Discovery and remote-skill listeners run alongside projection
+preparation. The initial fleet-wide skills scan runs in tracked maintenance after readiness;
 on-demand skill reads still prepare the requested workspace. Readiness
 also waits for the reply and WebSocket connection modules to load, so immediate
 connections and first turns reuse the prepared runtime.

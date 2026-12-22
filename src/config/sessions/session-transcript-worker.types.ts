@@ -64,7 +64,7 @@ import type {
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
+import type { SessionEntrySummary, SessionTranscriptReadScope } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type {
   SessionPreparedCompactionInput,
@@ -657,7 +657,10 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       signal?: AbortSignal,
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
-    readStoreProjection: SessionHistoryReader<"session-store-projection">;
+    readStoreProjection: (
+      input: Omit<SessionStoreProjectionWorkerInput, "kind" | "database">,
+      signal?: AbortSignal,
+    ) => Promise<SessionStoreProjectionWorkerResult & { entries: SessionEntrySummary[] }>;
     readEntries: (
       scope: SessionEntryListWorkerInput["scope"],
       continuation?: CanonicalSessionReaderContinuation,
