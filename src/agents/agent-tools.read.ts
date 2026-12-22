@@ -17,6 +17,7 @@ import {
 import {
   createSandboxMutationOperations,
   createSandboxReadOperations,
+  sandboxDocs,
 } from "./agent-tools.read.operations.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { assertSandboxPathWithinAnyRoot } from "./agent-tools.workspace-roots.js";
@@ -668,14 +669,20 @@ export function createOpenClawReadTool(
         typeof normalizedRecord?.path === "string" ? normalizedRecord.path : "<unknown>";
       const implicitlyOptional =
         normalizedRecord?.optional === undefined && isDailyMemoryReadPath(filePath);
+      const maxBytes = resolveAdaptiveReadMaxBytes(options);
       const result = await executeReadWithAdaptivePaging({
-        base,
+        base:
+          options?.bridge && filePath.startsWith("openclaw-docs://")
+            ? eraseSessionFileTool(
+                createReadTool("/", { operations: sandboxDocs, maxBytes, modelBudget }),
+              )
+            : base,
         toolCallId,
         args: implicitlyOptional
           ? { ...normalizedRecord, optional: true }
           : (normalizedRecord ?? {}),
         signal,
-        maxBytes: resolveAdaptiveReadMaxBytes(options),
+        maxBytes,
         modelBudget,
       });
       const normalizedResult = await normalizeReadImageResult(result, filePath);
