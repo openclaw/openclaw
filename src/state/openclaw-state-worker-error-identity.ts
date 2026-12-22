@@ -20,7 +20,7 @@ import {
   SqliteTranscriptMutationConflictError,
 } from "../config/sessions/session-mutation-conflict-error.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
-import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-unavailable.js";
 import { SessionTranscriptReadFenceError } from "../config/sessions/session-transcript-read-fence-error.js";
 import {
   parseTranscriptAppendRefusal,

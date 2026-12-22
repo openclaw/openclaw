@@ -16,8 +16,8 @@ import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import { transcriptEventContextEligibility } from "../../config/sessions/session-transcript-projection-append.js";
-import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { recoverSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-recovery.js";
+import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
@@ -186,9 +186,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             canonical.type === "message" &&
             committed.result?.appended &&
             this.boundedContextLimits &&
-            isSessionTranscriptProjectionUnavailableError(failure) &&
-            failure.reason === "rebuilding" &&
-            failure.sessionId === sessionId &&
+            isRebuildingSessionTranscript(failure, target) &&
             !this.hasNewerPublishedTranscriptView(committed.committedVersion)
           ) {
             const signal = AbortSignal.timeout(3_000);

@@ -6,7 +6,7 @@ import { McpOAuthStoreCorruptionError } from "../agents/mcp-oauth-store-error.js
 import { SandboxStateOwnerRequiredError } from "../agents/sandbox/state-owner-path.js";
 import { WorktreeRemovalContentionError } from "../agents/worktrees/errors.js";
 import { SqliteTranscriptMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
-import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-unavailable.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   type TranscriptAppendRefusal,
