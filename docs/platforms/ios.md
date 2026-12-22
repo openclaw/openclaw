@@ -287,6 +287,8 @@ Official iOS builds send push through an external relay, so the Gateway never re
 
 Install the official app and pair it. It registers for push by itself. Use `push.test` to check it. Connecting to a different Gateway registers again.
 
+After `410 Unregistered`, reopen the iOS app with notifications enabled. Until it restarts, the Gateway offers at most one automatic renewal for that pairing and account. Verify delivery on the phone with `push.test`; registration alone is not proof.
+
 Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The build-time variable `OPENCLAW_PUSH_RELAY_BASE_URL` affects only local and sandbox iOS builds.
 
 ## Authentication and trust flow
