@@ -2191,7 +2191,6 @@ describe("ci workflow guards", () => {
       false,
     );
     expect(ratchet.env.CHECKOUT_BASE_SHA).toBe("${{ needs.preflight.outputs.diff_base_revision }}");
-    expect(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA).toBe(ratchet.env.CHECKOUT_BASE_SHA);
     for (const selected of ["true", "false"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "in_progress"]) {
         for (const nodeSelected of ["true", "false"]) {
@@ -2229,6 +2228,20 @@ describe("ci workflow guards", () => {
         ).status,
       ).toBe(1);
     }
+  });
+
+  it("compares release candidate docs with their checkout ancestor when planning uses a merge tree", () => {
+    const workflow = readCiWorkflow();
+    const context = {
+      ...planningContext("workflow_dispatch"),
+      preflightOutputs: {
+        diff_base_revision: "a".repeat(40),
+        checkout_base_revision: "b".repeat(40),
+      },
+    };
+    expect(
+      evaluateWorkflowExpression(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA, context),
+    ).toBe("b".repeat(40));
   });
 
   it("runs all baseline ratchets against the exact tested tree", () => {
