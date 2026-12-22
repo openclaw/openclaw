@@ -552,6 +552,19 @@ is missing. Unrelated entries do not block backups merely by being present.
 Finish or abort any ongoing Git merge, rebase, cherry-pick, or revert before
 creating a backup; backup commits must not conclude an operator's Git operation.
 
+Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
+directly and cannot use LFS pointers. For paths that match an LFS rule, creation
+checks that Git stages the original bytes. A pointer, another change to the
+data, or a missing or failed required driver stops creation before files are
+replaced. An optional clean command can fail without blocking a backup if Git
+preserves the original bytes. Unrelated rules can stay in place.
+
+Edit or override the matching rule in the working tree, or use a separate
+backup repository. If you delete a committed `.gitattributes` file, commit its
+deletion before retrying. Staging the deletion alone leaves the rule visible
+in the private index OpenClaw builds from `HEAD`. Create and verify a new backup
+after changing the rule.
+
 Verification and restore, including of older refs, read only the manifest,
 schema, and declared table files. Extra files are ignored and never become
 database content. Missing or non-regular declared artifacts still fail, as do
