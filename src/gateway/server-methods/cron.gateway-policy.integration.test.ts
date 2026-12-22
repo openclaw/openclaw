@@ -2,6 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   createTestAdmittedRunContext,
   createTestOperatorAuthority,
 } from "../../agents/admitted-run-context.test-support.js";
@@ -29,6 +33,7 @@ import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import type { CronAddOptions } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -2005,6 +2010,60 @@ it.each(["on-exit", "stream"] as const)(
         expect.soft(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe("openai:work");
         expect.soft(saved.operatorSource).toEqual(before.operatorSource);
       }
+    });
+  },
+);
+
+it.each(["form echo", "model only", "CLI with schedule"] as const)(
+  "preserves explicit legacy account selection for %s",
+  async (mode) => {
+    await withSharedOwner(async ({ cron, context, admin, call, readJobs, source }) => {
+      const model = "openai/gpt-5";
+      const created = await cron.add(
+        { ...jobInput, payload: { kind: "agentTurn", message: "Read notes", model } },
+        ownedBy("gateway-owner", source),
+      );
+      const job = structuredClone(expectDefined(cron.getJob(created.id), "legacy pinned job"));
+      job.inferenceBinding = { provider: "openai", profileId: "openai:work", source: "user" };
+      job.operatorSource = {
+        source,
+        executionRevision: resolveCronOperatorExecutionRevision(job),
+      };
+      await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+      await cron.status();
+      const client =
+        mode === "CLI with schedule"
+          ? {
+              ...admin,
+              connect: {
+                ...admin.connect,
+                client: {
+                  ...admin.connect.client,
+                  id: GATEWAY_CLIENT_NAMES.CLI,
+                  mode: GATEWAY_CLIENT_MODES.CLI,
+                },
+              },
+            }
+          : admin;
+      const patch: CronJobPatch =
+        mode === "form echo"
+          ? { payload: job.payload, schedule: { kind: "every", everyMs: 7_200_000 } }
+          : {
+              payload: { kind: "agentTurn", model },
+              ...(mode === "CLI with schedule"
+                ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } }
+                : {}),
+            };
+      const response = await call(client, "cron.update", { id: job.id, patch });
+      expect(response[0], response[2]?.message).toBe(true);
+      const saved = expectDefined((await readJobs()).jobs[0], "updated legacy job");
+      expect(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe(
+        mode === "form echo" ? "openai:work" : undefined,
+      );
+      expect(saved.operatorSource).toBeDefined();
+      expect(saved.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(saved),
+      );
     });
   },
 );

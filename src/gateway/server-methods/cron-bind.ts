@@ -175,6 +175,8 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
           ...(capture.operatorSource
             ? {
                 operatorSource: capture.operatorSource,
+                operatorSourceCaptured: true,
+                directGatewayCapture: capture.directGatewayCapture,
                 operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
                   ...job,
                   sourceConversation,

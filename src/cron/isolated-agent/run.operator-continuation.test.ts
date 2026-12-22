@@ -291,7 +291,9 @@ it.each([
       isWebchatConnect: () => false,
       respond,
     });
-    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[0]).toBe(false);
+    expect(respond.mock.calls[0]?.[2]?.message).toContain("original requester");
+    expect((await fixture.read())[0]).toEqual(stored);
   };
   try {
     const createRun = () =>
@@ -520,9 +522,7 @@ it.each([
           ? "Land the refreshed reviewed PR"
           : recurring
             ? "CI passed"
-            : managerRename
-              ? "Manager-authored instructions"
-              : "Manager replacement payload",
+            : "Inspect and land the reviewed PR",
       );
     }
     const admitted = await expectDefined(params.preparedRunAdmission, "scheduled admission").admit(
@@ -769,8 +769,8 @@ it.each([
       return;
     }
     if (managerRename || captureRace) {
-      expect(admittedOperator).toBe(false);
-      expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
+      expect(admittedOperator).toBe(true);
+      expect((await fixture.read())[0]?.operatorSource?.source).toEqual(job.operatorSource?.source);
     }
     if (memberForeign) {
       expect(reads).toBe(0);
@@ -778,12 +778,7 @@ it.each([
       expect(merged).toBe(false);
       return;
     }
-    if (
-      scenario === "legacy attribution" ||
-      scenario === "foreign target" ||
-      managerRename ||
-      captureRace
-    ) {
+    if (scenario === "legacy attribution" || scenario === "foreign target") {
       // #218407 (bc30a9e8): inspect needs session write; merge still needs operator write.
       expect(reads).toBe(1);
       expect(results).toHaveLength(1);
@@ -927,6 +922,8 @@ it.each([
         scenario === "session edited" ||
         scenario === "session replaced" ||
         ownerEdit ||
+        managerRename ||
+        captureRace ||
         recurring
       ) {
         expect(rejected).toBeUndefined();
@@ -980,6 +977,8 @@ it.each([
       !roleDefinitionEdited &&
       scenario !== "session replaced" &&
       !ownerEdit &&
+      !managerRename &&
+      !captureRace &&
       !recurring &&
       scenario !== "role revoked during merge"
     ) {

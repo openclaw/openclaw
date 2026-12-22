@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateCronGetParams,
@@ -231,6 +235,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? patch.payload.model
         : undefined;
     const accountOnly = accountModel !== undefined;
+    const clearsInferenceBinding =
+      accountOnly ||
+      (patch.payload?.kind === "agentTurn" &&
+        Object.hasOwn(patch.payload, "model") &&
+        ((client?.connect.client.id === GATEWAY_CLIENT_NAMES.CLI &&
+          client.connect.client.mode === GATEWAY_CLIENT_MODES.CLI) ||
+          (singleField && Object.keys(patch.payload).length === 2)));
     if (accountOnly && splitTrailingAuthProfile(accountModel).profile) {
       respondInvalidCronParams(
         respond,
@@ -393,6 +404,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
+      if (clearsInferenceBinding) {
+        delete nextJob.inferenceBinding;
+      }
       if (
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
         !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
@@ -734,7 +748,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           }
         : {}),
       ...toolOptions,
-      ...(accountOnly ? { inferenceBinding: null } : {}),
+      ...(clearsInferenceBinding ? { inferenceBinding: null } : {}),
       commitGuard,
       ...(capture ? { captureRuntimeAuthority: capture.captureRuntimeAuthority } : {}),
     };
