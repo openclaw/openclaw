@@ -226,17 +226,10 @@ function resolveCurrentRuntime(runtimeDirectory) {
 }
 
 function assertCompatibleSchemas(previous, candidate) {
-  const before = previous.openclaw?.schemaVersions;
-  const after = candidate.openclaw?.schemaVersions;
-  if (
-    !before ||
-    !after ||
-    !Number.isInteger(before.state) ||
-    !Number.isInteger(before.agent) ||
-    before.state !== after.state ||
-    before.agent !== after.agent
-  ) {
-    throw new Error("Automatic node activation cannot change database schema versions.");
+  const before = previous.openclaw?.schemaVersions?.state;
+  const after = candidate.openclaw?.schemaVersions?.state;
+  if (!Number.isInteger(before) || before !== after) {
+    throw new Error("Automatic node activation cannot change the state database schema version.");
   }
 }
 

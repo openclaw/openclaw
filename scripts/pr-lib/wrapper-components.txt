@@ -855,6 +855,7 @@ src/config/sessions/session-entry-state-format.ts
 src/config/sessions/transcript-append-parent.ts
 src/config/sessions/session-entry-window.types.ts
 src/config/sessions/types.ts
+src/config/sessions/session-history-read-spans.ts
 src/config/sessions/session-history-worker-errors.ts
 src/acp/runtime/session-meta-worker-mutation.ts
 src/acp/runtime/session-control-owner.ts
@@ -1277,6 +1278,7 @@ src/infra/non-fatal-cleanup.ts
 src/infra/npm-error.ts
 src/infra/npm-registry-spec.ts
 src/infra/openclaw-exec-env.ts
+src/infra/openclaw-path-lookup.ts
 src/infra/openclaw-process-census.ts
 src/infra/openclaw-root.fs.runtime.ts
 src/infra/openclaw-root.ts

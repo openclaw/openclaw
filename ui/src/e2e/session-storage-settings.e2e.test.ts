@@ -148,6 +148,64 @@ suite.define(() => {
     });
   });
 
+  it("shows one archive policy alongside advanced detachment settings", async () => {
+    const { buildConfigSchemaCore } = await import("../../../src/config/schema.ts");
+    await suite.withPage({}, async ({ page }) => {
+      await openStorage(page, {
+        methodResponses: {
+          "config.get": configSnapshot({}, "default-storage"),
+          "config.schema": buildConfigSchemaCore(),
+        },
+      });
+      await page.getByText("Advanced session settings", { exact: true }).click();
+      await page.getByText("Maintenance", { exact: true }).click();
+      await page.getByText("Chat cold storage", { exact: true }).click();
+      await page.getByRole("spinbutton", { name: "Detach archived chats after days" }).waitFor();
+      expect(await archiveSwitch(page).isChecked()).toBe(true);
+      expect(await ageInput(page).inputValue()).toBe("30");
+      for (const key of ["enabled", "afterDays"]) {
+        expect(await page.locator(`[id="session.maintenance.coldStorage.${key}"]`).count()).toBe(1);
+      }
+    });
+  });
+
+  it("resets only the explicit archive cutoff without writing the default", async () => {
+    const viewport = { width: 390, height: 844 };
+    await suite.withPage(
+      { viewport, hasTouch: true, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const coldStorage = { enabled: false, afterDays: 90, detachArchivedAfterDays: 180 };
+        const gateway = await installMockGateway(page, {
+          heldMethods: ["sessions.storage.status"],
+          methodResponses: {
+            "config.get": configSnapshot({ session: { maintenance: { coldStorage } } }, "custom"),
+            "config.schema": { schema: { type: "object" }, uiHints: {} },
+          },
+        });
+        const id = "session.maintenance.coldStorage.afterDays";
+        await page.goto(`${suite.server.baseUrl}${route}#${id}`);
+        await page.locator(`[id="${id}"][data-settings-arrival]`).waitFor();
+        await gateway.resolveDeferred("sessions.storage.status", storage);
+        await expectRow(page, "Chats", "1200");
+        const age = ageInput(page);
+        expect(await age.evaluate((input) => input.getBoundingClientRect().bottom)).toBeLessThan(
+          viewport.height,
+        );
+        await expect.poll(() => age.inputValue()).toBe("90");
+        expect(await archiveSwitch(page).isChecked()).toBe(false);
+        await age.fill("");
+        await age.blur();
+        expect(await gateway.getRequests("config.set")).toHaveLength(0);
+        await button(page, "Use default (30)").tap();
+        expect(submittedConfig(await gateway.waitForRequest("config.set"))).toHaveProperty(
+          "session.maintenance.coldStorage",
+          { enabled: false, detachArchivedAfterDays: 180 },
+        );
+        await expect.poll(() => age.inputValue()).toBe("30");
+      },
+    );
+  });
+
   it("uses default archival settings and preserves an explicit opt-out", async () => {
     await suite.withPage({}, async ({ page }) => {
       const config = {};

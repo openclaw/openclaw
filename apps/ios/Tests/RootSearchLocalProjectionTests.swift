@@ -49,6 +49,17 @@ final class RootSearchLocalProjectionTests: XCTestCase {
         XCTAssertEqual(projections, 0)
     }
 
+    func testUnchangedQueryDropsRenamedPageAndShowsReplacement() {
+        var results = RootSearchPageResults()
+        results.update(query: "backup", base: [], catalog: [self.page("one", "Nightly backup")])
+        let renamed = self.page("one", "Weekly report")
+        let replacement = self.page("two", "Hourly backup")
+        results.update(query: "backup", base: [], catalog: [renamed, replacement])
+        XCTAssertEqual(results.pages, [replacement])
+        results.update(query: "backup", base: [], catalog: [self.page("two", "Cleanup")])
+        XCTAssertTrue(results.pages.isEmpty)
+    }
+
     func testRecentsResolveCurrentRowsInCapturedKeyOrder() {
         let model = RootSidebarModel()
         let a = OpenClawChatSessionEntry(key: "agent:main:a", updatedAt: 1, label: "A")

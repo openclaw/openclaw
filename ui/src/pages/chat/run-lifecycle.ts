@@ -430,8 +430,9 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     return;
   }
   if (!opts?.preserveDraft) {
-    clearSubmittedChatInput(host);
-    host.chatReplyTarget = null;
+    if (!clearSubmittedChatInput(host)) {
+      host.chatReplyTarget = null;
+    }
     host.composerDraftChanged?.();
   }
   if (pendingAbort) {

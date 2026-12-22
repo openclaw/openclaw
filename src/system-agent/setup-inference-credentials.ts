@@ -7,6 +7,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUtilityModelSeparationError } from "../config/utility-model-separation-migration.js";
@@ -131,7 +132,9 @@ export async function saveSetupCredential(
   });
   const retryConfig = projectSetupInferenceConfig({
     base: {},
-    prepared,
+    prepared: params.sourceConfig
+      ? projectSetupConfigChanges(params.sourceConfig, params.baseConfig, prepared)
+      : prepared,
     modelRef: params.modelRef,
     agentId: resolveAmbientOwnerAgentId(params.baseConfig),
     profileId: candidate.profileId,
@@ -264,7 +267,8 @@ async function stagePreparedCandidate(
     const saved = await saveSetupCredential({
       profile,
       config: preparedConfig,
-      baseConfig: ctx.cfg,
+      baseConfig: ctx.snapshot.runtimeConfig ?? ctx.snapshot.config,
+      sourceConfig: ctx.snapshot.sourceConfig,
       modelRef,
       pluginId,
       authChoice: params.choice?.choiceId,
@@ -347,7 +351,7 @@ export async function stageSavedAuthCandidate(
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
       ? validateConfigObjectRaw(
-          mergeSavedSetupInferenceConfig(ctx.cfg, JSON.parse(saved.configJson)),
+          mergeSavedSetupInferenceConfig(ctx.snapshot.sourceConfig, JSON.parse(saved.configJson)),
         )
       : undefined;
     if (storedConfig && !storedConfig.ok) {

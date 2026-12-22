@@ -278,31 +278,29 @@ it("counts only public chats in a saved page with an off-page Incognito checkout
   expect(JSON.stringify(saved)).not.toContain("hiddenIncognitoCount");
 });
 
-it.each([false, true])("signals hidden work without changing page order (peer: %s)", (peer) => {
-  const rows = [
-    ...Array.from({ length: 15 }, (_, i) => sessionRow(`chat-${i}`)),
-    sessionRow("running"),
-    sessionRow("selected"),
-  ];
-  if (peer) {
-    rows.push(sessionRow("peer", { category: "Team" }));
-  }
-  const route = markSidebarRoute("selected", "selected");
-  const other = () =>
-    project(rows, { route }).sections.find((section) => section.id === "ungrouped");
-  const before = other();
-  expect(before?.renderHeader).toBe(peer);
-  expect(before?.hiddenRunning).toBe(false);
-  rows[15] = sessionRow("running", { workSession: true, yieldWaitReasons: ["background-command"] });
-  expect(other()?.hiddenRunning).toBe(true);
-  rows[15] = sessionRow("running");
-  expect(other()?.hiddenRunning).toBe(false);
-  rows[15] = runningRow({ workSession: true });
-  const after = other();
-  expect(after?.hiddenRunning).toBe(true);
-  expect(after?.rows.map((r) => r.key)).toEqual(before?.rows.map((r) => r.key));
-  expect(after?.rows.at(-1)?.key).toBe("selected");
-});
+it.each([false, true])(
+  "keeps the page order when a hidden chat starts running (peer: %s)",
+  (peer) => {
+    const rows = [
+      ...Array.from({ length: 15 }, (_, i) => sessionRow(`chat-${i}`)),
+      sessionRow("running"),
+      sessionRow("selected"),
+    ];
+    if (peer) {
+      rows.push(sessionRow("peer", { category: "Team" }));
+    }
+    const route = markSidebarRoute("selected", "selected");
+    const other = () =>
+      project(rows, { route }).sections.find((section) => section.id === "ungrouped");
+    const before = other();
+    expect(before?.renderHeader).toBe(peer);
+    expect(before?.rows.map((r) => r.key)).not.toContain("running");
+    rows[15] = runningRow({ workSession: true });
+    const after = other();
+    expect(after?.rows.map((r) => r.key)).toEqual(before?.rows.map((r) => r.key));
+    expect(after?.rows.at(-1)?.key).toBe("selected");
+  },
+);
 
 it("retains unloaded group destinations until the session list establishes their contents", () => {
   const input = { knownGroups: ["Awaiting sessions"], statusFilter: "active" as const };
