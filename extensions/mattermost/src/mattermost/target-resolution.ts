@@ -86,8 +86,9 @@ export async function resolveMattermostOpaqueTarget(
   ),
 ): Promise<MattermostOpaqueTargetResolution | null> {
   const raw = params.input.trim();
-  const explicitChannel = "cfg" in params && /^channel:/i.test(raw);
-  const input = explicitChannel ? raw.slice("channel:".length).trim() : raw;
+  const channelPrefix = "cfg" in params ? /^(?:channel|group):/i.exec(raw)?.[0] : undefined;
+  const explicitChannel = Boolean(channelPrefix);
+  const input = channelPrefix ? raw.slice(channelPrefix.length).trim() : raw;
   if (!isMattermostId(input)) {
     return null;
   }

@@ -65,6 +65,19 @@ describe("Mattermost opaque channel resolution over real HTTP", () => {
           });
           expect(explicit).toEqual(kind === "group" ? resolved : null);
 
+          for (const prefix of ["group:", "GROUP:", " Group: "]) {
+            expect(
+              await resolveMattermostOpaqueTarget({
+                input: `${prefix}${id}`,
+                cfg,
+                accountId: "default",
+              }),
+            ).toEqual(explicit);
+          }
+          expect(
+            await resolveMattermostOpaqueTarget({ input: `user:${id}`, cfg, accountId: "default" }),
+          ).toBeNull();
+
           const route = resolveMattermostOutboundSessionRoute({
             cfg,
             agentId: "main",
