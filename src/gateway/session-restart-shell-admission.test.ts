@@ -1,6 +1,6 @@
 import { constants, existsSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
 import { getSession, waitForExecSession } from "../agents/bash-process-registry.js";
@@ -10,10 +10,12 @@ import { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import { markShellCallResult } from "../agents/shell-call-receipt.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import {
   loadTranscriptEventsSync,
   readTranscriptEventMessage,
 } from "../config/sessions/session-accessor.sqlite-read.js";
+import { readCommittedShellReceipts } from "../config/sessions/session-accessor.sqlite-transcript-identity.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import {
   shellCallReceipt,
@@ -52,7 +54,8 @@ function seedShellSession(runId: string) {
   const pendingShellCalls = async () =>
     (await applySessionEntryOperation(target, { kind: "shell-call", runId }, shellWriteOptions))
       ?.pendingShellCalls;
-  return { db, target, seed, attempt, admit, pendingShellCalls };
+  const storedShellCalls = () => loadSessionEntryReadOnly(target)?.pendingShellCalls;
+  return { db, target, seed, attempt, admit, pendingShellCalls, storedShellCalls };
 }
 
 it.skipIf(process.platform === "win32")(
@@ -128,150 +131,231 @@ it.skipIf(process.platform === "win32")(
 
 it
   .skipIf(process.platform === "win32")
-  .each(["poll-first", "receipt-first", "lifecycle", "replacement", "write-failure"] as const)(
-  "preserves the original receipt fence during %s",
-  async (scenario) =>
-    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const runId = "racing-owner";
-      const { db, target, seed, admit, pendingShellCalls } = seedShellSession(runId);
-      const sibling = await admit("sibling");
-      const entered = createDeferred();
-      const commit = createDeferred();
-      let attempts = 0;
-      const shell = createLazyExecTool({
-        host: "gateway",
-        ask: "off",
-        security: "full",
-        notifyOnExit: false,
-        runId,
-        sessionKey: target.sessionKey,
-        admitShellCall: async (callId) => {
-          const receipt = await admit(callId);
-          return {
-            ...receipt,
-            recordDeferredOutcome: async (outcome) => {
-              attempts++;
-              entered.resolve();
-              await commit.promise;
-              await receipt.recordDeferredOutcome(outcome);
-            },
-          };
-        },
-      });
-      const gate = state.statePath("exit-gate");
-      await runExec("/usr/bin/mkfifo", [gate]);
-      const release = await open(gate, constants.O_RDWR | constants.O_NONBLOCK);
-      let session: ReturnType<typeof getSession>;
-      try {
-        const running = await shell.execute("command", {
-          command: `read release < '${gate}'; printf observed; exit 7`,
-          yieldMs: 10,
-        });
-        expect(running.details).toMatchObject({ status: "running" });
-        session = getSession((running.details as { sessionId: string }).sessionId);
-        assert(session);
-        const sessionId = session.id;
-        expect((await pendingShellCalls())?.calls).toHaveLength(2);
-        let before = (await pendingShellCalls())?.calls;
-        if (scenario === "lifecycle") {
-          writeSessionEntry(db, target.sessionKey, { ...seed, lifecycleRevision: "replacement" });
-          await applySessionEntryOperation(target, {
-            kind: "shell-call",
-            runId,
-            call: { callId: "new-lifecycle-call", key: "new-lifecycle-key" },
-          });
-          before = (await pendingShellCalls())?.calls;
-        } else if (scenario === "replacement") {
-          writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
-          await applySessionEntryOperation(target, {
-            kind: "shell-call",
-            runId: "replacement",
-            call: { callId: "new-call", key: "replacement-key" },
-          });
-          before = (await pendingShellCalls())?.calls;
-        } else if (scenario === "write-failure") {
-          db.db.exec(
-            "CREATE TRIGGER reject_shell_observation BEFORE INSERT ON transcript_events BEGIN SELECT RAISE(ABORT, 'synthetic receipt write failure'); END",
-          );
-        }
-        await release.write("go\n");
-        expect(
-          await Promise.race([
-            entered.promise.then(() => "recording"),
-            waitForExecSession(session).then(() => "released"),
-          ]),
-        ).toBe("recording");
-        const savePoll = async () => {
-          const result = await createProcessTool({
-            agentId: "main",
-            sessionKey: target.sessionKey,
-          }).execute("poll", {
-            action: "poll",
-            sessionId,
-          });
-          expect(result.details).toMatchObject({ status: "completed", exitCode: 7 });
-          const observation = shellCallResultKey(result, runId, "poll");
-          expect(observation).toEqual(expect.any(String));
-          await appendTranscriptMessage(target, {
-            message: {
-              role: "toolResult",
-              toolName: "process",
-              toolCallId: "poll",
-              content: result.content,
-              details: result.details,
-              idempotencyKey: observation,
-              timestamp: Date.now(),
-            },
-          });
+  .each([
+    "poll-first",
+    "poll-reconciled",
+    "receipt-first",
+    "lifecycle",
+    "replacement-new-call",
+    "replacement",
+    "revocation",
+    "replacement-after-read",
+    "revocation-after-read",
+    "same-writer-after-read",
+    "write-failure",
+  ] as const)("preserves the original receipt fence during %s", async (scenario) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const runId = "racing-owner";
+    const { db, target, seed, admit, pendingShellCalls, storedShellCalls } =
+      seedShellSession(runId);
+    const sibling = await admit("sibling");
+    const entered = createDeferred();
+    const commit = createDeferred();
+    let attempts = 0;
+    let commandKey = "";
+    let commitInterceptions = 0;
+    let writerChangeCompleted = false;
+    let restorePersist: (() => void) | undefined;
+    const shell = createLazyExecTool({
+      host: "gateway",
+      ask: "off",
+      security: "full",
+      notifyOnExit: false,
+      runId,
+      sessionKey: target.sessionKey,
+      admitShellCall: async (callId) => {
+        const receipt = await admit(callId);
+        commandKey = receipt.key;
+        return {
+          ...receipt,
+          recordDeferredOutcome: async (
+            ...args: Parameters<typeof receipt.recordDeferredOutcome>
+          ) => {
+            attempts++;
+            entered.resolve();
+            await commit.promise;
+            await receipt.recordDeferredOutcome(...args);
+          },
         };
-        if (scenario === "poll-first") {
-          await savePoll();
-          expect((await pendingShellCalls())?.calls).toEqual([
-            { callId: "sibling", key: sibling.key },
-          ]);
-        }
-        commit.resolve();
-        await waitForExecSession(session);
-        expect(attempts).toBe(1);
-        expect(session).toMatchObject({ exitCode: 7, finalizing: false });
-        expect(session.finalizationFailed).toBeUndefined();
-        if (scenario === "write-failure") {
-          db.db.exec("DROP TRIGGER reject_shell_observation");
-        }
-        if (scenario === "receipt-first") {
-          await savePoll();
-        }
-        const observations = loadTranscriptEventsSync(target)
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.customType === "openclaw:shell-approval-outcome");
-        expect(observations).toHaveLength(scenario === "receipt-first" ? 1 : 0);
-        expect((await pendingShellCalls())?.calls).toEqual(
-          scenario === "poll-first" || scenario === "receipt-first"
-            ? [{ callId: "sibling", key: sibling.key }]
-            : before,
+      },
+    });
+    const gate = state.statePath("exit-gate");
+    await runExec("/usr/bin/mkfifo", [gate]);
+    const release = await open(gate, constants.O_RDWR | constants.O_NONBLOCK);
+    let session: ReturnType<typeof getSession>;
+    try {
+      const running = await shell.execute("command", {
+        command: `read release < '${gate}'; printf observed; exit 7`,
+        yieldMs: 10,
+      });
+      expect(running.details).toMatchObject({ status: "running" });
+      session = getSession((running.details as { sessionId: string }).sessionId);
+      assert(session);
+      const sessionId = session.id;
+      expect(storedShellCalls()?.calls).toHaveLength(2);
+      let before = storedShellCalls()?.calls;
+      const changeWriter = async () => {
+        const revoked = scenario.startsWith("revocation");
+        const writer = scenario === "same-writer-after-read" ? runId : "replacement";
+        const changed = await applySessionEntryOperation(
+          target,
+          revoked
+            ? { kind: "writer-revoke", runId }
+            : {
+                kind: "writer-claim",
+                runId: writer,
+                expected: {
+                  sessionId: target.sessionId,
+                  lifecycleRevision: seed.lifecycleRevision,
+                },
+              },
+          shellWriteOptions,
         );
-        if (scenario === "write-failure") {
-          expect((await pendingShellCalls())?.calls).toEqual(before);
-          await savePoll();
+        expect(changed?.activeWriterRunId).toBe(revoked ? undefined : writer);
+        expect(storedShellCalls()?.calls).toEqual(before);
+      };
+      if (scenario.endsWith("after-read")) {
+        const persistence = await import("../config/sessions/session-accessor.js");
+        const persist = persistence.persistSessionTranscriptTurn;
+        const held = vi
+          .spyOn(persistence, "persistSessionTranscriptTurn")
+          .mockImplementationOnce(async (...args) => {
+            commitInterceptions++;
+            await changeWriter();
+            writerChangeCompleted = true;
+            return await persist(...args);
+          });
+        restorePersist = () => held.mockRestore();
+      }
+      if (scenario === "lifecycle") {
+        writeSessionEntry(db, target.sessionKey, { ...seed, lifecycleRevision: "replacement" });
+        await applySessionEntryOperation(target, {
+          kind: "shell-call",
+          runId,
+          call: { callId: "new-lifecycle-call", key: "new-lifecycle-key" },
+        });
+        before = storedShellCalls()?.calls;
+      } else if (scenario === "replacement-new-call") {
+        writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
+        await applySessionEntryOperation(target, {
+          kind: "shell-call",
+          runId: "replacement",
+          call: { callId: "new-call", key: "replacement-key" },
+        });
+        before = storedShellCalls()?.calls;
+      } else if (scenario === "replacement" || scenario === "revocation") {
+        await changeWriter();
+      } else if (scenario === "write-failure") {
+        db.db.exec(
+          "CREATE TRIGGER reject_shell_observation BEFORE INSERT ON transcript_events BEGIN SELECT RAISE(ABORT, 'synthetic receipt write failure'); END",
+        );
+      }
+      await release.write("go\n");
+      expect(
+        await Promise.race([
+          entered.promise.then(() => "recording"),
+          waitForExecSession(session).then(() => "released"),
+        ]),
+      ).toBe("recording");
+      const savePoll = async () => {
+        const result = await createProcessTool({
+          agentId: "main",
+          sessionKey: target.sessionKey,
+        }).execute("poll", {
+          action: "poll",
+          sessionId,
+        });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 7 });
+        const observation = shellCallResultKey(result, runId, "poll");
+        expect(observation).toEqual(expect.any(String));
+        await appendTranscriptMessage(target, {
+          message: {
+            role: "toolResult",
+            toolName: "process",
+            toolCallId: "poll",
+            content: result.content,
+            details: result.details,
+            idempotencyKey: observation,
+            timestamp: Date.now(),
+          },
+        });
+      };
+      if (scenario === "poll-first" || scenario === "poll-reconciled") {
+        await savePoll();
+        expect(readCommittedShellReceipts(db, target.sessionId, [commandKey, sibling.key])).toEqual(
+          new Set([commandKey]),
+        );
+        expect(storedShellCalls()?.calls).toEqual(before);
+        if (scenario === "poll-reconciled") {
           expect((await pendingShellCalls())?.calls).toEqual([
             { callId: "sibling", key: sibling.key },
           ]);
-          expect(attempts).toBe(1);
-        }
-      } finally {
-        commit.resolve();
-        if (session && !session.exited) {
-          await release.write("go\n");
-        }
-        if (session) {
-          await waitForExecSession(session);
-        }
-        await release.close();
-        if (scenario === "write-failure") {
-          db.db.exec("DROP TRIGGER IF EXISTS reject_shell_observation");
         }
       }
-    }),
+      commit.resolve();
+      await waitForExecSession(session);
+      expect(attempts).toBe(1);
+      expect(commitInterceptions).toBe(scenario.endsWith("after-read") ? 1 : 0);
+      expect(writerChangeCompleted).toBe(scenario.endsWith("after-read"));
+      expect(session).toMatchObject({ exitCode: 7, finalizing: false });
+      expect(session.finalizationFailed).toBeUndefined();
+      if (scenario === "write-failure") {
+        db.db.exec("DROP TRIGGER reject_shell_observation");
+      }
+      if (scenario === "receipt-first") {
+        await savePoll();
+      }
+      const saved = loadTranscriptEventsSync(target)
+        .map(readTranscriptEventMessage)
+        .filter((message) => message !== undefined);
+      const observations = saved.filter(
+        (message) => message?.customType === "openclaw:shell-approval-outcome",
+      );
+      const recorded =
+        scenario === "poll-first" ||
+        scenario === "receipt-first" ||
+        scenario === "same-writer-after-read";
+      const observed = recorded || scenario === "poll-reconciled";
+      expect(observations).toHaveLength(recorded ? 1 : 0);
+      expect(readCommittedShellReceipts(db, target.sessionId, [commandKey, sibling.key])).toEqual(
+        new Set(observed ? [commandKey] : []),
+      );
+      if (scenario === "poll-first" || scenario === "receipt-first") {
+        expect(saved).toHaveLength(2);
+        expect(saved.map((message) => message?.idempotencyKey)).toEqual([
+          expect.stringContaining(commandKey + "/"),
+          expect.stringContaining(commandKey + "/"),
+        ]);
+      }
+      expect(storedShellCalls()?.calls).toEqual(
+        scenario === "poll-reconciled" ? [{ callId: "sibling", key: sibling.key }] : before,
+      );
+      expect((await pendingShellCalls())?.calls).toEqual(
+        observed ? [{ callId: "sibling", key: sibling.key }] : before,
+      );
+      if (scenario === "write-failure") {
+        expect((await pendingShellCalls())?.calls).toEqual(before);
+        await savePoll();
+        expect((await pendingShellCalls())?.calls).toEqual([
+          { callId: "sibling", key: sibling.key },
+        ]);
+        expect(attempts).toBe(1);
+      }
+    } finally {
+      commit.resolve();
+      if (session && !session.exited) {
+        await release.write("go\n");
+      }
+      if (session) {
+        await waitForExecSession(session);
+      }
+      restorePersist?.();
+      await release.close();
+      if (scenario === "write-failure") {
+        db.db.exec("DROP TRIGGER IF EXISTS reject_shell_observation");
+      }
+    }
+  }),
 );
 
 it.each([
@@ -404,7 +488,8 @@ it.each([
 
 it("keeps pending approvals uncertain and records a deferred outcome only for its original call", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const { db, target, seed, admit, pendingShellCalls } = seedShellSession("approval-owner");
+    const { db, target, seed, admit, pendingShellCalls, storedShellCalls } =
+      seedShellSession("approval-owner");
     const pending = await admit("waiting");
     const denied = await admit("denied");
     await denied.recordDeferredOutcome({ kind: "not-dispatched" });
@@ -423,6 +508,29 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
     expect(outcomes).toHaveLength(66);
     expect(outcomes).toContainEqual({ kind: "not-dispatched", toolCallId: "denied" });
     expect(outcomes).toContainEqual({ kind: "exited", exitCode: 3, toolCallId: "completed-0" });
+    const afterRelease = await admit("approved-after-release");
+    const deniedAfterRelease = await admit("denied-after-release");
+    const beforeRelease = storedShellCalls()?.calls;
+    await applySessionEntryOperation(
+      target,
+      { kind: "writer-revoke", runId: "approval-owner" },
+      shellWriteOptions,
+    );
+    expect(loadSessionEntryReadOnly(target)?.activeWriterRunId).toBeUndefined();
+    expect(storedShellCalls()?.calls).toEqual(beforeRelease);
+    await afterRelease.recordDeferredOutcome({ kind: "exited", exitCode: 7 });
+    await deniedAfterRelease.recordDeferredOutcome({ kind: "not-dispatched" });
+    expect(observedOutcomes()).toHaveLength(68);
+    expect(observedOutcomes()).toContainEqual({
+      kind: "exited",
+      exitCode: 7,
+      toolCallId: "approved-after-release",
+    });
+    expect(observedOutcomes()).toContainEqual({
+      kind: "not-dispatched",
+      toolCallId: "denied-after-release",
+    });
+    expect((await pendingShellCalls())?.calls).toEqual([{ callId: "waiting", key: pending.key }]);
     writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
     await applySessionEntryOperation(target, {
       kind: "shell-call",
@@ -430,5 +538,5 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
       call: { callId: "new", key: "replacement-key" },
     });
     await pending.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
-    expect(observedOutcomes()).toHaveLength(66);
+    expect(observedOutcomes()).toHaveLength(68);
   }));

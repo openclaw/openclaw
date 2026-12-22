@@ -148,7 +148,10 @@ it.each([0, 7, 126, 127])(
       ).toBe("recording");
       expect(observed).toEqual(["finalized", "record"]);
       expect(run.session).toMatchObject({ exited: true, finalizing: true, exitCode });
-      expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith({ kind: "exited", exitCode });
+      expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith(
+        { kind: "exited", exitCode },
+        { requireAdmittingWriter: true },
+      );
       recorded.resolve();
       await expect(run.promise).resolves.toMatchObject({
         status: exitCode === 126 || exitCode === 127 ? "failed" : "completed",
@@ -268,7 +271,10 @@ it("records an exit after process.log acknowledges notification without observin
     failureOutcome: (error) =>
       buildExecRuntimeErrorOutcome({ error, aggregated: session.aggregated, durationMs: 1 }),
   });
-  expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith({ kind: "exited", exitCode: 7 });
+  expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith(
+    { kind: "exited", exitCode: 7 },
+    { requireAdmittingWriter: true },
+  );
   expect(session.finalizationFailed).toBeUndefined();
 });
 
@@ -329,8 +335,14 @@ it("keeps concurrent completions bound to their own receipt and finalization wai
     ).toBe("recording");
     secondExit.resolve(createRunExit({ exitCode: 7 }));
     await second.promise;
-    expect(recordFirst).toHaveBeenCalledExactlyOnceWith({ kind: "exited", exitCode: 0 });
-    expect(recordSecond).toHaveBeenCalledExactlyOnceWith({ kind: "exited", exitCode: 7 });
+    expect(recordFirst).toHaveBeenCalledExactlyOnceWith(
+      { kind: "exited", exitCode: 0 },
+      { requireAdmittingWriter: true },
+    );
+    expect(recordSecond).toHaveBeenCalledExactlyOnceWith(
+      { kind: "exited", exitCode: 7 },
+      { requireAdmittingWriter: true },
+    );
     expect(first.session.finalizing).toBe(true);
     expect(second.session.finalizing).toBe(false);
     commit.resolve();
@@ -783,7 +795,10 @@ it.each([
   exit.resolve(createRunExit());
   const outcome = await run.promise;
   expect(observed).toEqual([...trace, "record"]);
-  expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith({ kind: "exited", exitCode: 0 });
+  expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith(
+    { kind: "exited", exitCode: 0 },
+    { requireAdmittingWriter: true },
+  );
   expect(outcome.status).toBe("completed");
   const retained = getFinishedSession(run.session.id);
   expect(retained).toMatchObject({ scopeKey: "global", terminalStatus: "completed" });

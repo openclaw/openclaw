@@ -60,7 +60,10 @@ export async function recordShellProcessExit(
   }
   bound.recordBackgroundExit = false;
   try {
-    await bound.receipt.recordDeferredOutcome({ kind: "exited", exitCode: outcome.exitCode });
+    await bound.receipt.recordDeferredOutcome(
+      { kind: "exited", exitCode: outcome.exitCode },
+      { requireAdmittingWriter: true },
+    );
   } catch {}
 }
 
