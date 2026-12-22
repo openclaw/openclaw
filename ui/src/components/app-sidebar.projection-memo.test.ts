@@ -971,6 +971,22 @@ describe("sidebar projection memo", () => {
     ).toBeNull();
   });
 
+  it("collapses a legacy Other page to the stored window instead of the current preference", async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => session(`legacy-${i}`));
+    const mounted = await mount(rows);
+    setSessionsGrouping(getAppSidebarOwner(mounted.sidebar.hostElement)!.sessionOrganizer, "none");
+    const owner = await restoreCachedRows(mounted, rows, {
+      totalRowCount: 20,
+      visibleRowCount: 20,
+      visibleLimit: 30,
+      collapsedVisibleRowCount: 15,
+    });
+    const page = () => owner.zonedVisibleSections([]).sections[0]?.rows;
+    expect(page()).toHaveLength(20);
+    owner.resetVisibleSessionLimit("ungrouped");
+    expect(page()).toHaveLength(15);
+  });
+
   it("fulfills a cached disclosure across a smaller live window", async () => {
     const rows = Array.from({ length: 120 }, (_, index) =>
       session("row-" + index, { updatedAt: 120 - index }),
