@@ -74,8 +74,9 @@ export function matchRedeliveredVoiceTranscript(
   ) {
     return undefined;
   }
-  const original = /^Transcript:\n([^\r\n]+)$/u.exec(accepted)?.[1];
+  const original = accepted.slice("Transcript:\n".length);
   return original &&
+    !/\n\r?\n/u.test(original) &&
     formatAudioTranscriptForDisplay({ transcript: original }) === accepted &&
     sourceTurnMediaRequestHash({ ...message, content: accepted }, identities) === acceptedHash
     ? original

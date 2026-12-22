@@ -266,7 +266,7 @@ const voice = async (bytes = "OggS") => {
 
 it("keeps the accepted voice transcript when redelivery transcribes the same audio differently", async () => {
   const original = await voice();
-  const first = "Transcript:\nCheck the booking";
+  const first = "Transcript:\nCheck the booking\nfor tomorrow";
   const changed = "Transcript:\nCheck the booking.";
   const receipt = await failFirstAppend([original], undefined, true, first);
   await unlink(original.path);
@@ -302,7 +302,7 @@ it("keeps the accepted voice transcript when redelivery transcribes the same aud
       voiceRedelivery,
     }),
   ).toBe(true);
-  expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking");
+  expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking\nfor tomorrow");
   await retry.recorder.persistApproved();
   await settleUserTurnPendingInput(retry.recorder);
   const events = (await loadTranscriptEvents(scope())).filter(
@@ -313,16 +313,19 @@ it("keeps the accepted voice transcript when redelivery transcribes the same aud
   ]);
 });
 
-it("does not restore a voice transcript after an explicit stop", async () => {
+it.each([
+  ["a typed caption", "Transcript:\nCheck it\n\nTyped caption", undefined],
+  ["an explicit stop", "Transcript:\nCheck it", "user-stop"],
+] as const)("does not restore a voice transcript after %s", async (_label, text, endCause) => {
   const media = [await voice()];
-  const receipt = await failFirstAppend(media, "user-stop", true, "Transcript:\nStop here");
-  const retry = attempt("retry", media, "Transcript:\nStop here.");
+  const receipt = await failFirstAppend(media, endCause, true, text);
+  const retry = attempt("retry", media, "Transcript:\nCheck it.");
   const restore = vi.fn();
   await expect(
     retry.recorder.stageApproved!({
       runId: "retry",
       assertCurrent: () => {},
-      voiceRedelivery: { transcript: "Stop here.", restore },
+      voiceRedelivery: { transcript: "Check it.", restore },
     }),
   ).rejects.toThrow("idempotency key conflicts");
   expect(restore).not.toHaveBeenCalled();
