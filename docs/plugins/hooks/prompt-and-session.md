@@ -426,6 +426,9 @@ A `"background"` request carries only `agentId` (when known), `modelProviderId`,
 `modelId`. Model calls a handler makes, including
 work it starts, are not screened again.
 
+Some background requests run in a separate instance of the plugin whose services are not
+started. Set up what the handler needs in `register`, not in a service or a startup hook.
+
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
 original payload is never sent. For a `"background"` request, OpenClaw also stops
 there and does not try a fallback model. On CLI runs the turn does not start, or the steered
