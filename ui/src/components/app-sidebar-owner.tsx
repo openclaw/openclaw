@@ -134,10 +134,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  private cachedWorkLimit = 0;
-
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
-    this.cachedWorkLimit = 0;
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
     this.sessionOrganizer.collapsedSessionSections = new Set([
@@ -193,15 +190,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         ({ id, visibleLimit }) =>
           [sidebarSessionPagination(grouping, id).key, visibleLimit] as const,
       );
-      const restored = new Map([...limits, ...this.sessionData.visibleSessionLimits]);
-      if (this.cachedWorkLimit && grouping === this.effectiveSessionsGrouping()) {
-        const { key, initialLimit } = sidebarSessionPagination(grouping, "ungrouped");
-        if (this.cachedWorkLimit > initialLimit) {
-          restored.set(key, Math.max(this.cachedWorkLimit, restored.get(key) ?? 0));
-          requestedSections.add("ungrouped");
-        }
-      }
-      this.sessionData.visibleSessionLimits = restored;
+      this.sessionData.visibleSessionLimits = new Map([
+        ...limits,
+        ...this.sessionData.visibleSessionLimits,
+      ]);
     }
     this.sidebarPluginSnapshot =
       this.context.plugins.registryStatus !== "complete"
@@ -409,10 +401,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   setVisibleSessionLimit(sectionId: string, limit: number): void {
-    if (sectionId === "work" && this.sidebarSnapshot) {
-      this.cachedWorkLimit = limit;
-      return;
-    }
     const grouped = this.sidebarAgentsMode === "roster" && sectionId.startsWith("agent:");
     const grouping = this.effectiveSessionsGrouping();
     const { key, initialLimit } = sidebarSessionPagination(grouping, sectionId);

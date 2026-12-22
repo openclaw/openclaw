@@ -452,8 +452,9 @@ function SessionSection(params: {
           </For>
           <Show
             when={
-              section().visibleRowCount < section().totalRowCount ||
-              section().visibleRowCount > section().collapsedVisibleRowCount
+              section().id !== "work" &&
+              (section().visibleRowCount < section().totalRowCount ||
+                section().visibleRowCount > section().collapsedVisibleRowCount)
             }
           >
             <SidebarViewBoundary fallback={false}>
