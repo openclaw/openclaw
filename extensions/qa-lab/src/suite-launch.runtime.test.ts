@@ -18,6 +18,7 @@ import { createQaChannelTransport } from "./qa-channel-transport.js";
 import * as scenarioCatalog from "./scenario-catalog.js";
 import { writeQaSuiteArtifacts } from "./suite-artifacts.js";
 import { createQaSuiteEvidenceInvocation } from "./suite-evidence.js";
+import { ids, mutableFlows } from "./suite-launch-scenarios.test-support.js";
 import type { QaSuiteSummaryJson } from "./suite-summary.js";
 import {
   makeQaSuiteTestResult,
@@ -77,24 +78,6 @@ vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
 
 import { runQaSuite } from "./suite-launch.runtime.js";
 
-const ids = {
-  baseline: "channel-chat-baseline",
-  dm: "dm-chat-baseline",
-  ui: "control-ui-chat-flow-playwright",
-  docker: "docker-npm-onboard-channel-agent",
-  group: "group-visible-reply-tool",
-  telegram: "telegram-help-command",
-  matrixRestart: "matrix-restart-resume",
-  thread: "thread-isolation",
-  whatsappStatus: "whatsapp-status-command",
-  whatsappOpen: "whatsapp-access-control-dm-open",
-  slackRuntime: "slack-codex-approval-exec-native",
-};
-const mutableFlows = [
-  "runtime-tool-image-generate",
-  "runtime-inventory-drift-check",
-  "session-memory-ranking",
-];
 const tempDirs = createTempDirHarness();
 const makeTempRepo = tempDirs.makeTempDir;
 let repoRoot: string;
@@ -593,6 +576,20 @@ it.each([
     await expectReceiptHashes(evidence, (file) => path.resolve(result.result.outputDir, file));
   },
 );
+
+it.each([
+  ["matrix-initial-catchup-then-incremental", "matrix-room-membership-loss"],
+  ["matrix-e2ee-wrong-account-recovery-key", "matrix-secondary-room-open-trigger"],
+])("keeps %s state out of %s", async (previous, probe) => {
+  await runSuite({
+    channelDriver: "live",
+    channelId: "matrix",
+    adapterFactories: [adapter("matrix", "matrix", true)],
+    concurrency: 1,
+    scenarioIds: [previous, probe],
+  });
+  expect(flowCalls().map((call) => call.scenarioIds)).toEqual([[previous], [probe]]);
+});
 
 it("isolates runtime-specific channel workers", async () => {
   await runSuite({
