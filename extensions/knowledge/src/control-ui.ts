@@ -224,7 +224,7 @@ export default defineControlUiPlugin({
           "",
           () => {
             updates.hidden = true;
-            void load(true).then((ok) => {
+            void load("background").then((ok) => {
               if (ok) {
                 s.snapshot = s.pendingSnapshot;
                 s.pendingSnapshot = undefined;
@@ -546,6 +546,7 @@ export default defineControlUiPlugin({
           toolbar.replaceChildren();
           ++s.suggestGeneration;
           clearTimeout(s.timer);
+          s.timer = undefined;
           if (
             s.selectedId ||
             s.tab === "settings" ||
@@ -561,7 +562,8 @@ export default defineControlUiPlugin({
           }
         }
 
-        async function load(background = false): Promise<boolean> {
+        async function load(mode?: "background" | "page"): Promise<boolean> {
+          const background = mode === "background";
           if (s.disposed) {
             return false;
           }
@@ -641,7 +643,7 @@ export default defineControlUiPlugin({
               return false;
             }
             if (outcome === "reload") {
-              return await load(background);
+              return await load(mode);
             }
             if (background) {
               let reading = captureReadingState(content);
@@ -676,10 +678,20 @@ export default defineControlUiPlugin({
               commitContent(ui, target);
               reading.restore(content);
             } else {
-              const reading = captureReadingState(content);
+              const reading =
+                mode !== "page" && s.displayScreen === nextScreen
+                  ? captureReadingState(content)
+                  : undefined;
               commitContent(ui, target);
-              if (s.displayScreen === nextScreen) {
-                reading.restore(content);
+              if (
+                mode === "page" &&
+                s.context.presented &&
+                (document.activeElement === document.body || document.activeElement === content)
+              ) {
+                content.focus({ preventScroll: true });
+                content.scrollIntoView({ block: "start" });
+              } else {
+                reading?.restore(content);
               }
             }
             s.displayGeneration = n;
@@ -698,7 +710,7 @@ export default defineControlUiPlugin({
                   if (restorePaneFocus) {
                     content.focus();
                   }
-                  void load();
+                  void load(mode);
                 });
               }
             }
@@ -734,7 +746,7 @@ export default defineControlUiPlugin({
           }
           if (namesChanged && s.viewReady && connected) {
             root.querySelector(".knowledge-chat-handoff")?.remove();
-            void load(true);
+            void load("background");
           }
           if (connected !== s.context.host.connection.connected) {
             connected = s.context.host.connection.connected;

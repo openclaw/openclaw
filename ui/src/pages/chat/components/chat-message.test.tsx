@@ -232,31 +232,34 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
-  it("keeps a turn-opening message optimistic while acknowledgment is delayed", () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    renderGroupedMessage(
-      createUserMessage("Slow", {
-        timestamp: 1_000,
-        __openclaw: { id: "slow", kind: "pending-send", state: "sending" },
-      }),
-      "user",
-    );
-    expectPresent(".chat-bubble");
-    expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
-    vi.advanceTimersByTime(5_000);
-    flush();
-    expectAbsent(
-      ".chat-send-status",
-      '.chat-bubble[aria-busy="true"]',
-      ".chat-pending-description",
-    );
-    expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
-      new Date(1_000).toISOString(),
-    );
-  });
+  it.each(["sending", "waiting-model"] as const)(
+    "keeps a turn-opening message optimistic while %s is delayed",
+    (state) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      renderGroupedMessage(
+        createUserMessage("Slow", {
+          timestamp: 1_000,
+          __openclaw: { id: "slow", kind: "pending-send", state },
+        }),
+        "user",
+      );
+      expectPresent(".chat-bubble");
+      expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
+      vi.advanceTimersByTime(5_000);
+      flush();
+      expectAbsent(
+        ".chat-send-status",
+        '.chat-bubble[aria-busy="true"]',
+        ".chat-pending-description",
+      );
+      expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
+        new Date(1_000).toISOString(),
+      );
+    },
+  );
 
   it("keeps a promptly acknowledged send quiet after the delay expires", () => {
     vi.useFakeTimers();
@@ -312,13 +315,6 @@ describe("grouped chat rendering", () => {
       discard: false,
     },
     {
-      state: "waiting-model",
-      label: "Applying session settings",
-      actionLabel: undefined,
-      retry: false,
-      discard: false,
-    },
-    {
       state: "waiting-idle",
       label: "Waiting to send",
       actionLabel: undefined,
@@ -369,7 +365,6 @@ describe("grouped chat rendering", () => {
       expect(status?.title).toBe("Delivery diagnostic");
       const announcement = requireElement('.chat-send-status [role="status"]', HTMLSpanElement);
       expect(announcement.textContent).toBe(label);
-      expect(announcement.getAttribute("aria-live")).toBe(state === "waiting-model" ? "off" : null);
       expect(announcement.querySelector("button")).toBeNull();
       expect(status?.textContent).not.toContain("unconfirmed");
       expectAbsent(".chat-group-timestamp");

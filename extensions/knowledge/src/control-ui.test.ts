@@ -723,16 +723,60 @@ it("lets Browse follow every returned page beyond offset 500", async () => {
     [...document.querySelectorAll<HTMLButtonElement>(".knowledge-pagination button")].find(
       (button) => button.textContent === "Next",
     )!;
+  const content = $(".knowledge-content")!;
+  const reveal = vi.fn();
+  content.scrollIntoView = reveal;
   for (let offset = 0; offset <= 550; offset += 50) {
     await shows(`${offset + 1}–${Math.min(offset + 50, 551)} of 551`);
     expect(next().disabled).toBe(offset === 550);
+    if (offset > 0) {
+      expect(document.activeElement).toBe(content);
+      expect(reveal).toHaveBeenCalledTimes(offset / 50);
+    }
     if (offset < 550) {
+      next().focus();
       next().click();
     }
   }
   expect($(".knowledge-content")!.textContent).toContain("Fictional project 550");
   expect($(".knowledge-pagination")!.textContent).toContain("complete list");
   expect($(".knowledge-content")!.textContent).not.toContain("cannot page beyond");
+});
+
+it("keeps suggestions reachable until focus leaves search for the date filters", async () => {
+  mountView(
+    { view: "search", since: "2026-11-01" },
+    {
+      lookup: {
+        hits: [{ record: { id: "river", title: "River project", type: "project", kind: "page" } }],
+      },
+    },
+  );
+  await shows("Search knowledge");
+  const input = document.querySelector<HTMLInputElement>(".knowledge-search input")!;
+  input.focus();
+  input.value = "River project";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() =>
+    expect($(".knowledge-suggestion")?.textContent?.trim()).toBe("River project"),
+  );
+  const suggestion = $(".knowledge-suggestion")!;
+  suggestion.focus();
+  expect(document.activeElement).toBe(suggestion);
+  const since = document.querySelector<HTMLInputElement>('input[name="since"]')!;
+  since.focus();
+  expect(document.activeElement).toBe(since);
+  expect($(".knowledge-suggestion")).toBeNull();
+  expect(input.value).toBe("River project");
+  expect(since.value).toBe("2026-11-01");
+  input.focus();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const escape = () =>
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  expect(escape()).toBe(false);
+  expect(escape()).toBe(true);
 });
 
 it("explains the ranked search display limit when another page exists", async () => {
