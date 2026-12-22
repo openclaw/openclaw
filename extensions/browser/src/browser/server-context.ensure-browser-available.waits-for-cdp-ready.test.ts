@@ -627,6 +627,37 @@ describe("browser server-context ensureBrowserAvailable", () => {
 
     expectNoProcessChanges();
   });
+
+  it("reports a DNS resolution failure without recommending policy grants", async () => {
+    const { profile } = setupEnsureBrowserAvailableHarness({
+      profile: makeBrowserProfile({
+        name: "remotedns",
+        cdpUrl: "http://missing-cdp.invalid:9222",
+        cdpHost: "missing-cdp.invalid",
+        cdpIsLoopback: false,
+        cdpPort: 9222,
+      }),
+      resolvedOverrides: { ssrfPolicy: {} },
+    });
+    chrome.reachable.mockResolvedValue(false);
+    const { diagnoseChromeCdp } = await import("./chrome.diagnostics.js");
+    vi.mocked(diagnoseChromeCdp).mockResolvedValue({
+      ok: false,
+      code: "dns_resolution_failed",
+      cdpUrl: "http://missing-cdp.invalid:9222",
+      message: "getaddrinfo ENOTFOUND missing-cdp.invalid",
+      elapsedMs: 1,
+    });
+
+    const promise = profile.ensureBrowserAvailable();
+    await expect(promise).rejects.toThrow(
+      'Remote CDP for profile "remotedns" could not resolve its CDP hostname',
+    );
+    const error = await promise.catch((err: unknown) => err as Error);
+    expect(error.message).not.toContain("browser.ssrfPolicy.allowedHostnames");
+
+    expectNoProcessChanges();
+  });
 });
 
 function createAvailability() {

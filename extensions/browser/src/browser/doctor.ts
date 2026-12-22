@@ -172,7 +172,7 @@ export function buildBrowserDoctorReport(params: {
           : status.running
             ? "CDP HTTP endpoint is not reachable"
             : "Browser is not currently running",
-      ...(status.cdpHttp || !status.running
+      ...(status.cdpHttp
         ? {}
         : status.cdpBlockedByPolicy
           ? {
@@ -181,10 +181,12 @@ export function buildBrowserDoctorReport(params: {
                 "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
                 "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
             }
-          : {
-              fixHint:
-                "Run openclaw browser start or inspect browser.cdpUrl/CDP port reachability.",
-            }),
+          : !status.running
+            ? {}
+            : {
+                fixHint:
+                  "Run openclaw browser start or inspect browser.cdpUrl/CDP port reachability.",
+              }),
     });
 
     checks.push({
@@ -204,7 +206,7 @@ export function buildBrowserDoctorReport(params: {
           : status.running
             ? "CDP WebSocket is not reachable"
             : "Browser is not currently running",
-      ...(status.cdpReady || !status.running
+      ...(status.cdpReady
         ? {}
         : status.cdpBlockedByPolicy
           ? {
@@ -213,9 +215,11 @@ export function buildBrowserDoctorReport(params: {
                 "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
                 "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
             }
-          : {
-              fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts.",
-            }),
+          : !status.running
+            ? {}
+            : {
+                fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts.",
+              }),
     });
 
     if (status.graphics) {

@@ -185,14 +185,19 @@ async function runBrowserDoctor(
     isLoopbackHost(new URL(status.cdpUrl).hostname)
       ? status.detectError
       : undefined;
+  const cdpBlockedFixHint = report.checks.find(
+    (check) => check.id === "cdp-http" && check.fixHint,
+  )?.fixHint;
   checks.push({
     name: "browser",
     ok: status.running,
     detail: status.running
       ? `running${status.cdpReady === false ? ", CDP not ready" : ""}`
-      : executableFailure
-        ? `not running; Chromium executable: ${executableFailure}`
-        : "not running; run `openclaw browser start`",
+      : status.cdpBlockedByPolicy
+        ? `CDP endpoint blocked by the browser SSRF policy${cdpBlockedFixHint ? `; ${cdpBlockedFixHint}` : ""}`
+        : executableFailure
+          ? `not running; Chromium executable: ${executableFailure}`
+          : "not running; run `openclaw browser start`",
   });
   const extensionVersionCheck = report.checks.find((check) => check.id === "extension-version");
   if (extensionVersionCheck) {

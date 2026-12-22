@@ -200,6 +200,12 @@ export function createProfileAvailability({
           "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
       );
     }
+    if (!diagnostic.ok && diagnostic.code === "dns_resolution_failed") {
+      throw new BrowserProfileUnavailableError(
+        `Remote CDP for profile "${profile.name}" could not resolve its CDP hostname: ${redactedProfileCdpUrl}. ` +
+          `Check DNS for the CDP host. ${formatChromeCdpDiagnostic(diagnostic)}`,
+      );
+    }
     throw new BrowserProfileUnavailableError(
       `Remote CDP for profile "${profile.name}" is not reachable at ${redactedProfileCdpUrl}. ` +
         `${formatChromeCdpDiagnostic(diagnostic)}`,
@@ -647,6 +653,7 @@ export function createProfileAvailability({
         );
       }
       const diagnostic = await describeCdpDiagnostic(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal);
+      const dnsFailed = !diagnostic.ok && diagnostic.code === "dns_resolution_failed";
       throw new BrowserProfileUnavailableError(
         remoteCdp
           ? isCdpBlockedByPolicyDiagnostic(diagnostic)
@@ -654,7 +661,10 @@ export function createProfileAvailability({
               "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
               "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
               "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
-            : `Remote CDP websocket for profile "${profile.name}" is not reachable. ${formatChromeCdpDiagnostic(diagnostic)}`
+            : dnsFailed
+              ? `Remote CDP websocket for profile "${profile.name}" could not resolve its CDP hostname. ` +
+                `Check DNS for the CDP host. ${formatChromeCdpDiagnostic(diagnostic)}`
+              : `Remote CDP websocket for profile "${profile.name}" is not reachable. ${formatChromeCdpDiagnostic(diagnostic)}`
           : `Browser attachOnly is enabled and CDP websocket for profile "${profile.name}" is not reachable. ${formatChromeCdpDiagnostic(diagnostic)}`,
       );
     }

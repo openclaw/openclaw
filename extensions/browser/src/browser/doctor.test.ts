@@ -133,7 +133,7 @@ it.each([
 
 it("reports an SSRF policy block as its own failing CDP state with a fix hint", () => {
   const report = reportFor({
-    running: true,
+    running: false,
     cdpReady: false,
     cdpHttp: false,
     cdpBlockedByPolicy: true,
@@ -146,4 +146,16 @@ it("reports an SSRF policy block as its own failing CDP state with a fix hint", 
     expect(cdpCheck?.summary).toContain("blocked by the browser SSRF policy");
     expect(cdpCheck?.fixHint).toContain("browser.ssrfPolicy.allowedHostnames");
   }
+});
+
+it("keeps the reachable-state fix hint when the transport is merely down", () => {
+  const report = reportFor({
+    running: true,
+    cdpReady: false,
+    cdpHttp: false,
+    cdpBlockedByPolicy: false,
+  });
+  const cdpHttp = check(report, "cdp-http");
+  expect(cdpHttp?.status).toBe("fail");
+  expect(cdpHttp?.fixHint).toContain("openclaw browser start");
 });
