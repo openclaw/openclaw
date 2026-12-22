@@ -16,9 +16,9 @@ const TIMEOUT_MS = 60_000;
 const RUN_ID = "run-deadline-renewal";
 afterEach(() => vi.restoreAllMocks());
 
-it("gives a fallback candidate its own run budget after the primary spent it", async () => {
+it.each([true, false])("fixed deadline: %s", async (fixedDeadline) => {
   const now = 1_800_000_000_000;
-  vi.spyOn(Date, "now").mockReturnValue(now);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const registration = registerChatAbortController({
     target: captureSessionTarget({
       storeScope: "/synthetic/model-fallback-run-deadline",
@@ -29,24 +29,29 @@ it("gives a fallback candidate its own run budget after the primary spent it", a
     sessionId: "session-1",
     sessionKey: "agent:main",
     timeoutMs: TIMEOUT_MS,
-    kind: "chat-send",
+    kind: fixedDeadline ? "agent" : "chat-send",
   });
   if (!registration.registered) {
     throw new Error("Expected a new controller RPC source");
   }
-  registration.initializeTiming({ now: now - TIMEOUT_MS });
+  registration.initializeTiming({ fixedDeadline, now: now - TIMEOUT_MS });
   const release = await claimRpcSourceForTest(registration.entry);
   try {
     expect(registration.markExecutionStarted()).toBe(true);
     const { entry } = registration;
     const expiresAtAdmissionMs = getRpcSourceExpiresAt(entry) ?? 0;
-    expect(expiresAtAdmissionMs - now).toBeLessThanOrEqual(TIMEOUT_MS);
+    if (!fixedDeadline) {
+      expect(expiresAtAdmissionMs - now).toBeLessThanOrEqual(TIMEOUT_MS);
+    }
     let deadlineDuringPrimaryMs = 0;
     let remainingAtFallbackMs = 0;
     const run = vi
       .fn()
       .mockImplementationOnce(() => {
         deadlineDuringPrimaryMs = getRpcSourceExpiresAt(entry) ?? 0;
+        if (fixedDeadline) {
+          clock.mockReturnValue(now + 45_000);
+        }
         throw new FailoverError("primary timed out", { reason: "timeout" });
       })
       .mockImplementationOnce(() => {
@@ -66,7 +71,11 @@ it("gives a fallback candidate its own run budget after the primary spent it", a
     expect(result.result).toBe("ok");
     expect(run).toHaveBeenCalledTimes(2);
     expect(deadlineDuringPrimaryMs).toBe(expiresAtAdmissionMs);
-    expect(remainingAtFallbackMs).toBeGreaterThan(TIMEOUT_MS);
+    if (fixedDeadline) {
+      expect(remainingAtFallbackMs).toBe(expiresAtAdmissionMs - now - 45_000);
+    } else {
+      expect(remainingAtFallbackMs).toBeGreaterThan(TIMEOUT_MS);
+    }
   } finally {
     release();
     registration.cleanup();

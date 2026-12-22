@@ -91,6 +91,7 @@ type RegisteredChatAbortController = {
     timeoutMs?: number;
     now?: number;
     expiresAtMs?: number;
+    fixedDeadline?: boolean;
     onQueueTimeout?: (entry: RpcSourceRef) => void;
   }) => void;
   markExecutionStarted: () => boolean;
@@ -295,6 +296,7 @@ export function registerChatAbortController(params: {
         timeoutMs: options?.timeoutMs ?? params.timeoutMs,
         now: options?.now,
         expiresAtMs: options?.expiresAtMs,
+        fixedDeadline: options?.fixedDeadline,
         onQueueTimeout: onQueueTimeout ? () => onQueueTimeout(entry) : undefined,
       });
     },

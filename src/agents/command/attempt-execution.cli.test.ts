@@ -562,6 +562,7 @@ describe("CLI attempt execution", () => {
     sessionEntry: SessionEntry;
     sessionStore: Record<string, SessionEntry>;
     runId: string;
+    childTimeoutMs?: number;
     privateCompletion?: true;
     configuredSelection?: {
       cfg: OpenClawConfig;
@@ -607,8 +608,8 @@ describe("CLI attempt execution", () => {
       thinkOverride: undefined,
       thinkOnce: undefined,
       verboseOverride: undefined,
-      timeoutMs: 10_000,
-      runTimeoutOverrideMs: undefined,
+      timeoutMs: params.childTimeoutMs ?? 10_000,
+      runTimeoutOverrideMs: params.childTimeoutMs,
       sessionId: params.sessionEntry.sessionId,
       storePath,
       isNewSession: false,
@@ -1032,6 +1033,48 @@ describe("CLI attempt execution", () => {
       uninstallOriginal();
     }
   });
+
+  it.each(["overall timeout", "late fallback", "early fallback"])(
+    "bounds a spawned CLI child across %s",
+    async (scenario) => {
+      const session = await createCliSession("agent:main:subagent:deadline");
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const budgets: number[] = [];
+      let aborted = false;
+      runCliAgentMock
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          await run.onExecutionStarted?.();
+          budgets.push(run.timeoutMs);
+          const overall = scenario === "overall timeout";
+          await vi.advanceTimersByTimeAsync(overall ? 60_000 : 45_000);
+          aborted = run.abortSignal?.aborted === true;
+          throw new FailoverError("primary failed", {
+            reason: overall ? "timeout" : "rate_limit",
+            code: overall ? "cli_overall_timeout" : undefined,
+            provider: "claude-cli",
+            model: "sonnet",
+          });
+        })
+        .mockImplementationOnce(async (run: RunCliAgentParams) => {
+          budgets.push(run.timeoutMs);
+          await vi.advanceTimersByTimeAsync(scenario === "early fallback" ? 10_000 : 15_000);
+          aborted = run.abortSignal?.aborted === true;
+          return makeCliResult("fallback result");
+        });
+      const result = await runOuterCliFallback({
+        ...session,
+        runId: "deadline-run",
+        childTimeoutMs: 60_000,
+      }).catch((error: unknown) => error);
+      expect.soft(budgets).toEqual(scenario === "overall timeout" ? [60_000] : [60_000, 15_000]);
+      expect.soft(aborted).toBe(scenario !== "early fallback");
+      if (scenario === "early fallback") {
+        expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
+      } else {
+        expect(result).toMatchObject({ name: "TimeoutError" });
+      }
+    },
+  );
 
   it("forwards private completion from command options to the embedded entry", async () => {
     const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
