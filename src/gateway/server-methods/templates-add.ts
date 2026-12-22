@@ -452,7 +452,7 @@ export async function applyTemplateAddForRequest(
             params.source.kind === "upload"
           ) {
             throw new Error(
-              "OpenClaw is busy. Try importing the template again after any running chats finish.",
+              "OpenClaw is busy. Try importing again shortly or when any running chats finish.",
             );
           }
           if (outcome !== "applied" && outcome !== "applied-restart-required") {

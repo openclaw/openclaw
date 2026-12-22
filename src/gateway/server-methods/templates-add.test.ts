@@ -385,11 +385,11 @@ it("explains when to retry an upload if plugin reload is deferred", async () => 
   const application = getRuntimeConfigWriteApplication(input.configWriteOptions);
   expectDefined(application?.claim(), "upload claim").settle({
     status: "deferred",
-    reason: "Plugin reload is waiting for retained work.",
-    appliesWhen: "After the retained work finishes.",
+    reason: "Plugin reload is waiting for previous-generation cleanup.",
+    appliesWhen: "After cleanup finishes.",
   });
   await expect(input.waitForAgentRuntime()).rejects.toThrow(
-    new Error("OpenClaw is busy. Try importing the template again after any running chats finish."),
+    new Error("OpenClaw is busy. Try importing again shortly or when any running chats finish."),
   );
 });
 
