@@ -418,6 +418,7 @@ it("does not create report delivery when clearing an owned alert account", async
 });
 
 const moved = { mode: "announce", ...move.delivery } as const;
+const lastReport = { ...primary, channel: "last" } as const;
 
 it.each([
   ["an inherited topic", inherited, moved, {}, 77],
@@ -456,6 +457,23 @@ it.each([
     moved,
     {},
     77,
+  ],
+  [
+    "a new alert recipient while the last-channel report stays put",
+    { delivery: lastReport, failureAlert: topic },
+    { ...lastReport, failureDestination: { mode: "announce", channel: "telegram", to: b } },
+    {},
+    undefined,
+  ],
+  [
+    "a new alert recipient with its own topic while the report stays put",
+    { delivery: lastReport, failureAlert: topic },
+    {
+      ...lastReport,
+      failureDestination: { mode: "announce", channel: "telegram", to: b, threadId: 88 },
+    },
+    {},
+    88,
   ],
   [
     "the same recipient with an unresolved previous channel",

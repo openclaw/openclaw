@@ -391,10 +391,25 @@ export function prepareDeclaredFailureAlert(
     return undefined;
   }
   const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
-  if (before && before.channel === "last" && before.to && before.to === delivery?.to) {
-    return undefined;
-  }
   const candidate = { ...next, failureAlert: { ...original } };
+  if (before && before.to && before.mode === "announce") {
+    const after = resolveFailureAlert(state, asAnnouncement(next));
+    if (after?.mode === "announce" && after.to) {
+      const channel = before.channel === "last" ? after.channel : before.channel;
+      const sameChat = sameFailureAlertRecipient({ channel, to: before.to }, after);
+      if (sameChat && before.channel === "last") {
+        return undefined;
+      }
+      // A separate destination uses its own topic, not the old chat's or the report's.
+      if (
+        !sameChat &&
+        delivery?.failureDestination?.to &&
+        !sameFailureAlertRecipient(delivery, after)
+      ) {
+        delete candidate.failureAlert.threadId;
+      }
+    }
+  }
   retargetFailureDelivery(state, previous, candidate, { delivery });
   const { failureAlert } = candidate;
   const prior = previous.delivery?.failureDestination;
