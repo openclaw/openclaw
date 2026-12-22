@@ -6,7 +6,7 @@ import { gatewayPresentationScope } from "../../../app/gateway-presentation-scop
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { canExecuteCronJob, canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
-import { cachedSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
+import { cachedCronInventory, readFullCronInventory } from "../../../lib/cron/inventory-source.ts";
 import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
 import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
 import { createCronReadState } from "../../../lib/cron/state.ts";
@@ -215,7 +215,7 @@ export function createSessionAutomationInventory(
       return cron.cronJobs;
     }
     return cron.client && cron.cronSessionFilter
-      ? cachedSessionAutomations(cron.client, cron.cronSessionFilter)
+      ? cachedCronInventory(cron.client, { ...cron.cronSessionFilter, compact: true })?.jobs
       : undefined;
   }
 

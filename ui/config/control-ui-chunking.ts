@@ -403,6 +403,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/cron/human-owner.ts":
     case "ui/src/lib/cron/job-definition.ts":
     case "ui/src/lib/cron/jobs.ts":
+    case "ui/src/lib/cron/list-params.ts":
     case "ui/src/lib/cron/state.ts":
       return "cron-jobs";
     case "src/config/cron-limits.ts":
