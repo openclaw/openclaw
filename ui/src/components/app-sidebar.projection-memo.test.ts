@@ -1031,6 +1031,46 @@ describe("sidebar projection memo", () => {
     await settleLitElement(mounted.sidebar);
     expect(mounted.sidebar.querySelector(`[data-session-key="${last.key}"]`)).not.toBeNull();
   });
+  it("keeps chats exposed by Show more through reconnect until explicit Collapse", async () => {
+    const rows = Array.from({ length: 31 }, (_, i) => session(`more-${i}`, { updatedAt: 100 - i }));
+    const mounted = await mount(rows);
+    const last = rows[30]!;
+    const owner = await restoreCachedRows(
+      mounted,
+      [...rows.slice(0, 15), last],
+      { totalRowCount: 31, visibleRowCount: 15, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    owner.setVisibleSessionLimit("ungrouped", 30);
+    expect(owner.zonedVisibleSections([]).sections[0]?.rows.at(-1)?.key).toBe(last.key);
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(mounted.sidebar);
+    expect(mounted.row(last.key)).not.toBeNull();
+    owner.resetVisibleSessionLimit("ungrouped");
+    await settleLitElement(mounted.sidebar);
+    expect(mounted.row(last.key)).toBeNull();
+  });
+  it("clears retained chats on Collapse even at the initial page limit", async () => {
+    const rows = Array.from({ length: 16 }, (_, i) =>
+      session(`collapse-${i}`, { updatedAt: 100 - i }),
+    );
+    const mounted = await mount(rows);
+    const owner = await restoreCachedRows(
+      mounted,
+      rows.slice(1),
+      { totalRowCount: 15, visibleRowCount: 15, visibleLimit: 15, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(mounted.sidebar);
+    expect(mounted.row(rows[15]!.key)).not.toBeNull();
+    owner.resetVisibleSessionLimit("ungrouped");
+    await settleLitElement(mounted.sidebar);
+    expect(mounted.row(rows[15]!.key)).toBeNull();
+  });
+
   it("carries an explicit legacy Show more request into a live page", async () => {
     const rows = Array.from({ length: 25 }, (_, i) => session(`old-${i}`, { updatedAt: 100 - i }));
     const mounted = await mount(rows);

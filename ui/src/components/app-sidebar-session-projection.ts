@@ -513,6 +513,7 @@ export class SidebarSessionProjection {
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
+  #restoredChats?: Set<string>;
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -588,9 +589,15 @@ export class SidebarSessionProjection {
       previous !== null && previous[key] !== input[key];
     const scopeChanged =
       changed("agentId") || changed("connectionIdentity") || changed("listSource");
-    if (scopeChanged || windowKeys.some(changed)) {
+    const windowChanged = windowKeys.some(changed);
+    const restored = this.#restoredChats;
+    if (scopeChanged || windowChanged) {
       this.resetMembership();
     }
+    if (restored && !changed("agentId") && !windowChanged) {
+      this.#stickySections.set("ungrouped", restored);
+    }
+    this.#restoredChats = undefined;
     this.children.beginPass(input, previous);
     if (scopeChanged) {
       this.#heldSubtitles.clear();
@@ -733,12 +740,15 @@ export class SidebarSessionProjection {
   }
 
   retainCachedChats(rows: readonly SidebarRecentSession[]) {
-    this.#stickySections.set("ungrouped", new Set(rows.map((row) => row.key)));
+    this.#restoredChats = new Set(rows.map((row) => row.key));
     this.revision++;
   }
 
   resetMembership(sectionId?: string): void {
     this.revision += 1;
+    if (!sectionId || sectionId === "ungrouped") {
+      this.#restoredChats = undefined;
+    }
     if (sectionId === undefined) {
       this.#stickySections.clear();
     } else {

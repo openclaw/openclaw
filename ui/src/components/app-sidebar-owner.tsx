@@ -165,7 +165,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       if (
         other.visibleRowCount &&
         savedGrouping !== "none" &&
-        !this.sessionData.visibleSessionLimits.has(this.sessionPage(other.id).key)
+        (!this.sessionData.visibleSessionLimits.has(this.sessionPage(other.id).key) ||
+          other.visibleRowCount >
+            (snapshot.sections.find((section) => section.id === other.id)?.visibleRowCount ?? 0))
       ) {
         this.sessionProjection.retainCachedChats(other.rows);
       }
@@ -437,7 +439,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       (grouped ? this.rosterVisibleSessionLimits : this.sessionData.visibleSessionLimits).get(
         key,
       ) ?? initialLimit;
-    if (limit < previousLimit) {
+    if (limit <= previousLimit) {
       this.sessionProjection.resetMembership(sectionId);
     } else if (
       !grouped &&
