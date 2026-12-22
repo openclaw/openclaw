@@ -1022,12 +1022,12 @@ async function matchRetainedShellLaunchers(
     (source.resolution?.wrapperChain?.length
       ? await resolveExternalLaunchers({ argv: source.argv, cwd, env, shellCommand: false })
       : undefined);
-  const execution = source.resolution?.execution;
+  const interpreter = source.resolution?.execution;
   if (
     launch?.blocksScript ||
     (launch?.loginTransport &&
-      execution &&
-      !hasStableExecutableLookup(execution.rawExecutable, execution, env))
+      interpreter &&
+      !hasStableExecutableLookup(interpreter.rawExecutable, interpreter, env))
   ) {
     return undefined;
   }
