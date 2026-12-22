@@ -410,7 +410,6 @@ async function seedRecords(...records: unknown[]) {
     store.put(record);
   }
   await transactionComplete(transaction);
-  return database;
 }
 
 async function readStoredRecord(recordKey: string) {
