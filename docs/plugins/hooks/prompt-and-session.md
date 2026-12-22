@@ -69,10 +69,8 @@ once per plugin and session. This is a per-contribution limit, not a total promp
 budget. Keep system context small and stable; put turn-specific material in
 `prependContext` or `appendContext`.
 
-**History is read-only.** `before_prompt_build` and `agent_turn_prepare` receive
-a model-context view with fresh arrays and envelopes per dispatch. Nested payloads
-can be shared and frozen, and writing to them throws a `TypeError` in strict mode.
-In-place history edits never reach core history; return result fields instead. See
+**History is read-only.** In `before_prompt_build` and `agent_turn_prepare`, editing the
+messages has no effect or throws a `TypeError`. Return result fields instead. See
 the [migration note](/plugins/sdk-migration#prompt-hook-history-is-read-only).
 
 ### Restrict a run to local models
@@ -97,7 +95,7 @@ api.on("before_model_resolve", () => ({
 - The list stays fixed across attempts, and each candidate keeps its configured
   attempt timeout. Session model locks and operator model restrictions still apply.
 - Overrides apply to this run only and do not change saved configuration or the
-  session's selected model. Installation repair keeps its own model list.
+  session's selected model.
 
 ### Handler lifetime
 
@@ -106,10 +104,8 @@ It throws once the runner stops awaiting that handler, whether by timeout, retur
 or error. Call it after awaited work and immediately before a synchronous side
 effect that depends on this invocation.
 
-It checks only whether the handler's result can still be accepted. It grants no
-tool authorization, does not cancel underlying work, and does not guarantee that a
-later model call uses the context. The field is optional: a plugin that requires
-it must handle an unsupported host explicitly, not copy the timeout budget.
+It checks only whether the handler's result can still be accepted. It does not
+authorize tools or cancel work. Older hosts omit it.
 
 ### Authorized prompt enrichment
 
@@ -211,14 +207,9 @@ Return `{ outcome: "block", reason, message? }` to stop the run. `reason` is
 internal and `message` is the user-facing replacement. Only `pass` and `block`
 outcomes are supported; other shapes are rejected.
 
-When a run is blocked, OpenClaw stores only the replacement text and non-sensitive
-metadata such as the blocking plugin id and timestamp. The original user text is
-not kept in the transcript or future context. Block reasons are kept out of
-transcript, history, broadcast, log, and diagnostics payloads, so report a safe
-category instead.
-
-If `before_agent_reply` answers instead of the model, input deferred for the model
-gate is saved in chat history but excluded from model context.
+When a run is blocked, OpenClaw stores only the replacement text, the blocking plugin
+id, and a timestamp. The original user text is not kept in the transcript or future
+context. Block reasons are not written to the transcript or logs.
 
 ### Identify the run and sender
 
@@ -249,9 +240,8 @@ such as `sessions_send`, `subagent_settle`, and `subagent_announce` can keep it.
 provenance to tell them apart, not prompt prefixes. Provenance grants no authority
 to use tools or access another session.
 
-Core defines only the nested `id` fields. Channel plugins can augment
-`PluginHookChannelSenderContext` or `PluginHookChannelChatContext` and pass the
-fields through the inbound helper:
+Channel plugins can add fields to `PluginHookChannelSenderContext` or
+`PluginHookChannelChatContext`:
 
 ```ts
 declare module "openclaw/plugin-sdk/channel-inbound" {
@@ -262,7 +252,7 @@ declare module "openclaw/plugin-sdk/channel-inbound" {
 }
 ```
 
-Channel plugins pass those fields through the inbound SDK helper:
+Pass those fields through the inbound SDK helper:
 
 ```ts
 buildChannelInboundEventContext({
@@ -282,7 +272,7 @@ buildChannelInboundEventContext({
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `event.skillsUsed`      | Skills invoked by command or read from disk, each with `name`, `source` (`bundled`, `workspace`, or `unknown`), and `activation` (`command` or `read`).                   |
 | `event.modelIterations` | Number of model calls, when reported. Otherwise count assistant messages in `event.messages`.                                                                             |
-| `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it, such as CLI backends. |
+| `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it.                       |
 | `ctx.completedTurn`     | `{ sessionId, entryId }` of the final transcript entry, when recorded. Pass it as `through` to `api.runtime.subagent.runForkedTurn` to review the turn in the background. |
 | `ctx.turnTainted`       | `true`: a network-marked tool result or inherited taint was observed. `false`: tracked, none so far. `"unknown"` or missing: not measured.                                |
 

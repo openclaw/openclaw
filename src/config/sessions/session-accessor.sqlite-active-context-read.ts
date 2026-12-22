@@ -380,13 +380,13 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = undefined;
     }
     let { truncated } = selection;
-    const contextSequences = selectedRows.map((row) => row.event_seq);
-    contextSequences.sort((left, right) => left - right);
+    const candidateSequences = selectedRows.map((row) => row.event_seq);
+    candidateSequences.sort((left, right) => left - right);
     let injectedBoundarySeq: number | undefined;
-    if (boundary && !contextSequences.includes(boundary.seq)) {
+    if (boundary && !candidateSequences.includes(boundary.seq)) {
       if (!limits || boundaryReserved) {
         injectedBoundarySeq = boundary.seq;
-        contextSequences.unshift(boundary.seq);
+        candidateSequences.unshift(boundary.seq);
       } else {
         truncated = true;
       }
@@ -521,7 +521,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     const fitted = fitBackgroundResultDependencies(
-      contextSequences.map((seq) => ({
+      candidateSequences.map((seq) => ({
         seq,
         serialized_bytes:
           seq === boundary?.seq
@@ -534,7 +534,7 @@ export function createSessionTranscriptActiveContextReader(
       boundaryReserved ? boundary?.seq : undefined,
       settings,
     );
-    contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
+    const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&

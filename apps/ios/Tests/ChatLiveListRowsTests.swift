@@ -1,4 +1,5 @@
 import OpenClawKit
+import OpenClawProtocol
 import SwiftUI
 import UIKit
 import XCTest
@@ -103,7 +104,7 @@ final class ChatLiveListRowsTests: XCTestCase {
             let input = OpenClawChatMessage(
                 role: "user",
                 content: [.init(type: "text", text: "Check the riverside route.")],
-                timestamp: nil,
+                timestamp: 100,
                 transcriptRunID: overlapping ? "route" : nil)
             model.replaceMessages([input])
             model.adoptRun(runId: "route", bufferedText: "The riverside route is open.")
@@ -146,8 +147,20 @@ final class ChatLiveListRowsTests: XCTestCase {
                 liveRows.count,
                 2,
                 "Streaming text and Working need independent native rows; overlapping=\(overlapping)")
+            let streamTop = try XCTUnwrap(liveRows.map(\.frame.minY).min())
+            model.upsertQuestion(QuestionRecord(
+                id: "route-choice",
+                questions: [Question(
+                    questionid: "path", header: "Path", question: "Which route?",
+                    options: [QuestionOption(label: "Riverside")])],
+                runid: "route", createdatms: 200, expiresatms: 300, status: .answered,
+                answers: QuestionAnswers(answers: ["path": AnyCodable(["Riverside"])])))
             try await Task.sleep(for: .milliseconds(350))
             Self.finishAnimations(in: window.layer)
+            let updated = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
+            XCTAssertGreaterThan(
+                try XCTUnwrap(updated.map(\.frame.minY).min()), streamTop,
+                "The submitted answer must take space before the streaming reply")
             let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             })

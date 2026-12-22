@@ -8,6 +8,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -27,7 +28,10 @@ import {
   recordPairedNodeHostStats,
   renamePairedNode,
 } from "./device-pairing-node.js";
-import { getPublishedPairedDeviceBinding } from "./device-pairing-publication.js";
+import {
+  captureDevicePairingPublication,
+  getPublishedPairedDeviceBinding,
+} from "./device-pairing-publication.js";
 import { readDevicePairingNodeSnapshot } from "./device-pairing-store-readonly.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "./device-pairing-tokens.js";
@@ -293,6 +297,32 @@ test.for([
     }
   },
 );
+
+test("requires a fresh snapshot for untouched rows after uncertain settlement", async () => {
+  const { node } = await seedOther();
+  const { admission } = captureOpenClawStateWorkerContext({
+    env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
+  });
+  const publication = captureDevicePairingPublication(admission);
+  expect(publication.readDevice("node")).toEqual(node);
+  const stopped = createDeferredCore();
+  publication.beginMutation().finish(false, stopped.promise);
+  publication.beginMutation().publish({
+    kind: "devicePairing",
+    beforeRevision: "previous",
+    revision: "current",
+    changed: [],
+  });
+  stopped.resolve();
+  await stopped.promise;
+  expect(publication.readDevice("node")).toBeUndefined();
+  expect(publication.readNodes()).toBeUndefined();
+  expect(() => getPublishedPairedDeviceBinding("node", baseDir)).toThrow(
+    /current worker publication/,
+  );
+  await readDevicePairingNodeSnapshot(baseDir);
+  expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
+});
 
 test.each(["lookup", "pending read", "token revocation"] as const)(
   "keeps unrelated node authority when a %s publishes a revision the cache missed",

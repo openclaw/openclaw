@@ -17,6 +17,7 @@ import {
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -24,6 +25,7 @@ import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -184,8 +186,7 @@ async function recoverScriptWake(
   assertCurrent();
   if (
     expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
-    expectedTarget.sessionId !== target.sessionId ||
-    expectedTarget.sessionKey !== target.sessionKey
+    !matchesSessionTranscriptRef(expectedTarget, target.sessionKey, target.sessionId)
   ) {
     throw new Error("The automation or its original conversation changed.");
   }
@@ -335,7 +336,11 @@ export async function continueSessionQueuedInputs(
         });
         return undefined;
       }
-      if (message["__openclaw"]?.activeSteer) {
+      if (
+        message["__openclaw"]?.activeSteer ||
+        (!message["__openclaw"]?.chatSendRuntime?.recordingRevision &&
+          readPersistedMediaFacts(message)?.some(isRecordedAudioFact))
+      ) {
         await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }
