@@ -249,13 +249,16 @@ describe("session activity semantics", () => {
   });
 
   it.each([
-    [{ personId: null, query: "", time: "7d" }, "No sessions in the last 7 days. Choose a longer"],
+    [
+      { personId: null, query: "", time: "7d" },
+      "No sessions in the last 7 days. Choose a longer period to see older sessions.",
+    ],
     [{ personId: null, query: "", time: "90d" }, "No sessions in the last 90 days."],
     [{ personId: null, query: "deploy", time: "7d" }, "No sessions match these filters."],
     [{ personId: "online", query: "", time: "30d" }, "No sessions match these filters."],
   ] as const)("names why the feed is empty for %o", (filters, expected) => {
-    show(props({ filters: { ...filters }, presenceViewers: [profile("online")] }));
-    expect(find(".activity-feed__empty")?.textContent?.trim()).toMatch(new RegExp(`^${expected}`));
+    show({ filters, presenceViewers: [profile("online")] });
+    expect(text(".activity-feed__empty")).toBe(expected);
   });
 
   it("shows the list footer when matching sessions exceed the visible rows", () => {
