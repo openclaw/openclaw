@@ -135,8 +135,12 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
 export function providerSignInRejected(card: ModelProviderCard): boolean {
   return (
     card.auth?.kind === "missing" &&
-    card.configAuthMode !== "oauth" &&
-    card.profiles.some((profile) => profile.type === "api_key" && profile.status === "static")
+    card.profiles.some(
+      (profile) =>
+        profile.type === "api_key" &&
+        profile.status === "missing" &&
+        profile.reasonCode !== "setup_inactive",
+    )
   );
 }
 

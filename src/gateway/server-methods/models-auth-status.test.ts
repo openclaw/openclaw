@@ -568,10 +568,10 @@ describe("models.authStatus", () => {
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
     const account = result.providers.find((entry) => entry.provider === provider);
     expect(account).toMatchObject({ status: "missing", effectiveProfileOrder: ["saved"] });
-    expect(account?.profiles).toHaveLength(2);
-    expect(account?.profiles.find((entry) => entry.profileId === "saved")).not.toHaveProperty(
-      "reconnectRequired",
-    );
+    const saved = account?.profiles.find((entry) => entry.profileId === "saved");
+    expect(saved?.status).toBe("missing");
+    expect(saved).not.toHaveProperty("reconnectRequired");
+    expect(account?.profiles.find((entry) => entry.profileId === "other")?.status).toBe("static");
   });
 
   it("marks externally supplied profiles and configuration-owned priority", async () => {

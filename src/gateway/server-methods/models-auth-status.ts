@@ -678,7 +678,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             const profile: ModelAuthStatusProvider["profiles"][number] = {
               profileId: prof.profileId,
               type: prof.type,
-              status: prof.status,
+              status: hasRejectedSetupSignIn(store, prof.profileId) ? "missing" : prof.status,
               reasonCode: prof.reasonCode,
               source: configBoundProfileIds.has(prof.profileId)
                 ? "config"
