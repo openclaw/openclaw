@@ -225,6 +225,7 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       undefined,
       initialProducerClaim.producerClaimId,
     );
+    const correction = await enqueue();
     const before = await pending();
     const leased = before.find((entry) => entry.id === id);
     assert(leased, "Expected the active send lease to remain queued");
@@ -258,7 +259,6 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       recoveryState: "send_attempt_started",
       platformSendStartedAt: leased.platformSendStartedAt,
     });
-    const correction = await enqueue();
     reconcileUnknownSend.mockRejectedValueOnce(new Error("lookup timed out"));
     await drain({ onPending });
     expect(deliver).not.toHaveBeenCalled();
@@ -415,7 +415,8 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
   });
 
   it("skips entries that an in-flight live delivery has actively claimed", async () => {
-    const id = await enqueue();
+    const id = await enqueue({}, { retryCount: 0, enqueuedAt: 1 });
+    const correction = await enqueue({}, { retryCount: 0, enqueuedAt: 2 });
     const claimResult = await withActiveDeliveryClaim(id, async () => {
       await drain();
       await drain();
@@ -424,6 +425,6 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
     });
     expect(claimResult.status).toBe("claimed");
     await drain();
-    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls.map(([entry]) => entry.deliveryQueueId)).toEqual([id, correction]);
   });
 });
