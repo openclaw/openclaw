@@ -732,6 +732,11 @@ export class SidebarSessionProjection {
     };
   }
 
+  retainCachedChats(rows: readonly SidebarRecentSession[]) {
+    this.#stickySections.set("ungrouped", new Set(rows.map((row) => row.key)));
+    this.revision++;
+  }
+
   resetMembership(sectionId?: string): void {
     this.revision += 1;
     if (sectionId === undefined) {

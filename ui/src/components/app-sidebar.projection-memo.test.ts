@@ -1014,6 +1014,41 @@ describe("sidebar projection memo", () => {
     ).toHaveLength(31);
   });
 
+  it("keeps the cached work chat when uncached rows sort before it on reconnect", async () => {
+    const rows = Array.from({ length: 31 }, (_, i) =>
+      session(`merged-${i}`, { updatedAt: 100 - i }),
+    );
+    const mounted = await mount(rows);
+    const last = rows[30]!;
+    const owner = await restoreCachedRows(
+      mounted,
+      [...rows.slice(0, 15), last],
+      { totalRowCount: 31, visibleRowCount: 16, visibleLimit: 16, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(mounted.sidebar);
+    expect(mounted.sidebar.querySelector(`[data-session-key="${last.key}"]`)).not.toBeNull();
+  });
+  it("carries an explicit legacy Show more request into a live page", async () => {
+    const rows = Array.from({ length: 25 }, (_, i) => session(`old-${i}`, { updatedAt: 100 - i }));
+    const mounted = await mount(rows);
+    const owner = await restoreCachedRows(mounted, rows.slice(0, 15), {
+      totalRowCount: 25,
+      visibleRowCount: 15,
+      visibleLimit: 15,
+      collapsedVisibleRowCount: 15,
+    });
+    owner.setVisibleSessionLimit("ungrouped", 30);
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(mounted.sidebar);
+    expect(
+      mounted.sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
+    ).toHaveLength(25);
+  });
+
   it("fulfills a cached disclosure across a smaller live window", async () => {
     const rows = Array.from({ length: 120 }, (_, index) =>
       session("row-" + index, { updatedAt: 120 - index }),
