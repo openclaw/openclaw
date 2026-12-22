@@ -98,6 +98,17 @@ function resolveHealthyObservationChanges(params: {
     : null;
 }
 
+export async function readConfigComparisonCopy(deps: NormalizedConfigIoDeps, configPath: string) {
+  const path = `${configPath}.last-good`;
+  const lastGood = await readConfigFingerprintForPath(deps, path);
+  return lastGood
+    ? { path, fingerprint: lastGood }
+    : {
+        path: `${configPath}.bak`,
+        fingerprint: await readConfigFingerprintForPath(deps, `${configPath}.bak`),
+      };
+}
+
 export async function observeConfigSnapshot(
   deps: NormalizedConfigIoDeps,
   snapshot: ConfigFileSnapshot,
@@ -119,7 +130,7 @@ export async function observeConfigSnapshot(
     const initialEntry = readConfigHealthEntry(healthState, snapshot.path);
     const backupBaseline =
       initialEntry.lastKnownGood ??
-      (await readConfigFingerprintForPath(deps, backupPath)) ??
+      (await readConfigComparisonCopy(deps, snapshot.path)).fingerprint ??
       undefined;
     health.assertCurrent();
     const { entry, baseline, suspicious } = resolveObservation({
@@ -381,7 +392,10 @@ export function observeConfigSnapshotSync(
   const backupPath = `${snapshot.path}.bak`;
   const initialEntry = readConfigHealthEntry(healthState, snapshot.path);
   const backupBaseline =
-    initialEntry.lastKnownGood ?? readConfigFingerprintForPathSync(deps, backupPath) ?? undefined;
+    initialEntry.lastKnownGood ??
+    readConfigFingerprintForPathSync(deps, `${snapshot.path}.last-good`) ??
+    readConfigFingerprintForPathSync(deps, backupPath) ??
+    undefined;
   const { entry, baseline, suspicious } = resolveObservation({
     snapshot,
     current,

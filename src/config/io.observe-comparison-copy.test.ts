@@ -1,0 +1,123 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../state/openclaw-state-db.js";
+import { createConfigIO } from "./io.factory.js";
+import { readConfigHealthStateFromStore } from "./io.health-state.js";
+import { writeConfigFile } from "./io.js";
+import { observeConfigSnapshotSync } from "./io.observe.js";
+import { normalizeConfigIoDeps } from "./io.read-helpers.js";
+import { withTempHomeConfig } from "./test-helpers.js";
+
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    cleanup();
+  }),
+);
+const large = {
+  gateway: {
+    mode: "local" as const,
+    trustedProxies: Array.from({ length: 80 }, (_, index) => `192.0.2.${index}`),
+  },
+};
+const largeRaw = `${JSON.stringify(large, null, 2)}\n`;
+const smallRaw = '{ "gateway": { "mode": "local" } }\n';
+
+function fixture(copies: { lastGood?: string; bak?: string }) {
+  const home = tempDirs.make("openclaw-config-comparison-copy-");
+  const configPath = path.join(home, ".openclaw", "openclaw.json");
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(configPath, smallRaw);
+  if (copies.lastGood !== undefined) {
+    fs.writeFileSync(`${configPath}.last-good`, copies.lastGood);
+  }
+  if (copies.bak !== undefined) {
+    fs.writeFileSync(`${configPath}.bak`, copies.bak);
+  }
+  const warn = vi.fn();
+  const deps = normalizeConfigIoDeps({
+    env: {},
+    homedir: () => home,
+    logger: { warn, error: vi.fn() },
+  });
+  const anomalies = () =>
+    warn.mock.calls.filter(([message]) => String(message).startsWith("Config observe anomaly"));
+  return { configPath, deps, io: createConfigIO(deps), anomalies };
+}
+
+describe("config comparison copy without recorded history", () => {
+  it.each(["async", "sync"] as const)(
+    "keeps the only good copy after five ordinary %s reads",
+    async (mode) => {
+      const { configPath, deps, io, anomalies } = fixture({ lastGood: largeRaw });
+      for (let read = 0; read < 5; read += 1) {
+        if (mode === "async") {
+          await io.readConfigFileSnapshot();
+        } else {
+          observeConfigSnapshotSync(deps, await io.readConfigFileSnapshot({ observe: false }));
+        }
+      }
+      expect(anomalies()).toHaveLength(1);
+
+      const snapshot = await io.readConfigFileSnapshot();
+      const notice = await io.readConfigShrinkNotice(snapshot);
+      expect(notice).toContain(`Your config shrank from ${Buffer.byteLength(largeRaw)} to`);
+      expect(notice).toContain(`${configPath}.last-good`);
+      await io.promoteConfigSnapshotToLastKnownGood(snapshot);
+      expect(fs.readFileSync(`${configPath}.last-good`, "utf8")).toBe(largeRaw);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(smallRaw);
+    },
+  );
+
+  it.each([
+    ["empty", ""],
+    ["damaged", largeRaw.slice(0, -20)],
+  ])("compares with .bak when .last-good is %s", async (_name, lastGood) => {
+    const { configPath, io } = fixture({ lastGood, bak: largeRaw });
+    const notice = await io.readConfigShrinkNotice(await io.readConfigFileSnapshot());
+    expect(notice).toContain(`${configPath}.bak`);
+    expect(notice).not.toContain(".last-good");
+  });
+
+  it("accepts a smaller file once the user copies it over .last-good", async () => {
+    const { configPath, io } = fixture({ lastGood: largeRaw });
+    expect(await io.readConfigShrinkNotice(await io.readConfigFileSnapshot())).not.toBeNull();
+    fs.copyFileSync(configPath, `${configPath}.last-good`);
+    for (let start = 0; start < 2; start += 1) {
+      const snapshot = await io.readConfigFileSnapshot();
+      expect(await io.readConfigShrinkNotice(snapshot)).toBeNull();
+      expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
+    }
+  });
+
+  it("reports nothing on a first start without copies", async () => {
+    const { configPath, deps, io, anomalies } = fixture({});
+    const snapshot = await io.readConfigFileSnapshot();
+    expect(await io.readConfigShrinkNotice(snapshot)).toBeNull();
+    expect(anomalies()).toEqual([]);
+    expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.bytes).toBe(
+      Buffer.byteLength(smallRaw),
+    );
+  });
+
+  it("treats a smaller file from an accepted write as good", async () => {
+    await withTempHomeConfig(large, async ({ configPath }) => {
+      fs.copyFileSync(configPath, `${configPath}.last-good`);
+      await writeConfigFile({ gateway: { mode: "local" } }, { allowConfigSizeDrop: true });
+      const io = createConfigIO({ configPath });
+      const snapshot = await io.readConfigFileSnapshot();
+      expect(await io.readConfigShrinkNotice(snapshot)).toBeNull();
+      expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
+      expect(fs.readFileSync(`${configPath}.last-good`, "utf8")).toBe(
+        fs.readFileSync(configPath, "utf8"),
+      );
+    });
+  });
+});
