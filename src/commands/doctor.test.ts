@@ -229,18 +229,19 @@ describe("doctorCommand", () => {
     expect(runtime.log).not.toHaveBeenCalled();
   });
 
-  it("passes an unconfigured update channel to post-upgrade probes", async () => {
-    mocks.readSourceConfigBestEffort.mockResolvedValueOnce({
+  it("passes the complete source config to post-upgrade probes", async () => {
+    const config = {
       update: { channel: undefined },
       plugins: { enabled: false, deny: ["whatsapp"] },
-    });
+    };
+    mocks.readSourceConfigBestEffort.mockResolvedValueOnce(config);
     mocks.runPostUpgradeProbes.mockResolvedValueOnce({ probesRun: [], findings: [] });
     const runtime = createDoctorRuntime();
 
     await runDoctor(runtime, { postUpgrade: true });
 
     expect(mocks.readSourceConfigBestEffort).toHaveBeenCalledOnce();
-    expect(mocks.runPostUpgradeProbes).toHaveBeenCalledWith(undefined);
+    expect(mocks.runPostUpgradeProbes).toHaveBeenCalledWith(config);
     expect(runtime.log).toHaveBeenCalledWith("post-upgrade: no findings");
   });
 
