@@ -505,7 +505,7 @@ describe("ensureConfigReady", () => {
     });
     try {
       const commandRuntime = await runGuard("gateway run");
-      expect(errorOutput(commandRuntime)).toContain(`check ${configPath}.last-good`);
+      expect(errorOutput(commandRuntime)).toContain(`${configPath}.last-good`);
       expect(errorOutput(commandRuntime)).not.toContain("doctor --fix");
       expect(recoveryMocks.confirm).not.toHaveBeenCalled();
       expect(commandRuntime.exit).toHaveBeenCalledWith(78);

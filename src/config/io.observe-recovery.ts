@@ -369,8 +369,12 @@ function* planSuspiciousConfigRead(
       continue;
     }
     const original = { raw: candidateRaw, parsed: candidateParse.parsed };
-    if (current.gatewayMode && !isBareGatewayRemnant(parsed, original.parsed)) {
-      return null;
+    if (
+      current.gatewayMode &&
+      (candidateHash !== entry.lastKnownGood?.hash ||
+        !isBareGatewayRemnant(parsed, original.parsed))
+    ) {
+      continue;
     }
     const prepared = (yield {
       sync: () => params.prepareBackup(original),

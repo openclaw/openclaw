@@ -263,7 +263,8 @@ export async function ensureConfigReady(params: {
     { shortenHomePath },
     { formatCliCommand },
     { isPluginPackagingRuntimeOutputInvalidConfigSnapshot },
-    { formatLastGoodCopyHint, formatPluginPackagingRuntimeOutputRecoveryHint },
+    { findJsonRootSuffix },
+    { formatConfigSourceRepairHint, formatPluginPackagingRuntimeOutputRecoveryHint },
   ] = await Promise.all([
     import("../../config/issue-format.js"),
     import("../../config/issue-location.js"),
@@ -271,6 +272,7 @@ export async function ensureConfigReady(params: {
     import("../../utils.js"),
     import("../command-format.js"),
     import("../../config/recovery-policy.js"),
+    import("../../config/io.recovery.js"),
     import("../config-recovery-hints.js"),
   ]);
   const issues = renderConfigValidationIssueLines(snapshot);
@@ -311,10 +313,13 @@ export async function ensureConfigReady(params: {
       subcommandName === "start" ||
       subcommandName === "restart");
   const mustBlockInvalid = !allowInvalid || (isGatewayStartup && params.allowInvalid !== true);
-  const lastGoodCopyHint = formatLastGoodCopyHint(snapshot);
+  const manualRepairHint =
+    snapshot.raw && findJsonRootSuffix(snapshot.raw)
+      ? undefined
+      : formatConfigSourceRepairHint(snapshot);
   const shouldOfferRecovery =
     mustBlockInvalid &&
-    !lastGoodCopyHint &&
+    !manualRepairHint &&
     !readFailure &&
     !params.suppressDoctorStdout &&
     !isReadOnlyConfig &&
@@ -328,7 +333,7 @@ export async function ensureConfigReady(params: {
         ? (await import("../../config/config-write-guard.js")).createConfigMutationError({
             configPath: snapshot.path,
           }).message
-        : (lastGoodCopyHint ?? commandText(formatCliCommand("openclaw doctor --fix")));
+        : (manualRepairHint ?? commandText(formatCliCommand("openclaw doctor --fix")));
     report(`${muted("Fix:")} ${fixHint}`);
   }
   if (!isReadOnlyConfig) {

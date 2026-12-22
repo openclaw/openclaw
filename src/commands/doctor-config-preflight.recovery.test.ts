@@ -553,6 +553,11 @@ it.for(
     { edit: "agents only removed", config: { agents: agentEntries("main") } },
     { edit: "only a changed gateway left", config: { gateway: { mode: "local", port: 19203 } } },
     { edit: "only the older gateway left", config: { gateway: { mode: "local", port: 19201 } } },
+    {
+      edit: "only the older gateway left and the newest copy missing",
+      config: { gateway: { mode: "local", port: 19201 } },
+      newestMissing: true,
+    },
     { edit: "only an unchanged gateway left", config: {}, restored: true },
     { edit: "gateway mode missing", config: { gateway: { port: 19202 } }, restored: true },
   ].flatMap((row) =>
@@ -560,7 +565,7 @@ it.for(
   ),
 )(
   "$route after an external edit: $edit",
-  async ({ config, restored = false, route }, { configPath }) => {
+  async ({ config, restored = false, newestMissing = false, route }, { configPath }) => {
     const warn = vi.fn();
     const io = createConfigIO({ configPath, logger: { warn, error: vi.fn() } });
     const full = {
@@ -583,6 +588,9 @@ it.for(
 
     const edited = `${JSON.stringify({ gateway: { mode: "local" }, ...config }, null, 2)}\n`;
     await fs.writeFile(configPath, edited);
+    if (newestMissing) {
+      await fs.rm(`${configPath}.last-good`);
+    }
     if (route === "load") {
       io.loadConfig();
     } else if (route === "loadAsync") {
@@ -593,7 +601,7 @@ it.for(
 
     await expectFiles({
       [configPath]: restored ? newest : edited,
-      [`${configPath}.last-good`]: newest,
+      ...(newestMissing ? {} : { [`${configPath}.last-good`]: newest }),
     });
     await expectClobbered(configPath, restored ? edited : undefined);
     if (!restored) {
