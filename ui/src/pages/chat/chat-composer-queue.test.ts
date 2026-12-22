@@ -268,8 +268,14 @@ describe("chat composer steering queue", () => {
   it.each(["no_active_run", "target_ended"] as const)(
     "reports the ended reply while preserving the queued input (%s)",
     async (reason) => {
-      const { host, view, queued } = pendingSteerFixture({
+      const pending = { ...input, state: "queued" as const };
+      const { host, view } = pendingSteerFixture({
         "chat.steerNow": { status: "queued", reason },
+        "chat.history": {
+          sessionId,
+          pendingInputs: { items: [pending], total: 1, queuedCount: 0 },
+          inputReceipts: [{ state: "pending", runId: input.runId }],
+        },
       });
       await host.steerQueuedChatMessage(`pending-input:${input.id}`);
       expect(host.chatError).toBe(
@@ -279,13 +285,41 @@ describe("chat composer steering queue", () => {
             : "chat.pendingInputs.steerTargetEnded",
         ),
       );
-      expect(view.queuedInputs).toEqual([queued]);
+      expect(view.queuedInputs).toEqual([]);
+      expect(view.page.items).toEqual([pending]);
+      applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
+      expect(host.chatError).toBeNull();
       expect(host.request.mock.calls.map(([method]) => method)).toEqual([
         "chat.steerNow",
         "chat.history",
       ]);
     },
   );
+
+  it("tracks an ended steer outside the composer until its receipt settles", async () => {
+    const partial = { items: [], total: 21, queuedCount: 0, nextBefore: 21 };
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": { status: "queued", reason: "target_ended" },
+      "chat.history": {
+        sessionId,
+        pendingInputs: partial,
+        inputReceipts: [{ state: "pending", runId: input.runId }],
+      },
+    });
+    await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+    expect(view.queuedInputs).toEqual([]);
+    await requestPendingInputPage(host, undefined, "refresh");
+    expect(host.request).toHaveBeenLastCalledWith(
+      "chat.history",
+      expect.objectContaining({ inputRunIds: [queued.runId] }),
+    );
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerTargetEnded"));
+    host.lastError = "Newer error";
+    applyChatPendingInputs(host, partial, {
+      receipts: [{ state: "consumed", runId: queued.runId!, consumedByEventId: "delivered" }],
+    });
+    expect(host).toMatchObject({ chatError: null, lastError: "Newer error" });
+  });
 
   it("reports an RPC rejection without retrying or losing the input", async () => {
     const { host, view, queued } = pendingSteerFixture({

@@ -100,21 +100,6 @@ function clearQueuedSteerFeedback(state: ChatState, view: ChatPendingInputView |
   }
 }
 
-export function setChatQueuedInputs(
-  state: ChatState,
-  view: ChatPendingInputView,
-  queuedInputs: ChatPendingInputView["queuedInputs"],
-): void {
-  view.queuedInputs = queuedInputs;
-  const feedback = view.steerFeedback;
-  if (
-    feedback &&
-    !queuedInputs.some((input) => input.runId === feedback.runId && input.state === "queued")
-  ) {
-    clearQueuedSteerFeedback(state, view);
-  }
-}
-
 export function clearChatPendingInputs(state: ChatState): void {
   clearQueuedSteerFeedback(state, state.chatPendingInputs);
   state.chatPendingInputs = undefined;
@@ -126,6 +111,7 @@ function collectChatInputRunIds(state: ChatState): string[] {
     readChatSessionProjectionScope(state, { agentId: resolveUiSelectedSessionAgentId(state) }),
   );
   const runIds = [
+    getChatPendingInputs(state)?.steerFeedback?.runId,
     ...(getChatPendingInputs(state)?.queuedInputs.map((input) => input.runId) ?? []),
     ...projection.entries
       .filter((entry) => entry.pending && entry.identity?.role === "user")
@@ -162,11 +148,18 @@ export function reconcilePendingInputPage(
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const view = getChatPendingInputs(state);
   const feedback = view?.steerFeedback;
-  if (
-    feedback &&
-    receipts?.some((receipt) => receipt.runId === feedback.runId && receipt.state === "consumed")
-  ) {
-    clearQueuedSteerFeedback(state, view);
+  if (feedback) {
+    // A steer request removes the composer action before the pending input settles.
+    const receipt = receipts?.find((item) => item.runId === feedback.runId);
+    const pending = page?.items.find((item) => item.runId === feedback.runId);
+    const complete = page && page.nextBefore === undefined && page.items.length === page.total;
+    if (
+      receipt?.state === "consumed" ||
+      receipt?.cancelled ||
+      (pending ? pending.state !== "queued" : complete && !receipt)
+    ) {
+      clearQueuedSteerFeedback(state, view);
+    }
   }
   const stopped = new Set(
     receipts
@@ -255,7 +248,7 @@ export function applyChatPendingInputs(
     };
     state.chatPendingInputs = view;
   } else {
-    setChatQueuedInputs(state, view, queuedInputs);
+    view.queuedInputs = queuedInputs;
     view.queuedCount = displayPage.queuedCount ?? 0;
     view.queueBefore = displayPage.nextBefore;
     if (view.request && !ownsPendingInputRequest(state, view, view.request)) {

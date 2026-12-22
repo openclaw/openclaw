@@ -104,15 +104,10 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       setChatError(host, t("chat.pendingInputs.steerUnconfirmed"));
       return;
     }
-    await requestPendingInputPage(host, view.before, "refresh");
-    if (
-      current() &&
-      getChatPendingInputs(host) === view &&
+    const ended =
       result.status === "queued" &&
-      view.queuedInputs.some(
-        (item) => item.id === inputId && item.runId === input.runId && item.state === "queued",
-      )
-    ) {
+      (result.reason === "no_active_run" || result.reason === "target_ended");
+    if (ended) {
       setQueuedSteerFeedback(
         host,
         view,
@@ -120,11 +115,21 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
         t(
           result.reason === "no_active_run"
             ? "chat.pendingInputs.steerNoActiveRun"
-            : result.reason === "target_ended"
-              ? "chat.pendingInputs.steerTargetEnded"
-              : "chat.pendingInputs.steerQueued",
+            : "chat.pendingInputs.steerTargetEnded",
         ),
       );
+    }
+    await requestPendingInputPage(host, view.before, "refresh");
+    if (
+      !ended &&
+      result.status === "queued" &&
+      current() &&
+      getChatPendingInputs(host) === view &&
+      view.queuedInputs.some(
+        (item) => item.id === inputId && item.runId === input.runId && item.state === "queued",
+      )
+    ) {
+      setQueuedSteerFeedback(host, view, input.runId, t("chat.pendingInputs.steerQueued"));
     }
     return;
   }
