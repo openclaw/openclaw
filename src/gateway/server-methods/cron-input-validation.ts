@@ -61,12 +61,12 @@ import {
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import type { CronCallerScope } from "./cron-caller-scope.js";
+import { isDirectCronControlUi } from "./cron-editor-options.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
 
@@ -445,13 +445,7 @@ export async function captureCronCreatorSession(
         creatorAgentId: agentId,
       })
     : undefined;
-  const directControlUi =
-    caller.client?.internal?.authenticatedControlUi === true &&
-    !caller.client.internal.syntheticClient &&
-    !caller.client.internal.agentRuntimeIdentity &&
-    !caller.client.internal.agentToolCaller &&
-    Boolean(caller.client.connId) &&
-    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
+  const directControlUi = isDirectCronControlUi(caller);
   const independent = Boolean(
     directControlUi ||
     caller.captureIndependentOperatorSource ||
@@ -522,9 +516,11 @@ export async function captureCronCreatorSession(
         "This requester cannot retain the authenticated execution authority for the automation.",
       );
     }
+    const directGatewayCapture =
+      !inheritedAuthority && (directControlUi || caller.captureIndependentOperatorSource === true);
     return {
       ...inference,
-      ...(operatorSource ? { operatorSource } : {}),
+      ...(operatorSource ? { operatorSource, directGatewayCapture } : {}),
       operatorSourceUnavailable: Boolean(
         parentLinked && operatorAuthority && job.payload.kind === "agentTurn" && !operatorSource,
       ),

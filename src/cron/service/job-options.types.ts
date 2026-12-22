@@ -17,6 +17,7 @@ export type CronAddOptions = {
   /** Captured source digest of the admitting plugin instance; enables restart continuity. */
   pluginCommandSourceDigest?: string;
   operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
+  directGatewayCapture?: boolean;
   operatorSourceExecutionRevision?: string;
   /** Null authorizes a native CLI account transition on explicit updates only. */
   inferenceBinding?: CronStoredJob["inferenceBinding"] | null;

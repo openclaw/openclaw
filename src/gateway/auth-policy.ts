@@ -141,7 +141,7 @@ export function captureGatewayAuthPolicy(
 }
 
 /** Preserve persisted fingerprints while accepting equivalent identity-scope spellings. */
-function areGatewayAuthGrantsEquivalent(
+export function areGatewayAuthGrantsEquivalent(
   previousGeneration: string,
   nextGeneration: string,
 ): boolean {

@@ -81,7 +81,7 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason">,
+  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "onceDisarmBlocked">,
   opts: {
     // Manual force runs update outcome state but are out-of-band for cadence.
     scheduleMode?: "advance" | "preserve";
@@ -555,6 +555,7 @@ export function applyJobResult(
     } else if (
       isJobEnabled(job) &&
       result.status === "ok" &&
+      !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
       result.nextCheck !== undefined
     ) {
@@ -766,9 +767,10 @@ export function applyOutcomeToAuthoritativeJob(
   }
 
   const ownsOnceDisarm =
-    scheduleOwnership === "current" ||
-    (result.onceIntervalChangeId !== undefined &&
-      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
+    !result.onceDisarmBlocked &&
+    (scheduleOwnership === "current" ||
+      (result.onceIntervalChangeId !== undefined &&
+        result.onceIntervalChangeId === job.state.runningScheduleChangeId));
   const shouldDelete = applyJobResult(state, job, result, {
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",

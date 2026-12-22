@@ -354,6 +354,18 @@ export function planCronJobMutation(
     if (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId) {
       retireTransferredCronAuthority(nextJob);
     }
+    const sealed = nextJob.operatorSource;
+    if (nextJob.trigger?.once && sealed?.source.kind === "gateway") {
+      const prior = previousJob?.operatorSource;
+      if (sealed.source === options.operatorSource && options.directGatewayCapture !== undefined) {
+        sealed.directGatewayCapture = options.directGatewayCapture;
+      } else if (
+        prior?.directGatewayCapture !== undefined &&
+        isDeepStrictEqual(sealed.source, prior.source)
+      ) {
+        sealed.directGatewayCapture = prior.directGatewayCapture;
+      }
+    }
     // An incomplete old OCID row must not lose its last source marker through a payload edit.
     // Normal stream-exec reauthorization supplies the independent process snapshot instead.
     if (

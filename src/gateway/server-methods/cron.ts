@@ -47,6 +47,7 @@ import {
   resolveCronScheduledToolPolicyForCaller,
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
+import { cronEditorOptions } from "./cron-editor-options.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { cronHistoryHandler } from "./cron-history.js";
 import {
@@ -380,9 +381,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       },
     );
     const updateOptions: CronUpdateOptions = {
-      ...(operatorCapture?.operatorSource
-        ? { operatorSource: operatorCapture.operatorSource, operatorSourceExecutionRevision }
-        : {}),
+      ...cronEditorOptions(callerScope, client, operatorCapture, operatorSourceExecutionRevision),
       ...((touchesToolRuntime && !accountOnly) || narrowsTrustedJob
         ? {
             scheduledToolPolicy:

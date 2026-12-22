@@ -472,6 +472,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   pluginCommand?: PluginCommandSchedule;
   /** Original authenticated source for a same-conversation continuation, never a public grant. */
   operatorSource?: {
+    directGatewayCapture?: boolean;
     source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
     executionRevision: string;
   };
