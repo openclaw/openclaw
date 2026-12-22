@@ -1,4 +1,3 @@
-// Real-key onboarding must persist an env reference and complete the default first turn.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -44,8 +43,6 @@ function assertOpenAiEnvProfile(env: NodeJS.ProcessEnv): void {
     profiles?: Record<string, Record<string, unknown>>;
   } | null;
   expect(store?.profiles).toBeDefined();
-  // Assert on booleans before inspecting the profile so a broken inline-key
-  // migration can never echo a real live credential in Vitest diagnostics.
   expect(JSON.stringify(store).includes(openAiApiKey)).toBe(false);
   const profile = store?.profiles?.["openai:api-key"];
   const keyRef = profile?.keyRef as
@@ -151,9 +148,7 @@ async function waitForIsolatedGatewayReady(gateway: ChildProcess, port: number):
           return;
         }
       }
-    } catch {
-      // Startup is complete only when the owned gateway reports real readiness.
-    }
+    } catch {}
 
     await delay(250);
   }
@@ -181,8 +176,6 @@ describeLive("fresh OpenAI onboarding live", () => {
       layout: "home",
       scenario: "empty",
       applyEnv: false,
-      // CLI children must take the production path, not inherit Vitest-only
-      // provider discovery and runtime shortcuts from the live-test worker.
       env: {
         NODE_ENV: undefined,
         VITEST: undefined,

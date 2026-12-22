@@ -53,6 +53,15 @@ enum DashboardFailurePage {
             primaryButton: button)
     }
 
+    /// Starts a new OpenClaw ID sign-in for this Mac's claw; the native handler reconnects after it.
+    static var openClawIDSignInAgainButton: String {
+        """
+        <button type="button" class="primary" id="openclaw-id-sign-in-again"
+          onclick="window.webkit.messageHandlers.openclawGateways
+            .postMessage({type:'openclaw-id-sign-in-again'})">\(self.htmlEscape(String(localized: "Sign In…")))</button>
+        """
+    }
+
     static func html(
         title: String, message: String, detail: String?, url: URL?, primaryButton: String? = nil) -> String
     {

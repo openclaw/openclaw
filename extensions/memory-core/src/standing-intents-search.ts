@@ -5,7 +5,6 @@ import type {
 import { memoryStandingIntentSearchSchema } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
 import { isPostgresSqlConnection } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
-/** PostgreSQL indexes canonical keywords directly; SQLite owns an external-content FTS table. */
 export function standingIntentSearchSchema(db: EngineConnection): SearchSchema {
   return {
     text: {

@@ -7,6 +7,7 @@ import {
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
   createPromotedPlainTextToolCallEvents,
@@ -32,6 +33,7 @@ import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js"
 import { mapAssistantMessageStream } from "../llm/utils/stream-wrapper.js";
 import { createCodeRegionResolver } from "../shared/text/code-regions.js";
 import { assertProviderStreamEvent } from "./provider-stream-event-normalization.js";
+export { stripReasoningReplayPayload } from "./provider-reasoning-replay.js";
 export { recordSuppressedReasoning } from "@openclaw/llm-core/diagnostics";
 export {
   applyOpenAICompletionsToolReasoning,
@@ -43,18 +45,17 @@ export {
   isGoogleGemini3ThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 export {
+  applyAnthropicFastModePricing,
   applyAnthropicRefusal,
   applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
-  resolveAnthropicServerCompactionPlan,
   resolveAnthropicThinkingEffort,
 } from "@openclaw/ai/internal/anthropic";
 export { createDeferredEventBuffer } from "@openclaw/ai/internal/runtime";
 export { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
-// Native stream primitives must not initialize the full agent/plugin transport host.
-// Keep these on their canonical owners, not the provider-transport-runtime barrel.
 export { buildAssistantMessage } from "../agents/stream-message-shared.js";
 export {
+  boundToolCallArgumentsForReplay,
   describeUnsupportedToolResultMedia,
   extractToolResultText,
   formatToolResultText,
@@ -76,16 +77,14 @@ export {
 
 type ProviderWrapStreamFnContext = import("../plugins/types.js").ProviderWrapStreamFnContext;
 
-/** Optional provider stream decorator factory used by shared provider wrappers. */
 export type ProviderStreamWrapperFactory =
-  /** Wrapper factory that can decorate, replace, or omit a provider stream function. */
-  ((streamFn: StreamFn | undefined) => StreamFn | undefined) | null | undefined | false;
+  | ((streamFn: StreamFn | undefined) => StreamFn | undefined)
+  | null
+  | undefined
+  | false;
 
-/** Compose stream wrapper factories from left to right around a base stream function. */
 export function composeProviderStreamWrappers(
-  /** Base provider stream function to pass through the wrapper chain. */
   baseStreamFn: StreamFn | undefined,
-  /** Ordered wrapper factories; falsey entries are skipped. */
   ...wrappers: ProviderStreamWrapperFactory[]
 ): StreamFn | undefined {
   return wrappers.reduce(
@@ -147,8 +146,6 @@ function normalizeProviderDoneMessage(
   if (scrubbedMessage) {
     return { kind: "scrubbed", ...scrubbedMessage };
   }
-  // Token-limit and error terminals can leave complete-looking tool syntax.
-  // Only normal completion or explicit tool use may promote it into an executable call.
   if (!allowPromotion) {
     return undefined;
   }
@@ -185,9 +182,6 @@ function wrapPlainTextToolCallStream(
             resolveProtectedRanges,
             preserveEmptyTextBlocks,
           ),
-        // The resolver preserves exactly the CommonMark fenced/indented/inline code shapes
-        // the carried fence scan models (and yields to the full parse for the rest), so its
-        // protection is safe to trust from the fast path.
         protectedRangesFenceCompatible: true,
         resolveProtectedRanges,
         stopAfterDone: true,
@@ -220,14 +214,7 @@ function wrapPlainTextToolCallStream(
   return output;
 }
 
-/**
- * Provider stream wrapper for local/proxy providers that sometimes emit a
- * standalone textual tool-call block even when native tool calling is enabled.
- */
-export function createPlainTextToolCallCompatWrapper(
-  /** Provider stream function to wrap; defaults to the simple stream implementation. */
-  baseStreamFn: StreamFn | undefined,
-): StreamFn {
+export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | undefined): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     return mapAssistantMessageStream(underlying(model, context, options), (stream) =>
@@ -238,7 +225,6 @@ export function createPlainTextToolCallCompatWrapper(
 
 /** @deprecated Bundled provider stream helper; do not use from third-party plugins. */
 export function defaultToolStreamExtraParams(
-  /** Existing provider extra params; explicit tool_stream values are preserved. */
   extraParams?: Record<string, unknown>,
 ): Record<string, unknown> {
   if (extraParams?.tool_stream !== undefined) {
@@ -250,27 +236,26 @@ export function defaultToolStreamExtraParams(
   };
 }
 
-/** Wrap a provider stream so callers can patch the outbound provider payload once. */
+export function resolveAnthropicFastMode(
+  extraParams: Record<string, unknown> | undefined,
+): boolean | undefined {
+  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
+  const fastMode = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
+}
+
 export function createPayloadPatchStreamWrapper(
-  /** Provider stream function whose outbound payload should be patched. */
   baseStreamFn: StreamFn | undefined,
   patchPayload: (params: {
-    /** Mutable provider payload immediately before the underlying stream dispatches it. */
     payload: Record<string, unknown>;
-    /** Model selected for the stream call. */
     model: Parameters<StreamFn>[0];
-    /** Stream context passed by the runtime. */
     context: Parameters<StreamFn>[1];
-    /** Stream options passed by the runtime. */
     options: Parameters<StreamFn>[2];
   }) => void,
   wrapperOptions?: {
     shouldPatch?: (params: {
-      /** Model selected for the stream call. */
       model: Parameters<StreamFn>[0];
-      /** Stream context passed by the runtime. */
       context: Parameters<StreamFn>[1];
-      /** Stream options passed by the runtime. */
       options: Parameters<StreamFn>[2];
     }) => boolean;
   },
@@ -286,7 +271,6 @@ export function createPayloadPatchStreamWrapper(
   };
 }
 
-/** OpenAI Responses hosted-search wire policy shared by native and admitted proxy routes. */
 export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
   shouldPatch: NonNullable<
@@ -325,14 +309,9 @@ export function createOpenAIHostedWebSearchWrapper(
   };
 }
 
-/**
- * Applies explicit disabled-thinking intent to OpenAI-compatible Chat
- * Completions payloads without changing enabled reasoning levels.
- */
 export function createOpenAICompatibleCompletionsThinkingOffWrapper(
   baseStreamFn: StreamFn | undefined,
   thinkingLevel?: ThinkLevel,
-  /** Original wire API when the runtime uses a dispatch alias. */
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
@@ -376,7 +355,6 @@ function assistantMessageHasAnthropicToolUse(message: Record<string, unknown>): 
   );
 }
 
-/** Removes trailing assistant prefills while preserving assistant tool calls. */
 export function stripTrailingAssistantPrefillMessages(payload: Record<string, unknown>): number {
   if (!Array.isArray(payload.messages)) {
     return 0;
@@ -445,7 +423,6 @@ export function isOpenAICompatibleThinkingEnabled(params: {
   return normalized !== "off" && normalized !== "none";
 }
 
-/** Applies the shared reasoning payload policy used by OpenAI-compatible proxy providers. */
 export function normalizeOpenAICompatibleReasoningPayload(
   payload: Record<string, unknown>,
   thinkingLevel?: ThinkLevel,
@@ -504,17 +481,12 @@ function resolveDeepSeekV4ReasoningEffort(
   return thinkingLevel === "xhigh" || thinkingLevel === "max" ? "max" : "high";
 }
 
-/** Normalizes assistant reasoning replay shared by OpenAI-compatible provider families. */
 export function normalizeOpenAICompatibleReasoningReplay(
   payload: Record<string, unknown>,
   params: {
-    /** Disabled reasoning strips replay fields instead of backfilling assistant turns. */
     thinkingEnabled: boolean;
-    /** Restricts disabled-reasoning cleanup to assistant messages when required. */
     stripAssistantMessagesOnly?: boolean;
-    /** Replaces explicit null values for transports that require string reasoning. */
     replaceNullReasoningContent?: boolean;
-    /** Preserves provider-specific tool-call selection for assistant replay. */
     shouldBackfillAssistantMessage?: (message: Record<string, unknown>) => boolean;
   },
 ): void {
@@ -550,7 +522,9 @@ export function normalizeOpenAICompatibleReasoningReplay(
 /** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
 export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
   baseStreamFn: StreamFn | undefined;
-  thinkingLevel: DeepSeekV4ThinkingLevel;
+  thinkingLevel:
+    | DeepSeekV4ThinkingLevel
+    | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
@@ -565,7 +539,11 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       return underlying(model, context, options);
     }
 
-    const thinkingLevel = options?.reasoning ?? params.thinkingLevel;
+    const thinkingLevel =
+      options?.reasoning ??
+      (typeof params.thinkingLevel === "function"
+        ? params.thinkingLevel(model)
+        : params.thinkingLevel);
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
         payload.thinking = { type: "disabled" };
@@ -610,10 +588,10 @@ function promoteThinkingOnlyFinalOutputToText(message: AssistantMessage): void {
   );
 }
 
-/** Mutate streamed and final message objects without replacing or buffering events. */
 export function transformProviderStreamMessages(
   stream: Awaited<ReturnType<StreamFn>>,
   transformMessage: (message: AssistantMessage) => void,
+  options?: { includeError?: boolean },
 ): Awaited<ReturnType<StreamFn>> {
   const originalResult = stream.result.bind(stream);
   stream.result = async () => {
@@ -632,7 +610,11 @@ export function transformProviderStreamMessages(
           const event = result.value;
           if (event.type === "done") {
             transformMessage(event.message);
-          } else if (event.type !== "error" && event.partial) {
+          } else if (event.type === "error") {
+            if (options?.includeError) {
+              transformMessage(event.error);
+            }
+          } else if (event.partial) {
             transformMessage(event.partial);
           }
         }
@@ -693,6 +675,7 @@ export function createGoogleThinkingPayloadWrapper(
         payload,
         modelId: model.id,
         thinkingLevel,
+        thinkingLevelMap: model.thinkingLevelMap,
       });
     }
   });

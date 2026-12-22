@@ -101,7 +101,6 @@ it.each(["enabled", "readiness", "pending", "allowlist", "preference"] as const)
       expect(metrics.dependencyFiles).toBe(0);
       expect(metrics.originalBytes).toBe(0);
     } else {
-      // Worker capture and host reconstruction each count one dependency-file pass.
       expect(metrics.dependencyFiles).toBe(17 * 2);
     }
   },

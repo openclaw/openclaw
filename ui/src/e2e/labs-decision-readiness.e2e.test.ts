@@ -75,6 +75,17 @@ suite.define(() => {
         const decision = labs.getByRole("switch", { name: "Decision assistance" });
         await decision.waitFor();
         await page.evaluate(() => document.fonts.ready);
+        // Keep the wrapping fixture's content width equal with classic and overlay scrollbars.
+        const gutter = await page.locator("main.content").evaluate((content) => {
+          const style = getComputedStyle(content);
+          return (
+            content.getBoundingClientRect().width -
+            content.clientWidth -
+            Number.parseFloat(style.borderLeftWidth) -
+            Number.parseFloat(style.borderRightWidth)
+          );
+        });
+        await page.setViewportSize({ width: 390 + gutter, height: 844 });
         const strip = await link.evaluate((anchor) => {
           const bounds = anchor.getBoundingClientRect();
           const header = anchor.closest(".content-header")!.getBoundingClientRect();

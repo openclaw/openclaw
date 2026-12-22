@@ -1,12 +1,18 @@
+import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { assertOutboundHandoffCurrent } from "../../infra/outbound/deliver-handoff.js";
 import { validateExplicitMessageAccountSelection } from "../../infra/outbound/message-account-selection.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
+import { findCodeRegions } from "../../shared/text/code-regions.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
+import { assertChannelEnabled } from "../account-config-enabled.js";
 import { scheduledDiscordReadAccount } from "../scheduled-discord-read.js";
 import { normalizeConversationReadInvocationOrigin } from "./conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "./helpers.js";
@@ -27,7 +33,6 @@ import { resolveChannelPluginRegistration } from "./registry.js";
 import type { ChannelMessageActionContext } from "./types.core.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "./types.plugin.js";
 
-/** Admit preparation and execution against the same invocation configuration. */
 async function prepareMessageActionWriteAuthority(params: {
   context: ChannelMessageActionContext & { accountId: string };
   plugin: ChannelPlugin;
@@ -49,8 +54,6 @@ async function prepareMessageActionWriteAuthority(params: {
     context.assertDirectAdapterHandoff?.();
   };
   assertCurrent();
-  // Configuration governs admission; later retries retain that decision while
-  // still checking the live job, caller, and selected plugin before every request.
   const cfg = context.cfg;
   enforceMessageActionAllowlist({ cfg, agentId: context.agentId, action });
   await validateExplicitMessageAccountSelection({ cfg, channel, accountId, plugin });
@@ -84,7 +87,6 @@ type ServerOwnedConversationReadOrigin = ReturnType<
 
 type ChannelMessageActionDispatchContext = Omit<ChannelMessageActionContext, "action"> & {
   action: unknown;
-  /** Host-only authority, removed before invoking any plugin callback. */
   messageActionAuthorization?: MessageActionAuthorization;
 };
 
@@ -112,7 +114,6 @@ export function isFencedProviderReadAction(action: string): action is ChannelMes
   return resolveChannelMessageActionFacts(action)?.fencedRead === true;
 }
 
-/** Host admission stays action-specific; a plugin declaration never adds actions. */
 export function isScheduledMessageWriteAction(
   action: string,
 ): action is "channel-edit" | "delete" | "edit" | "pin" | "unpin" {
@@ -129,7 +130,6 @@ type ScheduledMessageActionAccess = {
     }
 );
 
-/** Validates a live scheduled grant's scope; each action consumer owns admission. */
 function resolveScheduledMessageActionAccess(params: {
   authorization?: MessageActionAuthorization;
   action: ChannelMessageActionName;
@@ -205,8 +205,6 @@ function resolveMessageActionReadEnforcement(params: {
       params.actions?.readAuthorityActions?.includes(params.action) === true &&
       isFencedProviderReadAction(params.action);
     if (params.pluginOrigin === "bundled") {
-      // Bundled admission stays provider-owned, but an opted-in read must use
-      // its registered lifecycle owner rather than an unfenced artifact fallback.
       return { kind: "provider-owned", pluginTrust: "bundled", fenced: fencedReadAction };
     }
     if (params.hasReadAuthority && fencedReadAction) {
@@ -284,8 +282,6 @@ function canonicalizeExternalExactCurrentTarget(ctx: ChannelMessageActionContext
     (value): value is string => typeof value === "string" && Boolean(value.trim()),
   );
   if (typeof target === "string" && target.trim() && resolvedTarget) {
-    // Authorization used the raw spelling. Plugin execution receives the
-    // resolved destination so it cannot reinterpret an accepted kind alias.
     ctx.params.target = resolvedTarget;
   }
 }
@@ -297,11 +293,16 @@ function prepareMessageActionReadContext(
   if (!actionPolicy) {
     return undefined;
   }
+  assertChannelEnabled(ctx.cfg, normalizeMessageChannel(ctx.channel) ?? ctx.channel);
   const registration = resolveChannelPluginRegistration(ctx.channel);
   if (!registration) {
     return undefined;
   }
   const action = ctx.action as ChannelMessageActionName;
+  const capturedRequestScope =
+    ctx.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action)
+      ? getPluginRuntimeGatewayRequestScope()
+      : undefined;
   const authority = registration.captureReadAuthority?.();
   const hasRegistrationAuthority = authority?.() === true;
   const enforcement = resolveMessageActionReadEnforcement({
@@ -336,7 +337,6 @@ function prepareMessageActionReadContext(
     conversationReadOrigin: origin,
   };
   const assertCallerCurrent = ctx.assertDirectAdapterHandoff;
-  // A dashboard grant cannot replace native provider/account context or a job grant.
   const assertDashboardReadCurrent =
     enforcement.kind === "provider-owned" &&
     enforcement.fenced &&
@@ -377,7 +377,11 @@ function prepareMessageActionReadContext(
       const current =
         registration.captureReadAuthority && !authority?.()
           ? undefined
-          : resolveChannelPluginRegistration(ctx.channel, { loadedOnly: true });
+          : resolveChannelPluginRegistration(
+              ctx.channel,
+              { loadedOnly: true },
+              capturedRequestScope,
+            );
       if (current?.plugin !== registration.plugin || current.origin !== registration.origin) {
         throw new Error(
           `Plugin ${ctx.channel} was reloaded during alias resolution. Retry the action.`,
@@ -414,7 +418,6 @@ type MessageActionConversationReadGateParams = {
   assertDashboardReadCurrent?: () => void;
 };
 
-/** The shared host decision before any read-capable plugin callback runs. */
 function resolveMessageActionConversationReadGate(
   params: MessageActionConversationReadGateParams,
 ): CurrentConversationMatch {
@@ -422,7 +425,6 @@ function resolveMessageActionConversationReadGate(
     return true;
   }
   if (params.enforcement.kind === "provider-owned") {
-    // Restore cross-conversation reads, not missing-origin or cross-account authority.
     if (
       params.enforcement.fenced &&
       params.enforcement.pluginTrust === "external" &&
@@ -477,7 +479,6 @@ function enforceMessageActionConversationReadMatch(
 function enforceMessageActionConversationReadGate(
   params: MessageActionConversationReadGateParams,
 ): void {
-  // External pre-resolution admission never invokes bundled alias matchers.
   enforceMessageActionConversationReadMatch(
     params,
     resolveMessageActionConversationReadGate(params) === true,
@@ -508,7 +509,10 @@ async function prepareScheduledMessageWriteContext(
   const channelRequester = access.kind === "account" ? access.channelRequester : undefined;
   if (policy === "operator" && access.kind !== "trusted-operator" && !channelRequester) {
     throw new Error(
-      `Scheduled ${ctx.channel}:${action} requires a job authorized by an operator. Account jobs cannot inherit operator administration.`,
+      operatorRefusalText(
+        "automation-channel-settings",
+        `edit the ${prepared.plugin.meta.label} channel`,
+      ),
     );
   }
   if (policy === "provider") {
@@ -545,7 +549,6 @@ async function prepareScheduledMessageWriteContext(
   });
 }
 
-/** Admit provider preparation before resolving an external target. */
 export async function prepareExternalMessageActionTargetForResolution(
   ctx: ChannelMessageActionDispatchContext,
 ): Promise<{
@@ -574,8 +577,6 @@ export async function prepareExternalMessageActionTargetForResolution(
   if (!isExternalDelegatedMessageActionRead(prepared)) {
     return { params: ctx.params };
   }
-  // External target resolution can execute plugin directory/provider lookups.
-  // Establish exact-current authority before that boundary, then recheck at dispatch.
   const authorizedActionContext = attachExternalCurrentTargetSibling({
     ctx: prepared.actionContext,
     ...prepared,
@@ -587,13 +588,10 @@ export async function prepareExternalMessageActionTargetForResolution(
   return { params: authorizedActionContext.params };
 }
 
-/** Defers delegated external target interpretation to the attested Gateway boundary. */
 export function shouldDeferExternalMessageActionTargetResolution(
   ctx: ChannelMessageActionDispatchContext,
 ): boolean {
   const prepared = prepareMessageActionReadContext(ctx);
-  // Scheduled writers and official reads wait for the Gateway's attested
-  // requester and live registry before any alias lookup.
   return (
     isExternalDelegatedMessageActionRead(prepared) ||
     Boolean(prepared?.assertReadAuthorityCurrent) ||
@@ -605,14 +603,21 @@ export function shouldDeferExternalMessageActionTargetResolution(
   );
 }
 
-/**
- * Runs a channel message action if the target plugin supports it.
- */
 export async function dispatchChannelMessageAction(
   dispatchCtx: ChannelMessageActionDispatchContext,
 ): Promise<AgentToolResult<unknown> | null> {
-  // Message-action controls leave core for a plugin here (runner or direct Gateway call).
-  const ctx = { ...dispatchCtx, params: stampAgentControls(dispatchCtx.params) };
+  const params = stampAgentControls(dispatchCtx.params);
+  if (
+    dispatchCtx.action === "thread-reply" &&
+    typeof params.caption === "string" &&
+    params.caption
+  ) {
+    params.caption = stripPlainTextToolCallBlocks(
+      stripUnsupportedCitationControlMarkers(params.caption),
+      { resolveProtectedRanges: findCodeRegions },
+    );
+  }
+  const ctx = { ...dispatchCtx, params };
   const prepared = prepareMessageActionReadContext(ctx);
   if (!prepared) {
     return null;
@@ -637,7 +642,6 @@ export async function dispatchChannelMessageAction(
         ctx: authorizedActionContext,
         ...prepared,
       };
-      // This writer passed the private job/account gate and declared provider target checks.
       const match =
         scheduledWrite &&
         resolveChannelMessageActionFacts(actionContext.action)?.scheduledWrite === "provider"
@@ -652,8 +656,6 @@ export async function dispatchChannelMessageAction(
         matches = match;
       }
       enforceMessageActionConversationReadMatch(gateParams, matches);
-      // Some plugin actions depend on the sender identity to enforce channel-local
-      // trust. Reject tool-driven calls before invoking the action without it.
       if (
         plugin.actions?.requiresTrustedRequesterSender?.({
           action: authorizedActionContext.action,
@@ -665,8 +667,6 @@ export async function dispatchChannelMessageAction(
           `Trusted sender identity is required for ${authorizedActionContext.channel}:${authorizedActionContext.action} in tool-driven contexts.`,
         );
       }
-      // `handleAction` may be broad; `supportsAction` lets plugins cheaply decline
-      // action names before the dispatcher enters channel-specific behavior.
       if (
         actions.supportsAction &&
         !actions.supportsAction({ action: authorizedActionContext.action })
@@ -689,7 +689,6 @@ export async function dispatchChannelMessageAction(
   if (!scheduledWrite) {
     return await run(prepared.actionContext);
   }
-  /** Retain an admitted writer's request guard through provider settlement. */
   const context = scheduledWrite;
   let open = true;
   const assertCurrent = () => {
@@ -704,7 +703,6 @@ export async function dispatchChannelMessageAction(
     assertCurrent();
     return await run({ ...context, assertDirectAdapterHandoff: assertCurrent });
   } finally {
-    // Submitted requests settle; neither success nor rejection leaves a replayable callback.
     open = false;
   }
 }

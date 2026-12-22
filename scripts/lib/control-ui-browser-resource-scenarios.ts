@@ -49,7 +49,6 @@ function browserBoardSnapshot(count = cardCount, revision = 1) {
   };
 }
 
-/** Synthetic protocol replies; every card still uses the production widget and BrowserPanel. */
 export function browserResourceMethodResponses() {
   return {
     "board.get": browserBoardSnapshot(),
@@ -118,7 +117,6 @@ type NativeFixtureControls = {
   publish(): void;
 };
 
-/** A transport fixture only: native painting, responder focus and process CPU are not emulated. */
 async function installSyntheticNativeBrowser(page: Page) {
   await page.addInitScript((keys: readonly [string, string]) => {
     if (window !== window.top) {
@@ -377,7 +375,6 @@ export function createBrowserResourceScenarios(
     if (before.documentVisible !== (visibility === "visible")) {
       throw new Error(`Expected native ${visibility} document before idle`);
     }
-    // Driver-side native wait avoids adding a measured page timer or simulating visibility.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 3_000);
     });
@@ -458,7 +455,6 @@ export function createBrowserResourceScenarios(
           await gateway.setMethodResponse("board.get", browserBoardSnapshot(count, revision));
           await gateway.emitGatewayEvent("board.changed", { sessionKey: sessionKeys[0], revision });
           if (count === cardCount) {
-            // Retiring every cell also retires its first-activation state.
             await assertCards(page, cardCount / 2);
             await selectBoardTab(page, "second");
             await assertCards(page, cardCount);

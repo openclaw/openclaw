@@ -82,7 +82,6 @@ export function expectUndefinedFields<T>(record: T | undefined, keys: readonly (
   }
 }
 
-/** Release a blocked operation and join its work even when an assertion fails. */
 export function createSubagentTestGate() {
   const entered = createDeferredCore();
   const released = createDeferredCore();
@@ -138,8 +137,6 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
       context.admission.assertCurrent();
       options?.assertCurrent?.();
       return operation({
-        // Controller policy cases persist payloads for later selected reads.
-        // Native FIFO/CAS/event authority belongs to the registered worker suites.
         execute: vi
           .fn()
           .mockImplementation(
@@ -189,7 +186,6 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
   });
 }
 
-/** A single-owner policy harness may run callbacks through fake timers without caller ALS. */
 export function installLifecycleWorkerAckFixture(runs: Map<string, SubagentRunRecord>): void {
   installPolicyWorkerStub({ runs });
 }
@@ -292,6 +288,7 @@ export function createLifecycleControllerFixture(
     emitSubagentProgressEndedForRun: vi.fn(async () => {}),
     notifyContextEngineSubagentEnded: vi.fn(async () => {}),
     retireSupersededRun: vi.fn(async () => {}),
+    adoptDescendantReview: vi.fn(async () => {}),
     resumeSubagentRun: vi.fn(),
     confirmProvisionalKill: vi.fn(),
     callGateway: dependencies.callGateway,

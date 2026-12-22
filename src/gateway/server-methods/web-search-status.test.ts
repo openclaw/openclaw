@@ -28,7 +28,7 @@ vi.mock("../../flows/search-setup.js", () => ({ listSearchProviderOptions: mocks
 vi.mock("../../web-search/runtime.js", () => ({
   runWebSearch: mocks.search,
   isWebSearchProviderConfigured: mocks.configured,
-  listConfiguredWebSearchProviders: mocks.available,
+  listWebSearchProviders: mocks.available,
   resolveWebSearchProviderId: mocks.selection,
 }));
 // mock-isolation: Provider status uses fixed metadata without loading the discovery registry.
@@ -252,5 +252,56 @@ it.each([false, true])(
     expect(result?.route).toMatchObject({ kind: "disabled", testable: false });
     expect(result?.testProvider).toBeUndefined();
     expect(runtimeMocks.catalog).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["fresh", "example-free", "default"],
+  ["explicit", undefined, "prior"],
+  ["automatic", undefined, "Other Search"],
+  ["native", undefined, "native"],
+  ["disabled", undefined, "disabled"],
+  ["denied", undefined, "policy"],
+  ["missing-catalog", undefined, "not ready"],
+  ["ambiguous", undefined, "choose"],
+  ["not-configured", undefined, "setup"],
+] as const)(
+  "handles %s search on a new plugin card install",
+  async (scenario, expected, message) => {
+    config = {};
+    const free = provider({ id: "example-free", requiresCredential: false });
+    const other = provider({ id: "prior", pluginId: "other", label: "Other Search" });
+    const available = [free, other];
+    mocks.selection.mockReturnValue("");
+    if (scenario === "explicit") {
+      config = { tools: { web: { search: { provider: "prior" } } } };
+    }
+    if (scenario === "automatic") {
+      mocks.selection.mockReturnValue("prior");
+    }
+    if (scenario === "disabled") {
+      config = { tools: { web: { search: { enabled: false } } } };
+    }
+    if (scenario === "denied") {
+      mocks.policy.mockReturnValue({ allowed: false });
+    }
+    if (scenario === "native") {
+      mocks.native.mockReturnValue(nativeRoute);
+    }
+    if (scenario === "missing-catalog") {
+      runtimeMocks.catalog.mockResolvedValue(undefined);
+    }
+    if (scenario === "ambiguous") {
+      available.push(provider({ id: "second", requiresCredential: false }));
+    }
+    if (scenario === "not-configured") {
+      mocks.configured.mockReturnValue(false);
+    }
+    mocks.available.mockReturnValue(available);
+    mocks.options.mockReturnValue([]);
+    const { planInstalledWebSearch } = await import("./web-search.js");
+    const result = planInstalledWebSearch(await readStatus(), "example");
+    expect(result?.select).toBe(expected);
+    expect(result?.guidance.toLowerCase()).toContain(message.toLowerCase());
   },
 );

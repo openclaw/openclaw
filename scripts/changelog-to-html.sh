@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -62,8 +62,8 @@ NODE
 }
 
 markdown_to_html() {
-  # Keep substitution order and literal HTML unchanged, but process the whole
-  # section once instead of spawning nine sed processes for every changelog line.
+
+
   sed \
     -e 's/^##### \(.*\)$/<h5>\1<\/h5>/' \
     -e 's/^#### \(.*\)$/<h4>\1<\/h4>/' \

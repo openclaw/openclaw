@@ -25,7 +25,6 @@ export function publishSecretStoreChange(databasePath: string, names?: readonly 
   });
 }
 
-/** Unknown outcomes also invalidate maintenance facts; they never authorize credential use. */
 export function observeSecretStoreMutation<T>(
   operation: Promise<T>,
   databasePath: string,

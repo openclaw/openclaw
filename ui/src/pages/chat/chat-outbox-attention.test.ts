@@ -1,9 +1,10 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listChatOutboxAttention } from "../../lib/chat/outbox-attention.ts";
 import { createStoredChatOutboxReader } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
@@ -43,10 +44,7 @@ function admit(host: ReturnType<typeof hostFor>, row: ChatQueueItem) {
   ).toBe("admitted");
 }
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("projects only actionable submissions, without message or diagnostic content", () => {
   const host = hostFor();
@@ -132,11 +130,11 @@ it("retains incidents through failed removal and clears them only after canonica
   });
   const retire = () =>
     updateStoredChatComposerQueueItems(host, scope.sessionKey, [{ expected: row, next: null }]);
-  expect(retire()).toBe(false);
+  expect(retire()).toBe("failed");
   expect(listChatOutboxAttention(host)).toHaveLength(1);
   write.mockRestore();
   remove.mockRestore();
-  expect(retire()).toBe(true);
+  expect(retire()).toBe("committed");
   expect(listChatOutboxAttention(host)).toEqual([]);
 });
 

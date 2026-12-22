@@ -1,4 +1,3 @@
-// Generated inbound context is current-turn model input, never historical display text.
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { escapeRegExp } from "../../shared/regexp.js";
@@ -11,7 +10,6 @@ const CHANNEL_CONTEXT_HEADER = `Context: ${INBOUND_CONTEXT_MARKER}`;
 const ACTIVE_MEMORY_CONTEXT_HEADER = "Context:";
 const ACTIVE_MEMORY_OPEN_TAG = "<active_memory_plugin>";
 const ACTIVE_MEMORY_CLOSE_TAG = "</active_memory_plugin>";
-// Historical producer bytes: this companion preceded the marked JSON hint field.
 const LEGACY_REQUESTER_PROFILE_HINT =
   'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.';
 const INBOUND_METADATA_SENTINELS = [INBOUND_CONTEXT_MARKER, ...MESSAGE_TOOL_DELIVERY_HINTS];
@@ -64,12 +62,10 @@ export function hasInboundMetadataSentinel(text: string): boolean {
   return (
     text.includes(INBOUND_CONTEXT_MARKER) ||
     MESSAGE_TOOL_DELIVERY_HINTS.some((hint) => text.includes(hint)) ||
-    // Bare Context: is a sentinel only as a complete line.
     (text.includes(ACTIVE_MEMORY_CONTEXT_HEADER) && /^[ \t]*Context:[ \t]*$/m.test(text))
   );
 }
 
-/** Probe appended bytes only until canonical metadata can affect the visible text. */
 export function createInboundMetadataProbe(): (input: TextProjection) => boolean {
   const scanOverlap = Math.max(...INBOUND_METADATA_SENTINELS.map((token) => token.length - 1));
   let active = false;
@@ -90,7 +86,6 @@ export function createInboundMetadataProbe(): (input: TextProjection) => boolean
     }
     let timestampTail = appended;
     if (timestampHead !== null) {
-      // The fixed timestamp grammar through minutes is 21 ASCII characters.
       const needed = 21 - timestampHead.length;
       timestampHead += appended.slice(0, needed);
       timestampTail = appended.slice(needed);
@@ -120,8 +115,6 @@ export function createInboundMetadataProbe(): (input: TextProjection) => boolean
         contextOffset = -1;
       }
     }
-    // Complete lines follow JavaScript's line boundaries, like the canonical sentinel.
-    // At EOF, don't latch: the next delta may turn Context: into ordinary inline prose.
     return contextOffset === ACTIVE_MEMORY_CONTEXT_HEADER.length;
   };
 }
@@ -148,13 +141,11 @@ function metadataBlockEnd(text: string, header: TextLine): number {
         isRecord(metadata.requester_profile) &&
         !("requester_profile_hint" in metadata)
       ) {
-        // The old companion belongs to this block, not to later quoted user text.
         return skipEmptyLines(text, hint.next);
       }
     }
     return close.next;
   }
-  // Generated prose context ends at the next blank separator, including its blanks.
   while (line && line.trimmed !== "") {
     line = readTextLine(text, line.next);
   }
@@ -168,7 +159,6 @@ function removeLineSpans(text: string, spans: LineSpan[]): string {
   const parts: string[] = [];
   let cursor = 0;
   for (const span of spans) {
-    // A removed final line also owns the preceding separator, like split/filter/join.
     const start = span.next > text.length && span.start > 0 ? span.start - 1 : span.start;
     parts.push(text.slice(cursor, Math.max(cursor, start)));
     cursor = span.next;
@@ -185,12 +175,14 @@ function stripActiveMemoryPromptPrefixBlocks(text: string): string {
   let header = findTextLine(text, ACTIVE_MEMORY_CONTEXT_HEADER);
   while (header) {
     const open = readTextLine(text, header.next);
-    const close =
-      open?.trimmed === ACTIVE_MEMORY_OPEN_TAG
-        ? findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next)
-        : undefined;
-    const next = close ? skipEmptyLines(text, close.next) : header.next;
-    if (close) {
+    let next = header.next;
+    if (open?.trimmed === ACTIVE_MEMORY_OPEN_TAG) {
+      const close = findTextLine(text, ACTIVE_MEMORY_CLOSE_TAG, open.next);
+      // The search covered the whole tail, so no later block can close either.
+      if (!close) {
+        break;
+      }
+      next = skipEmptyLines(text, close.next);
       spans.push({ start: header.start, next });
     }
     header = findTextLine(text, ACTIVE_MEMORY_CONTEXT_HEADER, next);
@@ -214,13 +206,11 @@ function stripTrailingContextBlockSuffix(text: string): string {
   return text.slice(0, Math.max(0, end - 1));
 }
 
-/** Strips all injected inbound metadata blocks from user-visible text. */
 export function stripInboundMetadata(text: string): string {
   const withoutTimestamp = text.replace(LEADING_TIMESTAMP_PREFIX_RE, "");
   if (!hasInboundMetadataSentinel(withoutTimestamp)) {
     return withoutTimestamp;
   }
-  // Active-memory removal precedes fence parsing, including blocks inside metadata JSON.
   const source = stripActiveMemoryPromptPrefixBlocks(withoutTimestamp);
   const spans: LineSpan[] = [];
   const tokens = new RegExp(METADATA_TOKENS_RE);
@@ -240,13 +230,15 @@ export function stripInboundMetadata(text: string): string {
       spans.push({ start, next: line.next });
     }
   }
-  return removeLineSpans(source, spans)
-    .replace(/^(?:\r?\n)+/u, "")
-    .replace(/(?:\r?\n)+$/u, "")
-    .replace(LEADING_TIMESTAMP_PREFIX_RE, "");
+  const stripped = removeLineSpans(source, spans).replace(/^(?:\r?\n)+/u, "");
+  // Scan backwards: an end-anchored regex retries from every line break in a long run.
+  let end = stripped.length;
+  while (stripped[end - 1] === "\n") {
+    end -= stripped[end - 2] === "\r" ? 2 : 1;
+  }
+  return stripped.slice(0, end).replace(LEADING_TIMESTAMP_PREFIX_RE, "");
 }
 
-/** Returns the leading metadata boundary without rewriting any later content. */
 function readLeadingInboundMetadataEnd(text: string): number {
   let start = skipEmptyLines(text, 0, false);
   let line = readTextLine(text, start);
@@ -268,7 +260,6 @@ function readLeadingInboundMetadataEnd(text: string): number {
   return Math.min(start, text.length);
 }
 
-/** Strips only leading inbound metadata blocks while preserving later user text. */
 export function stripLeadingInboundMetadata(text: string): string {
   if (!hasInboundMetadataSentinel(text)) {
     return text;
@@ -290,7 +281,6 @@ function parseInboundMetaBlock(text: string, label: string): Record<string, unkn
 function firstNonEmptyString(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) {
-      // Only selected label strings escape the parser; do not recursively clone metadata.
       return value.trim().replaceAll("`\u200b``", "```");
     }
   }

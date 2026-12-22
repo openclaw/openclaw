@@ -219,6 +219,9 @@ it("keeps stream argument boundaries visible in the schedule", () => {
   for (const lines of [split.show, split.list]) {
     expectText(lines, "stream cat a b");
   }
+  expectText(render(["cat", "@", "/tmp"]).show, 'stream ["cat","@","/tmp"]');
+  expectText(render(["cat", "a+trigger"]).show, 'stream ["cat","a+trigger"]');
+  expectText(render(["cat", "a+b@host"]).show, "stream cat a+b@host");
   const escaped = ["cat", 'a"b', "line\nbreak", "a\\b"];
   expectText(render(escaped).show, `schedule: stream ${JSON.stringify(escaped)}`);
 });
@@ -357,7 +360,6 @@ it.each([
   ["0.5ms", 1],
   ["0.001ms", null],
   ["abc", null],
-  // A finite mantissa can overflow when multiplied by a unit factor (#83906).
   [`1${"0".repeat(302)}d`, null],
   ["8640000000000000ms", 8_640_000_000_000_000],
   ["8640000000000001ms", null],

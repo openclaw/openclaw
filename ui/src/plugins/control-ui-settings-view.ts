@@ -28,7 +28,6 @@ export async function loadPackagedSettingsView(
     throw new Error("Settings presentation requires one packaged owner.");
   }
   const distribution = matches[0]!;
-  // The IDs this placement's view may draw, for the host rows to admit.
   const settings = distribution.settingsViews.find((item) =>
     sameSettingsPlacement(item, placement),
   )!.settings;

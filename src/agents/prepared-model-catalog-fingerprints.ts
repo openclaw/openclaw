@@ -24,7 +24,6 @@ function fingerprintPreparedModelCatalogConfig(config: OpenClawConfig): string {
   if (cached !== undefined) {
     return cached;
   }
-  // Worker generation facts must retain the distinction between undefined and null.
   const fingerprint = fingerprintPreparedRuntimeFacts(config);
   if (immutable) {
     immutableGenerationConfigFingerprints.set(config, fingerprint);
@@ -32,7 +31,6 @@ function fingerprintPreparedModelCatalogConfig(config: OpenClawConfig): string {
   return fingerprint;
 }
 
-/** Registrations follow their loader context; agent credentials remain request-local. */
 export function fingerprintPreparedModelCatalogPluginContext(
   value: PreparedModelCatalogWorkerInput,
 ): string {
@@ -45,6 +43,7 @@ export function fingerprintPreparedModelCatalogPluginContext(
     workspaceDir: value.pluginMetadataSnapshot.workspaceDir ?? value.input.workspaceDir,
     allowGatewaySubagentBinding: value.input.allowGatewaySubagentBinding === true,
     preferBuiltPluginArtifacts: value.preferBuiltPluginArtifacts,
+    profileDefaultSources: value.profileDefaultSources ?? [],
     pluginFingerprint: fingerprintPreparedModelCatalogPlugins(
       value.pluginMetadataSnapshot,
       value.installedIndexFingerprint,
@@ -52,7 +51,6 @@ export function fingerprintPreparedModelCatalogPluginContext(
   });
 }
 
-/** Transport reuse includes catalog data; registrations follow only their loader inputs. */
 export function prepareModelCatalogWorkerContext(value: PreparedModelCatalogWorkerInput) {
   const registrationFingerprint = fingerprintPreparedModelCatalogPluginContext(value);
   return {

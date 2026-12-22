@@ -20,6 +20,7 @@ export type DaemonInstallOptions = {
   runtimePath?: string;
   expectedRuntimePin?: string;
   restoreServiceCli?: string;
+  stageOnly?: boolean;
   token?: string;
   wrapper?: string;
   allowUnconfigured?: boolean;

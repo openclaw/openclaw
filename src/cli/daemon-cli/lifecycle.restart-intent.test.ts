@@ -160,7 +160,6 @@ it.each([
       await lease.ready;
       const servicePlatform = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
       const readOwnerStatus = processOwners.readStateLeaseProcessOwnerStatus;
-      // Service selection is synthetic; the real lease still belongs to this host.
       vi.spyOn(processOwners, "readStateLeaseProcessOwnerStatus").mockImplementation((...args) => {
         servicePlatform.mockReturnValue(nativePlatform);
         try {
@@ -205,7 +204,6 @@ it("targets the replacement at write admission despite stopped native status", a
   service.readRuntime.mockResolvedValue({ status: "stopped" });
   const coordinator = acquireServingStateOwner();
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-  // Synthetic process identities isolate the race; lease storage and intent consumption are real.
   vi.spyOn(processOwners, "readStateLeaseProcessOwnerStatus").mockReturnValue("live");
   try {
     publishServingOwner(process.pid + 2);
@@ -266,6 +264,40 @@ it.each([
     }
   },
 );
+
+it.each([
+  { owner: "legacy", host: hostname(), name: "openclaw-gateway.service", legacy: true },
+  { owner: "foreign", host: "another-host", name: "openclaw-gateway.service", legacy: false },
+  { owner: "other service", host: hostname(), name: "another-gateway.service", legacy: false },
+  {
+    owner: "unavailable namespace",
+    host: hostname(),
+    name: "openclaw-gateway.service",
+    legacy: false,
+  },
+])("offers stop/start recovery only for a matching local legacy owner ($owner)", async (test) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const { db } = openOpenClawStateDatabase();
+  const coordinator = acquireServingStateOwner();
+  try {
+    publishServingOwner(process.pid, "supervised", { kind: "systemd", name: test.name }, test.host);
+    db.prepare(
+      test.owner === "unavailable namespace"
+        ? "UPDATE state_leases SET payload_json = json_set(payload_json, '$.owner.processNamespace', NULL) WHERE scope = 'gateway-owner'"
+        : "UPDATE state_leases SET payload_json = json_remove(payload_json, '$.owner.processNamespace') WHERE scope = 'gateway-owner'",
+    ).run();
+
+    await expectRestartRefused("GATEWAY_RESTART_PREPARATION_REFUSED");
+    const output = lifecycleRuntimeLogs.join("\n");
+    expect(output.includes("openclaw gateway stop --force")).toBe(test.legacy);
+    if (test.legacy) {
+      expect(output).toContain("openclaw gateway start");
+      expect(output).not.toContain("startup failure");
+    }
+  } finally {
+    coordinator.release();
+  }
+});
 
 it.each(["command inspection", "missing command", "intent recording"])(
   "refuses native restart after failed %s",

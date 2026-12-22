@@ -1,4 +1,3 @@
-// Caller coverage for optional elevation reporting with real session and approval readers.
 import { expect, it } from "vitest";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import {
@@ -74,7 +73,7 @@ it.each(cases)("prepares sandbox prompt reporting with elevation $name", async (
         approvalRead.mockClear();
         const refresh = await prepared.prepareToolPrompt(tools, { permissionChanged: true });
         const prompt = refresh(prepared.systemPromptText);
-        expect(prompt).toContain("## Permission change");
+        expect(prompt).toContain("## Workspace permissions");
         expect(prompt).toContain("## Sandbox");
         expect(prompt).not.toContain("Current elevated level:");
         expect(policyRead).not.toHaveBeenCalled();

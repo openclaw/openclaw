@@ -76,7 +76,6 @@ vi.mock("node:v8", async (original) => ({
 const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
 
 beforeEach(() => {
-  // The native profiler fixture exercises Node behavior even when Vitest runs on Bun.
   Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 });
@@ -267,14 +266,12 @@ it.each([
     const initial = once(telemetry!, "message");
     expect(receiveWorkerMemoryPort(worker, message)).toBe(true);
     await initial;
-    // A memory request/reply fences the preceding GC enablement message on this port.
     const fence = async () => {
       const sampled = once(telemetry!, "message");
       telemetry!.postMessage(undefined, []);
       await sampled;
     };
     await fence();
-    // Both services run in this test isolate and share the native sampler.
     expect(native.active.size).toBe(1);
     const messages: unknown[] = [];
     telemetry!.on("message", (sample) => messages.push(sample));
@@ -354,7 +351,6 @@ it("bounds SDK GC attribution once before delivering it to metric consumers", as
     },
     { include: ["diagnostic.gc"] },
   );
-  // JavaScript SDK producers are not constrained by the TypeScript kind union.
   for (const fields of JSON.parse(`[
     {"kind":"scavenge","thread":"main","reason":"forced"},
     {"kind":"mark_sweep_compact","thread":"sqlite-store.worker.js","reason":"all_external_memory"},

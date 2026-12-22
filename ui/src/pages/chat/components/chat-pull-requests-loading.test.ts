@@ -26,7 +26,11 @@ describe("pull request renderer loading", () => {
       update = setProps;
       return createComponent(ChatPullRequests, merge(props));
     });
-    return { ...view, update };
+    const waitForNumber = (reference: string) =>
+      waitForSolid(() =>
+        expect(view.container.querySelector(".chat-pr__number")?.textContent).toBe(reference),
+      );
+    return { ...view, update, waitForNumber };
   }
 
   it("loads CI on first open, stays idle if closed during loading, and retains the reopened owner", async () => {
@@ -60,27 +64,26 @@ describe("pull request renderer loading", () => {
       expect(view.container.querySelector(".chat-pr__checks")).not.toBeNull(),
     );
     const disclosure = view.container.querySelector<HTMLDetailsElement>(".chat-pr__checks")!;
+    const toggle = (open: boolean) => {
+      disclosure.open = open;
+      disclosure.dispatchEvent(new Event("toggle"));
+    };
     expect(imports).toBe(0);
     expect(view.container.querySelector("openclaw-chat-ci-details")).toBeNull();
-    disclosure.open = true;
-    disclosure.dispatchEvent(new Event("toggle"));
+    toggle(true);
     await waitForSolid(() => expect(imports).toBe(1));
-    disclosure.open = false;
-    disclosure.dispatchEvent(new Event("toggle"));
+    toggle(false);
     ready.resolve();
     await waitForSolid(() =>
       expect(view.container.querySelector("openclaw-chat-ci-details")).not.toBeNull(),
     );
     expect(harness.request).not.toHaveBeenCalled();
     const owner = view.container.querySelector("openclaw-chat-ci-details");
-    disclosure.open = true;
-    disclosure.dispatchEvent(new Event("toggle"));
+    toggle(true);
     await waitForSolid(() => expect(view.container.querySelector(".chat-ci__jobs")).not.toBeNull());
     await waitForSolid(() => expect(harness.request).toHaveBeenCalledOnce());
-    disclosure.open = false;
-    disclosure.dispatchEvent(new Event("toggle"));
-    disclosure.open = true;
-    disclosure.dispatchEvent(new Event("toggle"));
+    toggle(false);
+    toggle(true);
     flush();
     expect(view.container.querySelector("openclaw-chat-ci-details")).toBe(owner);
     expect(imports).toBe(1);
@@ -115,11 +118,7 @@ describe("pull request renderer loading", () => {
     const current = pullRequest({ number: 42, title: "Current work" });
     view.update({ ...initial, pullRequests: [current], onDismiss });
     ready.resolve();
-    await waitForSolid(() =>
-      expect(view.container.querySelector(".chat-pr__number")?.textContent).toBe(
-        "openclaw/openclaw#42",
-      ),
-    );
+    await view.waitForNumber("openclaw/openclaw#42");
     const row = view.container.querySelector(".chat-pr");
     const disclosure = row?.querySelector<HTMLDetailsElement>(".chat-pr__checks");
     disclosure!.open = true;
@@ -151,11 +150,7 @@ describe("pull request renderer loading", () => {
     );
     vi.doUnmock("./chat-pull-requests-content.tsx");
     view.getByRole("button", { name: "Retry" }).click();
-    await waitForSolid(() =>
-      expect(view.container.querySelector(".chat-pr__number")?.textContent).toBe(
-        "openclaw/openclaw#103469",
-      ),
-    );
+    await view.waitForNumber("openclaw/openclaw#103469");
   });
 
   it.each(["current", "hidden", "session changed", "dismissed", "unmounted"] as const)(

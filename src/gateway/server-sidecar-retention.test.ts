@@ -58,7 +58,6 @@ it("retains shutdown dependencies after public close failure until the kernel re
     await lateStopGate.entered;
     expect(closeTransport).not.toHaveBeenCalled();
     lateStopGate.release();
-    // Observe the failed owner's boundary without waiting for a later teardown stall.
     await Promise.race([closing, dependencyStopEntered.promise]);
     expect(closeTransport).not.toHaveBeenCalled();
     expect(dependencyStop).not.toHaveBeenCalled();
@@ -69,7 +68,6 @@ it("retains shutdown dependencies after public close failure until the kernel re
     expect(await closing).toMatchObject({ errors: [{ cause: stopError }] });
     expect(sidecar.stop).toHaveBeenCalledOnce();
     expect(lateSidecar.stop).toHaveBeenCalledOnce();
-    // The public close retains its failure; only the retained kernel owner may retry.
     failStop = false;
     await activeKernel.closeOnStartupFailure();
     cleanupComplete = true;
@@ -77,7 +75,6 @@ it("retains shutdown dependencies after public close failure until the kernel re
     expect(dependencyStop).toHaveBeenCalledOnce();
     expect(sidecar.stop).toHaveBeenCalledTimes(2);
   } finally {
-    // Join the original failure before changing its fault or releasing fixture state.
     stopGate.release();
     lateStopGate.release();
     try {

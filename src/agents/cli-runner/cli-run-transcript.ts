@@ -18,6 +18,7 @@ import type { CapturedSessionEntryReadSource } from "../../config/sessions/sessi
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import { adoptCommittedTranscriptTurnWriter } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
@@ -33,11 +34,21 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { estimateTranscriptUsageCost } from "../../infra/session-cost-usage-pricing.js";
 import type { StopReason, Usage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
+import {
+  captureModelCostPricing,
+  resolveModelCostConfig,
+} from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import type {
+  CliNativeReply,
+  CliOutput,
+  CliPreToolText,
+  CliUsage,
+} from "../cli-output-contracts.js";
+import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
+import type { EmbeddedAgentMeta } from "../embedded-agent-runner/result.types.js";
 import {
   awaitAgentEndSideEffects,
   runAgentEndSideEffectsAsync,
@@ -47,13 +58,25 @@ import {
   finalizeHarnessContextEngineTurn,
   runHarnessContextEngineMaintenance,
 } from "../harness/context-engine-lifecycle.js";
+import type { ContextHandoffRecord } from "../harness/context-handoff.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import {
+  cacheCoverageFields,
+  mergeCacheTelemetry,
+  unmeasuredCacheInput,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
+import {
+  cliAssistantItemId,
+  cliInterimAssistantItemId,
+  cliUsageItemId,
+} from "./assistant-identity.js";
+import type { readClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -66,18 +89,34 @@ export function buildCliHookUserMessage(prompt: string): Extract<AgentMessage, {
   };
 }
 
-/** Interrupted turns persist as aborted so replayed history never treats partial text as complete. */
 export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
   return output.terminalInterruption ? "aborted" : "stop";
 }
 
-/** One attempt's completed Claude text records; a failed attempt still keeps them. */
-export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
+export function collectCliNativeReplies(
+  runParams: RunCliAgentParams,
+  modelId: string,
+  formatReport?: (text: string) => string | undefined,
+) {
   const replies = new Map<string, CliNativeReply>();
   return {
     replies,
-    add: (reply: CliNativeReply) => {
-      replies.set(reply.externalId, reply);
+    callbacks: {
+      onNativeReply: (reply: CliNativeReply) => {
+        const report = formatReport?.(reply.text);
+        const earlier = reply.line !== undefined && replies.get(reply.externalId);
+        const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
+        replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
+      },
+      onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
+      onNativeReplyPhase: (externalIds: readonly string[], phase: "commentary") => {
+        for (const id of externalIds) {
+          const reply = replies.get(id);
+          if (reply) {
+            reply.phase = phase;
+          }
+        }
+      },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -135,9 +174,21 @@ export async function persistApprovedCliUserTurnTranscript(
     cwd: params.cwd ?? params.workspaceDir,
   });
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
-    // A prepared user row can be rejected by before_message_write. Preserve
-    // that terminal decision so outer transcript mirrors do not retry it.
     recorder.markBlocked();
+  }
+  // A passing before_agent_run gate can defer the writer claim until this commit.
+  adoptCommittedTranscriptTurnWriter(params.sessionEntry, persisted?.sessionEntry);
+  const replayPrompt = params.imagePrompt ?? params.prompt;
+  if (
+    recorder.hasPersisted() &&
+    !recorder.isBlocked() &&
+    !reusingPersistedTurn &&
+    recorder.getPersistedMessage?.()?.content !== replayPrompt
+  ) {
+    await recorder.captureModelPromptProjection?.(replayPrompt, () => {
+      params.abortSignal?.throwIfAborted();
+      params.assertCurrent?.();
+    });
   }
   if (persisted && !reusingPersistedTurn) {
     void notifyCliUserMessagePersisted(params, persisted.message, "CLI user turn persistence");
@@ -145,30 +196,62 @@ export async function persistApprovedCliUserTurnTranscript(
   return persisted !== undefined || recorder.hasPersisted() || recorder.isBlocked();
 }
 
-/**
- * Only a backend that reports its turn total separately from the latest call gets a context
- * marker. Other backends keep unmarked counters, which context readers do not treat as fresh.
- * The counters carry the backend model's API-rate cost (via its `priceAs` provider), so a
- * subscription turn records what the API would charge instead of a $0 placeholder.
- */
 export async function buildCliAssistantTranscriptUsage(params: {
   runParams: Pick<RunCliAgentParams, "provider" | "config">;
   modelId: string;
   agentDir?: string;
-  /** Latest model-call usage. */
   usage?: CliUsage;
-  /** Terminal whole-turn usage, when the backend reports it separately from the latest call. */
   turnUsage?: CliUsage;
+  childUsage?: Awaited<ReturnType<typeof readClaudeChildUsage>>;
 }): Promise<{ usage: Usage; costUsd?: number }> {
-  const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
-  // Text-output backends report no counters; their zero placeholders measure nothing.
   const reported = params.turnUsage ?? params.usage;
-  if (
-    !reported ||
-    [reported.input, reported.output, reported.cacheRead, reported.cacheWrite].every(
-      (count) => count === undefined,
-    )
-  ) {
+  const counters = buildCliTranscriptCounters(
+    params.turnUsage ? resolveCliTranscriptUsage(params.usage, params.turnUsage) : reported,
+  );
+  const parentMeasured =
+    reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
+  if (params.childUsage) {
+    const pricing = await captureModelCostPricing(params.runParams.config, params.agentDir);
+    const ratesFor = (model: string) => pricing.resolve(params.runParams.provider, model);
+    const parentRates = ratesFor(params.modelId);
+    const parentCost =
+      parentMeasured && parentRates
+        ? estimateTranscriptUsageCost(counters, parentRates)
+        : undefined;
+    if (parentCost) {
+      counters.cost = parentCost;
+    }
+    let measured = Boolean(parentCost);
+    let partial = params.childUsage.incomplete || !parentCost;
+    counters.contextUsage ??= { state: "unavailable" };
+    let unmeasured = unmeasuredCacheInput(counters);
+    for (const { model, usage } of params.childUsage.calls) {
+      counters.cacheTelemetry = mergeCacheTelemetry(counters, usage);
+      unmeasured += unmeasuredCacheInput(usage);
+      const rates = ratesFor(model);
+      const cost = rates && estimateTranscriptUsageCost(usage, rates);
+      for (const key of USAGE_COST_COMPONENTS) {
+        counters[key] += usage[key] ?? 0;
+        counters.totalTokens += usage[key] ?? 0;
+        if (cost) {
+          counters.cost[key] += cost[key];
+        }
+      }
+      if (usage.cacheWrite1h) {
+        counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
+      }
+      if (cost) {
+        measured = true;
+        counters.cost.total += cost.total;
+      } else {
+        partial = true;
+      }
+    }
+    Object.assign(counters, cacheCoverageFields(counters, unmeasured));
+    counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
+    return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
+  }
+  if (!parentMeasured) {
     return { usage: counters };
   }
   const rates = await resolveModelCostConfig({
@@ -181,45 +264,25 @@ export async function buildCliAssistantTranscriptUsage(params: {
   return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
 }
 
-function buildCliTranscriptCounters(
-  lastCallUsage: CliUsage | undefined,
-  turnUsage: CliUsage | undefined,
-): Usage {
-  const usage: CliTranscriptUsage | undefined = turnUsage
-    ? resolveCliTranscriptUsage(lastCallUsage, turnUsage)
-    : lastCallUsage;
-  const counters = buildUsageWithNoCost({
-    input: usage?.input,
-    output: usage?.output,
-    cacheRead: usage?.cacheRead,
-    cacheWrite: usage?.cacheWrite,
-    totalTokens: usage?.total,
-  });
-  if (usage?.cacheWrite1h) {
-    counters.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage?.contextUsage ? { ...counters, contextUsage: usage.contextUsage } : counters;
-}
-
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
+  narrationOffset?: number;
   modelId: string;
-  /** Priced turn counters from `buildCliAssistantTranscriptUsage`. */
   usage?: Usage;
   stopReason: StopReason;
   yielded?: true;
-  /** The native Claude row this message mirrors; the history merge joins them by it. */
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
-  /** Held answers commit before the final run-owned row and retain their own retry identity. */
   interim?: true;
-  /** When the native record was written; it orders this row among native tool records. */
+  phase?: "commentary";
   timestamp?: number;
-  /** Completed native text records; each gets its own native-keyed row, final excluded. */
-  nativeReplies?: Iterable<CliNativeReply>;
+  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  /** The switch view this run's reseed was served; the final reply records it. */
+  contextHandoff?: ContextHandoffRecord;
 }): Promise<{
   owned: boolean;
+  cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
   idempotencyKey?: string;
   committedCheckpointId?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
@@ -232,15 +295,14 @@ export async function persistCliAssistantTranscript(params: {
     expectedWriterRunId: runParams.expectedWriterRunId,
   };
   let committedCheckpointId: string | undefined;
-  const nativeMetadata = params.nativeIdentity && {
-    importedFrom: "claude-cli",
-    ...params.nativeIdentity,
-  };
-  if (
-    runParams.currentInboundEventKind !== "room_event" &&
-    runParams.persistAssistantTranscript &&
-    runParams.sessionKey
-  ) {
+  const roomEvent = runParams.currentInboundEventKind === "room_event";
+  const usageOnly = roomEvent || !params.text;
+  const nativeMetadata = !usageOnly &&
+    params.nativeIdentity && {
+      importedFrom: "claude-cli",
+      ...params.nativeIdentity,
+    };
+  if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
       try {
         const bound = await bindCliDeliveryMirrorCheckpoint(
@@ -256,40 +318,61 @@ export async function persistCliAssistantTranscript(params: {
         log.warn(`CLI source reply checkpoint persistence failed: ${formatErrorMessage(error)}`);
       }
     }
-    // Deduplicate the final answer by its transcript item key, not a session admission pin.
     const finalNativeItem = params.nativeIdentity
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : undefined;
     for (const reply of params.nativeReplies ?? []) {
-      if (cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem) {
+      if (
+        !("offset" in reply) &&
+        cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
+      ) {
         continue;
       }
       await persistCliAssistantTranscript({
         runParams,
         text: reply.text,
         modelId: params.modelId,
-        nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-        interim: true,
+        ...("offset" in reply
+          ? { narrationOffset: reply.offset }
+          : {
+              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              interim: true as const,
+              phase: reply.phase,
+            }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
+        contextHandoff: params.contextHandoff,
       });
     }
   }
-  if (runParams.currentInboundEventKind === "room_event" || !params.text) {
-    const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
-    return {
-      owned: runParams.currentInboundEventKind === "room_event",
-      committedCheckpointId,
-      ...(admission ? { terminalAnchor: admission } : {}),
-    };
+  const admission = usageOnly
+    ? runParams.userTurnTranscriptRecorder?.getAdmissionReceipt()
+    : undefined;
+  const noReply = {
+    owned: roomEvent,
+    committedCheckpointId,
+    ...(admission ? { terminalAnchor: admission } : {}),
+  };
+  if (
+    !runParams.persistAssistantTranscript ||
+    !runParams.sessionKey ||
+    (usageOnly && !params.usage?.totalTokens)
+  ) {
+    return noReply;
   }
-  if (!runParams.persistAssistantTranscript || !runParams.sessionKey) {
-    return { owned: false };
-  }
-  const idempotencyKey =
-    params.interim && params.nativeIdentity
-      ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-      : cliAssistantItemId(runParams.runId);
+  const idempotencyKey = usageOnly
+    ? cliUsageItemId(runParams.runId)
+    : params.narrationOffset !== undefined
+      ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
+      : params.interim && params.nativeIdentity
+        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+        : cliAssistantItemId(runParams.runId);
+  const narration =
+    params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
+  const receipt = usageOnly
+    ? { ...noReply, cliUsageWrite: "recorded" as const }
+    : { owned: true, idempotencyKey };
+  const hidden = usageOnly || runParams.privateCompletion === true;
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -303,41 +386,75 @@ export async function persistCliAssistantTranscript(params: {
         committed = true;
       },
       beforeMessageWrite: (write) => {
-        const message = runAgentHarnessBeforeMessageWriteHook({
+        let message = runAgentHarnessBeforeMessageWriteHook({
           ...write,
           message: projectAgentHarnessTranscriptMessageForDisplay({
             runId: runParams.runId,
-            hidden: runParams.privateCompletion === true,
+            hidden,
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
           prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
+        if (message && narration) {
+          const replacementText = extractAssistantTranscriptSourceText(message);
+          const fallback =
+            replacementText && replacementText !== params.text
+              ? { source: "segment", itemId: idempotencyKey, replacementText }
+              : undefined;
+          message = Object.assign(
+            {},
+            message,
+            narration,
+            fallback && { openclawStreamFallback: fallback },
+          );
+        }
         return message
           ? projectAgentHarnessTranscriptMessageForDisplay({
               runId: runParams.runId,
-              hidden: runParams.privateCompletion === true,
+              hidden,
               inputProvenance: runParams.inputProvenance,
               message,
             })
           : null;
       },
       message: {
-        ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+        ...(nativeMetadata || params.contextHandoff
+          ? {
+              __openclaw: {
+                ...nativeMetadata,
+                ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+              },
+            }
+          : {}),
+        ...narration,
         ...buildAssistantMessage({
           model: {
             api: "cli",
             provider: runParams.provider,
             id: params.modelId,
           },
-          content: [{ type: "text", text: params.text }],
+          content: usageOnly
+            ? []
+            : [
+                {
+                  type: "text",
+                  text: params.text,
+                  ...((narration || params.phase) &&
+                    params.stopReason === "stop" && {
+                      textSignature: JSON.stringify({
+                        v: 1,
+                        id: idempotencyKey,
+                        phase: "commentary",
+                      }),
+                    }),
+                },
+              ],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),
-        // A paused turn owns visible progress, not a final answer. Keep the
-        // existing keyed-segment contract without hiding narration or media.
-        ...(params.yielded && params.stopReason === "stop"
+        ...(!usageOnly && params.yielded && params.stopReason === "stop"
           ? {
               openclawStreamFallback: {
                 replacementText: params.text,
@@ -350,16 +467,20 @@ export async function persistCliAssistantTranscript(params: {
     });
     if (!result.ok) {
       log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
-      return { owned: result.code === "blocked" || result.code === "session-rebound" };
+      if (usageOnly && result.code === "blocked") {
+        return { ...noReply, cliUsageWrite: "blocked" };
+      }
+      return usageOnly
+        ? noReply
+        : { owned: result.code === "blocked" || result.code === "session-rebound" };
     }
     return {
-      owned: true,
-      idempotencyKey,
-      ...(result.anchor ? { terminalAnchor: result.anchor } : {}),
+      ...receipt,
+      ...(!usageOnly && result.anchor ? { terminalAnchor: result.anchor } : {}),
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);
-    return committed ? { owned: true, idempotencyKey } : { owned: false };
+    return committed ? receipt : noReply;
   }
 }
 
@@ -463,7 +584,6 @@ async function prepareCliBlockFallbackWrite(
       },
     );
   } catch (error) {
-    // The read owner can reject after the callback has retained the write predicate.
     write?.release();
     throw error;
   }
@@ -575,7 +695,6 @@ export async function persistCliRunBlock(
           },
         );
         if (persistedEntry?.sessionId !== sessionTarget.sessionId) {
-          // Skip only this stale blocked-message write; the outer runner still returns blocked.
           return;
         }
         const write = await prepareCliBlockFallbackWrite(

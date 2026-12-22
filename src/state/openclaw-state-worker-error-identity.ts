@@ -63,7 +63,6 @@ import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-st
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 import { SessionMetadataUnavailableError } from "./session-metadata-unavailable-error.js";
 
-// Keep constructor implementations out of the worker wire declaration.
 function messageOnlyErrors<K extends string>(errors: Record<K, new (message: string) => Error>) {
   return errors;
 }
@@ -104,7 +103,12 @@ type ErrorVariant =
   | { type: "state-owner-contention"; databasePath: string }
   | { type: "ownership-metadata"; databasePath: string }
   | { type: "state-admission-pending"; databasePath: string; holderPid: number | undefined }
-  | { type: "state-offline-maintenance"; databasePath: string; holderPid: number | undefined }
+  | {
+      type: "state-offline-maintenance";
+      databasePath: string;
+      holderPid: number | undefined;
+      localHolder?: boolean;
+    }
   | { type: "external-ownership"; databasePath: string; managerId: string }
   | {
       type: "worktree-removal-contention";
@@ -164,8 +168,6 @@ type ErrorVariant =
   | { type: "agent-media-migration"; pathname: string; schemaVersion: number }
   | { type: "maintenance"; kind: StartupMaintenanceRequiredError["kind"] };
 
-// These fields were readable without narrowing on the published union. Other fields
-// belong only to their variants so plugins can use property presence to narrow them.
 type SharedErrorField =
   | "aliasPath"
   | "currentWorkspacePath"
@@ -310,6 +312,7 @@ export function identifyError(error: Error): ErrorIdentity {
       type: "state-offline-maintenance",
       databasePath: error.databasePath,
       holderPid: error.holderPid,
+      localHolder: error.localHolder,
     };
   }
   if (error instanceof StateDatabaseMaintenanceScopeError) {
@@ -338,8 +341,6 @@ export function identifyError(error: Error): ErrorIdentity {
       schemaVersion: error.schemaVersion,
     };
   }
-  // Parameter-bearing ownership subclasses precede their generic parent;
-  // the newer-schema subtype must precede generic startup maintenance.
   // SAFETY: Entries retain the literal keys and constructors of this private table.
   for (const [type, ErrorType] of Object.entries(MESSAGE_ONLY_ERRORS) as [
     MessageOnlyErrorIdentity["type"],
@@ -416,6 +417,7 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
         node.databasePath,
         node.message,
         node.holderPid,
+        node.localHolder,
       );
     case "state-maintenance-scope":
       return new StateDatabaseMaintenanceScopeError("");

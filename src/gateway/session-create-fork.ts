@@ -1,4 +1,5 @@
-import { readGatewayToolCallerUserEntryId } from "../agents/tools/gateway-caller-context.js";
+import { rememberCliForkRequester } from "../agents/cli-fork-requester.js";
+import { captureGatewayForkRequester } from "../agents/tools/gateway-caller-context.js";
 import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
@@ -14,15 +15,17 @@ import type {
   PreparedGatewaySessionLifecycle,
 } from "./session-create-service.types.js";
 import { invalidSessionRequest, unavailableSessionRequest } from "./session-request-error.js";
-import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import type {
+  GatewaySessionStoreTarget,
+  GatewaySessionStoreTargetWithStore,
+} from "./session-utils-store.types.js";
 
-/** Prepare the selected source history under the destination's creation and workspace custody. */
 export async function prepareGatewaySessionFork(params: {
   request: Pick<
     CreateGatewaySessionParams,
     "cfg" | "creation" | "spawnDepth" | "forkFrom" | "loadGatewayModelCatalogSnapshot"
   >;
-  target: GatewaySessionStoreTarget;
+  target: GatewaySessionStoreTargetWithStore;
   entry: SessionEntry;
   existingEntry?: SessionEntry;
   parent: { entry: SessionEntry; target: GatewaySessionStoreTarget };
@@ -43,7 +46,6 @@ export async function prepareGatewaySessionFork(params: {
     entry: params.entry,
     loadGatewayModelCatalogSnapshot: request.loadGatewayModelCatalogSnapshot,
   });
-  // Copy the selected branch (or completed prefix) regardless of the next prompt window.
   const forkFromParent = async (assertSourceCurrent?: () => void) =>
     await prepareSessionForkFromParent({
       parentEntry: parent.entry,
@@ -60,7 +62,6 @@ export async function prepareGatewaySessionFork(params: {
       sessionKey: target.canonicalKey,
       storePath: parent.target.storePath,
       ...admission,
-      // Cross-agent forks still write the transcript into the destination's store.
       targetStorePath: target.storePath,
       ...(request.forkFrom ? { forkFrom: request.forkFrom } : {}),
     });
@@ -88,7 +89,12 @@ export async function prepareGatewaySessionFork(params: {
     params.existingEntry,
   );
   if (request.creation?.via === "spawn") {
-    entry.forkRequesterUserEntryId = readGatewayToolCallerUserEntryId(parent.target.canonicalKey);
+    const requester = captureGatewayForkRequester(
+      parent.target.canonicalKey,
+      parent.target.agentId,
+    );
+    entry.forkRequesterUserEntryId = requester?.userEntryId;
+    rememberCliForkRequester(target, entry, requester);
   }
   return { ok: true as const, transcriptEvents: fork.events, entry };
 }

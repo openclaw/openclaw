@@ -59,7 +59,6 @@ it.each(
     const host = {
       ...getAiTransportHost(),
       buildModelFetch: (requestModel: typeof model) => {
-        // Keep native endpoint selection, but route guarded HTTP to a real local fixture.
         const guarded = buildGuardedModelFetch({ ...requestModel, baseUrl: `${origin}/v1` });
         return ((input, init) => {
           const request = new Request(input, init);

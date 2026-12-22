@@ -9,16 +9,12 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import type { MemoryFileWatcher } from "./file-watcher.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
 import { MemoryIndexManager } from "./manager.js";
 
-// Keep owner fault injection in this process; real worker transport has separate coverage.
 vi.mock("./local-file-watcher.js", async (original) => {
   const watcher = await import("./file-watcher.js");
   return {
@@ -57,8 +53,10 @@ vi.mock("./embeddings.js", async (importOriginal) => ({
 type CloseFields = {
   closed: boolean;
   closing: boolean;
+  dirty: boolean;
   markMemoryWatchDirty(): void;
   syncBackground: (params: { reason: string; force: boolean }) => Promise<void>;
+  syncPublishedIndexInBackground: (params: { reason: string }) => Promise<void>;
   fileWatcher: MemoryFileWatcher;
   publishedDatabase: MemoryIndexDatabase;
   sessionUnsubscribe: (() => void) | null;
@@ -71,7 +69,7 @@ describe("MemoryIndexManager observation close lifecycle", () => {
   const managers: MemoryIndexManager[] = [];
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "memory-manager-observation-close" });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.mkdir(path.join(state.workspaceDir, "memory"));
     await fs.writeFile(path.join(state.workspaceDir, "memory", "note.md"), "Alpha memory.");
   });
@@ -87,9 +85,8 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     vi.unstubAllEnvs();
   });
   afterAll(async () => {
-    // Sticky physical failures keep these managers owned by the isolated process.
     await Promise.allSettled(managers.map((manager) => manager.close()));
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
     await state.cleanup();
   });
 
@@ -154,7 +151,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       const concurrent = manager.close();
       const outcomes = Promise.allSettled([closing, concurrent]);
       try {
-        // A pre-fix rejection wakes the wait instead of hanging on unreachable cleanup.
         await Promise.race([workerEntered.promise, outcomes]);
         expect(unsubscribe).toHaveBeenCalledOnce();
         expect(fields.sessionUnsubscribe).toBeNull();
@@ -175,7 +171,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
         ]);
         expect(release).toHaveBeenCalledOnce();
 
-        // Retrying the provider cannot erase the observer failure.
         await expect(manager.close()).rejects.toBe(watcherError);
         await expect(manager.close()).rejects.toBe(watcherError);
         expect(embedding.close).toHaveBeenCalledTimes(failProvider ? 2 : 1);
@@ -263,7 +258,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       await first.promise;
       await fs.writeFile(note, "second watch generation");
       fields.markMemoryWatchDirty();
-      // The background waiter claims the newer generation before the explicit caller joins it.
       calls.push(watch(), manager.sync({ reason: "explicit-sync" }));
       finishFirst.resolve();
       await second.promise;
@@ -288,7 +282,6 @@ describe("MemoryIndexManager observation close lifecycle", () => {
     const workerFailure = new Error("publication worker join failed");
     let failWorker = true;
     const { manager, fields, entry, release } = await open((closingFields) => {
-      // Fail the final join, not the accepted sync's own publication cleanup.
       if (closingFields.closed && failWorker) {
         failWorker = false;
         throw workerFailure;
@@ -333,6 +326,75 @@ describe("MemoryIndexManager observation close lifecycle", () => {
       embeddingGate.resolve();
       await Promise.allSettled([syncing]);
       await outcomes;
+    }
+  });
+
+  it("cancels detached automatic maintenance embeddings on close and restores retryable dirty state", async () => {
+    const { manager, fields, entry, release } = await open(() => {});
+    entry.close.mockResolvedValue(undefined);
+    await manager.sync({ reason: "initial", force: true });
+    const note = path.join(state.workspaceDir, "memory", "note.md");
+    const entered = createDeferred<AbortSignal>();
+    const finish = createDeferred<void>();
+    embedding.embedBatch.mockImplementation(async (inputs, { signal }) => {
+      if (!signal) {
+        throw new Error("Expected embedding watchdog signal");
+      }
+      entered.resolve(signal);
+      await finish.promise;
+      signal.throwIfAborted();
+      return inputs.map(() => [1, 0]);
+    });
+    let maintenance: Promise<void> | undefined;
+    try {
+      await fs.writeFile(note, "Updated note for detached automatic maintenance.");
+      fields.dirty = true;
+      maintenance = fields.syncPublishedIndexInBackground({ reason: "reconcile" });
+      const signal = await Promise.race([
+        entered.promise,
+        maintenance.then(() => {
+          throw new Error("Expected detached maintenance embedding");
+        }),
+      ]);
+      const closing = manager.close();
+      await vi.waitFor(() => expect(fields.closing).toBe(true));
+      expect(signal.aborted).toBe(true);
+      expect(release).not.toHaveBeenCalled();
+      finish.resolve();
+      const [maintenanceResult, closeResult] = await Promise.allSettled([maintenance, closing]);
+      expect(maintenanceResult.status).toBe("rejected");
+      expect(closeResult.status).toBe("fulfilled");
+      expect(fields.dirty).toBe(true);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await Promise.allSettled([maintenance]);
+      await manager.close().catch(() => undefined);
+      await fs.writeFile(note, "Alpha memory.");
+    }
+  });
+
+  it("completes detached automatic maintenance normally when not closing and skips when already closing", async () => {
+    const { manager, fields, entry } = await open(() => {});
+    entry.close.mockResolvedValue(undefined);
+    await manager.sync({ reason: "initial", force: true });
+    const note = path.join(state.workspaceDir, "memory", "note.md");
+    try {
+      await fs.writeFile(note, "Normal detached maintenance update.");
+      fields.dirty = true;
+      await fields.syncPublishedIndexInBackground({ reason: "reconcile" });
+      expect(fields.dirty).toBe(false);
+
+      embedding.embedBatch.mockClear();
+      fields.dirty = true;
+      fields.closing = true;
+      await fields.syncPublishedIndexInBackground({ reason: "reconcile" });
+      expect(embedding.embedBatch).not.toHaveBeenCalled();
+      expect(fields.dirty).toBe(true);
+    } finally {
+      fields.closing = false;
+      await manager.close().catch(() => undefined);
+      await fs.writeFile(note, "Alpha memory.");
     }
   });
 });

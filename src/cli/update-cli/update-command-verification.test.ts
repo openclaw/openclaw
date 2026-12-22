@@ -29,9 +29,12 @@ import { verifyUpdatedGateway } from "./update-command-verification.js";
 
 vi.mock("../../infra/update-run-ledger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-run-ledger.js")>()),
-  recordUpdateRunPhase: vi.fn(),
   recordUpdateRunStep: vi.fn(),
   recordUpdateRunVerification: vi.fn(),
+}));
+vi.mock("../../infra/update-run-write.async.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-write.async.js")>()),
+  recordUpdateRunPhaseAsync: vi.fn(),
 }));
 vi.mock("../../runtime.js", () => ({
   defaultRuntime: { log: vi.fn(), error: vi.fn() },
@@ -296,7 +299,6 @@ it("clears an earlier process's PID when the running service reports none", asyn
   restart.callGateway.mockImplementation(healthResponse(candidate.version, candidate.buildId));
   await listen();
   await verifyGateway({ opts: withRun("pidless-service"), requireRunningService: true });
-  // Observations merge into the run: an omitted PID would keep the previous Gateway's.
   const facts = vi.mocked(recordUpdateRunVerification).mock.calls.at(-1)?.[1];
   expect(facts).toMatchObject({ serviceRunning: true, runningVersion: candidate.version });
   expect(facts).toHaveProperty("pid", undefined);
@@ -305,9 +307,7 @@ it("clears an earlier process's PID when the running service reports none", asyn
 it.each([
   { refusal: "none", advice: "Rollback: reinstall OpenClaw 2026.9.1" },
   { refusal: "restart", advice: "Rollback: unavailable; update state was migrated" },
-  // Final recovery verifies again after rollback settled; the recorded refusal still holds.
   { refusal: "recorded", advice: "Rollback: unavailable; update state was migrated" },
-  // No pre-activation baseline (PostgreSQL state) proves nothing was migrated.
   { refusal: "unverified", advice: "Rollback: unavailable; rollback safety could not be verified" },
 ])(
   "offers the previous version only while rollback is allowed (refusal=$refusal)",
@@ -422,7 +422,6 @@ it.each([true, false])(
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mockProcessPlatform("linux");
     useService();
-    // The retained updater speaks an older protocol than the restarted Gateway.
     rpc.mockRejectedValue(restart.gatewayProtocolMismatchError());
     const inspecting = createDeferred();
     let completedInspections = Number(observed);
@@ -448,7 +447,6 @@ it.each([true, false])(
       vi.useRealTimers();
     }
     const deadline = "Gateway restart observation timed out during health-wait:port-inspection.";
-    // Before the first observation, the wait owner's placeholder carries no probe result.
     const message = observed
       ? `${deadline} Last health probe: protocol mismatch: Web app v5, Gateway v4, connection check min v3`
       : deadline;
@@ -571,7 +569,6 @@ it("preserves Windows cold startup within the default update timeout", async () 
     { platform: "win32", readyAtMs },
   );
   restart.sleep.mockImplementation(async (delayMs) => {
-    // Advance the cold-loading interval without thousands of identical probes.
     restart.monotonicClock.nowMs +=
       restart.monotonicClock.nowMs === 0 ? Math.min(readyAtMs, budgetMs) : delayMs;
   });
@@ -739,7 +736,7 @@ async function gitReleaseRestart() {
   const verify = (gitReleaseRestartMode?: RestartParams["gitReleaseRestartMode"]) =>
     restartGateway({
       gitReleaseRestartMode,
-      requireRunningServiceAfterRestart: false, // The update did not stop the resident.
+      requireRunningServiceAfterRestart: false,
       opts: withRun("release-handoff", { assertCurrent: () => controller.signal.throwIfAborted() }),
       timeoutMs: 60_000,
       onVerified,
@@ -826,8 +823,6 @@ it.each([
     }
     using now = vi.spyOn(Date, "now").mockReturnValue(10_000);
     lease.mockReturnValue(incumbent);
-    // An older resident has no deferral receipt. Its listener changes after the lease
-    // wait gave up, just as the ordinary verifier begins inspecting the service.
     vi.mocked(service.readRuntime).mockImplementation(async () => {
       now.mockReturnValue(10_100);
       lease.mockReturnValue({

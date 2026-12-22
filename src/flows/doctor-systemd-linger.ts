@@ -5,8 +5,6 @@ import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types
 import { resolveDoctorMode } from "./doctor-health-contribution-utils.js";
 import type { HealthCheckContext, HealthFinding } from "./health-checks.js";
 
-// A user-scoped systemd Gateway needs lingering, or systemd stops it on logout.
-
 async function shouldInspectSystemdLinger(
   ctx: Pick<HealthCheckContext, "cfg" | "env">,
 ): Promise<boolean> {
@@ -22,7 +20,6 @@ async function shouldInspectSystemdLinger(
   return (await findInstalledSystemdGatewayScope(env))?.scope === "user";
 }
 
-/** Enabling lingering needs an operator confirmation. */
 const repairsSystemdLinger = (ctx: DoctorHealthFlowContext) => ctx.options.nonInteractive !== true;
 
 export async function runSystemdLingerHealth(ctx: DoctorHealthFlowContext): Promise<void> {
@@ -68,7 +65,6 @@ export async function detectSystemdLingerFindings(
   if (!(await isSystemdUserServiceAvailable(process.env))) {
     return [];
   }
-  // Doctor must inspect the same user manager as the Gateway service operation.
   const user = resolveSystemdUserServiceAccount(process.env);
   if (!user) {
     return [];

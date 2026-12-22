@@ -15,11 +15,8 @@ import type {
 export type ControlUiRegistration<T> = {
   key: `${string}/${string}`;
   pluginId: string;
-  /** Display name from the owning module descriptor. */
   pluginName?: string;
-  /** Host-admitted passive SVG data URL from the owning plugin manifest. */
   panelIcon?: string;
-  /** Host-admitted passive SVG data URL for this plugin's navigation entries. */
   navigationIcon?: string;
   value: T;
   host: ControlUiHost;
@@ -34,10 +31,10 @@ export type ControlUiContributions = {
   accessories: ControlUiAccessory;
   widgets: ControlUiWidget;
   inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
+  noticeViews: Parameters<ControlUiHost["ui"]["registerNoticeView"]>[0];
   replacements: ControlUiReplacement;
 };
 
-/** A loaded Settings view with the setting IDs its manifest declares for it. */
 export type LoadedSettingsView<View> = {
   view: View;
   settings: import("../../../src/plugins/manifest-types.js").PluginManifestControlUiSettingsView["settings"];
@@ -45,8 +42,6 @@ export type LoadedSettingsView<View> = {
   dispose: () => void;
 };
 
-// Application consumers use the registry contract; construction and activation
-// ownership stay in the runtime without a dependency back through app context.
 export type ControlUiPluginCapability = {
   loadSettingsView: {
     (
@@ -68,7 +63,6 @@ export type ControlUiPluginCapability = {
   };
   readonly errors: readonly PluginControlUiDiagnostic[];
   readonly hasPlugins: boolean;
-  /** Advances before notifications, including plugin-owned presentation mutations. */
   readonly revision: number;
   readonly registryStatus: "pending" | "complete" | "failed";
   readonly canReload: boolean;
@@ -84,5 +78,5 @@ export type ControlUiPluginCapability = {
     surface: ControlUiSurface,
   ) => ControlUiRegistration<ControlUiReplacement> | undefined;
   selectReplacement: (surface: ControlUiSurface, key: string | null) => void;
-  reportError: (pluginId: string, error: unknown) => void;
+  reportError: (pluginId: string, error: unknown, page?: AbortSignal) => void;
 };

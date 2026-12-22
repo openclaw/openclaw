@@ -22,7 +22,6 @@ it.each([
 ] as const)(
   "reports $platform/$arch with CPU $model as translated=$translated",
   async ({ platform, arch, model, translated }) => {
-    // The detector caches per process; each case needs a fresh module instance.
     vi.resetModules();
     vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     vi.spyOn(process, "arch", "get").mockReturnValue(arch);

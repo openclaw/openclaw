@@ -1,4 +1,3 @@
-// Opencode tests cover onboard plugin behavior.
 import { expectProviderOnboardAllowlistAlias } from "openclaw/plugin-sdk/provider-test-contracts";
 import { describe, it } from "vitest";
 import { applyOpencodeZenProviderConfig } from "./onboard.js";

@@ -46,7 +46,6 @@ const writeSession = (sessionKey: string, entry: Parameters<typeof upsertSession
   upsertSessionEntryCore({ agentId: "main", sessionKey }, entry);
 const group = { groupId: "retained-group", done: 1 };
 const childLinks = {
-  // Terminal controller records retain swarm totals, but do not confer child ownership.
   swarm: { groups: [{ ...group, failed: 0 }] },
 };
 const controllerRow = { key: controller, ...childLinks };
@@ -109,7 +108,6 @@ it.each(["replaced", "made private"])(
             ? { sessionId: "replacement-session", label: "Current conversation" }
             : { visibility: "draft" },
         );
-        // Row workers may yield; the unrelated catalog renewal stays held until cleanup.
         const result = await sessionReader(context, identifiedClient(viewerId), controller)();
         if (change === "made private") {
           expect(result).toEqual({ session: null });
@@ -136,7 +134,6 @@ it("keeps deleted-collector totals without terminal controller links while a sib
     clearSubagentRunsReadCacheForTest();
     const cfg = {
       ...mainConfig(),
-      // Session reads need the real embedded host, but no bundled plugin runtimes.
       plugins: { enabled: false },
     };
     setRuntimeConfigSnapshot(cfg);

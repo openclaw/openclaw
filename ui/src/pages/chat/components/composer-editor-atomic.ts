@@ -2,22 +2,19 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorSelection, EditorState, MapMode, Prec, Transaction } from "@codemirror/state";
 import { EditorView, type DecorationSet } from "@codemirror/view";
 
-/** Shared atomic editing from person mentions. Features own their ranges and
- * token grammar; this extension owns caret, boundary and IME behavior. */
 export function composerAtomicEditing(
   readRanges: (state: EditorState) => DecorationSet,
   before: RegExp | undefined,
-  after: RegExp,
+  after: RegExp | ((state: EditorState, from: number) => RegExp) | undefined,
   canEdit: () => boolean,
 ) {
-  // Typing straight against an atomic chip inserts the protocol's boundary
-  // separator instead of silently dissolving the chip.
+  const boundaryAfter = (state: EditorState, from: number) =>
+    typeof after === "function" ? after(state, from) : after;
   const separateTypedText = EditorState.transactionFilter.of((transaction) => {
     if (
       !transaction.docChanged ||
       (!transaction.isUserEvent("input") && !transaction.isUserEvent("delete")) ||
       transaction.isUserEvent("input.type.compose") ||
-      // Owner synchronization must mirror the raw draft exactly.
       transaction.isUserEvent("input.complete")
     ) {
       return transaction;
@@ -26,12 +23,9 @@ export function composerAtomicEditing(
     if (!chips || chips.size === 0) {
       return transaction;
     }
-    // Typing the separator we inserted steps over it instead of doubling it.
     const typed = transaction.startState.selection.main;
     let insertedText: string | undefined = "";
     transaction.changes.iterChanges((_fromA, _toA, _fromB, _toB, text) => {
-      // Only single-character separator edits need their text. Do not serialize
-      // a large paste merely to compare it with an apostrophe or a space.
       insertedText =
         insertedText !== undefined && insertedText.length + text.length <= 1
           ? insertedText + text.toString()
@@ -44,9 +38,11 @@ export function composerAtomicEditing(
       (insertedText === "'" || insertedText === "’") &&
       transaction.startState.sliceDoc(typed.head - 1, typed.head) === " "
     ) {
+      const quote = insertedText;
       let chipPrecedes = false;
-      chips.between(typed.head - 1, typed.head - 1, (_from, to) => {
-        chipPrecedes ||= to === typed.head - 1;
+      chips.between(typed.head - 1, typed.head - 1, (from, to) => {
+        chipPrecedes ||=
+          to === typed.head - 1 && !boundaryAfter(transaction.startState, from)?.test(quote);
       });
       if (chipPrecedes) {
         return [
@@ -73,16 +69,12 @@ export function composerAtomicEditing(
       }
     }
     const separators: { from: number; caret?: number }[] = [];
-    // Preserve the protocol boundary for every surviving chip, including IME
-    // composition and deletion of its adjacent whitespace. A required separator
-    // cannot be removed while that would merge the recipient into another word.
     let visitedFrom = -1;
     transaction.changes.iterChangedRanges((changedFrom, changedTo) => {
       chips.between(
         Math.max(0, changedFrom - 2),
         Math.min(transaction.startState.doc.length, changedTo + 2),
         (chipFrom, chipTo) => {
-          // Ordered change windows can overlap the same chip. Inspect it only once.
           if (chipFrom <= visitedFrom) {
             return;
           }
@@ -101,7 +93,7 @@ export function composerAtomicEditing(
             });
           }
           if (
-            after.test(
+            boundaryAfter(transaction.startState, chipFrom)?.test(
               transaction.newDoc.sliceString(to, Math.min(transaction.newDoc.length, to + 2)),
             )
           ) {
@@ -116,8 +108,6 @@ export function composerAtomicEditing(
     const changes = separators.map(({ from }) => ({ from, insert: " " }));
     const caret = separators.find((separator) => separator.caret !== undefined)?.caret;
     const mapped = transaction.state.changes(changes);
-    // Backspace steps over the separator it may not remove, so the next press
-    // deletes what precedes it instead of repeating a no-op.
     const side = transaction.isUserEvent("delete.backward") ? -1 : 1;
     return [
       transaction,
@@ -131,8 +121,6 @@ export function composerAtomicEditing(
     ];
   });
 
-  // Word/line selection (double/triple click) is not atomic-aware; never let any
-  // selection end inside a chip, so typing can't rewrite part of a recipient.
   const keepSelectionOutsideAtoms = EditorState.transactionFilter.of((transaction) => {
     if (!transaction.selection) {
       return transaction;
@@ -196,9 +184,6 @@ export function composerAtomicEditing(
     ];
     const start = selection.from + Number(padLeft);
     const end = selection.to + Number(padLeft);
-    // Reserve boundaries outside the selection BEFORE the IME owns its DOM
-    // range. Candidate rewrites must not touch the composed range or join the
-    // preceding edit's undo group (compose events always join in CM history).
     view.dispatch({
       changes,
       selection:
@@ -253,8 +238,6 @@ export function composerAtomicEditing(
         if (!chip.value || chip.to !== boundary) {
           return false;
         }
-        // WebKit can place its insertion range before the separator even after
-        // focus restored the caret after it. Insert at the editor's caret once.
         const target = event.getTargetRanges?.()[0];
         if (
           !target?.collapsed ||

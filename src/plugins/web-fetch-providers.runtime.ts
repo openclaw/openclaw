@@ -1,8 +1,5 @@
 import type { PluginWebFetchProviderEntry } from "./types.js";
-import {
-  resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts,
-  resolveBundledWebFetchProvidersFromPublicArtifacts,
-} from "./web-provider-public-artifacts.js";
+import { resolveBundledWebFetchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
 import {
   mapRegistryProviders,
   resolveBundledWebProviderResolutionConfig,
@@ -17,6 +14,7 @@ import {
 } from "./web-provider-runtime-shared.js";
 
 const providerResolution = {
+  contract: "webFetchProviders",
   resolveBundledResolutionConfig: (params) =>
     resolveBundledWebProviderResolutionConfig({ ...params, contract: "webFetchProviders" }),
   resolveCandidatePluginIds: (params) =>
@@ -27,22 +25,11 @@ const providerResolution = {
     }),
   mapRegistryProviders: ({ registry, onlyPluginIds }) =>
     mapRegistryProviders({ registry, entries: registry.webFetchProviders, onlyPluginIds }),
-  resolveBundledRuntimeArtifactProviders: resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts,
+  resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
 
-/** Resolves web fetch providers from bundled artifacts or scoped plugin loads. */
 export function resolvePluginWebFetchProviders(
   params: ResolvePluginWebProvidersParams,
-): PluginWebFetchProviderEntry[] {
-  return resolvePluginWebProviders(params, {
-    ...providerResolution,
-    resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
-  });
-}
-
-/** Resolves already-eligible runtime web fetch providers without setup-mode activation. */
-export function resolveRuntimeWebFetchProviders(
-  params: ResolveRuntimeWebProvidersParams,
 ): PluginWebFetchProviderEntry[] {
   return resolvePluginWebProviders(params, providerResolution);
 }

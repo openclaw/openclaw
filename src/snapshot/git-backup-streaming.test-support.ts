@@ -10,7 +10,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import { createGitBackup, restoreGitBackupRef, verifyGitBackupRef } from "./git-backup.js";
 
-// A real Git round trip must fit a heap smaller than its serialized table.
 const root = process.argv[2];
 assert.ok(root);
 const stateDir = path.join(root, "state");
@@ -61,7 +60,6 @@ const verified = await verifyGitBackupRef({ repositoryPath, identity });
 assert.ok(verified.tables.every((table) => table.ok));
 assert.deepEqual(verified.manifest.tables.content, expected);
 
-// A missing Git blob must fail materialization without exposing a partial restore.
 const blob = await requireGitCommand(repositoryPath, [
   "rev-parse",
   `${created.commit}:global/tables/content.jsonl`,

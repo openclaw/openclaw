@@ -17,6 +17,7 @@ import {
   createEmbeddedRunHandle,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../agents/worktrees/capacity-contract.js";
+import { retiredCheckoutRecordId } from "../agents/worktrees/orphan-paths.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
@@ -31,6 +32,7 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { applySessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
@@ -242,7 +244,6 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   const transcript = await f.transcript();
   await f.write("draft.txt", "preserved work\n");
   await expect(sharedPin(731)).resolves.toMatchObject({ pinnedAt: 731 });
-  // A live checkout still supports the ordinary one-click Undo and its shared-pin postimage.
   expect(await undo(await archive())).toMatchObject({ ok: true });
   expect(f.entry()?.archivedAt).toBeUndefined();
   expect(f.entry()?.pinnedAt).toBeGreaterThan(731);
@@ -270,8 +271,6 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   expect(f.registry()).toEqual(retired);
   await expect(fs.stat(f.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
 
-  // A supported SDK writer commits after this receipt's detached snapshot, before checkout preparation.
-  // Only order the two operations; the checkout service and both storage owners remain real.
   const transition = archiveTransitions.prepareTargetArchiveTransition;
   let acceptedClear = false;
   using _ = vi
@@ -293,7 +292,6 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   expect(f.registry()).toEqual(retired);
   await expect(fs.stat(f.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(f.transcript()).resolves.toEqual(transcript);
-  // The newer intent remains authoritative, and explicit refusal did not discard the snapshot.
   expect(await undo(token)).toMatchObject({
     ok: false,
     error: { message: expect.stringContaining("no longer current") },
@@ -318,6 +316,57 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   expect(f.entry()?.pinnedAt).toBeUndefined();
   expect(f.registry()?.removedAt).toBeUndefined();
   await f.expectFile("draft.txt", "preserved work\n");
+});
+
+async function commitWork(fixture: Awaited<ReturnType<typeof archiveFixture>>, text: string) {
+  await fixture.write("work.txt", text);
+  await fixture.git("add", "work.txt");
+  await fixture.git(
+    "-c",
+    "user.name=OpenClaw Test",
+    "-c",
+    "user.email=openclaw-test@example.invalid",
+    "commit",
+    "-m",
+    "session work",
+  );
+  return (await fixture.git("rev-parse", "HEAD")).trim();
+}
+
+test("archive snapshots a renamed branch and restores the recorded branch at its HEAD", async () => {
+  const fixture = await archiveFixture();
+  await fixture.git("branch", "-m", `${fixture.worktree.branch}-continued`);
+  const head = await commitWork(fixture, "committed after rename\n");
+  await fixture.archive(true);
+  await fixture.cleanupWorktrees();
+  await fixture.expectSnapshot();
+  await fixture.archive(false);
+  expect((await fixture.git("symbolic-ref", "HEAD")).trim()).toBe(
+    `refs/heads/${fixture.worktree.branch}`,
+  );
+  expect((await fixture.git("rev-parse", "HEAD")).trim()).toBe(head);
+  await fixture.expectFile("work.txt", "committed after rename\n");
+});
+
+test("deleting a session snapshots and removes a detached checkout", async () => {
+  const fixture = await archiveFixture();
+  await fixture.git("checkout", "--detach");
+  const head = await commitWork(fixture, "committed while detached\n");
+  const { repoRoot } = fixture.registry()!;
+  const deleted = await directSessionReq("sessions.delete", fixture.target);
+  expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+  expect(deleted.payload).not.toHaveProperty("worktreePreserved");
+  await expect(fs.access(fixture.worktree.path)).rejects.toThrow();
+  const { snapshotRef } = fixture.registry()!;
+  await execFileAsync("git", ["-C", repoRoot, "merge-base", "--is-ancestor", head, snapshotRef!]);
+  const branches = await execFileAsync("git", [
+    "-C",
+    repoRoot,
+    "branch",
+    "--list",
+    fixture.worktree.branch,
+  ]);
+  expect(branches.stdout).toBe("");
 });
 
 test("unarchive before cleanup preserves the live checkout", async () => {
@@ -431,7 +480,6 @@ test.each(["identity", "label-owner", "participants", "removed"] as const)(
       .spyOn(ManagedWorktreeService.prototype, "restore")
       .mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
         const restored = await originalRestore(this, params);
-        // Another supported owner can act after allocation/Git completes, before metadata commits.
         if (change === "identity") {
           await patchSessionEntryCore(scope, () => ({ sessionId: "replacement-session" }), {
             skipMaintenance: true,
@@ -479,7 +527,6 @@ test.each(["identity", "label-owner", "participants", "removed"] as const)(
       expect(fixture.entry(peer.key)?.label).toBe("Requested label");
     }
     if (change === "removed") {
-      // Manual checkout removal deliberately leaves conversation metadata and binding intact.
       expect(entry?.worktree?.id).toBe(worktree.id);
       expect(fixture.registry()).toMatchObject({
         removedAt: expect.any(Number),
@@ -537,7 +584,6 @@ test.each(["accepted", "revoked", "replacement"] as const)(
       { archived: false, permissionMode: "read-only" },
       [earlier.target, fixture.target],
       {
-        // Exercise the handler's supplied live-authority contract independently of row equality.
         sessionMutationAuthorization: {
           assertCurrent() {},
           assertTargetCurrent({ sessionKey }) {
@@ -654,7 +700,6 @@ test.each(["ready", "cleared-selection"] as const)(
     await expect(fixture.transcript()).resolves.toEqual(transcript);
 
     if (catalogMode === "cleared-selection") {
-      // Model changes preserve thinking; a stored context window still needs catalog validation.
       await patchSessionEntryCore(fixture.scope, () => ({
         thinkingLevel: "off",
         contextWindow: "128k",
@@ -805,7 +850,7 @@ test.each([
 
 test("automatic archive snapshots the checkout and restores its conversation", async () => {
   const fixture = await archiveFixture();
-  const { storePath, worktree, cleanupWorktrees } = fixture;
+  const { storePath, worktree } = fixture;
   await fixture.age();
   const transcript = await fixture.transcript();
   await fixture.write("draft.txt", "automatic archive keeps work\n");
@@ -864,7 +909,7 @@ test("automatic archive snapshots the checkout and restores its conversation", a
 
   expect(result.archived).toBe(1);
   await fs.access(worktree.path);
-  await cleanupWorktrees();
+  await fixture.tickWorktreeMaintenance();
   const cleanupGrants = grants;
   expect(cleanupGrants).toBeGreaterThan(0);
   await fixture.expectSnapshot();
@@ -922,10 +967,20 @@ test.each(["expired", "source-missing"] as const)(
       skipMaintenance: true,
     });
     if (failure === "expired") {
+      // Model completed physical cleanup: GC correctly defers expiry while the
+      // retired checkout remains, which depends on host load and process visibility.
+      const parent = path.dirname(worktree.path);
+      const siblings = (await fs.readdir(parent).catch(ignoreMissingPath)) ?? [];
+      for (const name of siblings) {
+        if (retiredCheckoutRecordId(name) === worktree.id) {
+          await fs.rm(path.join(parent, name), { recursive: true, force: true });
+        }
+      }
       await updateRegistryWorktree(process.env, worktree.id, {
         removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
       });
       await new ManagedWorktreeService().gc();
+      expect(fixture.registry()).toBeUndefined();
     } else if (failure === "source-missing") {
       await fs.rename(workspace, `${workspace}-offline`);
     }

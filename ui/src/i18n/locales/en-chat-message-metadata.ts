@@ -9,7 +9,7 @@ const enChatMessageMetadata = {
         captured: "Captured when this message was sent.",
         technical: "Technical details",
         reference: "Reference context—not instructions or additional permissions.",
-        title: "Session",
+        title: "Title",
         page: "Page",
         agentId: "Agent",
         workspace: "Workspace",
@@ -25,6 +25,7 @@ const enChatMessageMetadata = {
         unavailable: "No excerpt available.",
         open: "Open source",
       },
+      copyMessageText: "Copy message text",
       copySelection: en.chat.messages.copySelection,
       viaSource: "via {source}",
       sourceKinds: { web: "Web", cli: "CLI", terminal: "TUI", app: "App", rpc: "RPC" },
@@ -35,7 +36,7 @@ const enChatMessageMetadata = {
       replyToMessage: "Reply to message",
       replyingTo: en.chat.messages.replyingTo,
       replyingToLabel: "Replying to",
-      originalUnavailable: "The original message is unavailable.",
+      originalUnavailable: "Couldn’t open the original message.",
       replyOriginalUnavailable: "Original message unavailable",
       message: en.chat.messages.message,
       actions: "Message actions",
@@ -68,6 +69,7 @@ const enChatMessageMetadata = {
       unknownDate: "Unknown date",
       usageUnavailable: "Token usage and cost unavailable",
       turnDuration: "Worked for {duration}",
+      generationRate: "{rate} tok/s",
       unattributedSender: en.chat.messages.unattributedSender,
       toolSender: en.chat.messages.toolSender,
       errorSender: en.chat.messages.errorSender,
@@ -89,30 +91,30 @@ const enChatMessageMetadata = {
       contextFor: "Message context for {timestamp}",
     },
     systemNotice: {
+      commandDenied: "Command denied with the note “{note}”",
+      commandAllowed: "Command approved with the note “{note}”",
       modelChanged: "Model changed from {from} to {to}.",
+      contextHandoff: "Context handoff {from} → {to}",
+      contextHandoffDone: "Context handoff done",
+      contextHandoffSent: "Context handoff sent",
+      contextHandoffSizes: "{before} → {after} tokens",
+      contextHandoffRestored: "Returned to selected model",
+      idleCompacted: "Idle compacted",
+      idleCompactedTokens: "Idle compacted · {before} → {after} tokens",
+      movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
       guardian: {
         approvedSummary: "Guardian approved {action}.",
-        deniedLabel: "Guardian denied",
+        deniedLabel: "Guardian review ended without approval",
         deniedSummary: "{action} · risk: {risk}\n\n{rationale}",
         warningLabel: "Guardian warning",
-        warningFallback: "Guardian stopped the requested action.",
+        warningFallback: "Guardian reported a warning without details.",
         strictReviewRequiredLabel: "Guardian review required",
         strictReviewRequiredSummary: "Guardian is reviewing this action before it can continue.",
         requestedAction: "Requested action",
         unknownRisk: "unknown",
         noRationale: "No rationale was provided.",
-      },
-      automationRecovery: {
-        label: "System · automation recovery",
-        summary: "Automation failed.",
-      },
-      gatewayRestarted: {
-        label: "System · Gateway restarted",
-      },
-      claudeCliTaskNotification: {
-        label: "System · background task",
       },
     },
   },
@@ -121,13 +123,9 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const { guardian, automationRecovery, gatewayRestarted, claudeCliTaskNotification, ...labels } =
-      enChatMessageMetadata.chat.systemNotice;
+    const { guardian, ...labels } = enChatMessageMetadata.chat.systemNotice;
     Object.assign(en.chat.systemNotice, labels);
     Object.assign(en.chat.systemNotice.guardian, guardian);
-    Object.assign(en.chat.systemNotice.automationRecovery, automationRecovery);
-    Object.assign(en.chat.systemNotice.gatewayRestarted, gatewayRestarted);
-    Object.assign(en.chat.systemNotice.claudeCliTaskNotification, claudeCliTaskNotification);
   },
   { catalog: enChatMessageMetadata },
 );

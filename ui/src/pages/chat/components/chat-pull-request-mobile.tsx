@@ -24,8 +24,7 @@ import "./chat-pull-request-presenters.css";
 registerGitHubEnglish();
 registerChatDetailsEnglish();
 
-/** Recovery facts belong to the snapshot owner, including a successful empty result. */
-export type ChatPullRequestMobileRecoveryProps = {
+type ChatPullRequestMobileRecoveryProps = {
   status: ControlUiSessionPullRequestSnapshot["status"];
   hasSnapshot: boolean;
   retrying: boolean;
@@ -82,12 +81,11 @@ export function ChatPullRequestMobileRecovery(
   );
 }
 
-export type ChatPullRequestMobileRowProps = {
+type ChatPullRequestMobileRowProps = {
   pullRequest: SessionDisplayPullRequest;
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
-/** A whole-row destination. The host retains origin/Back and chooses the root subset. */
 export function ChatPullRequestMobileRow(props: ChatPullRequestMobileRowProps) {
   const verified = () => {
     const request = props.pullRequest;
@@ -151,7 +149,6 @@ export function ChatPullRequestMobileRow(props: ChatPullRequestMobileRowProps) {
 }
 
 export type ChatPullRequestMobileCollectionProps = ChatPullRequestMobileRecoveryProps & {
-  /** Already ordered by the existing owner; this presenter never sorts or truncates. */
   pullRequests: readonly SessionDisplayPullRequest[];
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };
@@ -195,11 +192,9 @@ export type ChatPullRequestMobileDetailProps = ChatPullRequestMobileRecoveryProp
   dismissDisabled?: boolean;
   onOpenChecks?: () => void;
   onOpenMonitoring?: () => void;
-  /** The host decides the destination after the native session dismissal succeeds. */
   onDismiss: (pullRequest: ControlUiSessionPullRequest) => void;
 };
 
-/** Body only: actual title, Back, scroll fades and presentation are owned by the mobile host. */
 export function ChatPullRequestMobileDetail(props: ChatPullRequestMobileDetailProps) {
   const clipboard = createPullRequestCopy({
     url: () => props.pullRequest?.url,
@@ -345,7 +340,6 @@ export type ChatPullRequestMobileCiProps = ChatPullRequestMobileRecoveryProps & 
   presented: boolean;
 };
 
-/** Native CI owners retain requests and mutations across the host's nested pages. */
 export function ChatPullRequestMobileChecks(props: ChatPullRequestMobileCiProps) {
   const [visited] = createSignal<boolean>((previous) => previous || props.presented);
   return (

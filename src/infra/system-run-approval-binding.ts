@@ -1,4 +1,5 @@
 import path from "node:path";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -14,6 +15,10 @@ import {
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
+import {
+  extractShellWrapperInlineCommand,
+  hasPosixShellStartupBeforeInlineCommand,
+} from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
@@ -36,6 +41,22 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
+export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
+const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
+const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
+
+export function formatSystemRunBindingRecovery(message: string): string | undefined {
+  if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
+    return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
+  }
+  if (message === APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE) {
+    return "Retry as separate simple commands without pipes; run a script file directly instead of piping it into a shell.";
+  }
+  return undefined;
+}
 
 type NormalizedSystemRunEnvEntry = [key: string, value: string];
 
@@ -136,8 +157,6 @@ export function matchSystemRunApprovalBinding(params: {
   ) {
     return requestMismatch();
   }
-  // Fail closed if callers provide inconsistent hash/key state. This guards against
-  // normalization drift between approval and execution paths.
   if (!params.expected.envHash) {
     if (params.actual.envHash || params.actualEnvKeys.length > 0) {
       return {
@@ -183,7 +202,6 @@ export function toSystemRunApprovalMismatchError(params: {
   };
 }
 
-/** Captures file identity for a mutable script operand that approval is bound to. */
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
   cwd: string | undefined;
@@ -213,7 +231,13 @@ export type SystemRunMutableFileBinding = {
   commands: string[][];
   operands: Array<
     { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
-      | { kind: "mutable"; snapshot: SystemRunApprovalFileOperand; executable?: never }
+      | {
+          kind: "mutable";
+          snapshot: SystemRunApprovalFileOperand;
+          executable?: never;
+          /** Script named by a login-shell payload; new prompts pin it, saved grants predate it. */
+          loginShellPayload?: true;
+        }
       | {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
@@ -258,10 +282,11 @@ async function prepareMutableFileBindingsForArgv(params: {
     }
     seen.add(key);
     commands.push([...argv]);
+    const shellCommand = params.shellCommand ?? extractShellCommandFromArgv(argv);
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
       cwd: params.cwd,
-      shellCommand: params.shellCommand ?? extractShellCommandFromArgv(argv),
+      shellCommand,
     });
     if (!prepared.ok) {
       if (
@@ -275,6 +300,28 @@ async function prepareMutableFileBindingsForArgv(params: {
     }
     if (prepared.snapshot) {
       operands.push({ kind: "mutable", argv: [...argv], snapshot: prepared.snapshot });
+    } else if (shellCommand === null && hasPosixShellStartupBeforeInlineCommand(argv)) {
+      // Login and interactive shells expose no reusable payload text, since startup files run
+      // first. A payload that is one plain command still names its script file, so bind that
+      // file. Anything else keeps the unbound wrapper result.
+      const payloadArgv = splitShellArgs(extractShellWrapperInlineCommand(argv) ?? "", {
+        rejectShellSyntax: true,
+      });
+      const payload = payloadArgv?.length
+        ? await resolveMutableFileOperandSnapshot({
+            argv: payloadArgv,
+            cwd: params.cwd,
+            shellCommand: null,
+          })
+        : null;
+      if (payloadArgv && payload?.ok && payload.snapshot) {
+        operands.push({
+          kind: "mutable",
+          argv: payloadArgv,
+          snapshot: payload.snapshot,
+          loginShellPayload: true,
+        });
+      }
     }
   }
   return {
@@ -292,7 +339,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   if (params.segments.length === 0) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+      message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
   const ordinaryCommands: string[][] = [];
@@ -321,7 +368,7 @@ async function prepareMutableFileBindingsForSegments(params: {
     if (SHELL_CWD_MUTATORS.has(executable) && index < params.segments.length - 1) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes",
+        message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
       };
     }
     const resolvedExecutable =
@@ -362,7 +409,6 @@ async function prepareMutableFileBindingsForSegments(params: {
   };
 }
 
-/** In-memory executable identities; wire approval plans retain their script snapshot shape. */
 export async function prepareSystemRunExecutableIdentityBinding(params: {
   segments: ExecCommandSegment[];
   env?: NodeJS.ProcessEnv;
@@ -375,7 +421,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     const plan = resolveExecWrapperTrustPlan(segment.sourceArgv ?? segment.argv);
     let shellCommandPosition = params.shellCommand;
     for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
-      // An external wrapper dispatches these names through PATH, not as shell builtins.
       if (
         shellCommandPosition &&
         (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")
@@ -403,8 +448,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       if (!execution || !resolvedExecutable) {
         continue;
       }
-      // Python virtualenvs and other launchers depend on the selected symlink path.
-      // Keep that invocation separate from the canonical identity we validate.
       const invocationPath = path.resolve(
         params.cwd ?? process.cwd(),
         execution.resolvedPath ?? resolvedExecutable,
@@ -455,7 +498,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
   return { ok: true, binding: { commands: [], operands } };
 }
 
-/** Captures executable identities and mutable file bytes an approval would release. */
 export async function prepareSystemRunMutableFileBinding(params: {
   command: SystemRunMutableFileBindingCommand;
   cwd?: string;
@@ -502,7 +544,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
     if (!analysis.ok || analysis.segments.length === 0) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+        message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
       };
     }
     return await prepareMutableFileBindingsForSegments({
@@ -521,13 +563,13 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (!plan.ok) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+      message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
   if (plan.groups.some((group) => group.candidates.length > 1)) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines",
+      message: APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE,
     };
   }
   const segments = plan.groups.flatMap((group) =>
@@ -540,13 +582,10 @@ export async function prepareSystemRunMutableFileBinding(params: {
   });
 }
 
-/** Revalidates approved executable identities and bytes after awaited approval work. */
 export async function revalidateSystemRunMutableFileBinding(params: {
   binding: SystemRunMutableFileBinding;
   cwd?: string;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
-  // Carry the prepared argv forward instead of reparsing after the approval;
-  // parser drift must not change which executable operands were authorized.
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands,
     cwd: params.cwd,
@@ -613,7 +652,6 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   return { ok: true };
 }
 
-/** Prepares an opaque revalidator so callers cannot replace the approved snapshot. */
 export async function prepareSystemRunMutableFileApproval(params: {
   command: string;
   cwd?: string;

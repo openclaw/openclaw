@@ -179,8 +179,6 @@ export class WorkerInferenceProxyClient {
     ) {
       return;
     }
-    // Report gaps before delivery so the stream adapter can tolerate missing blocks.
-    // Catch callbacks here; the frame dispatcher otherwise swallows listener errors.
     try {
       if (payload.seq !== operation.lastSeq + 1) {
         operation.handlers.onStreamGap?.();

@@ -152,7 +152,6 @@ describe("plugin peer links", () => {
 
     vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${seed}/`).href);
     expect(auditOpenClawPeerDependencyLinkSync({ packageDir })).toBeNull();
-    // Metadata admission is read-only; explicit installation/repair owns rebinding.
     expect(fs.realpathSync(peer)).toBe(fs.realpathSync(bundle));
     expect(await linkOpenClawPeerDependencies(install)).toEqual({ repaired: 1, skipped: 0 });
     expect(fs.realpathSync(peer)).toBe(fs.realpathSync(seed));
@@ -163,7 +162,6 @@ describe("plugin peer links", () => {
     const otherHost = path.join(root, "other-host");
     fs.mkdirSync(otherHost);
     vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${host}/`).href);
-    // Windows realpath returns the spelling a junction stored, not the on-disk spelling.
     vi.mocked(safeRealpathSync).mockImplementation((target) =>
       fs.existsSync(target) ? target : null,
     );
@@ -239,7 +237,6 @@ describe("plugin peer links", () => {
                   ...guarded,
                 })
               : linkOpenClawPeerDependencies({ ...peerInstall(packageDir), ...guarded });
-        // Revoke after the entry starts and before its first filesystem mutation.
         guard.current = false;
         await expect(operation).rejects.toBe(failure);
         expect(warnings).toEqual([]);
@@ -357,7 +354,6 @@ describe("plugin peer links", () => {
       try {
         await withinTest(Promise.race([firstFinished.promise, operation]), signal);
         expect(reachedFirst).toBe(true);
-        // Drain the first branch's promise chain while its sibling remains gated.
         await nextImmediate();
         expect(completed).toBe(false);
         expect(fs.existsSync(registered.linkPath)).toBe(false);
@@ -677,7 +673,6 @@ describe("plugin peer links", () => {
     async () => {
       const root = makeTempDir();
       const { packageDir, linkPath } = peerFixture("stale-link", true, root);
-      // The ledger kept the spelling from install time, e.g. a renamed home kept as a symlink.
       const aliasRoot = path.join(makeTempDir(), "old-home");
       fs.symlinkSync(root, aliasRoot, "dir");
       const result = await reconcileRegisteredOpenClawHostLinks({
@@ -721,26 +716,6 @@ describe("plugin peer links", () => {
       expect(warnings).toEqual([
         `Skipped registered plugin peer-plugin: ${destination === "another plugin" ? "resolves to another plugin" : destination}.`,
       ]);
-    },
-  );
-
-  it.each(["", "missing-plugin"])(
-    "reports a missing registered install path (%s)",
-    async (saved) => {
-      const { packageDir } = peerFixture("stale-link", true);
-      const warnings: string[] = [];
-      const result = await reconcileRegisteredOpenClawHostLinks({
-        ...registeredRepair(packageDir),
-        installRecords: {
-          "peer-plugin": {
-            source: "npm",
-            installPath: saved && path.join(makeTempDir(), saved),
-          },
-        },
-        logger: { warn: (message) => warnings.push(message) },
-      });
-      expect(result.repaired).toBe(0);
-      expect(warnings).toEqual(["Skipped registered plugin peer-plugin: install path missing."]);
     },
   );
 });

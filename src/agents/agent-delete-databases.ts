@@ -19,6 +19,7 @@ import {
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { trajectoryFilesForDeletion } from "../trajectory/runtime-log.js";
 import { findOverlappingWorkspaceAgentIds } from "./agent-delete-safety.js";
 import { assertAgentSessionStoreDeletionBlocker } from "./agent-delete-session-store-safety.js";
 import {
@@ -69,7 +70,6 @@ function resolveAgentDeleteDatabasePaths(
   ]);
 }
 
-/** Settle admitted usage cleanup before the journal retires native execution owners. */
 export async function drainAgentDeleteDatabaseWork(
   deletion: AgentDeletionOperation,
   options: OpenClawStateDatabaseOptions = {},
@@ -89,7 +89,7 @@ export async function drainAgentDeleteDatabaseWork(
 }
 
 export async function retireAgentDeleteRuntime(
-  deletion: AgentDeletionOperation,
+  deletion: Pick<AgentDeletionOperation, "entry" | "assertCurrentAsync">,
   agentDirs: readonly string[],
 ): Promise<void> {
   const agentId = deletion.entry.agentId;
@@ -115,7 +115,6 @@ export async function finishAgentDeleteDatabases(params: {
   await deletion.finish({ unregisterDatabases: deleteFiles });
 }
 
-/** Destructive planning includes every registered owner, regardless of runtime schema readiness. */
 export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateDatabaseOptions = {}) {
   const read = await prepareOpenClawAgentDatabaseRegistrySnapshotRead({
     ...options,
@@ -129,11 +128,6 @@ export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateData
   return read.result.entries;
 }
 
-/**
- * A retired agent's registered databases: an agent absent from config can still be
- * registered (#205927). Explicit deletion consumes this; config absence alone never
- * removes a registration.
- */
 export async function readRegisteredAgentDatabasePaths(agentId: string): Promise<string[]> {
   return (await readAgentDeleteDatabaseRegistry())
     .filter((entry) => normalizeAgentId(entry.agentId) === agentId)
@@ -152,11 +146,9 @@ export function prepareJournaledAgentDirOwnership(
   if (registeredOwner !== undefined) {
     return;
   }
-  // The durable journal retains ownership across restarts after the roster entry is gone.
   registerResolvedAgentDir({ agentId, agentDir });
 }
 
-/** Check before journaling: retaining the file alone would still fence its shared owner. */
 export async function assertAgentSessionStoreDeletionSafe(
   cfg: OpenClawConfig,
   agentId: string,
@@ -261,15 +253,12 @@ export async function prepareAgentDeleteDatabases(
       .map((entry) => entry.path),
     options.env,
   );
-  // A surviving directory retains files, not the deleted agent's connection. Check the
-  // actual cached owner so stale registration cannot close a surviving agent's handle.
   for (const databasePath of registeredDatabasePaths) {
     if (deletion) {
       await deletion.assertCurrentAsync();
     }
     await closeOpenClawAgentDatabaseByPathAsync(databasePath, agentId);
   }
-  // Incognito has no registry row or files; deleting its agent discards the memory owner.
   if (deletion) {
     await deletion.assertCurrentAsync();
   }
@@ -307,10 +296,22 @@ export async function prepareAgentDeleteDatabases(
     const relative = path.relative(agentDir, fileGroup[0] ?? agentDir);
     return relative.startsWith("..") || path.isAbsolute(relative);
   });
+  if (deletion?.entry.deleteFiles && relocatedFileGroups.length) {
+    const logs: string[] = [];
+    for (const [databasePath] of relocatedFileGroups) {
+      if (databasePath) {
+        for (const file of await trajectoryFilesForDeletion(databasePath)) {
+          logs.push(file);
+        }
+      }
+    }
+    if (logs.length) {
+      await deletion.fenceDatabasePaths([...deletion.entry.databasePaths, ...logs]);
+    }
+  }
   return {
     agentDirs: resolveAgentDeleteRuntimeDirs(agentId, agentDir, registeredDatabases),
     registrationPaths: [...registeredDatabasePaths],
-    // Stale registrations can name a survivor's database; path-only readers must exclude it.
     readerPaths: databasePaths,
     fileGroups,
     relocatedFileGroups,

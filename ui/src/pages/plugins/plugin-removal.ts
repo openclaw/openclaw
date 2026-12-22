@@ -46,9 +46,9 @@ export function createPluginRemoval(options: {
       rowKey,
       (client) => client.request<PluginsUninstallResult>("plugins.uninstall", { pluginId }),
       async (result, refreshError, client, isLatest) => {
-        // Unlike row messages, a finished install receipt can outlive its admitting page.
         if (removed?.catalogId) {
-          pluginInstallOperations(context.gateway).retireFinishedForPlugin(
+          pluginInstallOperations(context.gateway).reconcilePluginInventory(
+            "removed",
             removed.catalogId,
             pluginId,
           );
@@ -56,7 +56,6 @@ export function createPluginRemoval(options: {
         if (state.detail?.pluginId === pluginId) {
           setState({ detail: null });
         }
-        // Removal hides its row; any remaining warning belongs to the page.
         if (isLatest()) {
           const notice = pluginMutationWarnings(result, refreshError);
           setState({ pageNotice: notice });
@@ -67,7 +66,6 @@ export function createPluginRemoval(options: {
                 pathForPluginCatalogEntry(removed.catalogId, context.basePath),
                 { trigger, notice },
               );
-              // The destination route owns its fresh inventory and catalog reads.
               return;
             }
             context.replace("plugin-settings", {
@@ -78,7 +76,6 @@ export function createPluginRemoval(options: {
         await refreshCatalog(client);
         const detailRead = options.surface() === "discovery" && details.catalog.receipt();
         if (detailRead) {
-          // The inventory refresh starts a separate catalog read. Its heading must exist first.
           await detailRead.result.catch(() => {});
         }
         if (isLatest() && (!detailRead || details.catalog.receipt() === detailRead)) {
