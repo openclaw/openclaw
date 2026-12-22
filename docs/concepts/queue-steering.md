@@ -159,6 +159,8 @@ Automatic queue fallback is quiet, including when steering is unavailable or per
 
 A queued or steered natural-language request to stop work does not confirm that the active turn stopped. Authorized stop commands use the separate cancellation path and report its actual outcome. Approval responses and explicit control commands retain their existing authorization; collaboration does not let another requester answer or cancel a pending question.
 
+If a scheduled job runs silently in your chat, your channel message waits for its own reply.
+
 Visible user turns started through the `agent` RPC can also receive compatible
 steering. A visible subagent announcement in a Control UI conversation requires a
 result (`result-required`), so compatible human input can join that announcement's

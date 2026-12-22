@@ -7,6 +7,7 @@ import {
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import type {
@@ -31,6 +32,7 @@ import {
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -121,6 +123,7 @@ export async function runActiveReplySteer(
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
+  const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   // Steer against the operation that owns THIS session's run slot. A native
   // command continuation whose slot adoption was skipped (#104844) still
   // carries a source-keyed reservation; steering by its stale sessionId
@@ -193,10 +196,7 @@ export async function runActiveReplySteer(
       ...(runtimeReason ? { runtimeReason } : {}),
       ...(error ? { error: error.slice(0, 512) } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
-      channel:
-        followupRun.originatingChannel ??
-        followupRun.run.messageProvider ??
-        params.sessionCtx.Provider,
+      channel: inputChannel ?? params.sessionCtx.Provider,
       sessionKey: sessionKey ?? followupRun.run.sessionKey,
       runId: params.opts?.runId,
       activeRunId,
@@ -247,7 +247,7 @@ export async function runActiveReplySteer(
     // the model answers only the newest request. Keep custody in the FIFO queue.
     if (
       isInboundUserMessage &&
-      (followupRun.originatingChannel ?? followupRun.run.messageProvider) === "discord" &&
+      inputChannel === "discord" &&
       params.sessionCtx.ChatType === "channel" &&
       resolveCommandTurnContext(params.sessionCtx).kind === "normal" &&
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== false &&
@@ -349,6 +349,15 @@ export async function runActiveReplySteer(
       activeReplyOperation.abortSignal.aborted
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
+    }
+    if (
+      isInboundUserMessage &&
+      injectionTarget.runId &&
+      getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel)
+    ) {
+      return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
     const isCurrentFallback = () =>

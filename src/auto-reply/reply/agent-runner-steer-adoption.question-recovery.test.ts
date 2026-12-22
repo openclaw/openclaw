@@ -64,9 +64,13 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it.for(["hidden", "peer"])("keeps %s input in FIFO", async (owner, { signal }) => {
+  it.for(["hidden", "peer", "silent"])("keeps %s input in FIFO", async (owner, { signal }) => {
     const key = `agent:main:${owner}-followup`;
-    const first = createQueueTestRun({ prompt: "first input", messageId: "hidden-first" });
+    const first = createQueueTestRun({
+      prompt: "first input",
+      messageId: `${owner}-first`,
+      ...(owner === "silent" ? { originatingChannel: "telegram" as const } : {}),
+    });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
     const releaseFirst = createDeferred();
@@ -94,11 +98,13 @@ describe("question response custody through reply adoption", () => {
           "accepted-backing-work",
           owner === "peer"
             ? { isControlUiVisible: true, replyOwnedByPeerSession: true }
-            : { isControlUiVisible: false, projectSessionMessages: false },
+            : owner === "silent"
+              ? { sessionEventDelivery: false }
+              : { isControlUiVisible: false, projectSessionMessages: false },
         );
         for (const run of [
           first,
-          { ...first, prompt: "second input", messageId: "hidden-second" },
+          { ...first, prompt: "second input", messageId: `${owner}-second` },
         ]) {
           const state: ReplyOperationRunState = {};
           await startSteer(key, run, operation, followup, state);
