@@ -251,31 +251,44 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   }
   const other = sections.find(({ id }) => id === "ungrouped");
   const collapsedSections = model.collapsedSections.filter((id) => id !== "work");
-  const rows = [...(other?.rows ?? []), ...work.rows];
+  const rows: SidebarSnapshotSession[] = [];
+  const chats = other?.rows ?? [];
   const roster = model.roster;
-  if (roster && other) {
+  let index = 0;
+  if (roster && chats.length) {
     const sessions = new Map(roster.result.sessions.map((row) => [row.key, row]));
     const compare = createSidebarSessionRowsComparator(() => ({
       sortMode: loadStoredSidebarSessionSortMode(),
       owners: [],
-      createdOrder: new Map(roster.result.sessions.map((row, index) => [row.key, index])),
+      createdOrder: new Map(roster.result.sessions.map((row, i) => [row.key, i])),
     }));
-    rows.sort((a, b) => {
-      const left = sessions.get(a.key);
-      const right = sessions.get(b.key);
-      return left && right ? compare(left, right) : Number(Boolean(right)) - Number(Boolean(left));
-    });
+    for (const row of work.rows) {
+      const right = sessions.get(row.key);
+      while (index < chats.length) {
+        const chat = chats[index]!;
+        const left = sessions.get(chat.key);
+        if (right && left && compare(right, left) < 0) {
+          break;
+        }
+        rows.push(chat);
+        index++;
+      }
+      rows.push(row);
+    }
+    rows.push(...chats.slice(index));
+  } else {
+    rows.push(...chats, ...work.rows);
   }
   const renderHeader =
     model.entries.some((entry) => entry.startsWith("session:")) ||
-    sections.some((section) => section !== other);
+    sections.some((section) => section !== other && section.renderHeader);
   const collapsed = renderHeader && collapsedSections.includes("ungrouped");
   const { initialLimit } = sidebarSessionPagination(model.grouping ?? "category", "ungrouped");
   const visibleLimit = Math.max(initialLimit, other?.visibleLimit ?? 0, work.visibleLimit);
   const totalRowCount = (other?.totalRowCount ?? 0) + work.totalRowCount;
   const merged: SnapshotSection = {
     id: "ungrouped",
-    rows: collapsed ? rows : rows.slice(0, visibleLimit),
+    rows,
     renderHeader,
     totalRowCount,
     visibleLimit,

@@ -385,7 +385,7 @@ New dashboard sessions get a title generated from the first message by the utili
 
 ### Sidebar
 
-The sidebar lists active sessions by agent in Pinned, channel, work, custom, and Chats groups. Drag sessions onto Pinned or a custom group; custom groups are collapsible and reorderable. Each row has pin access and a context menu for unread state, rename, fork, grouping, archive, and delete. Cmd/Ctrl-click opens a new tab; Alt/Option-click and Shift-click multi-select for batch actions. Archive is unavailable for agent main sessions (including `global`) and stops and drains any active work first.
+The [session sidebar](/web/control-ui/sessions-and-sidebar) lists active chats by agent and grouping preference. Drag sessions onto Pinned or a custom group; custom groups are collapsible and reorderable. Each row has pin access and a context menu for unread state, rename, fork, grouping, archive, and delete. Cmd/Ctrl-click opens a new tab; Alt/Option-click and Shift-click multi-select for batch actions. Archive is unavailable for agent main sessions (including `global`) and stops and drains any active work first.
 
 ### Search
 

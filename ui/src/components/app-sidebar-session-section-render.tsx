@@ -44,14 +44,10 @@ function SessionSection(params: {
       host().collapsedSessionSections.has(section().id),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
-  const group = createMemo(() => section().category);
-  const personOwner = createMemo(() => section().personOwner);
-  const personIdentity = createMemo(() => personOwner()?.identity);
   const label = createMemo(() => {
-    const personOwnerValue = personOwner();
-    const personIdentityValue = personIdentity();
     const sectionValue = section();
-    const groupValue = group();
+    const { personOwner: personOwnerValue, category: groupValue } = sectionValue;
+    const personIdentityValue = personOwnerValue?.identity;
     return personOwnerValue
       ? personIdentityValue?.type === "profile"
         ? presenceViewerLabel({
@@ -70,9 +66,8 @@ function SessionSection(params: {
               : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
   });
   const zone = createMemo(() => {
-    const personOwnerValue = personOwner();
     const sectionValue = section();
-    const groupValue = group();
+    const { personOwner: personOwnerValue, category: groupValue } = sectionValue;
     return personOwnerValue
       ? "person"
       : sectionValue.id === "pinned"
@@ -92,7 +87,7 @@ function SessionSection(params: {
   const derivedSection = createMemo(() =>
     Boolean(
       pinned() ||
-      personOwner() ||
+      section().personOwner ||
       section().project ||
       section().projectCategory ||
       section().id.startsWith("agent:"),
@@ -100,7 +95,12 @@ function SessionSection(params: {
   );
   const sectionDrag = (event: DragEvent) => {
     if (pinned() || !derivedSection()) {
-      host().sessionOrganizer.sectionDrag(event, section().id, group(), canWriteGroups());
+      host().sessionOrganizer.sectionDrag(
+        event,
+        section().id,
+        section().category,
+        canWriteGroups(),
+      );
     }
   };
   return (
@@ -133,7 +133,9 @@ function SessionSection(params: {
       onDrop={sectionDrag}
     >
       {section().renderHeader ? (
-        <SidebarViewBoundary fallback={false}>
+        <SidebarViewBoundary
+          fallback={<div class="sidebar-recent-sessions__head" aria-hidden="true" />}
+        >
           <SessionGroupHeader
             host={host()}
             section={section()}

@@ -564,9 +564,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   >();
 
   private readSnapshotNavigation(model: SidebarSnapshotModel) {
+    const route = this.sidebarRouteSelection();
+    const limits = this.sessionData.visibleSessionLimits;
     return this.snapshotNavigation.read(
-      () => [model],
-      () => restoreSnapshotNavigation(model),
+      () => [model, route, limits],
+      () => restoreSnapshotNavigation(model, route, limits),
     );
   }
 
