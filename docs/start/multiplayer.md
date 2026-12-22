@@ -17,7 +17,7 @@ A **multiplayer claw** is one Gateway that a whole team shares: a bot in the wor
 
 ## How we build OpenClaw with OpenClaw
 
-On [team.openclaw.ai](https://team.openclaw.ai), a maintainer starts a task in **New session** with a [managed worktree](/concepts/managed-worktrees), teammates join and steer it, someone [owns](/concepts/multi-user#assigning-an-owner) the follow-through, and after [diff review](/web/control-ui/chat) and tests, **Publish PR** opens the pull request from the selected [GitHub account](/concepts/user-model#github-connections).
+On [team.openclaw.ai](https://team.openclaw.ai), a maintainer starts a task in **New session** with a [managed worktree](/concepts/managed-worktrees). Teammates join and steer it, and someone [owns](/concepts/multi-user#assigning-an-owner) the follow-through. After [diff review](/web/control-ui/chat) and tests, **Publish PR** opens the pull request from the selected [GitHub account](/concepts/user-model#github-connections).
 
 ![An OpenClaw development task on our multiplayer claw, with analysis, test results, and a published pull request](https://github.com/user-attachments/assets/b64f4d3a-3988-4f59-ac73-27552b6bdd30)
 
@@ -165,7 +165,7 @@ Each role in `gateway.roles.definitions` sets which sessions a person can touch,
 }
 ```
 
-`gateway.roles.default` applies to every authenticated profile without a matching assignment. Without a default, explicit assignments govern only current OpenClaw ID members, and other people keep their existing access; assigning a role to a nonmember with `users.setRole` then requires a default, but clearing one is still allowed.
+`gateway.roles.default` applies to every authenticated profile without a matching assignment. Set it before you assign roles to people who are not OpenClaw ID members. Without a default, those people keep their existing access and cannot be assigned a role.
 
 Assign roles with the `users.setRole` Gateway method. See [Named operator roles](/gateway/operator-scopes#named-operator-roles) for the full policy and [Permission modes](/gateway/permission-modes) for per-session tool posture. To admit and expire individual outside guests, see [Invite guests](#invite-guests).
 
@@ -182,7 +182,7 @@ The person's agent allowlist still applies. With `maxInvitedAccess`, the role's 
 
 **Guest scopes.** Give guests the session-only `operator.sessions.write` scope, which also permits reading. `operator.read` and `operator.write` are Gateway-wide: they add channel sends, node and computer control, logs, the user directory, and other shared surfaces.
 
-**Guest CLI and TUI.** `openclaw gateway call` requests the session scope for session methods such as `sessions.list`, and `openclaw tui` connects within the guest's device grant. A connection that asks for more is refused once with a scope-upgrade request, then retries within the approved scopes. The TUI stores its grant after the first time; `openclaw gateway call`, and any client behind trusted-proxy auth, repeats this. For trusted-proxy auth, set [`gateway.auth.trustedProxy.narrowToDeviceGrant`](/gateway/trusted-proxy-auth#approved-cli-and-tui-grants) to avoid it. Methods that need a Gateway-wide scope, such as `status`, and the TUI's command list and pending approvals stay unavailable.
+**Guest CLI and TUI.** Guests can use session methods such as `sessions.list` through `openclaw gateway call`, and can connect with `openclaw tui`. Methods that need a Gateway-wide scope, such as `status`, and the TUI's command list and pending approvals stay unavailable. A connection that asks for more scopes is refused once with a scope-upgrade request and then retries with the approved ones. With trusted-proxy auth, set [`gateway.auth.trustedProxy.narrowToDeviceGrant`](/gateway/trusted-proxy-auth#approved-cli-and-tui-grants) to avoid that extra request.
 
 **OpenClaw ID members.** [Members](/concepts/experimental-features#member-roles) use the same profile role on every sign-in route. Invite approval assigns it; afterwards, owners and administrators change it in **Settings → Team → Roles** or with `users.setRole`. Turning on OpenClaw ID installs editable [role presets](/gateway/operator-scopes#openclaw-id-member-roles) without setting a default. Members with no resolvable role or no granted scopes cannot connect. Clearing an assignment falls back to any configured mapping or default.
 
@@ -452,9 +452,9 @@ For an existing server missing only this setting (the command refuses to overwri
 openclaw config set gateway.publicOrigin https://team.example.com --expect-current-absent
 ```
 
-With live config reload enabled, this needs no restart. Browsers on the old origin must reconnect from an accepted one, and a running turn can keep its earlier context. On the second server set `https://release.example.com`; do not copy the first server's URL.
+With live config reload enabled, this needs no restart. Browsers on the old origin must reconnect. Give each server its own URL.
 
-Existing installations keep an explicit allowlist saved by earlier setup or Doctor runs. To follow `publicOrigin` instead, first check that no other UI origin is needed, then run `openclaw config unset gateway.controlUi.allowedOrigins`.
+If an earlier setup saved an explicit allowlist and you need no other UI origin, run `openclaw config unset gateway.controlUi.allowedOrigins` to follow `publicOrigin`.
 
 ### 3. Bootstrap administrators and assign roles
 
@@ -500,9 +500,9 @@ Everyone who resolves to the default role needs a current visitor grant. **Befor
 
 An administrator then asks the agent to call `visitor_invite` with a GitHub login or email and an optional note, such as a session link. The result includes invitation text for the guest: who invited them, the sign-in address from `gateway.publicOrigin`, the identity to use, the expiry, and the note.
 
-Guests see their own sessions and those where they are a member. The creator or an administrator adds them with a selected human @mention, which takes effect when the message is committed; remove them from session members to revoke it. They can change only their own sessions. Explicit public links still expose only the sanitized transcript.
+Guests see their own sessions and those where they are a member. The creator or an administrator adds them with an @mention. To revoke access, remove them from the session members. They can change only their own sessions. A public link that someone creates shows only the sanitized transcript.
 
-Guests can create sandboxed sessions on the listed agents and publish open or draft pull requests from their own sessions. They cannot merge through OpenClaw. Before inviting anyone, review what a required sandbox does not contain in [Named operator roles](/gateway/operator-scopes#named-operator-roles), and [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
+Guests can create sandboxed sessions on the listed agents and publish pull requests from them. They cannot merge through OpenClaw. Before inviting anyone, review what a required sandbox does not contain in [Named operator roles](/gateway/operator-scopes#named-operator-roles), and [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
 
 ### 4. Synchronize people with verified GitHub identities
 
@@ -513,7 +513,7 @@ Guests can create sandboxed sessions on the listed agents and publish open or dr
 | What that person may do      | Connection scopes and named operator roles   |
 | Which account publishes code | System, agent, or personal GitHub connection |
 
-With the GitHub identity provider in Access, each sign-in checks that the verified email matches and resolves the GitHub account to its current login, name, and avatar. Custom profile choices follow the [User model](/concepts/user-model). GitHub organization members are not imported in the background.
+With the GitHub identity provider in Access, each sign-in updates the person's GitHub login, name, and avatar. See the [User model](/concepts/user-model). GitHub organization members are not imported.
 
 #### Use an OIDC provider without losing existing profiles
 
@@ -532,7 +532,7 @@ OIDC sign-in can keep an existing profile through its verified email. Before cha
 
 Do not merge people by display name or copy profile databases between live servers.
 
-For verified GitHub credit through OIDC, configure the `cloudflareAccessOidc` issuer, provider ID, and account-ID claim from [Cloudflare OIDC setup](/gateway/cloudflare-access#verified-github-credit-through-oidc). The provider must verify the linked GitHub account, and Access must forward its numeric account ID; a username or arbitrary OIDC subject is not enough. Conflicts require administrator linking. The claim does not assign a role or change the publishing account.
+For verified GitHub credit through OIDC, configure the `cloudflareAccessOidc` issuer, provider ID, and account-ID claim from [Cloudflare OIDC setup](/gateway/cloudflare-access#verified-github-credit-through-oidc). The provider must verify the linked GitHub account, and Access must forward its numeric account ID; a username is not enough. The claim does not assign a role or change the publishing account.
 
 If admission depends on GitHub organization membership or repository permission, enforce that in Access or the identity provider. An organization policy for the GitHub IdP does not cover a separate OIDC IdP. Revoke existing Access sessions when removal must take effect before they expire.
 
@@ -602,7 +602,7 @@ openclaw plugins enable session-share
 openclaw devices join-code
 ```
 
-Join codes use existing Tailscale, remote, and bind-derived routes, then `gateway.publicOrigin`. For a separate authenticated machine endpoint, set `plugins.entries.device-pair.config.publicUrl`, which overrides them all; the `device-pair` plugin does not need to be enabled. See [Node onboarding](/nodes/node-host).
+To put a separate machine endpoint in join codes, set `plugins.entries.device-pair.config.publicUrl`. The `device-pair` plugin does not need to be enabled. See [Node onboarding](/nodes/node-host).
 
 On the source, run the node under the source Gateway's account, state directory, and configuration, with exactly the two read-only session commands:
 
@@ -641,17 +641,15 @@ openclaw backup restore <archive.tar.gz> --target <fresh-restore-directory>
 
 Restore only stages the data; activating it is a separate offline operation. Protect credentials and keep an off-host copy. Never copy live database or WAL files, or roll a live server back by overwriting its databases with an old snapshot. See [Backups](/install/backups).
 
-**Budget disk and temporary space** for dependencies, builds, SQLite snapshot verification, and backups. A large root disk does not help a small `/tmp` quota: configure temporary space in the service environment, not only an SSH shell. On Btrfs, check metadata allocation and retained snapshots as well as `df`, because snapshots pin deleted files. Delete only known disposable data and completed recovery points.
+**Budget disk and temporary space** for dependencies, builds, SQLite snapshot verification, and backups. Configure temporary space in the service environment, because a large root disk does not help a small `/tmp` quota. On Btrfs, also check metadata allocation and old snapshots, which keep deleted files on disk.
 
-**Rootless Podman sandboxes** use one kernel session keyring per running container, under the service user's quota. On a busy host, raise it and persist both values in `/etc/sysctl.d/61-openclaw-keyring-quota.conf`:
+**Rootless Podman sandboxes** can fail with `create keyring: Disk quota exceeded` on a busy host, even with free disk space. Raise the kernel keyring quota on the container host, and save both values in `/etc/sysctl.d/61-openclaw-keyring-quota.conf`:
 
 ```bash
 sudo sysctl -w kernel.keys.maxkeys=2000 kernel.keys.maxbytes=200000
 ```
 
-`create keyring: Disk quota exceeded` can mean this quota is exhausted even when the filesystem has space; inspect `sysctl kernel.keys.maxkeys kernel.keys.maxbytes` on the container engine host.
-
-**Monitor** process restarts, readiness, channel connectivity, storage, and real session or model failures, with alerts outside the Gateway. A green HTTP root or a successful Access login does not prove the service can complete work.
+**Monitor** restarts, readiness, channel connectivity, storage, and failed sessions or model calls. Send alerts outside the Gateway.
 
 ## Troubleshooting
 
