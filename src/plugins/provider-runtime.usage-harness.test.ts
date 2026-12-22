@@ -50,7 +50,7 @@ const usageSnapshot = {
 };
 
 function usageParams(
-  provider = "codex",
+  provider: string,
   config: OpenClawConfig = {},
   env: NodeJS.ProcessEnv = {},
   workspaceDir = process.cwd(),

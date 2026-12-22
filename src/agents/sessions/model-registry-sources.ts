@@ -6,8 +6,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
@@ -171,6 +173,7 @@ export function emptyCustomModelsResult(error?: string): CustomModelsResult {
 }
 
 export function mergeProviderSources(
+  owners: PluginMetadataSnapshotOwnerMaps | undefined,
   ...sources: readonly RegistryProviderSources[]
 ): RegistryProviderSources {
   const providers: RegistryProviderSources = {};
@@ -181,6 +184,7 @@ export function mergeProviderSources(
         ? mergeProviderModels(existing, provider, {
             providerId,
             modelIdMatching: "exact",
+            owners,
           })
         : provider;
     }
@@ -213,8 +217,12 @@ export function projectProviderRequestConfig(config: {
 
 export function readGeneratedPluginModelCatalogProviders<
   T extends {
+    api?: string;
+    baseUrl?: string;
     models?: readonly {
       id: string;
+      api?: string;
+      baseUrl?: string;
       cost?: unknown;
       inference?: { chat?: boolean };
       compat?: ModelCompatConfig;
@@ -250,6 +258,22 @@ export function readGeneratedPluginModelCatalogProviders<
           return model;
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
+        // Keep the saved endpoint's sizing facts when refreshing its description by ID.
+        // A different host can serve a smaller or larger model under the same name.
+        if (
+          (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
+          !modelTransportRoutesMatch(
+            row,
+            {
+              api: model.api ?? provider.api,
+              baseUrl: model.baseUrl ?? provider.baseUrl,
+            },
+            params.pluginMetadataSnapshot?.owners,
+          )
+        ) {
+          delete metadata.parameterCount;
+          delete metadata.family;
+        }
         const { inference: discoveredInference, ...discovered } = model;
         const inference = discoveredInference?.chat === false ? discoveredInference : row.inference;
         return {

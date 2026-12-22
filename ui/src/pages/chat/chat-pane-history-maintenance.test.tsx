@@ -83,6 +83,10 @@ it.each([
     await vi.advanceTimersByTimeAsync(0);
     flush();
     const transcript = props.transcript;
+    await vi.waitFor(() => {
+      flush();
+      expect(transcript.scrollElement).toBeInstanceOf(HTMLElement);
+    });
     const container = expectDefined(transcript.scrollElement, "mounted transcript scrollport");
     Object.defineProperties(container, {
       clientHeight: { configurable: true, value: 600 },
@@ -150,7 +154,7 @@ it.each([
           },
           { signal: expect.any(AbortSignal) },
         );
-        expect(state.chatMessages).toHaveLength(190);
+        await vi.waitFor(() => expect(state.chatMessages).toHaveLength(190));
         expect(state.chatFollowLocked).toBe(true);
         expect(state.chatReadingHistory).toBe(true);
       }

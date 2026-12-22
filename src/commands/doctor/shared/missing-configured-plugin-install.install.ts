@@ -18,7 +18,6 @@ import {
 } from "../../../plugins/capability-consent.js";
 import { isUnavailableClawHubTarget } from "../../../plugins/clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "../../../plugins/clawhub-install-records.js";
-import { installPluginFromClawHub } from "../../../plugins/clawhub.js";
 import {
   installWithSourceFallback,
   NpmChannelResolutionError,
@@ -37,7 +36,6 @@ import {
   copyPluginInstallTransactionRequest,
   retainPluginInstallTransaction,
 } from "../../../plugins/install-transaction.js";
-import { installPluginFromNpmSpec } from "../../../plugins/install.js";
 import {
   buildNpmResolutionInstallFields,
   resolveNpmInstallRecordSpec,
@@ -227,6 +225,7 @@ async function installCandidatePackage(
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         if (source.source === "clawhub") {
+          const { installPluginFromClawHub } = await import("../../../plugins/clawhub.js");
           const result = await installPluginFromClawHub({
             ...options,
             env: params.env,
@@ -241,6 +240,7 @@ async function installCandidatePackage(
           return { result, capabilityConsent };
         }
         const mode = params.mode === "update" || existingNpmPackagePath ? "update" : "install";
+        const { installPluginFromNpmSpec } = await import("../../../plugins/install.js");
         const installNpm = (installMode: "install" | "update") =>
           installPluginFromNpmSpec({
             ...options,

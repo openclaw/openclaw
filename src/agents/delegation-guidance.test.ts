@@ -88,7 +88,21 @@ describe("buildSubagentPromptGuidance", () => {
       }).delegationSection.join("\n");
 
     expect(render(true)).toContain("## Session routing");
+    expect(render(true)).toContain("confirmed work outside the current task");
+    expect(render(true)).toContain("proactively use `suggest_task`");
+    expect(render(true)).toContain("only when available this turn");
     expect(render(true)).toBe(render(false));
+  });
+
+  it("omits session routing and suggest_task when no delegation or task-suggestion tools exist", () => {
+    const guidance = buildSubagentPromptGuidance({
+      mode: "suggest",
+      isMinimal: false,
+      availableTools: new Set(["read", "write", "edit", "exec", "process"]),
+      resolveToolName: (name) => name,
+    });
+
+    expect(guidance.delegationSection).toEqual([]);
   });
 });
 

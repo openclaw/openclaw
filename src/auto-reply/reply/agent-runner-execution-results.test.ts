@@ -100,6 +100,35 @@ it.each([
   }
 });
 
+it("updates a follow-up through provider completion and releases it before the next turn", async () => {
+  const source: GetReplyOptions = { sourceReplyDeliveryMode: "automatic" };
+  const runtime = createSourceReplyDeliveryRuntime({
+    origin: "runtime_default",
+    initialMode: "automatic",
+    projections: [source],
+    promptComponentByMode: { automatic: "", message_tool_only: "" },
+    promptComponentOffset: undefined,
+  });
+  const followupRun = primaryRun();
+  const opts: GetReplyOptions = {
+    runId: "source-delivery-turn",
+    sourceReplyDeliveryMode: "automatic",
+    onToolResult: vi.fn(),
+  };
+  bindSourceReplyDeliveryRuntime(followupRun.run, runtime);
+  state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+    await Promise.resolve();
+    runtime.applyPreparedMode(source, "message_tool_only");
+    return { payloads: [{ text: "done" }], meta: {} };
+  });
+  expect((await runTurn({ followupRun, opts })).kind).toBe("success");
+  expect(opts.sourceReplyDeliveryMode).toBe("message_tool_only");
+  runtime.applyPreparedMode(source, "automatic");
+  expect(source.sourceReplyDeliveryMode).toBe("automatic");
+  expect(followupRun.run.sourceReplyDeliveryMode).toBe("message_tool_only");
+  expect(opts.sourceReplyDeliveryMode).toBe("message_tool_only");
+});
+
 it("keeps a backup's unsent final private on a stranded recovery", async () => {
   const queued = createCliFollowupRun("claude-cli", "claude-opus-5");
   queued.strandedReplyRetry = true;

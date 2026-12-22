@@ -33,3 +33,18 @@ it.each([
     },
   ]);
 });
+
+it("keeps mixed cache coverage in public chat history", () => {
+  const usage = {
+    input: 50,
+    cacheRead: 90,
+    cacheWrite: 60,
+    cacheTelemetry: { state: "unavailable" },
+    cacheUnmeasuredInput: 100,
+  };
+  expect(
+    projectChatDisplayMessages([
+      { role: "assistant", content: [{ type: "text", text: "Done" }], usage },
+    ]),
+  ).toMatchObject([{ usage }]);
+});

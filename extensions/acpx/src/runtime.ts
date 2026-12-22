@@ -39,6 +39,7 @@ import {
   isOpenClawBridgeCommand,
   resolveAgentCommand,
   splitCommandParts,
+  withNpmPackagePrefix,
   type AcpxAgentCommand,
 } from "./command-line.js";
 import {
@@ -426,6 +427,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly reapingWorkers = new Map<string, Promise<void>>();
   /** Sessions whose live agent still holds the servers of an earlier turn's grants. */
   private readonly turnToolAttachments = new Set<string>();
+  private readonly exactResumeGenerations = new WeakSet<AcpxGeneration>();
 
   constructor(options: OpenClawAcpxRuntimeOptions, testOptions?: Record<string, unknown>) {
     this.legacyBareSessionKeys = new Set(options.openclawLegacyBareSessionKeys);
@@ -444,7 +446,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       launchScope: this.launchLeaseScope,
       wrapperRoot: this.wrapperRoot,
     });
-    this.agentRegistry = options.agentRegistry;
+    const wrapperRoot = this.wrapperRoot;
+    this.agentRegistry = wrapperRoot
+      ? {
+          resolve: (agentName) =>
+            withNpmPackagePrefix(options.agentRegistry.resolve(agentName), wrapperRoot),
+          list: () => options.agentRegistry.list(),
+        }
+      : options.agentRegistry;
     this.scopedAgentRegistry = {
       resolve: (agentName) => {
         const launch = this.launchCommandScope.getStore();
@@ -1082,6 +1091,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             generation.provisionalOwner = target;
           }
           const resolved = await this.ensureSessionUnlocked(target, generation);
+          if (target.resumeSessionId) {
+            this.exactResumeGenerations.add(generation);
+          }
           const record = generation.records.get(resolved.acpxRecordId ?? resource);
           const handle = {
             ...resolved,
@@ -1124,12 +1136,17 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     generation: AcpxGeneration,
   ): Promise<OpenClawRuntimeHandle> {
     assertSupportedRuntimeSessionMode(logicalInput.mode);
-    const command =
+    const resolvedCommand =
       logicalInput.agentCommand ??
       resolveAgentCommand({
         agentName: logicalInput.agent,
         agentRegistry: this.agentRegistry,
       });
+    // Reuse checks and the launch must agree on the npm-prefixed command.
+    const command =
+      resolvedCommand && this.wrapperRoot
+        ? withNpmPackagePrefix(resolvedCommand, this.wrapperRoot)
+        : resolvedCommand;
     const delegate = this.generationRegistry.resolveDelegate(
       generation,
       resolveBridgeSession(logicalInput)?.native === true,
@@ -1323,11 +1340,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     }
     const turnBridge = { agentId: bridge.agentId, sessionKey: bridge.sessionKey, mcpServers };
     const persisted = readBridgeSessionOverride(input.handle);
-    await this.close({
-      handle: input.handle,
-      reason: "turn-tools-reattach",
-      discardPersistentState: false,
-    });
+    await this.closeSession(
+      { handle: input.handle, reason: "turn-tools-reattach", discardPersistentState: false },
+      "turn-tools-reattach",
+    );
     input.signal?.throwIfAborted();
     const reattached = await this.ensureSession({
       sessionKey: input.handle.sessionKey,
@@ -1654,15 +1670,32 @@ export class AcpxRuntime implements CompleteAcpRuntime {
 
   private async closeSession(
     input: Parameters<AcpRuntime["close"]>[0],
-    intent: "close" | "prepare-fresh",
+    intent: "close" | "prepare-fresh" | "turn-tools-reattach",
   ): Promise<void> {
     const generation = this.generationForHandle(input.handle);
     await this.runInGeneration(input.handle, { generation }, async () => {
       const snapshot = await this.loadOperationSnapshotForHandle(input.handle, generation, true);
       const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
+      const { record } = snapshot;
+      const prepareFresh =
+        intent === "prepare-fresh" ||
+        (intent === "turn-tools-reattach" &&
+          decodeAcpxRuntimeHandleState(input.handle.runtimeSessionName)?.mode === "persistent" &&
+          isClaudeAcpCommand(snapshot.command) &&
+          !generation.retired &&
+          generation.activeOperations === 1 &&
+          !this.exactResumeGenerations.has(generation) &&
+          record?.acpx?.session_origin === "new" &&
+          !record.importedFrom &&
+          !record.lastPromptAt &&
+          !record.lastRequestId &&
+          !record.messages.length &&
+          !record.acpx.desired_mode_id &&
+          !Object.keys(record.acpx.desired_config_options ?? {}).length &&
+          !record.acpx.session_options);
       await acpxOperationScope.run({ generation, closeRecord: snapshot.record }, async () => {
         if (
-          (intent === "prepare-fresh" || input.discardPersistentState) &&
+          (prepareFresh || input.discardPersistentState) &&
           decodeAcpxRuntimeHandleState(input.handle.runtimeSessionName)?.mode !== "oneshot"
         ) {
           this.generationRegistry.retireGeneration(generation, snapshot.record?.acpSessionId);
@@ -1679,7 +1712,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           throw error;
         });
         try {
-          if (intent === "prepare-fresh") {
+          if (prepareFresh) {
             await delegate.prepareFreshSession(toAcpxResourceInput(input));
           } else {
             await delegate.close(toAcpxResourceInput(input));

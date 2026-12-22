@@ -19,6 +19,7 @@ import { loadCliSessionHistoryMessages } from "../cli-runner/session-history.js"
 import { isCliNativeToolCallable } from "../cli-runner/tool-policy.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { SessionManager } from "../sessions/index.js";
 import {
   makeAgentAssistantMessage,
@@ -321,6 +322,68 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
 });
 
 describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
+  it.each([
+    { automatic: false, runtime: "embedded" },
+    { automatic: true, runtime: "embedded" },
+    { automatic: false, runtime: "claude-cli" },
+  ])(
+    "passes the original selection to final CLI preparation (%j)",
+    async ({ automatic, runtime }) => {
+      const config = {
+        agents: {
+          defaults: { modelProfile: "openclaw/gpt-5" },
+          entries: { main: { modelProfile: automatic ? "auto" : undefined } },
+        },
+      };
+      const selected = prepareCandidateModelProfile({
+        config,
+        agentId: "main",
+        provider: "anthropic",
+        modelId: "claude-opus-4-8",
+        wireModelId: "claude-opus-4-8",
+        runtime,
+      });
+      resolveCliRuntimeExecutionProvider.mockReturnValue("claude-cli");
+
+      await runDispatch({
+        config,
+        agentId: "main",
+        provider: "anthropic",
+        preparedModelProfile: selected,
+        extraSystemPrompt: "Caller instructions stay.",
+      });
+
+      const dispatched = runCliAgent.mock.calls[0]?.[0];
+      expect(dispatched).toMatchObject({
+        provider: "claude-cli",
+        model: "claude-opus-4-8",
+        extraSystemPrompt: "Caller instructions stay.",
+        preparedModelProfile: {
+          selection: selected.selection,
+          modelProfile: {
+            resolved: {
+              profileId: automatic ? "openclaw/base" : "openclaw/gpt-5",
+              context: {
+                providerId: "anthropic",
+                canonicalModelId: "claude-opus-4-8",
+                wireModelId: "claude-opus-4-8",
+                runtime,
+              },
+            },
+          },
+        },
+      });
+      expect(dispatched.preparedModelProfile).toBe(selected);
+    },
+  );
+
+  it("preserves omitted and explicitly deferred profiles across dispatch", async () => {
+    await runDispatch();
+    expect(runCliAgent.mock.calls[0]?.[0]).not.toHaveProperty("preparedModelProfile");
+    await runDispatch({ preparedModelProfile: undefined });
+    expect(runCliAgent.mock.calls[1]?.[0]).toHaveProperty("preparedModelProfile", undefined);
+  });
+
   it("reads and mirrors the dispatched turn in the selected custom SQLite store", async () => {
     setRuntimeConfigSnapshot({});
     onTestFinished(clearRuntimeConfigSnapshot);
@@ -683,58 +746,61 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(retireSessionMcpRuntime).not.toHaveBeenCalled();
   });
 
-  it("mirrors the run into the transcript recorder", async () => {
-    runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
-      emitAgentEvent({
-        runId: cliParams.runId,
-        stream: "assistant",
-        data: { text: "partial answer" },
+  it.each(["network", "untrusted-memory"] as const)(
+    "mirrors %s results into the transcript recorder",
+    async (resultContentSource) => {
+      runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
+        emitAgentEvent({
+          runId: cliParams.runId,
+          stream: "assistant",
+          data: { text: "partial answer" },
+        });
+        emitTool(cliParams.runId, {
+          phase: "start",
+          name: "mcp__openclaw__memory_search",
+          toolCallId: "call-1",
+          args: { query: "wings" },
+        });
+        emitTool(cliParams.runId, {
+          phase: "result",
+          name: "mcp__openclaw__memory_search",
+          toolCallId: "call-1",
+          result: { content: [] },
+          isError: false,
+          resultContentSource,
+        });
+        return cliRunResult();
       });
-      emitTool(cliParams.runId, {
-        phase: "start",
-        name: "mcp__openclaw__memory_search",
-        toolCallId: "call-1",
-        args: { query: "wings" },
-      });
-      emitTool(cliParams.runId, {
-        phase: "result",
-        name: "mcp__openclaw__memory_search",
-        toolCallId: "call-1",
-        result: { content: [] },
-        isError: false,
-        resultContentSource: "network",
-      });
-      return cliRunResult();
-    });
 
-    await runDispatch({ toolsAllow: ["memory_search"] });
+      await runDispatch({ toolsAllow: ["memory_search"] });
 
-    expect(createCliDispatchTranscriptRecorder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionFile: "/tmp/recall/session.jsonl",
-        sessionId: "recall-session",
-        prompt: "recall prompt",
-        provider: "claude-cli",
-      }),
-    );
-    expect(transcriptRecorder.noteAssistantText).toHaveBeenCalledWith("partial answer");
-    expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        phase: "start",
-        toolName: "memory_search",
-        toolCallId: "call-1",
-        args: { query: "wings" },
-      }),
-    );
-    expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        phase: "result",
-        toolName: "memory_search",
-        resultContentSource: "network",
-      }),
-    );
-    expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
-  });
+      expect(createCliDispatchTranscriptRecorder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionFile: "/tmp/recall/session.jsonl",
+          sessionId: "recall-session",
+          prompt: "recall prompt",
+          provider: "claude-cli",
+        }),
+      );
+      expect(transcriptRecorder.noteAssistantText).toHaveBeenCalledWith("partial answer");
+      expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "start",
+          toolName: "memory_search",
+          toolCallId: "call-1",
+          args: { query: "wings" },
+        }),
+      );
+      expect(transcriptRecorder.noteToolEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "result",
+          toolName: "memory_search",
+          resultContentSource,
+        }),
+      );
+      expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
+    },
+  );
 
   it("flushes the assistant snapshot the moment the run aborts", async () => {
     const abortController = new AbortController();

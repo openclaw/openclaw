@@ -1,11 +1,11 @@
-import { Value } from "typebox/value";
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 import {
   DevicePairSetupCodeResultSchema,
   DevicePairSetupCompletedEventSchema,
   DevicePairSetupStatusParamsSchema,
   DevicePairSetupStatusResultSchema,
 } from "./devices.js";
+import { accepts, rejects } from "./schema.test-support.js";
 
 describe("device pairing setup schemas", () => {
   it("accepts current and older-v4 setup results without exposing the bootstrap credential", () => {
@@ -19,16 +19,12 @@ describe("device pairing setup schemas", () => {
       access: "full",
     };
 
-    expect(Value.Check(DevicePairSetupCodeResultSchema, result)).toBe(true);
-    expect(
-      Value.Check(DevicePairSetupCodeResultSchema, { ...result, bootstrapToken: "secret" }),
-    ).toBe(false);
+    accepts(DevicePairSetupCodeResultSchema, result);
+    rejects(DevicePairSetupCodeResultSchema, { ...result, bootstrapToken: "secret" });
     const { setupId: _setupId, expiresAtMs: _expiresAtMs, ...legacyResult } = result;
-    expect(Value.Check(DevicePairSetupCodeResultSchema, legacyResult)).toBe(true);
-    expect(Value.Check(DevicePairSetupCodeResultSchema, { ...result, setupId: "" })).toBe(false);
-    expect(Value.Check(DevicePairSetupCodeResultSchema, { ...result, expiresAtMs: -1 })).toBe(
-      false,
-    );
+    accepts(DevicePairSetupCodeResultSchema, legacyResult);
+    rejects(DevicePairSetupCodeResultSchema, { ...result, setupId: "" });
+    rejects(DevicePairSetupCodeResultSchema, { ...result, expiresAtMs: -1 });
   });
 
   it.each(["full", "limited", "node"] as const)(
@@ -41,23 +37,19 @@ describe("device pairing setup schemas", () => {
         access,
         ts: 1_800_000_000_001,
       };
-      expect(Value.Check(DevicePairSetupCompletedEventSchema, event)).toBe(true);
-      expect(
-        Value.Check(DevicePairSetupCompletedEventSchema, { ...event, bootstrapToken: "secret" }),
-      ).toBe(false);
+      accepts(DevicePairSetupCompletedEventSchema, event);
+      rejects(DevicePairSetupCompletedEventSchema, { ...event, bootstrapToken: "secret" });
     },
   );
 
   it("requires an exact setup id on the reconcile request", () => {
-    expect(Value.Check(DevicePairSetupStatusParamsSchema, { setupId: "setup-123" })).toBe(true);
-    expect(Value.Check(DevicePairSetupStatusParamsSchema, { setupId: "" })).toBe(false);
-    expect(Value.Check(DevicePairSetupStatusParamsSchema, {})).toBe(false);
-    expect(
-      Value.Check(DevicePairSetupStatusParamsSchema, {
-        setupId: "setup-123",
-        bootstrapToken: "secret",
-      }),
-    ).toBe(false);
+    accepts(DevicePairSetupStatusParamsSchema, { setupId: "setup-123" });
+    rejects(DevicePairSetupStatusParamsSchema, { setupId: "" });
+    rejects(DevicePairSetupStatusParamsSchema, {});
+    rejects(DevicePairSetupStatusParamsSchema, {
+      setupId: "setup-123",
+      bootstrapToken: "secret",
+    });
   });
 
   it("carries the same completion payload as the broadcast, or none at all", () => {
@@ -68,18 +60,12 @@ describe("device pairing setup schemas", () => {
       ts: 1_800_000_000_001,
     };
 
-    expect(Value.Check(DevicePairSetupStatusResultSchema, {})).toBe(true);
-    expect(Value.Check(DevicePairSetupStatusResultSchema, { completion })).toBe(true);
-    expect(Value.Check(DevicePairSetupStatusResultSchema, { deliveryUncertain: completion })).toBe(
-      true,
-    );
-    expect(
-      Value.Check(DevicePairSetupStatusResultSchema, {
-        completion: { ...completion, retainUntilMs: 1_800_000_600_000 },
-      }),
-    ).toBe(false);
-    expect(Value.Check(DevicePairSetupStatusResultSchema, { completion: { setupId: "a" } })).toBe(
-      false,
-    );
+    accepts(DevicePairSetupStatusResultSchema, {});
+    accepts(DevicePairSetupStatusResultSchema, { completion });
+    accepts(DevicePairSetupStatusResultSchema, { deliveryUncertain: completion });
+    rejects(DevicePairSetupStatusResultSchema, {
+      completion: { ...completion, retainUntilMs: 1_800_000_600_000 },
+    });
+    rejects(DevicePairSetupStatusResultSchema, { completion: { setupId: "a" } });
   });
 });

@@ -1,5 +1,6 @@
 import { lazy, Loading, Errored, Show } from "solid-js";
 import { SidebarAutomations } from "../../components/app-sidebar-automations.tsx";
+import { AutomationResetReview } from "../../components/automation-reset-review.tsx";
 import { SidebarViewBoundary } from "../../components/sidebar-view-boundary.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -103,6 +104,9 @@ export function CronView(props: CronProps) {
 function OverviewNotices(props: CronProps) {
   return (
     <>
+      <Show when={props.attached && props.connected && !props.activityOpen && props.gateway} keyed>
+        {(gateway) => <AutomationResetReview gateway={gateway} />}
+      </Show>
       <Show when={props.status?.enabled === false}>
         <InlineAlert
           tone="warning"

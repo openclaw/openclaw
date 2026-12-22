@@ -58,7 +58,7 @@ it("keeps Gemini's native compression setting while preparing an admitted resume
       ];
       expect(
         backend.resolveExecutionArgs?.({ ...context, useResume: true, baseArgs }),
-      ).toStrictEqual([...baseArgs, "--allowed-mcp-server-names", "openclaw"]);
+      ).toStrictEqual([...baseArgs, "--skip-trust", "--allowed-mcp-server-names", "openclaw"]);
       expect(backend).toMatchObject({ ownsNativeCompaction: true });
       expect(backend.manualCompaction).toBeUndefined();
     } finally {

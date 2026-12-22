@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, lazyModule, onSettled } from "solid-js";
 import {
   isStaleChunkImportError,
   retryControlUiImport,
@@ -15,6 +15,8 @@ import {
 } from "./menu-form-controls.ts";
 import type { MenuKeySource, PendingMenuHover, PendingMenuIntent } from "./menu-navigation.ts";
 import type { MenuNavigationOptions, MenuRuntime } from "./menu-runtime.ts";
+
+export const menuNavigation = lazyModule(() => import("./menu-navigation.ts"));
 
 export type { MenuNavigationOptions } from "./menu-runtime.ts";
 
@@ -39,7 +41,7 @@ export function createMenuControls(): MenuControls {
 export type MenuBinding = {
   isOpen(): boolean;
   itemRef(): (element: HTMLElement) => void;
-  items(ordered?: boolean): HTMLElement[];
+  items(ordered?: boolean, value?: string): HTMLElement[];
   highlightedValue(): string | null;
   highlightedValueNow(): string | null;
   setHighlightedValue(value: string | null): void;
@@ -68,9 +70,12 @@ export function useMenuMachine(
   options: MenuNavigationOptions = {},
 ): MenuBinding {
   const { elements: itemNodes, ref: itemRef } = createMenuControls();
-  const items = (ordered = true) => {
+  const items = (ordered = true, value?: string) => {
     const connected = [...itemNodes].filter(
-      (item) => item.isConnected && ownsMenuTarget(overlay, item, options.surface),
+      (item) =>
+        (value === undefined || item.getAttribute("data-value") === value) &&
+        item.isConnected &&
+        ownsMenuTarget(overlay, item, options.surface),
     );
     return ordered ? connected.toSorted(compareMenuElements) : connected;
   };
@@ -113,7 +118,7 @@ export function useMenuMachine(
     setError(undefined);
     try {
       const { createMenuRuntime, adoptNativeMenuInput, replayMenuIntents } =
-        await retryControlUiImport(() => import("./menu-navigation.ts"));
+        await retryControlUiImport(menuNavigation);
       if (!mounted) {
         return;
       }

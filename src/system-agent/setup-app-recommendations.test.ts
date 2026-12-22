@@ -227,7 +227,6 @@ it("tolerates fenced JSON with extra keys and long reasons", async () => {
   });
   expect(result.matches[0]?.candidateId).toBe("@demo-owner/notes-tools");
   expect(result.matches[0]?.reason).toBe(`${"a".repeat(118)}…`);
-  expect(result.matches[0]?.reason.length).toBeLessThanOrEqual(120);
 });
 
 it.each([

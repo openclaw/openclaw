@@ -71,7 +71,7 @@ function createQueue(
     );
     return { entered: entered.promise, release: () => release.resolve(), pending };
   };
-  const record = (label: string, keys?: string[]) =>
+  const record = (label: string, keys: string[]) =>
     write(label, async () => void order.push(label), { keys });
   return { queues, write, record, held, order };
 }

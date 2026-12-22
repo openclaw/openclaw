@@ -5,6 +5,7 @@ import {
   COMPUTER_USE_V1_ACTION_NAMES,
   type ComputerUseV2ActionName,
 } from "../../plugins/computer-use-contract.js";
+import { ComputerWindowStepsSchema } from "../../plugins/computer-use-schemas.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   optionalFiniteNumberSchema,
@@ -122,6 +123,7 @@ function buildComputerToolSchema(
         ? `Seconds. hold_key: >0 to ${MAX_HOLD_SECONDS}; wait: 0 to ${MAX_WAIT_SECONDS}.`
         : `Seconds. wait: 0 to ${MAX_WAIT_SECONDS}; this does not extend a key tap.`,
     }),
+    ...(actions.includes("run_steps") ? { steps: Type.Optional(ComputerWindowStepsSchema) } : {}),
     screenIndex: optionalNonNegativeIntegerSchema(),
     frameId: describedString(
       "Desktop coordinate actions: exact frame id returned by the most recent screenshot result.",

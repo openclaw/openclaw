@@ -571,10 +571,23 @@ export function captureAgentQuestionAnswerAuthority(
   return authority;
 }
 
+export type NativeChildApprovalHost = Pick<
+  AgentHarnessHostCapabilities,
+  | "assertActive"
+  | "prepareMutableFileApproval"
+  | "runBeforeToolCall"
+  | "requestApproval"
+  | "waitForApproval"
+>;
+
 type RetainedBeforeToolCallRunner = Readonly<{
   assertActive: () => void;
   release: () => void;
   runBeforeToolCall: AgentHarnessHostCapabilities["runBeforeToolCall"];
+  withApproval: <T>(
+    signal: AbortSignal,
+    run: (host: NativeChildApprovalHost) => Promise<T>,
+  ) => Promise<T | undefined>;
 }>;
 
 const retainedBeforeToolCallRunners = new WeakMap<

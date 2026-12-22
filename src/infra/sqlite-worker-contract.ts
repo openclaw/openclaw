@@ -165,6 +165,7 @@ export type SqliteWorkerReply = {
   id: number;
   transactionCount?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
+  lockHolderOperation?: string;
   cleanupFailure?: OpenClawStateWorkerErrorPayload;
   walCheckpoint?: SqliteWorkerWalCheckpoint;
 } & (

@@ -23,7 +23,6 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import type { SessionCreatedActor } from "../../../lib/session-owner.ts";
 import type { MobileHostDestination } from "../chat-mobile-host.ts";
-import { companionClearAction } from "../chat-panel-header-actions.tsx";
 import { chatPaneLayoutModel, ChatPaneLayoutHeaderActions } from "./chat-header-panel-actions.tsx";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import type { HeaderMenuSessionAction } from "./chat-quick-action.tsx";
@@ -95,12 +94,16 @@ export function createHeaderMenuPresentation(
           : layout.actions.filter((x) => x.id === "close-pane"),
         viewContent: phone ? headerActions : undefined,
         versions:
-          phone || h.catalog || !(h.hasVersions ?? h.branches.length > 1)
+          phone || h.catalog
             ? undefined
             : {
                 branches: h.branches,
                 disabledReason: h.branchSwitchDisabledReason,
                 onSelect: h.onBranchSelect,
+                hidden: h.hasVersions === false,
+                query: h.mobileVersions?.query,
+                onOpenChange: h.onVersionsOpenChange,
+                onRetry: h.mobileVersions?.onRetry,
               },
       };
     },
@@ -146,10 +149,6 @@ function headerPresentationActions(
   }
   if (!view.commands) {
     return rows;
-  }
-  const companion = layout?.sideHeaderActionView ?? layout?.mainHeaderActionView;
-  if (companion) {
-    rows.push(companionClearAction(companion));
   }
   if (header.runAction) {
     rows.push({

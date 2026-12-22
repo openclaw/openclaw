@@ -6,7 +6,6 @@ import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
-  classifySpecificProviderAccessFailure,
   renderStorageFailureSummary,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
@@ -15,12 +14,14 @@ import {
   getFailoverErrorCode,
   isFailoverError,
 } from "../../agents/failover/error.js";
+import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
@@ -29,7 +30,11 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  isPublicProviderFailureCode,
+  resolveSettledProviderRefusalNotice,
+} from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -42,6 +47,9 @@ export type AgentLifecycleTerminalBackstop = {
     extraData?: Record<string, unknown>,
   ) => void;
   getDeferredError: () => string | undefined;
+  getDeferredErrorObservation: (
+    metadata?: Record<string, unknown>,
+  ) => ReturnType<typeof projectChatErrorDetail>;
   note: (evt: { stream: string; data: Record<string, unknown> }) => void;
 };
 
@@ -87,15 +95,34 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
+  selectedFallback: string | undefined,
   metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
-  return recoveryError
-    ? {
-        error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
-      }
-    : { error: deferredError, metadata };
+  const selectedError = deferredError ?? selectedFallback;
+  if (recoveryError) {
+    return {
+      error: recoveryError,
+      metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+    };
+  }
+  const { error, stopReason } = result.meta;
+  if (
+    selectedError === undefined &&
+    stopReason === "length" &&
+    error?.kind === "incomplete_turn" &&
+    error.notice === undefined &&
+    error.message === CUT_OFF_SUMMARY_NOTICE_TEXT
+  ) {
+    return {
+      error: CUT_OFF_SUMMARY_NOTICE_TEXT,
+      metadata: { ...metadata, errorNotice: CUT_OFF_SUMMARY_NOTICE_TEXT, summaryAsTitle: true },
+    };
+  }
+  return {
+    error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
+    metadata,
+  };
 }
 
 export function createAgentLifecycleTerminalBackstop(params: {
@@ -240,7 +267,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
             // Classify the underlying provider evidence, not the finished error text.
             providerErrorCode:
               sameRoute?.providerErrorCode ??
-              (code === "item_conflict" || code === "cyber_policy"
+              (isPublicProviderFailureCode(code)
                 ? code
                 : classifySpecificProviderAccessFailure({
                     message: rawError,
@@ -336,6 +363,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
     capture,
     emit,
     getDeferredError: () => (state.kind === "pending" ? state.deferredError : undefined),
+    getDeferredErrorObservation: (metadata) =>
+      projectChatErrorDetail(
+        metadata && Object.hasOwn(metadata, "errorObservation")
+          ? metadata.errorObservation
+          : state.kind === "pending"
+            ? state.metadata.errorObservation
+            : state.kind === "captured"
+              ? state.event.data.errorObservation
+              : undefined,
+      ),
     note,
   };
 }

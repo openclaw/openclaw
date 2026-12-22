@@ -20,7 +20,7 @@ import "../../components/app-sidebar.tsx";
 const parentKey = "agent:main:parent";
 const childKey = "agent:main:child";
 const childSelector = `[data-session-key="${childKey}"]`;
-function session(name: string, extra: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
+function session(name: string, extra: Partial<GatewaySessionRow>): GatewaySessionRow {
   return { key: `agent:main:${name}`, sessionId: `${name}-id`, kind: "direct", ...extra };
 }
 function family() {

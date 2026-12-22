@@ -65,7 +65,7 @@ type ChatQueuedEditProps = {
 
 type ChatMobileActivities = {
   onOpenSubagents?: NonNullable<ChatActivityPillsProps["subagents"]>["onOpen"];
-  goal?: Pick<NonNullable<ChatActivityPillsProps["goal"]>, "executionConfirmed" | "onOpen">;
+  onOpenGoal?: NonNullable<ChatActivityPillsProps["goal"]>["onOpen"];
   onOpenProgress?: NonNullable<ChatActivityPillsProps["progress"]>["onOpen"];
   onOpenPullRequest?: NonNullable<ChatActivityPillsProps["pullRequests"]>["onOpen"];
   publication?: {
@@ -178,6 +178,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runActive?: boolean;
   assistantName: string;
   sendShortcut?: ChatSendShortcut;
+  canSteerNow?: boolean;
   followUpMode?: ControlUiFollowUpMode;
   pendingAttachmentReads?: number;
   attachmentReadRevision?: number;
@@ -232,7 +233,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
-  queuePaused?: boolean;
+  pausedQueueIds?: ReadonlySet<string>;
   onQueueResume?: () => void;
   onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];

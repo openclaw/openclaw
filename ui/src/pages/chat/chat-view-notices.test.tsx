@@ -83,13 +83,18 @@ it.each([false, true])(
     });
   },
 );
-it("preserves caller-owned recovery instructions in request notices", async () => {
+it("shows recovery instructions without redundant details", async () => {
   const error = "Session is busy; wait for the current run to finish.";
-  const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
+  const { container, publish } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
   await waitForSolid(() => {
     expect(container.querySelector(".chat-error .app-toast__message")?.textContent).toBe(error);
     expect(container.querySelector("details")).toBeNull();
   });
+  for (const errorDetail of [`${error}\n${error}`, error.replace("; ", ";\n  ")]) {
+    publish({ error, errorDetail });
+    flush();
+    expect(container.querySelector("details")).toBeNull();
+  }
 });
 it("keeps multiline request diagnostics behind a first-line summary", async () => {
   const message = "Worker enrollment failed\n  at enroll (worker.ts:42:1)";
@@ -151,7 +156,11 @@ it.each([
   ["blocked", "alert", "OpenAI blocked this response under its cyber policy."],
   ["fallback", "status", `OpenAI routed this response to ${model}.`],
   ["escalated", "status", `OpenAI declined this request; retried on ${model}.`],
-  ["unavailable", "alert", `OpenAI declined this request; ${model} is not authorized.`],
+  [
+    "unavailable",
+    "alert",
+    `OpenAI declined this request, and Daybreak wasn’t available with ${model}.`,
+  ],
 ] as const)("renders %s provider notice as plain text", async (state, role, copy) => {
   const initial = {
     messages: [],
@@ -163,6 +172,9 @@ it.each([
   );
   const notice = container.querySelector(".chat-provider-policy-notice");
   expect(notice?.getAttribute("role")).toBe(role);
+  if (state === "blocked") {
+    expect(notice?.querySelector("strong")?.textContent).toBe("Response blocked");
+  }
   expect(notice?.textContent).toContain(copy);
   expect(notice?.querySelector("img, button")).toBeNull();
   publishHistory(publish, initial, () => {
@@ -172,6 +184,19 @@ it.each([
   publish({ messages: [] });
   flush();
   expect(container.querySelector(".chat-provider-policy-notice")).toBeNull();
+});
+
+it("does not claim an unavailable request was routed when the model is unknown", async () => {
+  const { container } = publishedComposer({
+    providerPolicyNotice: { runId: "r", seq: 1, state: "unavailable" },
+  });
+  await waitForSolid(() =>
+    expect(
+      container.querySelector(
+        ".chat-provider-policy-notice .chat-composer-neighbor-card__copy > span",
+      )?.textContent,
+    ).toBe("OpenAI declined this request, and Daybreak wasn’t available."),
+  );
 });
 
 it("offers an explicit discard action with the full warning when unsaved starts block recovery", async () => {

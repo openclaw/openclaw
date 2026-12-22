@@ -3,8 +3,8 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { restoreMocksAndGlobals } from "../../../test-helpers/mock-cleanup.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
@@ -89,9 +89,7 @@ it("uses the failed speech provider in its pane and opens speech settings", asyn
         ? betaCatalog.promise
         : { speech: { providers: [{ id: "xai", apiKeyRequired: true }] } };
     }
-    throw new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "OpenAI is not configured",
+    throw gatewayRequestError("UNAVAILABLE", "OpenAI is not configured", {
       details: { unconfiguredSpeechProvider: "openai" },
     });
   });

@@ -301,7 +301,9 @@ extension OpenClawSnapshotUITests {
 
         let destination = app.buttons.matching(NSPredicate(
             format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
-            name, name, "\(name),")).firstMatch
+            name,
+            name,
+            "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()
@@ -398,34 +400,15 @@ extension OpenClawSnapshotUITests {
         app.launch()
         self.app = app
 
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 8))
-        app.buttons["Continue"].tap()
-        // Continue deliberately requests Local Network access. Handle the expected
-        // system prompt directly, before the next app interaction can interrupt it.
-        // Later tests on the same simulator retain the authorization and show no prompt.
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let alert = springboard.alerts.firstMatch
-        let localNetwork = alert.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "local network")).firstMatch
-        if localNetwork.waitForExistence(timeout: 8) {
-            let allow = alert.buttons["Allow"]
-            XCTAssertTrue(allow.wait(for: \.isHittable, toEqual: true, timeout: 5))
-            allow.tap()
-            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        let dismissSystemPrompt: (() -> Void)? =
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1" ||
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA_LAYOUT"] == "1"
+            ? { self.acceptLiveCameraPermissionIfPresented() } : nil
+        submitGatewaySetupLink(in: app, dismissSystemPrompt: dismissSystemPrompt) { setup in
+            setup.press(forDuration: 1)
+            XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
+            app.menuItems["Paste"].tap()
         }
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 8))
-        app.buttons["Connect Manually"].tap()
-
-        let setupCodeField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupCodeField.waitForExistence(timeout: 5))
-        setupCodeField.tap()
-        setupCodeField.press(forDuration: 1)
-        XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
-        app.menuItems["Paste"].tap()
-        app.buttons["Apply"].tap()
-        let connect = app.buttons["Onboarding.SetupLink.Connect"]
-        XCTAssertTrue(connect.waitForExistence(timeout: 5))
-        connect.tap()
         return app
     }
 

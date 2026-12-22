@@ -372,12 +372,20 @@ it("bounds navigation cleanup while preserving every untouched event", () =>
       const large = sweep(first.afterSeq, 256);
       expect(large).toEqual({ rows: 1, afterSeq: before[3]!.seq });
       expect(read().slice(4)).toEqual(before.slice(4));
-      expect(sweep(large.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(sweep(large.afterSeq, 256)).toEqual({
+        rows: 4,
+        afterSeq: before[7]!.seq,
+        phaseComplete: true,
+      });
       expect(read().every((row) => row.event_json === null && row.event_zstd === null)).toBe(true);
       const updatesBeforeRepeat = work.counts.update;
       const repeatFirst = sweep(-1, 256);
       expect(repeatFirst).toEqual({ rows: 4, afterSeq: before[3]!.seq });
-      expect(sweep(repeatFirst.afterSeq, 256)).toEqual({ rows: 4, afterSeq: before[7]!.seq });
+      expect(sweep(repeatFirst.afterSeq, 256)).toEqual({
+        rows: 4,
+        afterSeq: before[7]!.seq,
+        phaseComplete: true,
+      });
       expect(work.counts.update).toBe(updatesBeforeRepeat);
     } finally {
       work.restore();
@@ -607,7 +615,7 @@ it("archives the next eligible window in the same pass after an oversized window
     expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
   }));
 
-function seedFileArchive(fixture: Fixture, archivedAt = 1) {
+function seedFileArchive(fixture: Fixture) {
   const hash = "a".repeat(64);
   const header = JSON.stringify({ type: "session", id: historicalId, version: 3 });
   runOpenClawAgentWriteTransaction(({ db }) => {
@@ -618,7 +626,7 @@ function seedFileArchive(fixture: Fixture, archivedAt = 1) {
     ).run(historicalId, header, Buffer.byteLength(header));
     db.prepare(
       "INSERT INTO session_transcript_cold_archives(session_id,generation,archive_name,archive_sha256,event_count,raw_bytes,archive_bytes,last_seq,archived_at,storage) VALUES(?,'gen-1',?,?,1,100,100,0,?,'file')",
-    ).run(historicalId, `${hash}.jsonl.zst`, hash, archivedAt);
+    ).run(historicalId, `${hash}.jsonl.zst`, hash, 1);
   }, fixture.options);
   const maxSeq = Number(
     fixture

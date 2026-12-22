@@ -267,6 +267,36 @@ export function ensureRepoNodeModulesLink(
   return localNodeModules;
 }
 
+export function resolveConfiguredModulesDir(checkoutRoot: string): string | undefined {
+  const modulesDir =
+    (process.env.PNPM_CONFIG_MODULES_DIR ?? process.env.pnpm_config_modules_dir) ||
+    process.env.npm_config_modules_dir;
+  return modulesDir ? path.resolve(checkoutRoot, modulesDir) : undefined;
+}
+
+export function resolveTsxImport(checkoutRoot: string): string {
+  const localModulesDir = path.resolve(checkoutRoot, "node_modules");
+  const configuredModulesDir = resolveConfiguredModulesDir(checkoutRoot);
+  const candidates = configuredModulesDir
+    ? [configuredModulesDir, localModulesDir]
+    : [localModulesDir];
+  for (const selectedModulesDir of candidates) {
+    const tsxManifest = path.join(selectedModulesDir, "tsx", "package.json");
+    if (!fs.existsSync(tsxManifest)) {
+      continue;
+    }
+    const require = createRequire(tsxManifest);
+    const importUrl = pathToFileURL(require.resolve("tsx/esm")).href;
+    if (selectedModulesDir === configuredModulesDir) {
+      ensureRepoNodeModulesLink(selectedModulesDir, { cwd: checkoutRoot });
+    }
+    return importUrl;
+  }
+  throw new Error(
+    `Repository dependencies are missing from ${localModulesDir}. Run pnpm install --frozen-lockfile in an independently owned checkout.`,
+  );
+}
+
 function hasFlag(args: readonly string[], name: string) {
   return args.some((arg) => arg === name || arg.startsWith(`${name}=`));
 }

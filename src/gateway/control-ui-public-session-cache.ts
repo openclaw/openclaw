@@ -8,6 +8,7 @@ const MAX_BYTES = 16 * 1024 * 1024;
 export type PublicSessionRepresentation = {
   readonly body: string | Buffer;
   readonly etag: string;
+  readonly expiresAt?: number;
   isCurrent(): boolean;
 };
 
@@ -55,6 +56,11 @@ export function createPublicSessionRepresentationCache() {
       if (!entry) {
         return undefined;
       }
+      const expiresAt = entry.representation?.expiresAt;
+      if (expiresAt !== undefined && expiresAt <= Date.now()) {
+        remove(key, entry);
+        return undefined;
+      }
       if (entry.representation) {
         entries.delete(key);
         entries.set(key, entry);
@@ -82,12 +88,16 @@ export function createPublicSessionRepresentationCache() {
       const isCurrent = () => entries.get(key) === entry;
       return {
         isCurrent,
-        complete(body: string | Buffer): PublicSessionRepresentation | undefined {
+        complete(
+          body: string | Buffer,
+          maxAgeMs?: number,
+        ): PublicSessionRepresentation | undefined {
           if (!isCurrent()) {
             return undefined;
           }
           const representation: PublicSessionRepresentation = {
             body,
+            expiresAt: maxAgeMs === undefined ? undefined : Date.now() + maxAgeMs,
             etag: `"${createHash("sha256").update(body).digest("base64url")}"`,
             isCurrent,
           };

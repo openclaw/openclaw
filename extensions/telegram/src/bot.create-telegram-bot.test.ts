@@ -1394,8 +1394,9 @@ describe("createTelegramBot", () => {
         const payload = requireValue(replySpy.mock.calls[0]?.[0], "rich mention payload");
         expect(payload.RawBody).toBe(`/not_a_command **hello**\n${label}${typed}`);
         expect(payload.BodyForAgent).toContain(label);
+        // A forwarded burst is someone else's text: it reaches the agent but is never command text.
         expect(payload.commandText).toBe(
-          `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
+          forwarded ? "" : `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
         );
       } finally {
         flush?.();

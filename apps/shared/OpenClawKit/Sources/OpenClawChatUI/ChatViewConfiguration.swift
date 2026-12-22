@@ -42,6 +42,21 @@ final class ChatTranscriptRoom {
 }
 
 #if os(iOS)
+struct ChatSlashPanelAnchor: PreferenceKey {
+    struct Presentation {
+        let editor: Anchor<CGRect>
+        let composer: OpenClawChatComposer
+    }
+
+    static var defaultValue: Presentation? {
+        nil
+    }
+
+    static func reduce(value: inout Presentation?, nextValue: () -> Presentation?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct ChatKeyboardDismissArea: UIViewRepresentable {
     final class Area: UIView {
         override func layoutSubviews() {

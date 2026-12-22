@@ -7,15 +7,13 @@ title: "Docker agent sandbox and troubleshooting"
 sidebarTitle: "Sandbox and troubleshooting"
 ---
 
-Enabling the Docker agent sandbox, and fixes for sandbox images, permissions, and Control UI pairing. Part of the [Docker](/install/docker) guide.
+Part of the [Docker](/install/docker) guide.
 
 ## Agent sandbox
 
-When `agents.defaults.sandbox` is enabled with the Docker backend, the gateway runs agent tool execution (shell, file read/write, etc.) inside isolated Docker containers while the gateway itself stays on the host — a hard wall around untrusted or multi-tenant agent sessions without containerizing the whole gateway.
+With `agents.defaults.sandbox` on, agent tools such as shell commands and file access run in separate Docker containers. Each agent gets its own sandbox by default.
 
-Sandbox scope can be per-agent (default), per-session, or shared; each scope gets its own workspace mounted at `/workspace`. You can also configure allow/deny tool policies, network isolation, resource limits, and browser containers.
-
-For full configuration, images, security notes, and multi-agent profiles:
+For all settings, see:
 
 - [Sandboxing](/gateway/sandboxing) -- complete sandbox reference
 - [OpenShell](/gateway/openshell) -- OpenShell-managed local or remote sandbox backend

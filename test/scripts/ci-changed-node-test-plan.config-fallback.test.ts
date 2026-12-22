@@ -201,6 +201,7 @@ describe("CI changed Node test plan", () => {
       id,
       createdAt: "2026-09-26T00:00:00Z",
       completeInventory: false,
+      selectedInventory: true,
       pullRequestMergeRef: true,
       logs: [
         {

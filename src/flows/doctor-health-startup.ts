@@ -284,7 +284,7 @@ export async function traceDoctorConfigFlowPending(
     await import("../commands/doctor-config-flow-pending.js");
   await traceConfigFlowPendingInputs(trace, {
     env: process.env,
-    integrityCheck: options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: options.integrityCheck,
     agentDatabaseMigrationDiscovery: schemas.agentDatabaseMigrationDiscovery,
   });
 }
@@ -306,7 +306,7 @@ export async function prepareDoctorStateSchema(
 }
 
 export async function checkDoctorStateDatabaseRepairPending(
-  integrityCheck: "quick" | "full",
+  integrityCheck: "quick" | "full" | undefined,
 ): Promise<DoctorMaintenancePending> {
   const { checkOpenClawStateDatabaseRepairPending } =
     await import("../state/openclaw-state-db-repair-pending.js");
@@ -315,7 +315,7 @@ export async function checkDoctorStateDatabaseRepairPending(
 
 export async function repairDoctorStateDatabase(
   runtime: RuntimeEnv,
-  integrityCheck: "quick" | "full",
+  integrityCheck: "quick" | "full" | undefined,
 ) {
   const {
     repairOpenClawStateDatabaseIndexesForDoctor,

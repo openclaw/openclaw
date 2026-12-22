@@ -11,7 +11,10 @@ import {
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
 import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
-import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
+import {
+  publishSessionControllerTurn,
+  settleSessionControllerSourceInjectionOrder,
+} from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
   submitSessionControllerInput,
@@ -20,6 +23,7 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
+  capturePendingGroupHistory,
   carryPendingGroupHistory,
   retainQueuedHistory,
   preserveAmbientOverflowContext,
@@ -171,6 +175,7 @@ export function enqueueFollowupRun(
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
+    publishSessionControllerTurn(queuedInput);
     if (front) {
       queue.priority = queuedInput;
     }
@@ -248,6 +253,7 @@ export function enqueueFollowupRun(
       retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
+    void capturePendingGroupHistory(run);
     return true;
   } catch (error) {
     retireSessionControllerInput(input);
@@ -444,6 +450,9 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
   for (const item of items) {
     if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
+        if (!queue.inFlight.has(item)) {
+          void capturePendingGroupHistory(item);
+        }
         item.controllerInput.payload = "ready";
       }
     }

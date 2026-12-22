@@ -1,24 +1,8 @@
-import { createMemo, latest } from "solid-js";
+import { createMemo } from "solid-js";
 import type { AgentMemoryState } from "./memory-panel-state.ts";
-import { renderDreamingToggleConfirmation as DreamingToggleConfirmation } from "./toggle-confirmation.tsx";
-import { renderDreaming as Dreaming } from "./view.tsx";
+import { renderMemoryWikiPanel as Wiki } from "./view.tsx";
 
 export function AgentMemoryView(props: { state: AgentMemoryState }) {
   const model = createMemo(() => props.state.view());
-  const diaryOutcome = () => latest(() => props.state.diaryOutcome());
-  return (
-    <>
-      <Dreaming
-        {...model().dreaming}
-        header={model().header}
-        onRefresh={() => void props.state.loadResources("all", true)}
-        onSetEnabled={(enabled) => props.state.setEnabled(enabled)}
-        configOpening={props.state.configOpening()}
-        dreamDiaryActionLoading={props.state.diaryActionBusy()}
-        dreamDiaryActionMessage={diaryOutcome().message}
-        dreamDiaryActionArchivePath={diaryOutcome().archivePath}
-      />
-      <DreamingToggleConfirmation {...model().toggle} />
-    </>
-  );
+  return <Wiki {...model().memoryWikiPanel} configOpening={props.state.configOpening()} />;
 }

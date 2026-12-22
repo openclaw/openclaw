@@ -71,6 +71,7 @@ it(
     ] as const;
     const outputs = new Map<string, string>();
     const finished = new Map(markers.map((marker) => [marker, createDeferred()]));
+    const releaseImmediate = createDeferred();
     const passiveInputs: string[] = [];
     const provider = productProvider(errors, (raw, response) => {
       if (raw.includes("WAKE_PASSIVE") || raw.includes("HISTORICAL_PASSIVE")) {
@@ -97,11 +98,17 @@ it(
         outputs.set(marker, String(output.output));
         finished.get(marker)!.resolve();
       }
-      writeOpenAiResponsesText(response, {
-        text: "Handled",
-        messageId: randomUUID(),
-        responseId: randomUUID(),
-      });
+      const reply = () =>
+        writeOpenAiResponsesText(response, {
+          text: "Handled",
+          messageId: randomUUID(),
+          responseId: randomUUID(),
+        });
+      if (marker === "WAKE_IMMEDIATE" && output) {
+        void releaseImmediate.promise.then(reply);
+      } else {
+        reply();
+      }
     });
     cleanup.defer(() => closeProvider(provider));
     const model = buildMockOpenAiResponsesProvider(
@@ -198,6 +205,7 @@ it(
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "manual wake proof complete" });
     });
+    cleanup.defer(() => releaseImmediate.resolve());
     await gateway.server.startupSettled;
     let admin = gateway.client;
     expect(
@@ -260,8 +268,8 @@ it(
     const script = await writer.request<{ id: string }>("cron.add", {
       name: "Restricted script follow-up",
       agentId: "main",
-      enabled: true,
-      schedule: { kind: "every", everyMs: 3_600_000 },
+      enabled: false,
+      schedule: { kind: "at", at: new Date(Date.now() - 1_000).toISOString() },
       sessionTarget: "main",
       payload: {
         kind: "script",
@@ -316,6 +324,12 @@ it(
       { id: script.id, mode: "force", waitTimeoutMs: 30_000 },
       { timeoutMs: 35_000 },
     );
+    expect(run).toMatchObject({ ok: true });
+    const remaining = await admin.request<{ jobs: Array<{ id: string }> }>("cron.list", {
+      includeDisabled: true,
+    });
+    expect(remaining.jobs.some((entry) => entry.id === script.id)).toBe(false);
+    releaseImmediate.resolve();
     await withinTest(finished.get("SCRIPT_IMMEDIATE")!.promise, signal);
     const evidence = {
       run,
