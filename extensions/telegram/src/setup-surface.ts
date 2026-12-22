@@ -4,6 +4,8 @@ import {
   DEFAULT_ACCOUNT_ID,
   defineTokenCredential,
   hasConfiguredSecretInput,
+  patchScopedAccountConfig,
+  promptSingleChannelSecretInput,
   setSetupChannelEnabled,
   splitSetupEntries,
   createSetupTranslator,
@@ -33,6 +35,14 @@ import {
 const t = createSetupTranslator();
 
 const channel = "telegram" as const;
+const botTokenPrompt = {
+  providerHint: channel,
+  credentialLabel: t("wizard.telegram.botToken"),
+  preferredEnvVar: "TELEGRAM_BOT_TOKEN",
+  envPrompt: t("wizard.telegram.tokenEnvPrompt"),
+  keepPrompt: t("wizard.telegram.tokenKeepPrompt"),
+  inputPrompt: t("wizard.telegram.tokenInputPrompt"),
+};
 
 export const telegramSetupWizard: ChannelSetupWizard = {
   channel,
@@ -59,14 +69,9 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       inputKey: "token",
       configKey: "botToken",
       configuredFields: ["botToken", "tokenFile"],
-      providerHint: channel,
-      credentialLabel: t("wizard.telegram.botToken"),
-      preferredEnvVar: "TELEGRAM_BOT_TOKEN",
+      ...botTokenPrompt,
       helpTitle: t("wizard.telegram.botToken"),
       helpLines: getTelegramTokenHelpLines(),
-      envPrompt: t("wizard.telegram.tokenEnvPrompt"),
-      keepPrompt: t("wizard.telegram.tokenKeepPrompt"),
-      inputPrompt: t("wizard.telegram.tokenInputPrompt"),
       allowEnv: ({ accountId }) => accountId === DEFAULT_ACCOUNT_ID,
       resolveAccount: ({ cfg, accountId }) => resolveTelegramAccount({ cfg, accountId }),
       hasConfiguredValue: (account) =>
@@ -90,36 +95,62 @@ export const telegramSetupWizard: ChannelSetupWizard = {
     apply: async ({ cfg, accountId, allowFrom }) =>
       applyTelegramAllowFrom(cfg, accountId, allowFrom),
   }),
-  finalize: async ({ cfg, accountId, credentialValues, prompter }) => {
+  finalize: async ({ cfg, accountId, credentialValues, prompter, options }) => {
     const account = mergeTelegramAccountConfig(cfg, accountId);
-    if (credentialValues.token) {
+    let token = credentialValues.token;
+    let next = cfg;
+    while (token) {
       const { probeTelegram } = await import("./probe.js");
-      const probe = await probeTelegram(credentialValues.token, 5_000, {
+      const probe = await probeTelegram(token, 5_000, {
         accountId,
         apiRoot: account.apiRoot,
         proxyUrl: account.proxy,
         network: account.network,
         includeWebhookInfo: false,
       });
-      if (probe.status === 401 || probe.status === 404) {
-        throw new Error(
-          "Telegram rejected the bot details. Copy the full value from @BotFather and try again.",
-        );
+      if (probe.ok) {
+        break;
       }
-      if (!probe.ok) {
+      if (probe.status !== 401 && probe.status !== 404) {
         await prompter.note(
           `OpenClaw couldn’t check your bot. You can finish setup offline. ${formatDocsLink("/cli/channels#common-commands", "Learn more")}`,
           "Telegram connection",
         );
+        break;
       }
+      await prompter.note(
+        "Telegram rejected the bot details. Copy the full value from @BotFather and try again.",
+        "Telegram connection",
+      );
+      const typed = typeof account.botToken === "string";
+      const replacement = await promptSingleChannelSecretInput({
+        ...botTokenPrompt,
+        cfg,
+        prompter,
+        secretInputMode: options?.secretInputMode ?? (typed ? "plaintext" : undefined),
+        accountConfigured: false,
+        hasConfigToken: false,
+        canUseEnv: false,
+      });
+      if (replacement.action !== "set") {
+        continue;
+      }
+      token = replacement.resolvedValue;
+      next = patchScopedAccountConfig({
+        cfg,
+        channelKey: channel,
+        accountId,
+        patch: { botToken: replacement.value },
+        clearFields: ["tokenFile"],
+      });
     }
-    if (!shouldShowTelegramDmAccessWarning(account)) {
-      return;
+    if (shouldShowTelegramDmAccessWarning(account)) {
+      await prompter.note(
+        buildTelegramDmAccessWarningLines(accountId).join("\n"),
+        "Telegram DM access warning",
+      );
     }
-    await prompter.note(
-      buildTelegramDmAccessWarningLines(accountId).join("\n"),
-      "Telegram DM access warning",
-    );
+    return { cfg: next };
   },
   dmPolicy: telegramSetupDmPolicy,
   disable: (cfg) => setSetupChannelEnabled(cfg, channel, false),

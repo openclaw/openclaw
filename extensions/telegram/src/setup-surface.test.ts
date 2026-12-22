@@ -1,5 +1,6 @@
 import {
   createPluginSetupWizardConfigure,
+  createQueuedWizardPrompter,
   createTestWizardPrompter,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -14,27 +15,34 @@ import { telegramSetupWizard } from "./setup-surface.js";
 
 vi.mock("./probe.js", () => ({ probeTelegram: vi.fn() }));
 
-function setupWithFailedCheck(status: number | null) {
-  vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status, elapsedMs: 1 });
-  const prompter = createTestWizardPrompter({ text: async () => "bot-secret" });
-  return {
+async function setupBot(...textValues: string[]) {
+  const { prompter } = createQueuedWizardPrompter({ textValues });
+  const { cfg } = await runSetupWizardConfigure({
+    configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
     prompter,
-    setup: runSetupWizardConfigure({
-      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
-      prompter,
-      options: { secretInputMode: "plaintext" as const },
-    }),
-  };
+    options: { secretInputMode: "plaintext" as const },
+  });
+  return { telegram: cfg.channels?.telegram, prompter };
 }
 
 describe("Telegram setup", () => {
   afterEach(() => vi.unstubAllGlobals());
-  it("stops setup when Telegram rejects the bot", async () => {
-    await expect(setupWithFailedCheck(401).setup).rejects.toThrow(/Telegram rejected.*@BotFather/);
+  it("checks each correction and keeps only the accepted bot", async () => {
+    vi.mocked(probeTelegram)
+      .mockResolvedValueOnce({ ok: false, status: 401, elapsedMs: 1 })
+      .mockResolvedValueOnce({ ok: false, status: 404, elapsedMs: 1 })
+      .mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
+    const { telegram, prompter } = await setupBot("mistyped", "revoked", "corrected");
+    expect(telegram?.botToken).toBe("corrected");
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringMatching(/Telegram rejected.*@BotFather/),
+      "Telegram connection",
+    );
   });
   it("allows offline setup with a connection warning", async () => {
-    const { setup, prompter } = setupWithFailedCheck(null);
-    expect((await setup).cfg.channels?.telegram?.botToken).toBe("bot-secret");
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status: null, elapsedMs: 1 });
+    const { telegram, prompter } = await setupBot("bot-secret");
+    expect(telegram?.botToken).toBe("bot-secret");
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("offline"),
       "Telegram connection",
