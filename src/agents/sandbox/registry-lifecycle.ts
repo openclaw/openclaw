@@ -1,4 +1,5 @@
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
+import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../../process/spawn-broker/context.js";
@@ -13,6 +14,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { withSandboxRegistryPublication } from "./registry-publication.js";
+import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
 
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
@@ -311,10 +313,10 @@ export function startSandboxRegistryHousekeeping(
 }
 
 /** Provider-confirmed removal keeps only exact terminal cleanup authority after read admission closes. */
-export async function finishSandboxRegistryRemoval(
+export async function settleSandboxRegistryWrite(
   context: OpenClawStateWorkerContext,
   identity: DatabasePathIdentity,
-  entry: SandboxRegistryEntry,
+  command: SqliteWorkerCommand<SandboxRegistryCleanupOperations>,
   guard?: WorkspaceStateGuard,
 ): Promise<void> {
   const { openOpenClawStateWorkerCleanupStore } =
@@ -329,7 +331,7 @@ export async function finishSandboxRegistryRemoval(
   let active = true;
   const assertOwned = () => {
     if (!active) {
-      throw new Error("Sandbox registry removal has settled");
+      throw new Error("Sandbox registry operation has settled");
     }
     guard?.assertHost?.();
   };
@@ -340,22 +342,24 @@ export async function finishSandboxRegistryRemoval(
     assertOwned,
     identity,
     context.maintenanceScope,
+    { waitForAcceptedOperations: command.type === "sandboxRegistry.releaseLock" },
   );
   if (!store) {
-    throw new Error("Sandbox removal lost its original shared database");
+    throw new Error("Sandbox registry settlement lost its original shared database");
   }
   const errors: unknown[] = [];
   try {
+    const admission = createSqliteWorkerWriteAdmission(assertOwned, [
+      context.admission.databasePath,
+    ]);
     await runSqliteWorkerStoreOperation(
       store,
-      (scope) => scope.execute({ type: "sandboxRegistry.finishRemoval", input: entry }),
+      (scope) => scope.execute(command),
       cleanupContext,
       assertOwned,
-      withSandboxRegistryPublication(
-        createSqliteWorkerWriteAdmission(assertOwned, [context.admission.databasePath]),
-        () => identity.key,
-        assertOwned,
-      ),
+      command.type === "sandboxRegistry.finishRemoval"
+        ? withSandboxRegistryPublication(admission, () => identity.key, assertOwned)
+        : admission,
     );
   } catch (error) {
     errors.push(error);
@@ -367,5 +371,5 @@ export async function finishSandboxRegistryRemoval(
   } finally {
     active = false;
   }
-  throwSqliteLifecycleErrors(errors, "Sandbox removal settlement and worker cleanup failed");
+  throwSqliteLifecycleErrors(errors, "Sandbox registry settlement and worker cleanup failed");
 }

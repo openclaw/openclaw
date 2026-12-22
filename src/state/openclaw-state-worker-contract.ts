@@ -27,7 +27,7 @@ import type { RegisteredStateWorkerOperations } from "./openclaw-state-worker-re
 /** Commands share one physical shared-state actor; bindings belong to commands, not open input. */
 export type OpenClawStateWorkerOperations = Omit<
   RegisteredStateWorkerOperations,
-  keyof SandboxRegistryCleanupOperations
+  "sandboxRegistry.finishRemoval"
 > &
   GitHubPublicationSourceOperations &
   RestartLifecycleWorkerOperations &
