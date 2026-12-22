@@ -159,7 +159,7 @@ describe("provider login choices", () => {
     expect(resolveProviderChannelLoginChoice("demo")).toMatchObject({
       status: "ambiguous",
       choices: [
-        { choiceId: "demo", mode: "setup" },
+        { choiceId: "demo", mode: "setup", appGuidedDiscovery: true },
         { choiceId: "demo-cloud", mode: "secret" },
       ],
     });

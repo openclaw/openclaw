@@ -142,10 +142,10 @@ describe("provider channel login runtime", () => {
     expect(loginParams.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("points a setup-mode login handoff at the existing Connect a provider control", async () => {
+  it("points a discovery-based setup login handoff at the local discovery flow", async () => {
     resolveChoice.mockReturnValue({
       status: "resolved",
-      choice: { ...choice, mode: "setup", label: "Ollama" },
+      choice: { ...choice, mode: "setup", label: "Ollama", appGuidedDiscovery: true },
     });
     const prepared = await prepareProviderChannelLogin({
       commandText: "/login ollama/ollama",
@@ -157,7 +157,28 @@ describe("provider channel login runtime", () => {
       refreshAuth: async () => {},
     });
     const reply = prepared?.status === "reply" ? prepared.reply : expect.unreachable();
+    expect(reply.text).toContain("Find local models");
+    expect(reply.text).not.toContain("Connect a provider");
+    expect(reply.text).not.toContain("Configure Models");
+  });
+
+  it("points a non-discovery setup login handoff at Connect a provider", async () => {
+    resolveChoice.mockReturnValue({
+      status: "resolved",
+      choice: { ...choice, mode: "setup", label: "Acme" },
+    });
+    const prepared = await prepareProviderChannelLogin({
+      commandText: "/login acme/acme",
+      commandAuthorized: true,
+      senderIsOwner: true,
+      isPrivateChat: true,
+      config: { commands: { ownerAllowFrom: ["owner"] } },
+      agentId: "main",
+      refreshAuth: async () => {},
+    });
+    const reply = prepared?.status === "reply" ? prepared.reply : expect.unreachable();
     expect(reply.text).toContain("Connect a provider");
+    expect(reply.text).not.toContain("Find local models");
     expect(reply.text).not.toContain("Configure Models");
   });
 

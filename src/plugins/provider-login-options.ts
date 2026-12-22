@@ -31,6 +31,7 @@ export type ProviderChannelLoginChoice = {
   providerLabel: string;
   command: string;
   mode: "chat" | "secret" | "setup" | "sign-in";
+  appGuidedDiscovery?: true;
 };
 export type ProviderOAuthLoginGroup = { pluginId: string; providerId: string; label: string };
 export type ProviderChannelLoginResolution =
@@ -244,6 +245,7 @@ function projectChannelChoice(
           : kind
             ? "sign-in"
             : "setup",
+    ...(choice.appGuidedDiscovery === true ? { appGuidedDiscovery: true as const } : {}),
   };
 }
 
