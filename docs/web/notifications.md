@@ -34,7 +34,7 @@ The Control UI asks for notification permission automatically the first time you
 2. Make sure the Control UI is connected to the Gateway.
 3. Open **Settings → Notifications** and select **Enable notifications**.
 4. Allow notifications when the browser asks.
-5. Select **Test all browsers** — this sends a test to every registered browser on the Gateway, including other people’s browsers.
+5. Select **Test all browsers**. The test goes to all registered browsers that still have access, including other people’s browsers.
 
 Behind the scenes, enabling creates a push subscription in this browser and registers its endpoint and keys with the Gateway. The Gateway binds the subscription to the browser's paired device and, when operator roles are enabled, its authenticated user profile. The Gateway keeps browser subscriptions and its VAPID signing key in `state/openclaw.sqlite` — there is no `openclaw.json` key to edit. When the Control UI reconnects, existing subscriptions are reconciled with the Gateway automatically.
 
@@ -98,7 +98,7 @@ does not change native macOS or mobile notifications.
 
 On iPhone and iPad, Web Push is available only after two steps. First, install the Control UI with **Share → Add to Home Screen**. Then open that installed app. A normal Safari tab remains usable for the Control UI. In that tab, the Notifications page reports the install requirement. It does not attempt to dereference an unavailable `PushManager`.
 
-**Test all browsers** asks the Gateway to push a test message to every registered browser subscription. Tests intentionally check transport only. Approval requests are targeted to authorized device bindings. **Unsubscribe** removes the current browser's endpoint from the Gateway only when its paired device and user profile still own the subscription. It then unsubscribes locally. Reconnecting under another profile can transfer the browser subscription only with its existing subscription keys. Knowing an endpoint alone cannot change its owner or remove it.
+**Test all browsers** skips browsers that have lost access. If an older subscription is missing a device link, reconnect that browser to the Control UI to restore it. Approval alerts also require permission to review the request. **Unsubscribe** removes the current browser's endpoint from the Gateway only when its paired device and user profile still own the subscription. It then unsubscribes locally. Reconnecting under another profile can transfer the browser subscription only with its existing subscription keys. Knowing an endpoint alone cannot change its owner or remove it.
 
 Browser notifications open inside the browser that subscribed. A browser that subscribed through the OpenClaw ID loader opens the page on the claw's OpenClaw ID address without a Gateway handoff. Otherwise it would be switched to `gateway.publicOrigin`, which it may not be able to reach.
 
@@ -112,7 +112,7 @@ Only browsers bound to the mentioned profile receive the alert. Each delivery re
 
 The [Mentions tab](/concepts/multi-user#temporary-mentions-inbox) works without Web Push permission or this setting. Its entries and dismissals survive Gateway restarts within the seven-day retention window. Opening **Notifications**, reconnecting, or restarting the Gateway does not resend old entries as browser notifications. The service worker shows browser alerts. Updating the panel does not create a second OS notification. Human mention alerts are not implemented through the native macOS or iOS/Android push paths.
 
-To check targeting, have another eligible signed-in person select you from the chat `@` picker and send a normal message. Check **Notifications → Mentions**, then check the enabled browser alert. **Test all browsers** only checks browser push transport and can reach every registered subscription. It does not prove that a human mention was selected, committed, or addressed to your profile. Delivery is best-effort, not an exactly-once guarantee.
+To check targeting, have another eligible signed-in person select you from the chat `@` picker and send a normal message. Check **Notifications → Mentions**, then check the enabled browser alert. **Test all browsers** checks whether browsers can receive notifications. It does not prove that a human mention was selected, committed, or addressed to your profile. Delivery is best-effort, not an exactly-once guarantee.
 
 ### Use more than one Gateway on one phone
 
