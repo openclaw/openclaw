@@ -17,13 +17,13 @@ reclamation, and a plain `VACUUM` shrinks the file once without changing that
 mode. The Doctor `compact` commands below also enable `auto_vacuum=INCREMENTAL`.
 Compaction keeps retained data and does not change retention settings.
 
-`openclaw update repair` and updates started by releases before 2026.12.1 convert
-shared-state and agent databases from `NONE` to `INCREMENTAL` once. Later Gateway
-updates, Gateway startup, and `openclaw doctor --fix` do not; use `compact`. Low or
-unmeasurable free space (including on a possible SQLite temporary volume), unsafe
-file aliases, or an active SQLite reader defer the conversion and print the matching
-manual command; the update continues. Failed integrity checks or an unverified
-conversion fail the update.
+When `openclaw update repair` or an update started by a release before 2026.12.1
+runs Doctor, it converts shared-state and agent databases from `NONE` to
+`INCREMENTAL` once. Later Gateway updates, Gateway startup, and `openclaw doctor --fix`
+do not; use `compact`. Low or unmeasurable free space (including on a possible SQLite
+temporary volume), unsafe file aliases, or an active SQLite reader defer the
+conversion and print the matching manual command; the update continues. Failed
+integrity checks or an unverified conversion fail the update.
 
 Incremental reclamation does not repack partially filled pages, so run explicit
 offline compaction after large cleanups.
