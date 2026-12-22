@@ -246,7 +246,11 @@ class ChatControllerOutboxTest {
     private val deliveredSends = mutableListOf<DeliveredSend>()
     val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
-    var pendingInputsJson: String? = "[]"
+    var pendingInputsJson = "[]"
+    var offPageRunId: String? = null
+    var offPageQueued = true
+    var rejectReceiptQuery = false
+    val receiptQueries = mutableListOf<JsonObject>()
     var inFlightRunId: String? = null
     var deltaCursor: String? = null
     val historyMessagesByAgent = mutableMapOf<String, String>()
@@ -333,7 +337,22 @@ class ChatControllerOutboxTest {
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
           val inFlightField = inFlightRunId?.let { ""","inFlightRun":{"runId":"$it","text":""}""" }.orEmpty()
-          val pendingInputsField = pendingInputsJson?.let { ""","pendingInputs":{"items":$it}""" }.orEmpty()
+          val runIds = params?.get("inputRunIds") as? JsonArray
+          if (runIds != null) {
+            receiptQueries += checkNotNull(params)
+            if (rejectReceiptQuery) {
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "invalid chat.history params: at root: unexpected property 'inputRunIds'"))
+            }
+          }
+          val queuedId = offPageRunId
+          val receipts =
+            if (queuedId != null && runIds?.contains(JsonPrimitive(queuedId)) == true) {
+              val queued = if (offPageQueued) ""","queued":true""" else ""
+              """[{"runId":"$queuedId","state":"pending"$queued}]"""
+            } else {
+              "[]"
+            }
+          val pendingInputsField = ""","pendingInputs":{"items":$pendingInputsJson},"inputReceipts":$receipts"""
           val deltaCursorField = deltaCursor?.let { ""","deltaCursor":"$it"""" }.orEmpty()
           val kindField = if (params?.get("cursor") != null && deltaCursor != null) ""","kind":"delta"""" else ""
           """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]$pendingInputsField$inFlightField$deltaCursorField$kindField}"""
@@ -3405,16 +3424,16 @@ class ChatControllerOutboxTest {
       val queuedId = gateway.sentIdempotencyKeys.single()
 
       gateway.deltaCursor = "cursor-1"
-      gateway.pendingInputsJson = """[{"runId":"$queuedId","state":"queued"}]"""
+      gateway.offPageRunId = queuedId
+      gateway.pendingInputsJson = (1..20).joinToString(prefix = "[", postfix = "]") { """{"runId":"old-$it","state":"cancelled"}""" }
       advanceTimeBy(120_000)
       runCurrent()
       assertNull(chat.errorText.value)
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
 
-      // Unchanged delta history omits pendingInputs; previous queued state must carry forward.
-      gateway.pendingInputsJson = null
       advanceTimeBy(120_000)
       runCurrent()
+      assertTrue(gateway.receiptQueries.any { it["cursor"] == JsonPrimitive("cursor-1") })
       assertNull(chat.errorText.value)
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
 
@@ -3426,8 +3445,7 @@ class ChatControllerOutboxTest {
       assertNull(chat.errorText.value)
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
 
-      // Neighbor case: once the gateway drops it without starting, watchdog expires it cleanly.
-      gateway.pendingInputsJson = "[]"
+      gateway.offPageQueued = false
       advanceTimeBy(120_000)
       runCurrent()
 
@@ -3444,6 +3462,28 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun legacyHistoryRejectingReceiptQueriesStillKeepsVisibleQueuedSendsAlive() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.rejectReceiptQuery = true
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("main")
+      runCurrent()
+      assertTrue(chat.send("follow-up"))
+      runCurrent()
+      val id = gateway.sentIdempotencyKeys.single()
+      gateway.pendingInputsJson = """[{"runId":"$id","state":"queued"}]"""
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertTrue(gateway.receiptQueries.isNotEmpty())
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      gateway.pendingInputsJson = "[]"
+      advanceUntilIdle()
+    }
+
+  @Test
   fun coldStartOutboxReconciliationKeepsQueuedPendingInputAcceptedAcrossRefreshes() =
     outboxTest {
       val queuedId = "queued-after-cold-start"
@@ -3456,7 +3496,7 @@ class ChatControllerOutboxTest {
       val chat = controller()
       gateway.online = true
       gateway.inFlightRunId = "earlier-run"
-      gateway.pendingInputsJson = """[{"runId":"$queuedId","state":"queued"}]"""
+      gateway.offPageRunId = queuedId
 
       chat.load("main")
       runCurrent()

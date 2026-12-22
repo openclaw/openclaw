@@ -92,6 +92,8 @@ internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
+private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
+private const val CHAT_INPUT_RUN_ID_MAX_CHARS = 256
 private const val MAX_VISIBLE_SIDE_ANSWERS = 32
 private const val SESSION_SCOPED_CHAT_METADATA_CAPABILITY = "session-scoped-chat-metadata"
 private const val SESSION_SCOPED_MODEL_CATALOG_CAPABILITY = "session-scoped-model-catalog"
@@ -4893,16 +4895,25 @@ class ChatController internal constructor(
                         put("messageId", JsonPrimitive(it))
                         put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
                       }
-                    }.toString()
-                  val historyJson =
-                    if (transcriptOwner == null) {
-                      requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", historyParams)
+                    }
+                  val inputRunIds =
+                    if (directional) {
+                      emptySet()
                     } else {
-                      val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
-                      lease.request("chat.history", historyParams) { enqueue ->
-                        synchronized(gatewayScopeApplyLock) {
-                          if (!isCurrent()) throw GatewayRequestNotEnqueued("history owner changed")
-                          enqueue()
+                      acceptedInputRunIds(ChatOutboxScope(sessionKey, requestAgentId), _outboxItems.value) +
+                        unresolvedRepliesByRunId.keys + runIdsOwnedAtRequest
+                    }
+                  val historyJson =
+                    requestInputHistory(historyParams, inputRunIds) { params ->
+                      if (transcriptOwner == null) {
+                        requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params)
+                      } else {
+                        val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
+                        lease.request("chat.history", params) { enqueue ->
+                          synchronized(gatewayScopeApplyLock) {
+                            if (!isCurrent()) throw GatewayRequestNotEnqueued("history owner changed")
+                            enqueue()
+                          }
                         }
                       }
                     }
@@ -6396,11 +6407,10 @@ class ChatController internal constructor(
           val previousState = commandOutbox.branchState(flushScope.gatewayId, branchScope) ?: continue
           if (previousState.switchPendingSinceMs != null) continue
           val historyJson =
-            requestGatewayBound(
-              flushScope.gatewayId,
-              "chat.history",
-              sessionRequestParams(branchScope.sessionKey, branchScope.ownerAgentId).toString(),
-            )
+            requestInputHistory(
+              sessionRequestParams(branchScope.sessionKey, branchScope.ownerAgentId),
+              acceptedInputRunIds(branchScope, rows),
+            ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
           val history = parseHistory(historyJson, sessionKey = branchScope.sessionKey, previousMessages = emptyList())
           // Record continuity before retiring the only send that can prove an empty root's
           // first append. Otherwise the next refresh can park its queued successors.
@@ -8465,6 +8475,35 @@ class ChatController internal constructor(
     return restored(pages.asReversed().flatten(), page)
   }
 
+  private fun acceptedInputRunIds(
+    scope: ChatOutboxScope,
+    rows: List<ChatOutboxItem>,
+  ): Set<String> =
+    rows.mapNotNullTo(mutableSetOf()) { row ->
+      if (row.status == ChatOutboxStatus.Accepted && row.outboxScope() == scope) acknowledgedRunIdByRowId[row.id] ?: row.id else null
+    }
+
+  private suspend fun requestInputHistory(
+    params: JsonObject,
+    inputRunIds: Set<String>,
+    request: suspend (String) -> String,
+  ): String {
+    val ids = inputRunIds.filter { it.length in 1..CHAT_INPUT_RUN_ID_MAX_CHARS }.take(CHAT_INPUT_RECEIPT_MAX_RUN_IDS)
+    if (ids.isEmpty()) return request(params.toString())
+    val withReceipts = JsonObject(params + ("inputRunIds" to JsonArray(ids.map(::JsonPrimitive))))
+    return try {
+      request(withReceipts.toString())
+    } catch (err: GatewayRequestRejected) {
+      if (
+        err.gatewayError.code != "INVALID_REQUEST" ||
+        err.gatewayError.message != "invalid chat.history params: at root: unexpected property 'inputRunIds'"
+      ) {
+        throw err
+      }
+      request(params.toString())
+    }
+  }
+
   private fun parseHistory(
     historyJson: String,
     sessionKey: String,
@@ -8510,13 +8549,23 @@ class ChatController internal constructor(
         if (activity?.containsKey(message.entryId) == true) message.copy(activity = activity[message.entryId]) else message
       }
     val defaults = root["defaults"].asObjectOrNull()
-    val pendingInputsObject = root["pendingInputs"].asObjectOrNull()
     val pendingInputItems =
-      pendingInputsObject
+      root["pendingInputs"]
+        .asObjectOrNull()
         ?.get("items")
         .asArrayOrNull()
         .orEmpty()
         .mapNotNull { it.asObjectOrNull() }
+    val queuedInputIds =
+      pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
+        if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
+      }
+    for (element in root["inputReceipts"].asArrayOrNull().orEmpty()) {
+      val receipt = element.asObjectOrNull() ?: continue
+      if (receipt["state"].asJsonStringOrNull() == "pending" && receipt["queued"] == JsonPrimitive(true) && receipt["cancelled"] != JsonPrimitive(true)) {
+        receipt["runId"].asJsonStringOrNull()?.let(queuedInputIds::add)
+      }
+    }
     return ChatHistory(
       sessionKey = sessionKey,
       sessionId = sid,
@@ -8537,14 +8586,7 @@ class ChatController internal constructor(
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
       loadedOlder = delta && previousHistory?.loadedOlder == true,
-      pendingInputIds =
-        if (delta && pendingInputsObject == null) {
-          previousHistory?.pendingInputIds.orEmpty()
-        } else {
-          pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
-            if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
-          }
-        },
+      pendingInputIds = queuedInputIds,
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true
