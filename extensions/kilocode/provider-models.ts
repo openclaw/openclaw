@@ -1,5 +1,6 @@
 import {
   buildLiveModelProviderConfig,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelAudioInputDecision,
   readLiveModelCatalogStringField,
   readLiveModelChatCapability,
@@ -141,21 +142,35 @@ export async function discoverKilocodeModels(
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(KILOCODE_BASE_URL),
     auditContext: "kilocode.model_discovery",
     projectRows(rows: readonly unknown[]): ModelDefinitionConfig[] {
-      const models: ModelDefinitionConfig[] = [];
-      const discoveredIds = new Set<string>();
+      const byId = new Map<string, ModelDefinitionConfig>();
       for (const rawEntry of rows) {
         const id = readLiveModelCatalogStringField(rawEntry, "id");
         try {
           const entry = asGatewayModelEntry(rawEntry);
-          if (
-            !id ||
-            discoveredIds.has(id) ||
-            entry.architecture?.output_modalities?.includes("image")
-          ) {
+          if (!id || entry.architecture?.output_modalities?.includes("image")) {
             continue;
           }
           const chat = readLiveModelChatCapability(entry);
           const audioDecision = readLiveModelAudioInputDecision(entry);
+          const existing = byId.get(id);
+          if (existing) {
+            if (
+              existing.inference?.chat !== false &&
+              chat !== false &&
+              audioDecision === false &&
+              existing.inference?.audioInput !== false &&
+              isRecord(rawEntry) &&
+              readEligibleOpenAICompatibleLiveModelId(rawEntry) !== undefined
+            ) {
+              const input = existing.input.filter((modality) => modality !== "audio");
+              byId.set(id, {
+                ...existing,
+                input: input.length > 0 ? input : ["text"],
+                inference: { ...existing.inference, chat: true, audioInput: false },
+              });
+            }
+            continue;
+          }
           const inference =
             chat === false
               ? { chat: false }
@@ -164,7 +179,7 @@ export async function discoverKilocodeModels(
                 : undefined;
           const fallbackCost =
             entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
-          models.push({
+          byId.set(id, {
             id: entry.id,
             name: entry.name || entry.id,
             ...(inference ? { inference } : {}),
@@ -187,11 +202,11 @@ export async function discoverKilocodeModels(
               asPositiveSafeInteger(entry.top_provider?.max_completion_tokens) ??
               KILOCODE_DEFAULT_MAX_TOKENS,
           });
-          discoveredIds.add(id);
         } catch {}
       }
+      const models = [...byId.values()];
       for (const staticModel of models.length > 0 ? buildStaticCatalog() : []) {
-        if (!discoveredIds.has(staticModel.id)) {
+        if (!byId.has(staticModel.id)) {
           models.unshift(staticModel);
         }
       }

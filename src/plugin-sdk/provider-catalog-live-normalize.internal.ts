@@ -550,10 +550,13 @@ function buildOpenAICompatibleLiveModel(
   if (exact && metadataPolicy !== "account") {
     const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
+    const exactRouteMatches = modelTransportRoutesMatch(fallback, exact);
     const exactInput = Array.isArray(exact.input)
-      ? applyAudioInputModality(exact.input, allowExactAudio, audioDecision === false)
+      ? exactRouteMatches
+        ? applyAudioInputModality(exact.input, allowExactAudio, audioDecision === false)
+        : exact.input
       : undefined;
-    const audioDenied = chat && audioDecision === false;
+    const audioDenied = exactRouteMatches && chat && audioDecision === false;
     const inferenceChanged =
       chat !== (exact.inference?.chat ?? true) ||
       (audioDenied && exact.inference?.audioInput !== false);

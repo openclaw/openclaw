@@ -1,6 +1,7 @@
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   buildLiveModelProviderConfig,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelAudioInputDecision,
   readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -71,27 +72,43 @@ export async function discoverChutesModels(
     fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
     fallbackToAnonymousOnUnauthorized: true,
     projectRows: (rows): ModelDefinitionConfig[] => {
-      const seen = new Set<string>();
-      const models: ModelDefinitionConfig[] = [];
+      const byId = new Map<string, ModelDefinitionConfig>();
       for (const row of rows) {
         if (!row || typeof row !== "object" || Array.isArray(row)) {
           continue;
         }
         const entry = row as ChutesModelEntry;
         const id = normalizeOptionalString(entry.id) ?? "";
-        if (!id || seen.has(id)) {
+        if (!id) {
           continue;
         }
-        seen.add(id);
         const chat = readLiveModelChatCapability(entry);
         const audioDecision = readLiveModelAudioInputDecision(entry);
+        const existing = byId.get(id);
+        if (existing) {
+          if (
+            existing.inference?.chat !== false &&
+            chat !== false &&
+            audioDecision === false &&
+            existing.inference?.audioInput !== false &&
+            readEligibleOpenAICompatibleLiveModelId(entry) !== undefined
+          ) {
+            const input = existing.input.filter((modality) => modality !== "audio");
+            byId.set(id, {
+              ...existing,
+              input: input.length > 0 ? input : ["text"],
+              inference: { ...existing.inference, chat: true, audioInput: false },
+            });
+          }
+          continue;
+        }
         const inference =
           chat === false
             ? { chat: false }
             : audioDecision === false
               ? { chat: true, audioInput: false }
               : undefined;
-        models.push({
+        byId.set(id, {
           id,
           name: id,
           ...(inference ? { inference } : {}),
@@ -115,7 +132,7 @@ export async function discoverChutesModels(
           compat: { supportsUsageInStreaming: false },
         });
       }
-      return models;
+      return [...byId.values()];
     },
   });
   return provider.models;

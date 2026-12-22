@@ -411,4 +411,42 @@ it("preserves advertised audio input modalities and honors explicit audio denial
   expect(byId.get("vendor/denied-audio")?.input).toEqual(["text", "image"]);
   expect(byId.get(bundled.id)?.input).toContain("audio");
   expect(byId.get(secondBundled.id)?.input).not.toContain("audio");
+
+  const audioRow = {
+    id: "vendor/dup-omni",
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  const deniedRow = {
+    id: "vendor/dup-omni",
+    capabilities: { audio_input: { supported: false } },
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [audioRow, deniedRow],
+    [deniedRow, audioRow],
+  ]) {
+    stubModels([
+      ...pair,
+      {
+        id: "vendor/dup-ignored",
+        architecture: { input_modalities: ["text", "audio"] },
+        providers: [{ context_length: 64000 }],
+      },
+      {
+        id: "vendor/dup-ignored",
+        active: false,
+        capabilities: { audio_input: { supported: false } },
+      },
+      {
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
+      },
+    ]);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    const map = new Map(discovered.map((model) => [model.id, model]));
+    expect(map.get("vendor/dup-omni")?.input).toEqual(["text"]);
+    expect(map.get("vendor/dup-omni")?.inference).toMatchObject({ chat: true, audioInput: false });
+    expect(map.get("vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
+  }
 });

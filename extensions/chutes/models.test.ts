@@ -151,4 +151,33 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     ["vendor/denied-audio", ["text", "image"], { chat: true, audioInput: false }],
     ["vendor/transcribe-only", ["text"], { chat: false }],
   ]);
+
+  const audioRow = { id: "vendor/dup-omni", input_modalities: ["text", "image", "audio"] };
+  const deniedRow = {
+    id: "vendor/dup-omni",
+    capabilities: { audio_input: { supported: false } },
+  };
+  for (const pair of [
+    [audioRow, deniedRow],
+    [deniedRow, audioRow],
+  ]) {
+    clearLiveCatalogCacheForTests();
+    const dupModels = await discoverRows([
+      ...pair,
+      { id: "vendor/dup-ignored", input_modalities: ["text", "audio"] },
+      {
+        id: "vendor/dup-ignored",
+        active: false,
+        capabilities: { audio_input: { supported: false } },
+      },
+      {
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
+      },
+    ]);
+    const byId = new Map(dupModels.map((model) => [model.id, model]));
+    expect(byId.get("vendor/dup-omni")?.input).not.toContain("audio");
+    expect(byId.get("vendor/dup-omni")?.inference).toEqual({ chat: true, audioInput: false });
+    expect(byId.get("vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
+  }
 });

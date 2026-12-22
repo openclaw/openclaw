@@ -193,4 +193,44 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
     input: ["text"],
     inference: { chat: false },
   });
+
+  const audioRow = {
+    ...chatModel,
+    id: "vendor/dup-omni",
+    architecture: { input_modalities: ["text", "image", "audio"] },
+  };
+  const deniedRow = {
+    ...chatModel,
+    id: "vendor/dup-omni",
+    capabilities: { audio_input: { supported: false } },
+  };
+  for (const pair of [
+    [audioRow, deniedRow],
+    [deniedRow, audioRow],
+  ]) {
+    const dupModels = await discoverModels([
+      ...pair,
+      {
+        ...chatModel,
+        id: "vendor/dup-ignored",
+        architecture: { input_modalities: ["text", "audio"] },
+      },
+      {
+        ...chatModel,
+        id: "vendor/dup-ignored",
+        active: false,
+        capabilities: { audio_input: { supported: false } },
+      },
+      {
+        ...chatModel,
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
+      },
+    ]);
+    expect(modelById(dupModels, "vendor/dup-omni")).toMatchObject({
+      input: ["text", "image"],
+      inference: { chat: true, audioInput: false },
+    });
+    expect(modelById(dupModels, "vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
+  }
 });

@@ -166,6 +166,28 @@ describe("live model catalog primitive fields", () => {
     expect(exactModalityDenied?.input).toEqual(["text", "image"]);
     expect(exactModalityDenied?.inference).toEqual({ chat: true, audioInput: false });
 
+    const [crossEndpointPreserved] = buildOpenAICompatibleLiveModels(
+      [{ id: "bifrost/audio-model", input_modalities: ["text"] }],
+      {
+        api: "openai-completions",
+        baseUrl: "https://a.example/v1",
+        models: [
+          {
+            id: "bifrost/audio-model",
+            name: "Bifrost Audio",
+            baseUrl: "https://b.example/v1",
+            reasoning: false,
+            input: ["text", "audio"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+    );
+    expect(crossEndpointPreserved?.input).toEqual(["text", "audio"]);
+    expect(crossEndpointPreserved?.inference?.audioInput).toBeUndefined();
+
     const peerConflicted = buildOpenAICompatibleLiveModels(
       [
         {

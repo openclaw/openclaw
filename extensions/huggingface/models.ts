@@ -4,8 +4,10 @@ import {
   buildLiveModelProviderConfig,
   buildOpenAICompatibleLiveModels,
   readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelAudioInputDecision,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  readLiveModelChatCapability,
   resolveOpenAICompatibleModelDefaults,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -43,6 +45,10 @@ type HFModelEntry = {
   display_name?: string;
   architecture?: {
     input_modalities?: string[];
+  };
+  inference?: {
+    chat?: boolean;
+    audioInput?: boolean;
   };
   reasoning?: unknown;
   providers?: Array<{
@@ -162,12 +168,26 @@ export async function discoverHuggingfaceModels(
         const first = selected.get(id);
         if (!first) {
           selected.set(id, entry);
-        } else if (
-          readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
-          readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
-        ) {
-          // Keep the router's first metadata, but never choose a size class by row order.
-          selected.set(id, { ...first, parameterCount: undefined });
+        } else {
+          let next = first;
+          if (
+            readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
+            readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
+          ) {
+            // Keep the router's first metadata, but never choose a size class by row order.
+            next = { ...next, parameterCount: undefined };
+          }
+          if (
+            readLiveModelChatCapability(first) !== false &&
+            readLiveModelChatCapability(entry) !== false &&
+            readLiveModelAudioInputDecision(entry) === false &&
+            readLiveModelAudioInputDecision(next) !== false
+          ) {
+            next = { ...next, inference: { ...next.inference, audioInput: false } };
+          }
+          if (next !== first) {
+            selected.set(id, next);
+          }
         }
       }
       // Only bundled IDs have trusted defaults. Classify the selected listing

@@ -1,8 +1,10 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import {
   applyAudioInputModality,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelAudioInputDecision,
   readLiveModelChatCapability,
   projectUpstreamProviderCatalogModel,
@@ -86,14 +88,36 @@ export function projectProviderCatalogSnapshotRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
 ): ProjectedUpstreamProviderCatalogModel[] {
-  const seen = new Set<string>();
-  const models: ProjectedUpstreamProviderCatalogModel[] = [];
+  const byId = new Map<string, ProjectedUpstreamProviderCatalogModel>();
   for (const row of rows) {
     const id = readLiveModelCatalogId(row)?.toLowerCase();
-    if (!id || seen.has(id)) {
+    if (!id) {
       continue;
     }
-    seen.add(id);
+    const existing = byId.get(id);
+    if (existing) {
+      const record = asOptionalRecord(row);
+      if (
+        record &&
+        existing.inference?.chat !== false &&
+        readLiveModelChatCapability(record) !== false &&
+        readLiveModelAudioInputDecision(record) === false &&
+        existing.inference?.audioInput !== false &&
+        readEligibleOpenAICompatibleLiveModelId(record) !== undefined
+      ) {
+        const nextInput = applyAudioInputModality(existing.input, false, true);
+        byId.set(id, {
+          ...existing,
+          ...(nextInput !== existing.input ? { input: nextInput } : {}),
+          inference: {
+            ...existing.inference,
+            chat: existing.inference?.chat ?? true,
+            audioInput: false,
+          },
+        });
+      }
+      continue;
+    }
     const entry = snapshot.get(id);
     if (entry && !entry.status) {
       const chat = readLiveModelChatCapability(row);
@@ -125,7 +149,8 @@ export function projectProviderCatalogSnapshotRows(
               chat: effectiveChat,
               audioInput: false,
             };
-      models.push(
+      byId.set(
+        id,
         !inferenceChanged && nextInput === entry.model.input
           ? entry.model
           : {
@@ -136,7 +161,7 @@ export function projectProviderCatalogSnapshotRows(
       );
     }
   }
-  return models;
+  return [...byId.values()];
 }
 
 export function listProviderCatalogSnapshotEntries(
