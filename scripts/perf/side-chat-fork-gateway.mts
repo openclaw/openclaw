@@ -91,7 +91,7 @@ function* parentEvents(turns: number, resultBytes: number) {
   }
 }
 
-async function seed(stateDir: string) {
+async function seedParent(stateDir: string) {
   const { resolveOpenClawAgentSqlitePath, runOpenClawAgentWriteTransaction } =
     await import("../../src/state/openclaw-agent-db.ts");
   const { replaceSessionEntry } =
@@ -141,7 +141,7 @@ async function seed(stateDir: string) {
 }
 
 if (values["seed-state"]) {
-  await seed(path.resolve(values["seed-state"]));
+  await seedParent(path.resolve(values["seed-state"]));
   process.exit(0);
 }
 
@@ -293,13 +293,23 @@ assert(parentMarker?.includes("\n"), "The parent marker must keep its stored for
 const storedPayloadReused = samples.map((sample) => markerText(sample.sessionId) === parentMarker);
 database.close();
 
-const holds = readFileSync(logPath, "utf8")
-  .split("\n")
+const gatewayLog = readFileSync(logPath, "utf8").split("\n");
+const holds = gatewayLog
   .filter((line) => line.includes("slow SQLite transaction hold"))
   .flatMap((line) => {
-    const elapsed = /"elapsedMs":(\d+(?:\.\d+)?)/.exec(line)?.[1];
-    const label = /"operationLabel":"([^"]+)"/.exec(line)?.[1];
-    return elapsed ? [{ label: label ?? "unknown", elapsedMs: Math.round(Number(elapsed)) }] : [];
+    const elapsed = /\belapsedMs=(\d+)/.exec(line)?.[1];
+    const operation = /\boperation=(\S+)/.exec(line)?.[1];
+    return elapsed ? [{ operation: operation ?? "unknown", elapsedMs: Number(elapsed) }] : [];
+  });
+const createPhases = gatewayLog
+  .filter((line) => line.includes("slow session create"))
+  .flatMap((line) => {
+    const phases = /\bphaseDurationsMs=(\{[^}]*\})/.exec(line)?.[1];
+    if (!phases) {
+      return [];
+    }
+    const parsed = JSON.parse(phases) as Record<string, number>;
+    return [Object.fromEntries(Object.entries(parsed).filter(([, ms]) => ms >= 100))];
   });
 const measured = samples.slice(1);
 const result = {
@@ -311,9 +321,11 @@ const result = {
   warmupLatencyMs: samples[0]?.latencyMs,
   storedPayloadReused,
   slowHolds: holds,
+  createPhases,
 };
 const text = `${JSON.stringify(result, null, 2)}\n`;
 if (values.output) {
   writeFileSync(values.output, text);
+  writeFileSync(`${values.output}.gateway.log`, readFileSync(logPath));
 }
 process.stdout.write(text);

@@ -14,6 +14,7 @@ import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptVisibleMessageDeltaLimits,
 } from "./session-accessor.sqlite-contract.js";
+import type { SqliteParentForkCopyPlanInput } from "./session-accessor.sqlite-parent-plan.js";
 import type {
   ResolvedTranscriptReadScope,
   ResolvedTranscriptScope,
@@ -172,6 +173,15 @@ export type SessionTranscriptLatestAssistantWorkerInput = Omit<
   kind: "transcript-latest-assistant";
   resolved: ResolvedTranscriptReadScope;
   admission?: UserTurnTranscriptAdmissionReceipt;
+};
+
+export type SessionParentForkCopyPlanWorkerInput = Omit<
+  SessionTranscriptWatermarkWorkerInput,
+  "kind"
+> & {
+  kind: "parent-fork-copy-plan";
+  resolved: ResolvedTranscriptReadScope;
+  plan: SqliteParentForkCopyPlanInput;
 };
 
 export type SessionMemoryCaptureWorkerInput = Omit<

@@ -167,6 +167,11 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "transcript-latest-assistant", ...input }),
     (value) => value.result,
   ),
+  readParentForkCopyPlan: reader(
+    "parent-fork-copy-plan",
+    (input) => ({ kind: "parent-fork-copy-plan", ...input }),
+    (value) => value.result,
+  ),
   readVisibleDelta: reader(
     "transcript-visible-delta",
     (input) => ({ kind: "transcript-visible-delta", ...input }),

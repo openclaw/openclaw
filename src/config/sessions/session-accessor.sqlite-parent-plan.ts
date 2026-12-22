@@ -134,7 +134,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
 }
 
 export function planSqliteParentForkSource(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   forkFrom?: "last-completed",
 ) {
@@ -157,7 +157,7 @@ export function planSqliteParentForkSource(
 }
 
 export function hydrateSqliteParentForkEvent(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   planned: TranscriptEvent,
 ): TranscriptEvent {
@@ -221,7 +221,7 @@ function toInheritedRow(entry: TranscriptEvent): ParentForkInheritedRow {
 }
 
 export function planSqliteParentForkCopy(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   input: SqliteParentForkCopyPlanInput,
 ): SqliteParentForkCopyPlan {
   if (isPostgresSqlConnection(database.db)) {

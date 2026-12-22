@@ -10,10 +10,6 @@ import { toAgentExecutionConstraints } from "../../state/openclaw-agent-executio
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { forkCliSessionBindings } from "./cli-session-binding.js";
 import { createSessionIdentityResultPublisher } from "./session-accessor.sqlite-identity.js";
-import type {
-  SqliteParentForkCopyPlan,
-  SqliteParentForkCopyPlanInput,
-} from "./session-accessor.sqlite-parent-plan.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
   formatLegacySqliteSessionMarkerForScope,
@@ -40,14 +36,7 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 type ForkStoreScope = { agentId?: string; sessionKey: string; storePath: string };
 type ForkOwner = Pick<
   Awaited<ReturnType<typeof captureForkWorker>>,
-  | "scope"
-  | "database"
-  | "assertCurrent"
-  | "prepareEntry"
-  | "readSource"
-  | "planCopy"
-  | "restore"
-  | "commit"
+  "scope" | "database" | "assertCurrent" | "prepareEntry" | "readSource" | "restore" | "commit"
 >;
 type ForkDiscoveryOwner = Parameters<Parameters<typeof withSessionStoreTarget>[1]>[1];
 
@@ -237,16 +226,6 @@ async function captureForkWorker(
           }),
         );
       }),
-    planCopy: (input: SqliteParentForkCopyPlanInput) =>
-      read(async (reader, source) => {
-        await reader.prepare(source);
-        return reader.runExisting(source, (worker) =>
-          executeSessionForkOperation(worker, database.agentId, {
-            type: "session.parentFork.copyPlan",
-            input,
-          }),
-        );
-      }),
     restore: (sessionId: string) =>
       restoreSessionColdTranscript(
         { ...scope, storePath: database.path, sessionId },
@@ -383,38 +362,6 @@ export async function forkParentTranscriptInWorker(params: ForkSessionFromParent
         throw new Error("Parent transcript fork returned an entry-only result");
       }
       return result;
-    },
-  );
-}
-
-export async function planParentForkCopyInWorker(
-  params: ForkSessionFromParentTranscriptParams,
-  input: SqliteParentForkCopyPlanInput,
-): Promise<SqliteParentForkCopyPlan> {
-  const planned = structuredClone(input);
-  return withForkWorkers(
-    {
-      source: {
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        storePath: params.storePath,
-      },
-      target: params.targetStorePath
-        ? { sessionKey: params.sessionKey, storePath: params.targetStorePath }
-        : undefined,
-    },
-    params.commitGuard,
-    async (source, target) => {
-      if (
-        target &&
-        (target.scope.agentId !== source.scope.agentId ||
-          target.database.path !== source.database.path)
-      ) {
-        return { status: "unsupported" as const };
-      }
-      const plan = await source.planCopy(planned);
-      source.assertCurrent();
-      return plan ?? { status: "unsupported" as const };
     },
   );
 }

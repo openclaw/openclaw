@@ -58,6 +58,7 @@ import type {
   LifecycleArtifactCleanupWorkerResult,
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
+import type { SqliteParentForkCopyPlan } from "./session-accessor.sqlite-parent-plan.js";
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-helpers.js";
 import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
@@ -179,6 +180,7 @@ import type {
   SessionTranscriptMessagePresenceWorkerInput,
   SessionTranscriptDeltaWorkerInput,
   SessionTranscriptLatestAssistantWorkerInput,
+  SessionParentForkCopyPlanWorkerInput,
   SessionMemoryCaptureWorkerInput,
   SessionProgressCardWorkerInput,
   VoiceSessionsWorkerInput,
@@ -387,6 +389,7 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptMessagePresenceWorkerInput
   | SessionTranscriptDeltaWorkerInput
   | SessionTranscriptLatestAssistantWorkerInput
+  | SessionParentForkCopyPlanWorkerInput
   | SessionMemoryCaptureWorkerInput
   | SessionTranscriptAnchorsWorkerInput
   | SessionActivitySummarySourceWorkerInput
@@ -485,6 +488,10 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "transcript-latest-assistant": {
       kind: "transcript-latest-assistant";
       result: LatestTranscriptAssistantText | undefined;
+    };
+    "parent-fork-copy-plan": {
+      kind: "parent-fork-copy-plan";
+      result: SqliteParentForkCopyPlan;
     };
     "session-memory-capture": { kind: "session-memory-capture"; result: SessionMemoryTranscript };
     "board-snapshot": {
@@ -661,6 +668,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readVisibleDelta: CancellableSessionHistoryReader<"transcript-visible-delta", "result">;
     readReplayGroups: CancellableSessionHistoryReader<"transcript-replay-groups", "result">;
     readLatestAssistant: CancellableSessionHistoryReader<"transcript-latest-assistant", "result">;
+    readParentForkCopyPlan: CancellableSessionHistoryReader<"parent-fork-copy-plan", "result">;
     readSessionMemoryCapture: CancellableSessionHistoryReader<"session-memory-capture", "result">;
     readBoardSnapshot: SessionHistoryReader<"board-snapshot", "value">;
     readBoardWidgetDocument: SessionHistoryReader<"board-widget-document", "value">;

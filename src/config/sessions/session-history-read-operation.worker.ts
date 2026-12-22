@@ -125,6 +125,16 @@ async function prepareHistoryRead(
       );
       return () => ({ kind: request.kind, result: read() });
     }
+    case "parent-fork-copy-plan": {
+      const { planSqliteParentForkCopy } = await import("./session-accessor.sqlite-parent-plan.js");
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.scope.env },
+        (database) => planSqliteParentForkCopy(database, request.plan),
+        () => ({ status: "unsupported" as const }),
+        { snapshot: true },
+      );
+      return () => ({ kind: request.kind, result: read() });
+    }
     case "transcript-raw-delta": {
       const { readTranscriptRawDeltaInDatabase } =
         await import("./session-accessor.sqlite-delta.js");

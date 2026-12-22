@@ -303,7 +303,6 @@ const coreCommands = new Set([
   "session.metadata.mutation",
   "session.nativeBindings.delete",
   "session.parentFork.commit",
-  "session.parentFork.copyPlan",
   "session.parentFork.prepare",
   "session.parentFork.source",
   "session.pendingInputs.mutate",
