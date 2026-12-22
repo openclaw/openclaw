@@ -12,6 +12,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../state/user-channel-identities.js";
+import {
   ensureOpenClawIdUserProfile,
   linkOpenClawIdUserProfile,
 } from "../state/user-profile-openclaw-id.worker.js";
@@ -436,6 +440,13 @@ it("stops role-only session turns once a person's only sign-in has ended", () =>
       await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
       setOpenClawIdOwnerAccountResolver(() => "acct");
       expect(await turn()).toEqual(["operator.write"]);
+      setOpenClawIdOwnerAccountResolver(undefined);
+
+      const channel = { channelId: "telegram", accountId: "default", senderId: "42" };
+      linkUserChannelIdentity(id, channel);
+      expect(await turn()).toEqual(["operator.write"]);
+      unlinkUserChannelIdentity(id, channel);
+      await expect(turn()).rejects.toMatchObject({ refusal: "sign-in-ended" });
     } finally {
       setOpenClawIdMemberAccountLookup(undefined);
       setOpenClawIdOwnerAccountResolver(undefined);

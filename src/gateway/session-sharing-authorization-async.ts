@@ -18,9 +18,7 @@ import {
   releaseSessionSourceAuthorities,
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
@@ -33,19 +31,13 @@ import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.j
 import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
-import { resolveOpenClawIdOwnerAccount } from "./openclaw-id/owner-account.js";
-import {
-  isOpenClawIdMembershipReady,
-  isOpenClawIdProfileMember,
-  prepareOpenClawIdTunnelPrincipalLookup,
-} from "./openclaw-id/tunnel-principal.js";
 import {
   admitSessionPrincipalScope,
+  assertOpenClawIdAccessRemains,
   decideOperatorAdmission,
   prepareOperatorAdmission,
   refuseSessionPrincipalAccess,
 } from "./operator-admission.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
@@ -159,33 +151,6 @@ export async function prepareSessionSystemTurnAuthority(
   return profileId
     ? prepareSessionPrincipalRunAuthority({ ...params, profileId, sessionPrincipal: true })
     : undefined;
-}
-
-/** A role alone must not outlive OpenClaw ID access that was the person's only way in. */
-async function assertOpenClawIdAccessRemains(
-  identity: PreparedUserProfileIdentity,
-  config: OpenClawConfig,
-): Promise<void> {
-  const { profile } = identity.readCurrentFacts();
-  const accounts = profile.openclawIdAccountIds;
-  if (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity) {
-    return;
-  }
-  if (config.gateway?.openclawId?.enabled) {
-    await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
-      throw new GatewayOperatorAccessUnavailableError();
-    });
-    if (!isOpenClawIdMembershipReady()) {
-      throw new GatewayOperatorAccessUnavailableError();
-    }
-  }
-  const ownerAccount = resolveOpenClawIdOwnerAccount();
-  if (
-    !isOpenClawIdProfileMember(accounts) &&
-    (ownerAccount === undefined || !accounts.includes(ownerAccount))
-  ) {
-    throw new OperatorRefusalError("sign-in-ended");
-  }
 }
 
 export async function prepareSessionPrincipalRunAuthority(

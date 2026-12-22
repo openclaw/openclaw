@@ -211,6 +211,8 @@ export function setUserProfileEmailBinding(
   }
 }
 
+export const CHANNEL_IDENTITY_PROVIDER = "channel.identity";
+
 export const userProfileDisplaySelection = [
   "id",
   "display_name",
@@ -265,6 +267,7 @@ export function selectProfileDisplayEntries(db: EngineConnection, ids?: string[]
                 .where("provider", "not in", [
                   openClawIdProfileProvider,
                   openClawIdInvitePlaceholderProvider,
+                  CHANNEL_IDENTITY_PROVIDER,
                 ])
                 .whereRef("profile_id", "=", "user_profiles.id"),
             )
