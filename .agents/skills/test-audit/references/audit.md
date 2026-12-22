@@ -22,7 +22,14 @@ contract. Audit existing matches:
 
 ## Retention bar
 
-Keep source checks only as the cheapest independent guard of user-facing keys, bytes or paths. Reproduce baseline failures and repair the owner rather than deleting the test.
+Keep independent API, SDK, protocol, config, migration, storage, security,
+platform, default, prompt-byte, generated-language, package, release,
+architecture and observable ordering contracts. Slow or static alone doesn’t
+justify removal.
+
+Keep source checks only as the cheapest independent guard of user-facing keys,
+bytes or paths. They must survive identifier-only refactors. Reproduce baseline
+failures and repair the owner rather than deleting the test.
 
 ## Candidate evidence
 

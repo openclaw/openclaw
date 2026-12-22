@@ -31,7 +31,7 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 ## Proof and delivery
 
 - Testing: follow [OpenClaw testing](.agents/skills/openclaw-testing/SKILL.md) for regression selection and verification. Report results and gaps in the PR. Never mask failures.
-- Test review: assess fixture cost separately from coverage. When setup is excessive, identify the fault and a cheaper way to catch it. Size alone isn’t a finding. Before removing coverage, follow [test audit](.agents/skills/test-audit/SKILL.md).
+- Test fixtures: use the least setup that still exposes the fault. A useful assertion can have an expensive fixture. Prefer an existing helper when it preserves the same behavior. For removals, follow [test audit](.agents/skills/test-audit/SKILL.md).
 - Docs only: docs sanity and `git diff --check`.
 - For visual changes, inspect sanitized before/after screenshots, share in chat and embed in the PR before completion or merge ([media](.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate)).
 - [Simplify](contributing/reference/pull-request-review-flow.md#simplification-before-publication) before a PR or large repair push. Follow [CONTRIBUTING](CONTRIBUTING.md), the PR template and [one review route](contributing/reference/pull-request-review-flow.md). Stage only intended files. Use Conventional Commits and verified human credit, no agent trailers. Team credit requires consent and a backlink. Check mergeability before integrating main; rerun affected checks after changes.

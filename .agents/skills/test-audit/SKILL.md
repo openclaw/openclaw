@@ -17,10 +17,7 @@ Check names and negative controls. Reject circular expectations, mocks that supp
 
 ## Retention bar
 
-- Keep independent API, SDK, protocol, config, migration, storage, security, platform, default, prompt-byte, generated-language, package, release, architecture and ordering contracts. Slow or static alone doesn’t justify removal.
-- Source inspection must survive identifier-only refactors and guard independent
-  user-facing contract.
-- Baseline failures may be bugs to repair, not tests to delete.
+Apply the [independent contract checks](references/audit.md#retention-bar) before removing coverage.
 
 ## Audit and validation
 
