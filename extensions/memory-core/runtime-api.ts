@@ -15,15 +15,16 @@ type SessionCorpus = typeof import("./src/memory/manager-session-corpus.js");
 
 export const listMemorySessionCorpusEntries: SessionCorpus["listMemorySessionCorpusEntries"] =
   async (params) => {
-    const { listMemorySessionCorpusEntries } =
+    const { listMemorySessionCorpusEntries: listEntries } =
       await import("./src/memory/manager-session-corpus.js");
-    return listMemorySessionCorpusEntries(params);
+    return listEntries(params);
   };
 
 export const readMemorySessionSource: SessionCorpus["readMemorySessionSource"] = async (
   params,
   onPage,
 ) => {
-  const { readMemorySessionSource } = await import("./src/memory/manager-session-corpus.js");
-  return readMemorySessionSource(params, onPage);
+  const { readMemorySessionSource: readSource } =
+    await import("./src/memory/manager-session-corpus.js");
+  return readSource(params, onPage);
 };
