@@ -664,12 +664,15 @@ it("advertises storeFields and enforces host excerpt verification and contradict
   expect((await provider.search({ query })).hits).toHaveLength(2);
   const recall = (message: string) => provider.candidates!({ kind: "trigger", message });
   expect((await recall(query)).hits).toMatchObject([{ excerpt: "I prefer concise replies." }]);
-  const belief = "I believe roses will bloom in spring.";
+  const belief = "I believe roses will bloom in spring. The gardener visits on Tuesday.";
   const saved = await f.service.remember(
     {
       attribution: "Owner",
       excerpt: belief,
-      items: [{ kind: "belief", origin: "user_belief", text: belief }],
+      items: [
+        { kind: "belief", origin: "user_belief", text: "I believe roses will bloom in spring." },
+        { kind: "fact", text: "The gardener visits on Tuesday." },
+      ],
     },
     {
       ...f.tool,
@@ -679,8 +682,18 @@ it("advertises storeFields and enforces host excerpt verification and contradict
       },
     },
   );
-  await f.recall({ id: saved.items[0]!.id! }, { summary: "My garden", triggers: ["roses"] });
-  expect((await recall("roses")).hits).toMatchObject([{ excerpt: belief }]);
+  await f.recall(
+    { id: saved.items[0]!.id! },
+    { summary: "My garden", triggers: ["roses"], projects: ["garden"] },
+  );
+  expect((await recall("roses")).hits).toMatchObject([
+    { excerpt: belief, automaticRecall: { projectKeys: ["garden"] } },
+  ]);
+  await f.service.withdraw(
+    { ...f.fence(await f.current(saved.items[1]!.id!)), reason: "Schedule changed" },
+    f.tool,
+  );
+  expect((await recall("roses")).hits).toHaveLength(0);
   const id = imported.items[0]!.id;
   const current = await f.current(id);
   const fences = (await f.service.grep({ query: "handbook" }, f.tool)).writeFences!;

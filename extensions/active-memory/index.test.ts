@@ -727,10 +727,10 @@ describe("active-memory plugin", () => {
     hoisted.memoryCapability.recallToolNames = ["memory_search"];
     registerPluginConfig({ mode: "escalate" });
     const candidates = async () => ({
-      hits: ["Bluebells", "Marigolds"].map((excerpt) => ({
+      hits: ["Orchids", "Azalea".repeat(50), "Bluebells", "Marigolds"].map((excerpt) => ({
         excerpt,
         reference: { providerId: "memory-core", id: `record-${excerpt.toLowerCase()}` },
-        automaticRecall: { eligible: true },
+        automaticRecall: { eligible: true, projectKeys: excerpt === "Orchids" ? ["other"] : [] },
       })),
     });
     const lookup = {

@@ -260,8 +260,11 @@ export async function selectMessageRecall(params: {
   context: MemoryCallerContext;
   message: string;
   maxChars: number;
+  activeProjectKeys?: string[];
 }) {
   const { cfg, agentId, context } = params;
+  let remaining = Math.min(params.maxChars, MAX_TRIGGER_CONTEXT_CHARS);
+  const lineFor = (hit: MemorySearchHit) => `[${hit.reference.id}] ${hit.excerpt}`;
   const message = truncateUtf16Safe(params.message, 1500);
   context.assertCurrent();
   const { provider } = await getActiveMemoryProvider({ cfg, agentId, context });
@@ -271,7 +274,12 @@ export async function selectMessageRecall(params: {
   let hits: MemorySearchHit[];
   try {
     const candidates = await provider.candidates?.({ kind: "trigger", message, limit: 10 });
-    hits = candidates?.hits.filter((hit) => hit.automaticRecall?.eligible) ?? [];
+    hits =
+      candidates?.hits.filter(
+        (hit) =>
+          isPromotedTrustedMemoryEntry(hit, params.activeProjectKeys) &&
+          lineFor(hit).length <= remaining,
+      ) ?? [];
   } finally {
     await provider.close();
   }
@@ -305,13 +313,12 @@ export async function selectMessageRecall(params: {
   }
   const selected = new Set(text.split(",").map(Number));
   const lines: string[] = [];
-  let remaining = Math.min(params.maxChars, MAX_TRIGGER_CONTEXT_CHARS);
   for (const index of selected) {
     const hit = hits[index - 1];
     if (!hit) {
       return undefined;
     }
-    const line = `[${hit.reference.id}] ${hit.excerpt}`;
+    const line = lineFor(hit);
     if (line.length <= remaining) {
       lines.push(line);
       remaining -= line.length + 1;

@@ -439,6 +439,7 @@ export default definePluginEntry({
                 agentId: effectiveAgentId,
                 context: laneOneSource.context,
                 message: currentUserMessage,
+                activeProjectKeys: ctx.activeProjectKeys,
                 maxChars: invocationConfig.maxSummaryChars,
               });
               return publishPrependContext([result]);

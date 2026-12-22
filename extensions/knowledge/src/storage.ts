@@ -207,6 +207,22 @@ export class KnowledgeStorage extends StorageConversations {
             r[verifiedMessageHash] === r.hash,
         );
       const byId = new Map(records.map((r) => [r.id, r]));
+      const blocked = new Set<string>();
+      const projects = new Map<string, Set<string>>();
+      for (const record of data.records) {
+        if (record.kind !== "claim") {
+          continue;
+        }
+        for (const evidence of record.metadata.evidence ?? []) {
+          if (!byId.has(record.id)) {
+            blocked.add(evidence.path);
+          }
+          const keys = data.recall.get(record.id)?.projects;
+          if (keys?.length) {
+            projects.set(evidence.path, new Set([...(projects.get(evidence.path) ?? []), ...keys]));
+          }
+        }
+      }
       const matches = keywordCandidates(
         input.query,
         records.map(({ id, body }) => ({ entry: { id, label: "", line: "" }, body })),
@@ -218,7 +234,7 @@ export class KnowledgeStorage extends StorageConversations {
       const hits = matches.flatMap(({ id }) => {
         const record = byId.get(id)!;
         const evidence = record.metadata.evidence?.[0];
-        if (!evidence || seen.has(evidence.sha256)) {
+        if (!evidence || blocked.has(evidence.path) || seen.has(evidence.sha256)) {
           return [];
         }
         const quote = inspector.inspect(evidence, 700);
@@ -226,7 +242,15 @@ export class KnowledgeStorage extends StorageConversations {
           return [];
         }
         seen.add(evidence.sha256);
-        return [{ id, hash: record.hash, revision: record.revision, excerpt: quote.excerpt }];
+        return [
+          {
+            id,
+            hash: record.hash,
+            revision: record.revision,
+            excerpt: quote.excerpt,
+            projectKeys: [...(projects.get(evidence.path) ?? [])],
+          },
+        ];
       });
       access.assertCurrent();
       return hits;

@@ -493,7 +493,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     hits: records.map((r) => ({
                       reference: reference(r, runtime.vaultId),
                       excerpt: r.excerpt,
-                      automaticRecall: { eligible: true },
+                      automaticRecall: { eligible: true, projectKeys: r.projectKeys },
                     })),
                   };
                 }
