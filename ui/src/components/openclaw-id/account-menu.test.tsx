@@ -623,6 +623,7 @@ describe("approved OpenClaw ID account menu", () => {
       client: { request } as unknown as GatewayBrowserClient,
       basePath: "",
     });
+    await vi.dynamicImportSettled();
     await vi.waitFor(() =>
       expect(request).toHaveBeenLastCalledWith("openclawId.authority", {
         action: "publish",
