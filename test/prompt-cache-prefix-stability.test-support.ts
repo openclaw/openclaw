@@ -145,7 +145,6 @@ export function usePrefixStabilityJourney() {
         ) {
           return {
             tool: "exec",
-            // Structured output keeps the intended pressure instead of folding repeated log lines.
             args: {
               command: `node -e 'console.log(JSON.stringify({chunk:"overflow-chunk-${chunk + 1}",padding:"x".repeat(${OVERFLOW_CHUNK_CHARS})}))'`,
             },
