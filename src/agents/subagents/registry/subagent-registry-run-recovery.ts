@@ -1,5 +1,5 @@
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -427,7 +427,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
       : undefined;
     const newTaskSource = preserveCompletedRun
-      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? {
+      ? (captureOrdinaryOperatorRecoverySource(authority?.operatorAuthority) ?? {
           kind: "unavailable" as const,
           reason: "no-source" as const,
         })

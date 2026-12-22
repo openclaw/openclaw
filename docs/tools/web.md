@@ -54,6 +54,8 @@ chosen agent and model: native search, a managed provider, disabled, or unavaila
 When no managed provider is configured, `web_search` is left out of the agent's tools, and turns
 without native search get a short setup hint instead.
 
+When you install a plugin from a chat card, OpenClaw selects its only ready search provider if search is enabled and the current model has no search route. It keeps existing selections, native search, and disabled settings. Check **Settings → Search** to see what changed.
+
 ## Choosing a provider
 
 Each guide covers authentication and options.
