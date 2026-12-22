@@ -384,6 +384,8 @@ describe("mutable file operand binding", () => {
     ["sed", "-e '1p' -f rules.sed", "rules.sed"],
     ["sed", "-e '1p' -f rules.sed ' input.txt '", "rules.sed"],
     ["sed", "-e '1p' -f rules.sed input.txt", "rules.sed"],
+    ["gawk", "-e 1 -f rules.awk ' input.txt '", "rules.awk"],
+    ["gawk", "-e 1 -f rules.awk input.txt", "rules.awk"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename) => {
     await withTempDir("approval-options-", async (cwd) => {
@@ -401,6 +403,36 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd, false);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "binds the home or literal program selected by a file option",
+    async () => {
+      await withTempDir("approval-program-", async (cwd) => {
+        const home = path.join(cwd, "home");
+        const literal = path.join(cwd, "~");
+        await fsp.mkdir(home);
+        await fsp.mkdir(literal);
+        await fsp.writeFile(path.join(cwd, "sed"), "fixture", { mode: 0o755 });
+        await fsp.writeFile(path.join(cwd, "input.txt"), "data");
+        for (const [word, selected, other] of [
+          ["~/rules.sed", home, literal],
+          ["'~/rules.sed'", literal, home],
+        ] as const) {
+          const file = path.join(selected, "rules.sed");
+          const decoy = path.join(other, "rules.sed");
+          await fsp.writeFile(file, "1p");
+          await fsp.writeFile(decoy, "1p");
+          const command = { kind: "shell" as const, text: "sed -f " + word + " input.txt" };
+          const binding = await bind(command, cwd, { HOME: home, PATH: cwd });
+          expect(scriptPaths(binding)).toEqual([file]);
+          await fsp.writeFile(decoy, "1q");
+          await expectRevalidation(binding, cwd);
+          await fsp.writeFile(file, "1q");
+          await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "does not approve multiple sed program files by inline text alone",
@@ -812,16 +844,20 @@ describe("mutable file operand binding", () => {
         fs.mkdirSync(path.join(cwd, "sub"));
         const command = { kind: "shell" as const, text: "/bin/bash -lc 'sh sub/../report.sh'" };
         const parent = await bind(command, cwd);
+        const direct = await bind({ kind: "shell", text: "./sub/../report.sh" }, cwd);
+        await expectRevalidation(direct, cwd);
         expect(scriptPaths(parent)).toEqual([script]);
         await expectRevalidation(parent, cwd);
         fs.rmdirSync(path.join(cwd, "sub"));
         fs.mkdirSync(path.join(cwd, "child", "nested"), { recursive: true });
         fs.symlinkSync("child/nested", path.join(cwd, "sub"));
         await expectRevalidation(parent, cwd, false);
+        await expectRevalidation(direct, cwd, false);
         expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
         fs.unlinkSync(path.join(cwd, "sub"));
         fs.mkdirSync(path.join(cwd, "sub"));
         await expectRevalidation(parent, cwd);
+        await expectRevalidation(direct, cwd);
         const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
         const local = await bind(
           { kind: "shell", text: "x=local\n/bin/bash -lc ./report.sh" },
@@ -836,7 +872,13 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(binding, cwd, false);
 
         await expectRevalidation(local, cwd, false);
-        for (const payload of ["rg x | head", "cd a && pnpm test", "pnpm test", "git status"]) {
+        for (const payload of [
+          "rg x | head",
+          "cd a && pnpm test",
+          "pnpm test",
+          "git status",
+          "/bin/ls ~/Downloads",
+        ]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);
         }

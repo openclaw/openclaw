@@ -32,6 +32,34 @@ function isPosixShellStdinOption(token: string): boolean {
   );
 }
 
+export function resolveProgramFileIndex(
+  argv: string[],
+  executable: string,
+): number | null | "ambiguous" {
+  const sed = executable === "sed" || executable === "gsed";
+  if (!sed && !/^(?:g|m|n)?awk$/u.test(executable)) {
+    return null;
+  }
+  let program = null;
+  for (let i = 1; i < argv.length; i++) {
+    const option = argv[i];
+    if (option === "--") {
+      break;
+    }
+    if (option === "-e" || option === (sed ? "--expression" : "--source")) {
+      i++;
+    } else if (option === "-f" || option === "--file") {
+      if (program !== null || !argv[i + 1]) {
+        return "ambiguous";
+      }
+      program = ++i;
+    } else if (option && /^(?:-[^-ef]*f|--file=)/u.test(option)) {
+      return "ambiguous";
+    }
+  }
+  return program;
+}
+
 export function resolvePosixShellScriptOperandIndex(
   argv: string[],
   executable: string,

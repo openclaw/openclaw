@@ -370,6 +370,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "x=local; f() { true; }; for i in 1 2; do (f); f() { node -e 0; }; done",
     "x=local; f() { node -e 0; }; g() { return; f() { true; }; }; g; f",
     "x=local; f() { node -e 0; }; g() { for i in 1; do return; done; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { for i in 1; do builtin return; done; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { command return; f() { true; }; }; g; f",
     "x=local; f() { true; }; for i in 1; do (for j in 1 2; do f; f() { node -e 0; }; done); done",
     'x=local; f() { node -e 0; }; g() { f() { true; }; }; g "$(f)"',
     "x=local; f() { node -e 0; }; g() { f() { true; }; }; g & wait; f",

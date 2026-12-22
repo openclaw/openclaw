@@ -52,6 +52,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
+  onUnquotedTilde?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -149,7 +150,9 @@ function splitQuotedArgs(
       }
       options.onUnquotedGlob(tokens.length);
     }
-    if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
+    if (rejectShellSyntax && ch === "~" && options?.onUnquotedTilde) {
+      options.onUnquotedTilde(tokens.length);
+    } else if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
       return null;
     }
     if (/\s/.test(ch)) {

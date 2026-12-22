@@ -362,10 +362,10 @@ function isAutoExportOption(name: string | undefined): boolean {
   return name?.replaceAll("_", "").toLowerCase() === "allexport";
 }
 
-export function hasPosixAutoExportBeforeInlineCommand(argv: readonly string[]): boolean {
+export function resolvePosixAutoExport(argv: readonly string[], initial = false): boolean {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
-  let enabled = false;
+  let enabled = initial;
   for (let i = 1; i < argv.length;) {
     const token = normalizeOption(argv[i] ?? "", i);
     if (token === "--" || !/^[+-]/u.test(token)) {
@@ -390,11 +390,11 @@ export function hasPosixAutoExportBeforeInlineCommand(argv: readonly string[]): 
         });
     }
     if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
-      return enabled;
+      break;
     }
     i += advance;
   }
-  return false;
+  return enabled;
 }
 
 export function hasPosixInteractiveStartupBeforeInlineCommand(

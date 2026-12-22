@@ -6,14 +6,14 @@ import {
   detectInlineEvalArgv,
   detectShellWrapperThroughCarrierArgv,
 } from "../command-analysis/risks.js";
-import { SOURCE_EXECUTABLES } from "../command-carriers.js";
+import { resolveCarrierCommandArgv, SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
   isDangerousHostInheritedEnvVarName,
   isHostExecutionEnvVarName,
   isNoPagerOverride,
 } from "../host-env-security.js";
-import { hasPosixAutoExportBeforeInlineCommand } from "../shell-inline-command.js";
+import { resolvePosixAutoExport } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
@@ -66,7 +66,7 @@ type CommandArgv = {
 };
 
 type FunctionAction =
-  | { step: RecordedCommandStep | null; conditional: boolean }
+  | { step: RecordedCommandStep | null; conditional: boolean; returns?: boolean }
   | {
       body: FunctionAction[];
       name?: string;
@@ -81,6 +81,7 @@ type WalkState = {
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
   shellArgv: readonly string[];
+  autoExport?: boolean;
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
   actions: FunctionAction[];
@@ -328,7 +329,7 @@ function assignmentIsExported(name: string, state: WalkState) {
   return (
     state.env?.[name] !== undefined ||
     (state.unknownInheritedEnv && (!state.env || !isDangerousHostInheritedEnvVarName(name))) ||
-    hasPosixAutoExportBeforeInlineCommand(state.shellArgv)
+    state.autoExport
   );
 }
 
@@ -746,7 +747,30 @@ function visitNode(
         step.parentCommandId = state.parentCommandId;
       }
       if (step.executable) {
-        calls.push({ step, conditional });
+        let builtin = step.argv;
+        while (builtin[0] === "command" || builtin[0] === "builtin") {
+          output.remainingNodes -= builtin.length;
+          if (output.remainingNodes < 0) {
+            throw new CommandExplanationWorkLimitError(
+              "Shell carriers exceed the command explanation work limit",
+            );
+          }
+          const carried = resolveCarrierCommandArgv(builtin);
+          if (!carried) {
+            break;
+          }
+          builtin = carried;
+        }
+        if (builtin[0] === "set") {
+          const enabled = resolvePosixAutoExport(
+            [state.shellArgv[0] ?? "", ...builtin.slice(1)],
+            state.autoExport,
+          );
+          if (enabled || !conditional) {
+            state.autoExport = enabled;
+          }
+        }
+        calls.push({ step, conditional, returns: builtin[0] === "return" });
         if (state.inFunction) {
           step.functionInvoked = false;
         }
@@ -859,7 +883,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
         }
         active.calls.add(action.step?.executable);
       }
-      if (!action.step || action.step.executable === "return") {
+      if (!action.step || action.returns) {
         (frame.enclosing ?? frame).conditional = true;
       }
       const targets = action.step
@@ -936,6 +960,7 @@ function walk(
     );
   }
   output.remainingNodes -= root.descendantCount;
+  rootState.autoExport = resolvePosixAutoExport(rootState.shellArgv);
 
   const initialRiskCount = output.risks.length;
   const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [

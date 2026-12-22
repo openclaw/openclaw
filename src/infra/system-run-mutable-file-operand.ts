@@ -47,6 +47,7 @@ import {
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
   resolvePosixShellScriptOperandIndex,
+  resolveProgramFileIndex,
 } from "./system-run-shell-file-operand.js";
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
@@ -646,32 +647,15 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
     };
   }
-  if (executable === "sed" || executable === "gsed") {
-    let program: number | undefined;
-    for (let i = 1; i < unwrapped.argv.length; i++) {
-      const option = unwrapped.argv[i];
-      if (option === "--") {
-        break;
-      }
-      if (option === "-e" || option === "--expression") {
-        i++;
-      } else if (
-        !unwrapped.opaqueMultiplexerSeen &&
-        program === undefined &&
-        (option === "-f" || option === "--file")
-      ) {
-        i++;
-        program = unwrapped.baseIndex + i;
-      } else if (option && /^(?:-[^-ef]*f|--file(?:=|$))/u.test(option)) {
-        return {
-          ok: false,
-          message: "SYSTEM_RUN_DENIED: approval requires a single separate sed program file",
-        };
-      }
+  const program = resolveProgramFileIndex(unwrapped.argv, executable);
+  if (program !== null) {
+    if (program === "ambiguous" || unwrapped.opaqueMultiplexerSeen) {
+      return {
+        ok: false,
+        message: "SYSTEM_RUN_DENIED: approval requires a single separate program file",
+      };
     }
-    if (program !== undefined) {
-      return { ok: true, argvIndex: program };
-    }
+    return { ok: true, argvIndex: unwrapped.baseIndex + program };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd);
   if (argvIndex === null) {

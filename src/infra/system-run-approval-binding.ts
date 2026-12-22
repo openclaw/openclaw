@@ -1,6 +1,7 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
+import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -214,6 +215,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
   cwd: string | undefined;
   shellCommand: string | null;
+  unverified?: ReadonlySet<number>;
 }): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
   const target = await resolveSystemRunMutableFileOperandTarget(params);
   if (!target.ok) {
@@ -222,7 +224,9 @@ export async function resolveMutableFileOperandSnapshot(params: {
   if (target.argvIndex === null) {
     return { ok: true, snapshot: null };
   }
-  const filePath = await resolveShellScriptPath(params.argv[target.argvIndex], params.cwd);
+  const filePath = params.unverified?.has(target.argvIndex)
+    ? undefined
+    : await resolveShellScriptPath(params.argv[target.argvIndex], params.cwd);
   if (!filePath) {
     return {
       ok: false,
@@ -313,17 +317,30 @@ async function prepareMutableFileBindingsForArgv(params: {
       // first. A payload that is one plain command still names its script file, so bind that
       // file. Anything else keeps the unbound wrapper result.
       const text = extractShellWrapperInlineCommand(argv) ?? "";
-      if (text.includes("~/") && hasUnquotedShellExpansionSource(text)) {
-        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
-      }
+      const expanded = new Set<number>();
       const payloadArgv = splitShellArgs(text, {
         rejectShellSyntax: true,
+        onUnquotedTilde: (index) => expanded.add(index),
       });
+      if (!payloadArgv && text.includes("~/") && hasUnquotedShellExpansionSource(text)) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      if (payloadArgv && expanded.size) {
+        const plan = resolveExecWrapperTrustPlan(payloadArgv);
+        if (
+          isEnvAssignmentToken(payloadArgv[0] ?? "") ||
+          !plan.dispatchChain?.every((args) => !expanded.has(payloadArgv.length - args.length)) ||
+          plan.argv.length !== unwrapSystemRunMutableFileOperandArgv(payloadArgv).length
+        ) {
+          return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+      }
       const payload = payloadArgv?.length
         ? await resolveMutableFileOperandSnapshot({
             argv: payloadArgv,
             cwd: params.cwd,
             shellCommand: null,
+            unverified: expanded,
           })
         : null;
       if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
@@ -677,6 +694,8 @@ export async function revalidateSystemRunMutableFileBinding(params: {
       resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
     if (
       !resolvedPath ||
+      (resolution?.execution.rawExecutable.includes("/..") &&
+        !(await resolveShellScriptPath(resolution.execution.rawExecutable, params.cwd))) ||
       resolvedPath !== operand.snapshot.path ||
       path.resolve(
         params.cwd ?? process.cwd(),

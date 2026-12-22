@@ -42,7 +42,10 @@ import {
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
-import { resolvePosixShellScriptOperandIndex } from "./system-run-shell-file-operand.js";
+import {
+  resolvePosixShellScriptOperandIndex,
+  resolveProgramFileIndex,
+} from "./system-run-shell-file-operand.js";
 
 type ExecAuthorizationDialect = "argv" | "posix-shell" | "windows-cmd" | "powershell";
 
@@ -168,10 +171,12 @@ export async function commandSegmentFromStep(
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
   const scriptIndex =
-    POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || zshEquals)
-      ? resolvePosixShellScriptOperandIndex(argv, shell)
+    step.text.includes("~") || zshEquals
+      ? POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell)
+        ? resolvePosixShellScriptOperandIndex(argv, shell)
+        : resolveProgramFileIndex(argv, shell)
       : null;
-  const index = scriptIndex === null ? -1 : step.argv.length - argv.length + scriptIndex;
+  const index = typeof scriptIndex === "number" ? step.argv.length - argv.length + scriptIndex : -1;
   const script = step.argv[index];
   const span = step.argvSpans?.[index];
   const start = span ? span.startIndex - step.span.startIndex : -1;
@@ -206,13 +211,20 @@ export async function commandSegmentFromStep(
     home &&
     path.isAbsolute(home) &&
     resolved === path.join(home, executable.slice(2));
-  const ambiguous = ([token]: string[]) =>
-    !isExactShellPath(token) ||
-    /\/\.\.(?:\/|$)/u.test(token) ||
-    (token.startsWith("~") && !(homeExecutable && token === executable));
-  const expandedScript =
+  let blocked =
     zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true);
-  if (expandedScript || (chain ? chain.some(ambiguous) : ambiguous(step.argv) || ambiguous(argv))) {
+  for (const [token] of chain ?? [step.argv, argv]) {
+    if (
+      !isExactShellPath(token) ||
+      (token.startsWith("~") &&
+        !(homeExecutable && token === executable && !/\/\.\.(?:\/|$)/u.test(token))) ||
+      (token.includes("/..") && !(await resolveShellScriptPath(token, context.cwd)))
+    ) {
+      blocked = true;
+      break;
+    }
+  }
+  if (blocked) {
     segment.shellBinding = "unverified";
     if (segment.resolution) {
       segment.resolution.policyBlocked = true;

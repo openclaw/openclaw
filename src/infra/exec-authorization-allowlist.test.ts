@@ -111,6 +111,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash -ac 'GIT_CONFIG_GLOBAL=fixture; true'", {}],
     ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
     ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
+    ["GRADLE_USER_HOME=profile; true", { GRADLE_USER_HOME: "prior" }],
     ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
     ["MANPAGER=fixture; true", { MANPAGER: "" }],
     ["MANPAGER=cat; true", { MANPAGER: "prior" }],

@@ -164,6 +164,7 @@ const EXECUTION_OVERRIDES = new Set([
   "GOFLAGS",
   "GOENV",
   "CARGO_HOME",
+  "GRADLE_USER_HOME",
   "GIT_PAGER",
   "MANPAGER",
   "PAGER",

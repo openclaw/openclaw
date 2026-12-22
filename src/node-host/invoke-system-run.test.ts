@@ -1661,6 +1661,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "x=$(true)",
       "(HOME=other; true); RANDOM=2",
       "RANDOM=2; (HOME=other; true)",
+      "set -a; BASH_ENV=./startup; /bin/bash -c true",
+      "set -o allexport; BASH_ENV=./startup; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
