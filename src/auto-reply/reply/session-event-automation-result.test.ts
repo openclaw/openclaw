@@ -85,6 +85,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
@@ -657,6 +658,7 @@ it.for([
   { result: "no_change" },
   { result: "failed" },
   { result: "thrown" },
+  { result: "refused" },
   { result: "progress", notification: "none" },
   { result: "progress", notification: "stale" },
   { result: "progress", notification: "conversation" },
@@ -883,6 +885,30 @@ it.for([
           };
         });
         try {
+          if (scenario.result === "refused") {
+            job.failureAlert = false;
+            const build = eventContext.buildSessionEventContext;
+            using context = vi.spyOn(eventContext, "buildSessionEventContext");
+            context.mockImplementationOnce((params) => {
+              const ctx = build(params);
+              bindRequesterProfile(ctx, {
+                id: "member-profile",
+                displayName: null,
+                operatorAuthority: { state: "denied", refusal: "role-denies" },
+                isCurrent: () => true,
+              });
+              return ctx;
+            });
+            const refused = await runScheduledEvent(state, signal, job, request);
+            expect(model).not.toHaveBeenCalled();
+            expect(sendText).not.toHaveBeenCalled();
+            expect(refused).toMatchObject({
+              status: "error",
+              delivered: false,
+              deliveryAttempted: false,
+            });
+            return;
+          }
           const outcome = await runScheduledEvent(state, signal, job, request);
           expect(outcome, outcome.error).toMatchObject({
             status: failed ? "error" : "ok",
