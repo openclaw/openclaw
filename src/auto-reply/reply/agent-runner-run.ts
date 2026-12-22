@@ -302,6 +302,19 @@ export async function runReplyAgent(
       resetTriggered,
     });
     if (activeRunQueueAction === "enqueue-followup") {
+      if (followupRun.run.scheduledAutomation) {
+        const rotations = createReplyTurnRotationEvidence({
+          sessionKey: sessionKey ?? followupRun.run.sessionKey ?? "",
+          controller: controllerInput.mailbox.owner,
+          activeAtAdmission: activeReplyOperation,
+        });
+        const waiting = rotations.observeAdmission();
+        followupRun.queuedRotationEvidence = () => {
+          waiting.recordCompletions();
+          return rotations;
+        };
+        void controllerInput.settlement.promise.then(waiting.dispose, waiting.dispose);
+      }
       bindReplyOperationQueueDisposition(followupRun, replyOperationRunState);
       const enqueued = await enqueueReplySourceAdmission({
         options: explicitFollowup ? opts : undefined,

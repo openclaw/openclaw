@@ -2,11 +2,17 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
@@ -27,7 +33,9 @@ import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { runCronSessionTurn } from "../../cron/session-run.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
+import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
@@ -37,6 +45,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
@@ -46,6 +55,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -685,3 +695,158 @@ it("stops retrying an undispatched restart input after the reconnect window", as
   expect(result).toMatchObject({ discoveries: 2, runs: 0 });
   expect(clock).toHaveBeenCalled();
 });
+
+it.for(["compaction", "two owners", "replacement"] as const)(
+  "admits a queued automation only after an owned rotation: %s",
+  async (change, { signal }) => {
+    await withOpenClawTestState(
+      { label: "queued-automation-rotation", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:queued-automation" };
+        const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+        const sessionId = "original";
+        await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
+        const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+        const storePath = expectDefined(target.storePath, "session store");
+        const admitted = await admitReplyTurn({
+          ...scope,
+          sessionId,
+          storePath,
+          kind: "visible",
+          resetTriggered: false,
+        });
+        if (admitted.status !== "owned") {
+          throw new Error("Foreground turn was not admitted");
+        }
+        const active = admitted.operation;
+        const compact = async (owner: typeof active, next: string) => {
+          const current = expectDefined(await readSessionEntryInWorker(scope), "current session");
+          const accepted = await runWithReplyOperationLifecycleAdmission(owner, () =>
+            acceptCompactionSuccessor({
+              config: cfg,
+              currentTarget: { ...scope, storePath, sessionId: owner.sessionId },
+              expectedEntry: {
+                sessionId: current.sessionId,
+                lifecycleRevision: current.lifecycleRevision,
+                activeWriterRunId: current.activeWriterRunId,
+              },
+              assertActive: () => owner.abortSignal.throwIfAborted(),
+              result: {
+                ok: true,
+                compacted: true,
+                result: {
+                  summary: "Earlier conversation",
+                  tokensBefore: 4097,
+                  tokensAfter: 3000,
+                  sessionTarget: { sessionId: next },
+                },
+              },
+            }),
+          );
+          const transition = expectDefined(accepted.admissionTransition, "compaction transition");
+          await acknowledgeReplySessionTransition(owner, transition);
+          owner.updateSessionId(accepted.sessionId);
+          return { accepted, transition };
+        };
+        const text = "Send the weekly digest";
+        const earlier = "Prepare the report";
+        model.mockReset().mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
+          await admitModelTurn(params);
+          if (change === "two owners" && params.sessionId === "successor") {
+            const { accepted, transition } = await compact(
+              expectDefined(params.replyOperation, "queued owner"),
+              "latest",
+            );
+            params.onCompactionAccounting?.({
+              kind: "durable",
+              count: 1,
+              previousSessionId: params.sessionId,
+              hostCompactionCommitted: true,
+              admissionTransitions: [transition],
+              target: {
+                ...scope,
+                storePath,
+                sessionId: accepted.sessionId,
+                lifecycleRevision: accepted.entry.lifecycleRevision,
+                activeWriterRunId: accepted.entry.activeWriterRunId,
+              },
+            });
+          }
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const pending: ReturnType<typeof runCronSessionTurn>[] = [];
+        const queue = async (message: string) => {
+          const queued = createDeferred();
+          const scheduled = createScheduledGatewayRunner()(() =>
+            runCronSessionTurn({
+              occurrence: TEST_SCHEDULED_OCCURRENCE,
+              admissionSource: "requester-schedule",
+              assertCurrent: () => {},
+              ...scope,
+              cfg,
+              text: message,
+              abortSignal: signal,
+              deliveryAttemptFence: null,
+              job: makeCronJob({
+                id: message === text ? "digest" : "prepare",
+                agentId: scope.agentId,
+                sessionTarget: `session:${scope.sessionKey}`,
+                payload: { kind: "agentTurn", message },
+                delivery: { mode: "none" },
+              }),
+              onLaneWait: (info) => {
+                if (info?.waiting) {
+                  queued.resolve();
+                }
+              },
+            }),
+          );
+          pending.push(scheduled);
+          await withinTest(
+            awaitGateBeforeSettlement(queued.promise, scheduled, "automation never queued"),
+            signal,
+          );
+        };
+        try {
+          if (change === "two owners") {
+            await queue(earlier);
+          }
+          await queue(text);
+          expect(model).not.toHaveBeenCalled();
+          if (change === "replacement") {
+            await replaceSessionEntry(scope, { sessionId: "successor", updatedAt: Date.now() });
+          } else {
+            await compact(active, "successor");
+          }
+          expect((await readSessionEntryInWorker(scope))?.sessionId).toBe("successor");
+          active.complete();
+          const results = await withinTest(Promise.all(pending), signal);
+          if (change === "replacement") {
+            expect(results[0]?.executionStarted).toBe(false);
+            expect(model).not.toHaveBeenCalled();
+            return;
+          }
+          for (const result of results) {
+            expect(result).toMatchObject({ status: "ok", executionStarted: true });
+          }
+          const calls = model.mock.calls.map(([params]) => [params.sessionId, params.prompt]);
+          expect(calls).toEqual(
+            change === "two owners"
+              ? [
+                  ["successor", expect.stringContaining(earlier)],
+                  ["latest", expect.stringContaining(text)],
+                ]
+              : [["successor", expect.stringContaining(text)]],
+          );
+        } finally {
+          if (!active.result) {
+            active.complete();
+          }
+          await Promise.allSettled([...pending, active.ownerSettlement]);
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);

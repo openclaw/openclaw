@@ -629,12 +629,12 @@ export async function prepareRotatedSessionEventTarget(params: {
     env,
     assertCurrent: assertOwnerCurrent,
   });
-  if (replacement.sessionId !== readSessionId()) {
-    throw new Error("Session event reply owner lost its rotated destination");
-  }
   const replacementLease = await prepareSessionEventTargetForHost(replacement);
   try {
     assertOwnerCurrent();
+    if (replacement.sessionId !== readSessionId()) {
+      throw new Error("Session event reply owner lost its rotated destination");
+    }
   } catch (error) {
     replacementLease.release();
     throw error;

@@ -3,6 +3,7 @@ import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
+import type { createReplyTurnRotationEvidence } from "../reply-turn-rotation.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -42,6 +43,7 @@ export function bindReplyOperationQueueDisposition(
 
 /** Admission-owned image facts stay out of the public FollowupRun contract. */
 export type InternalFollowupRun = FollowupRun & {
+  queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   /** Concrete transport destination captured alongside the logical reply target. */
   originatingDeliveryTo?: string;
   /** Bounded background data expires with this turn; retries attach it only once. */

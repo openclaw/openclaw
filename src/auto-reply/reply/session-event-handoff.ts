@@ -110,7 +110,9 @@ function enqueueSessionEventAttempt(
   );
   let acceptanceAssertion = cronRunAcceptance(sessionKey, assertAcceptanceCurrent);
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
+  const automation = options.scheduledAutomation;
   let target = options.expectedTarget;
+  let leaseTarget: typeof target;
   let generationLease: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
   let preparedBinding: { sessionId: string; lifecycleRevision?: string } | undefined;
   let route = structuredClone(options.deliveryContext ?? options.expectedTarget?.deliveryContext);
@@ -149,11 +151,7 @@ function enqueueSessionEventAttempt(
   let deferred = false;
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
-  const configPolicy = captureSessionEventConfigPolicy(
-    cfg,
-    agentId,
-    options.scheduledAutomation?.job,
-  );
+  const configPolicy = captureSessionEventConfigPolicy(cfg, agentId, automation?.job);
   // Queue-owner abandonment (lifecycle cleanup) stays terminal.
   let abandoned = false;
   // The live re-admission attempt; receipt.cancel forwards to it once it exists.
@@ -179,9 +177,7 @@ function enqueueSessionEventAttempt(
   let settings = options.expectedTarget?.settings;
   let checkedSettings: typeof settings | null = null;
   let isDeletionBlocked: (() => boolean) | undefined;
-  const jobTools = options.scheduledAutomation
-    ? resolveCronRunToolsAllow(options.scheduledAutomation.job)
-    : undefined;
+  const jobTools = automation ? resolveCronRunToolsAllow(automation.job) : undefined;
   const toolsAllow = intersectSessionEventToolsAllow(jobTools, options.expectedTarget?.toolsAllow);
   const assertOwnerCurrent = () => {
     if (settlement === "finished") {
@@ -199,7 +195,7 @@ function enqueueSessionEventAttempt(
     if (!isDeletionBlocked || isDeletionBlocked()) {
       throw new Error("Session event agent is being deleted");
     }
-    options.scheduledAutomation?.assertCurrent();
+    automation?.assertCurrent();
     if (
       operation &&
       (operation.abortSignal.aborted || !isCurrentSessionControllerOperation(operation))
@@ -227,7 +223,7 @@ function enqueueSessionEventAttempt(
           accepted ? undefined : acceptanceAssertion,
           options.assertCurrent,
           options.expectedTarget?.assertCurrent,
-          options.scheduledAutomation?.assertCurrent,
+          automation?.assertCurrent,
           createDynamicSessionSourceAssertion(
             () => generationLease?.assertCurrent,
             () => {
@@ -257,7 +253,7 @@ function enqueueSessionEventAttempt(
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
   };
-  const prepareCurrent = async () => {
+  const prepareCurrent = async (mode?: "rotation-only") => {
     assertOwnerCurrent();
     if (operation && preparedBinding && operation.sessionId !== preparedBinding.sessionId) {
       await prepareRotatedSessionEventTarget({
@@ -269,11 +265,14 @@ function enqueueSessionEventAttempt(
         onPrepared: (replacement, replacementLease) => {
           generationLease?.release();
           generationLease = replacementLease;
+          leaseTarget = replacement;
           preparedBinding = replacement;
         },
       });
+    } else if (mode === "rotation-only") {
+      return;
     }
-    await options.scheduledAutomation?.prepare?.();
+    await automation?.prepare?.();
     for (let read = generationLease?.prepareRead(); read; read = generationLease?.prepareRead()) {
       await read;
     }
@@ -284,7 +283,7 @@ function enqueueSessionEventAttempt(
     if (started) {
       return;
     }
-    options.scheduledAutomation?.onStarted?.();
+    automation?.onStarted?.();
     ownership.start();
     configPolicy.start();
     started = true;
@@ -297,7 +296,7 @@ function enqueueSessionEventAttempt(
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
     await prepareScheduledAutomationStart({
-      automation: options.scheduledAutomation,
+      automation,
       operation: () => operation,
       signal: startSignal,
       prepareCurrent,
@@ -445,7 +444,7 @@ function enqueueSessionEventAttempt(
       deliveryDisabled: options.deliver === false || target?.deliver === false,
       suppressErrorDelivery: options.suppressErrorDelivery,
       sourceDeliverySatisfied: sourceDeliveryOutcome?.satisfiesSourceDelivery,
-      automation: options.scheduledAutomation,
+      automation,
       state: delivery,
     });
   };
@@ -473,14 +472,13 @@ function enqueueSessionEventAttempt(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
     });
+    leaseTarget = target;
     settings ??= target.settings;
     route ??= structuredClone(target.deliveryContext);
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
-    const promptText = options.scheduledAutomation?.preparePrompt
-      ? await options.scheduledAutomation.preparePrompt(cfg)
-      : eventText;
+    const promptText = automation?.preparePrompt ? await automation.preparePrompt(cfg) : eventText;
     const ctx = await prepareSessionEventContext({
       cfg,
       agentId,
@@ -507,7 +505,7 @@ function enqueueSessionEventAttempt(
         },
       },
       replyOptions: {
-        onModelSelected: options.scheduledAutomation
+        onModelSelected: automation
           ? (selection) => {
               configPolicy.selectModel(selection);
               assertEffectCurrent();
@@ -517,13 +515,13 @@ function enqueueSessionEventAttempt(
         // event carries text its phone's third parties wrote, so it never acts as the owner.
         sessionPrincipalTurn:
           options.source !== "cron" &&
-          !options.scheduledAutomation &&
+          !automation &&
           !isCronSessionKey(sessionKey) &&
           options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
-        scheduledAutomation: options.scheduledAutomation,
+        scheduledAutomation: automation,
         ...resolveSessionEventReplyOptions(options),
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+        operatorAuthority: automation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
         toolsAllow,
         onDeliberateSilentTerminalReply: () => {
@@ -540,6 +538,7 @@ function enqueueSessionEventAttempt(
         queueModeOverride: "followup",
         suppressTyping: true,
         typingPolicy: "system_event",
+        onQueuedFollowupAdmitted: automation ? () => prepareCurrent("rotation-only") : undefined,
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
         },
@@ -562,7 +561,7 @@ function enqueueSessionEventAttempt(
                     creation,
                     () => generationLease,
                     assertOwnerCurrent,
-                    options.scheduledAutomation,
+                    automation,
                   ),
               }
             : {}),
@@ -574,7 +573,7 @@ function enqueueSessionEventAttempt(
             }
           },
           beforeStart: () => prepareStart(),
-          ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
+          ...(automation ? { beforeScheduledStart: prepareStart } : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
             errorReason = resolveSessionEventTerminalErrorReason(event.data);
@@ -591,7 +590,7 @@ function enqueueSessionEventAttempt(
               }),
             );
             const terminal = await settleSessionEventTurn({
-              automation: options.scheduledAutomation,
+              automation,
               config: { ...cfg, session: { ...cfg.session, store: storePath } },
               agentId,
               sessionKey,
@@ -640,12 +639,12 @@ function enqueueSessionEventAttempt(
           onDeferred: () => {
             assertCurrent();
             deferred = true;
-            options.scheduledAutomation?.onLaneWait?.({ waiting: true });
+            automation?.onLaneWait?.({ waiting: true });
             return true;
           },
           onAdopted: async () => {
             adopted = true;
-            options.scheduledAutomation?.onLaneWait?.({ waiting: false });
+            automation?.onLaneWait?.({ waiting: false });
             if (!operation) {
               throw new Error("Session event has no admitted reply owner");
             }
@@ -656,8 +655,8 @@ function enqueueSessionEventAttempt(
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
               preparedBinding.sessionId === operation.sessionId &&
-              (target?.sessionId !== preparedBinding.sessionId ||
-                target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
+              (leaseTarget?.sessionId !== preparedBinding.sessionId ||
+                leaseTarget?.lifecycleRevision !== preparedBinding.lifecycleRevision)
             ) {
               generationLease?.release();
               generationLease = undefined;
