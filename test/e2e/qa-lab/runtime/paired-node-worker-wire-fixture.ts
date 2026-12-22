@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type RequestListener, type Server } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -53,6 +54,7 @@ import type { OpenClawPluginNodeHostCommandIo } from "../../../../src/plugins/ty
 import { BoundedBuffer } from "../../../../src/shared/bounded-buffer.js";
 import { VERSION } from "../../../../src/version.js";
 import { NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES } from "../../../../src/worker/node-sandbox-exec-protocol.js";
+import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../helpers/promise.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 
@@ -151,29 +153,42 @@ export type WireNodeRead = {
 export type PublishedWireWorkspace = {
   commit: string;
   source: string;
-  server: Server;
+  server: Server | HttpsServer;
+  origin: string;
 };
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-  return stdout.trim();
+export function loopbackGitEnv(cert: string): NodeJS.ProcessEnv {
+  const loopback = "127.0.0.1,localhost,::1";
+  return {
+    GIT_SSL_NO_VERIFY: undefined,
+    GIT_SSL_CAINFO: cert,
+    GIT_SSL_CAPATH: undefined,
+    SSL_CERT_FILE: cert,
+    SSL_CERT_DIR: undefined,
+    CURL_CA_BUNDLE: cert,
+    NO_PROXY: loopback,
+    no_proxy: loopback,
+  };
 }
 
-export async function closeWireServer(server: Server): Promise<void> {
-  server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-}
+export { closeHttpServer as closeWireServer };
 
 export async function createPublishedWireWorkspace(
   root: string,
   files: ReadonlyArray<{ path: string; content: string; executable?: boolean }> = [],
-  options: { smartHttp?: boolean } = {},
+  options: { smartHttp?: boolean; tls?: { key: string; cert: string } } = {},
 ): Promise<PublishedWireWorkspace> {
+  const { tls } = options;
+  const env = tls ? { ...process.env, ...loopbackGitEnv(tls.cert) } : undefined;
+  async function git(cwd: string, ...args: string[]): Promise<string> {
+    const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
+      env,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    return stdout.trim();
+  }
+
   const source = path.join(root, "source");
   const bare = path.join(root, "repo.git");
   await fs.mkdir(source, { recursive: true });
@@ -202,7 +217,7 @@ export async function createPublishedWireWorkspace(
   }
   await git(bare, "update-server-info");
 
-  const server = createServer((request, response) => {
+  const serve: RequestListener = (request, response) => {
     if (options.smartHttp) {
       const url = new URL(request.url ?? "/", "http://localhost");
       const child = spawn("git", ["http-backend"], {
@@ -283,20 +298,24 @@ export async function createPublishedWireWorkspace(
         response.writeHead(404).end();
       }
     })();
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("published workspace server did not bind");
+  };
+  const server = tls
+    ? createHttpsServer(
+        { key: await fs.readFile(tls.key), cert: await fs.readFile(tls.cert) },
+        serve,
+      )
+    : createServer(serve);
+  const origin = (await listenLoopback(server, tls ? "https" : "http")) + "/repo.git";
+  try {
+    await git(source, "remote", "add", "origin", origin);
+    const commit = await git(source, "rev-parse", "HEAD");
+    const verify = tls ? ["-c", "http.sslVerify=true"] : [];
+    await git(source, ...verify, "ls-remote", "--exit-code", origin, "refs/heads/main");
+    return { commit, source: await fs.realpath(source), server, origin };
+  } catch (error) {
+    await closeHttpServer(server);
+    throw error;
   }
-  const origin = `http://127.0.0.1:${address.port}/repo.git`;
-  await git(source, "remote", "add", "origin", origin);
-  const commit = await git(source, "rev-parse", "HEAD");
-  await git(source, "ls-remote", "--exit-code", origin, "refs/heads/main");
-  return { commit, source: await fs.realpath(source), server };
 }
 
 export async function connectWireClient(params: {

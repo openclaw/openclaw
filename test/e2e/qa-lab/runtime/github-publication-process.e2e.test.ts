@@ -28,10 +28,14 @@ import {
   createPublishedWireWorkspace,
   createWireWorkspaceSettlementWaiter,
   closeWireServer,
+  loopbackGitEnv,
   type PairedNodeWorkerHost,
 } from "./paired-node-worker-wire-fixture.js";
 import { gitWrapper, request } from "./test-support/managed-setup-fixtures.test-support.js";
-import { publicationProcessFixture } from "./test-support/publication-process-fixture.js";
+import {
+  publicationProcessFixture,
+  publicationProcessTls,
+} from "./test-support/publication-process-fixture.js";
 import { publicationProcessProvider } from "./test-support/publication-process-provider.js";
 import { publicationProcessReceipt } from "./test-support/publication-process-receipt.js";
 import {
@@ -52,17 +56,26 @@ for (const scenario of ["allowed", "revoked"] as const) {
   it(
     "retains original publication across an owned Gateway OS-process restart: " + scenario,
     { timeout: 240_000 },
-    async ({ signal }) => {
+    async ({ signal, onTestFinished }) => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), "publication-process-"));
-      const published = await createPublishedWireWorkspace(root, [], { smartHttp: true });
-      const github = await publicationProcessFixture(root, path.join(root, "repo.git"));
+      const removeRoot = () => fs.rm(root, { recursive: true, force: true });
+      const tls = await publicationProcessTls(root);
+      const published = await createPublishedWireWorkspace(root, [], {
+        smartHttp: true,
+        tls,
+      }).catch(async (error: unknown) => {
+        await removeRoot();
+        throw error;
+      });
+      const github = await publicationProcessFixture(root, path.join(root, "repo.git"), tls);
       const provider = await publicationProcessProvider();
-      const address = published.server.address();
-      assert(address && typeof address !== "string");
-      const git = await gitWrapper(
-        path.join(root, "bin"),
-        "http://127.0.0.1:" + address.port + "/repo.git",
-      );
+      const gitEnv = loopbackGitEnv(tls.cert);
+      vi.stubEnv("NO_PROXY", gitEnv.NO_PROXY);
+      vi.stubEnv("no_proxy", gitEnv.no_proxy);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const git = await gitWrapper(path.join(root, "bin"), published.origin, tls.cert);
       const preload = new URL("./worker-github-api-preload.mjs", import.meta.url);
       preload.searchParams.set("fixture", github.apiBaseUrl);
       const profile = "publication-process-" + scenario;
@@ -80,8 +93,7 @@ for (const scenario of ["allowed", "revoked"] as const) {
           GH_TOKEN: SETUP_PROOF_GITHUB_TOKEN,
           GITHUB_TOKEN: undefined,
           NODE_EXTRA_CA_CERTS: github.cert,
-          NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost"].filter(Boolean).join(","),
-          no_proxy: [process.env.no_proxy, "127.0.0.1", "localhost"].filter(Boolean).join(","),
+          ...gitEnv,
           OPENCLAW_PATH_BOOTSTRAPPED: "1",
           PATH: path.dirname(git) + path.delimiter + process.env.PATH,
           TMPDIR: root,
@@ -234,6 +246,7 @@ for (const scenario of ["allowed", "revoked"] as const) {
             workspaceQuiescence: true,
             publicationIntegration: true,
             workerEnv: {
+              ...gitEnv,
               TMPDIR: root,
               PATH: instance.env.PATH,
               GH_TOKEN: undefined,
@@ -453,7 +466,7 @@ for (const scenario of ["allowed", "revoked"] as const) {
         () => github.close(),
         () => provider.close(),
         () => closeWireServer(published.server),
-        () => fs.rm(root, { recursive: true, force: true }),
+        removeRoot,
       );
     },
   );

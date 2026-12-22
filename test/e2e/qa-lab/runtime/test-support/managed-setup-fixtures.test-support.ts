@@ -286,7 +286,9 @@ export async function gitWrapper(root: string, origin: string, caPath?: string) 
     'const mapped=args.some(x=>["clone","fetch","ls-remote","push"].includes(x));',
     'const r=spawnSync("/usr/bin/git",[...(mapped?["-c",' +
       JSON.stringify("url." + origin + ".insteadOf=" + SETUP_PROOF_REMOTE) +
-      (caPath ? ',"-c",' + JSON.stringify("http.sslCAInfo=" + caPath) : "") +
+      (caPath
+        ? ',"-c","http.sslVerify=true","-c",' + JSON.stringify("http.sslCAInfo=" + caPath)
+        : "") +
       ']:[]),...args],{stdio:"inherit",env:process.env});',
     "if(r.error)throw r.error;process.exitCode=r.status??1;",
     "});",

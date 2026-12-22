@@ -18,7 +18,7 @@ import {
   SETUP_PROOF_REMOTE,
 } from "./setup-repository-integration/api.js";
 
-export async function publicationProcessFixture(root: string, repository: string) {
+export async function publicationProcessTls(root: string) {
   const key = path.join(root, "publication.key");
   const cert = path.join(root, "publication.crt");
   await command([
@@ -39,6 +39,14 @@ export async function publicationProcessFixture(root: string, repository: string
     "-days",
     "1",
   ]);
+  return { key, cert };
+}
+
+export async function publicationProcessFixture(
+  root: string,
+  repository: string,
+  { key, cert }: { key: string; cert: string },
+) {
   const run = promisify(execFile);
   const git = async (args: string[], input?: Buffer | string, env?: NodeJS.ProcessEnv) => {
     const child = execFile("/usr/bin/git", ["-C", repository, ...args], {
