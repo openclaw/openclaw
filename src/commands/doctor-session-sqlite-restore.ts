@@ -197,6 +197,7 @@ function isUnpublishedMigrationMove(
     move.kind === "database-backup" ||
     (move.kind === "legacy-store" && move.sourcePath !== target.storePath) ||
     move.artifact?.disposal.state !== "retained" ||
+    Buffer.byteLength(path.basename(move.archivePath), "utf8") > 255 ||
     !source?.isFile() ||
     source.nlink !== 1
   ) {
