@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
+import { resolveIsNixMode } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -37,6 +38,9 @@ const activeTrial = (trial: Trial | null) =>
   ["pending", "trial", "restoring"].includes(trial?.phase ?? "");
 
 export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?: boolean }): void {
+  if (resolveIsNixMode()) {
+    return;
+  }
   wakeUpdateRunWatcher(undefined, async () => {
     if (activeTrial(await readTrial()) || observer.pluginMaintenanceRunning) {
       return;
