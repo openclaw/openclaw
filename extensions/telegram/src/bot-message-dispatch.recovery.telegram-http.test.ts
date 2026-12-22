@@ -344,6 +344,33 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(await uploadTexts()).toEqual(["Attachment belonging only to the earlier answer.\n"]);
   });
 
+  it("sends the whole reply once when Telegram rejects the early copy", async () => {
+    const { workspace, cfg, dispatch } = await transcriptCase("rejected-early-reply");
+    const source = path.join(workspace, "report.txt");
+    await fs.writeFile(source, "Report\n");
+    let documents = 0;
+    http.respondToCall = (call) =>
+      call.method === "sendDocument" && ++documents === 1
+        ? { error_code: 400, description: "Bad Request: DOCUMENT_INVALID" }
+        : undefined;
+    const reply = { text: "Here is the report.", mediaUrls: [source] };
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ ...reply });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        const queuedFinal = dispatcher.sendFinalReply({ ...reply });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 1, failedAfterSend: 0 });
+    expect(documents).toBe(2);
+    expect(await uploadTexts()).toEqual(["Report\n"]);
+    expect(http.texts().filter(Boolean)).toEqual(["Here is the report."]);
+  });
+
   it("deduplicates only accepted source aliases after a partial block and recovered final", async () => {
     const { context, workspace, manager, cfg, dispatch } =
       await transcriptCase("accepted-media-aliases");

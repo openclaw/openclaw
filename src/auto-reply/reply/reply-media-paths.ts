@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
@@ -131,6 +133,8 @@ export type PreparedReplyMedia = readonly {
   outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure };
 }[];
 
+export type ReplyMediaCopyOptions = { separateCopies?: boolean };
+
 type ReplyMediaSourcePreparationParams = {
   cfg: OpenClawConfig;
   sessionKey?: string;
@@ -153,22 +157,14 @@ type ReplyMediaSourcePreparationParams = {
   htmlPublication?: "explicit";
   workspaceMediaRoot?: string;
   localMediaMaxBytes?: number;
+  reuseCopies?: boolean;
 };
-
-type PersistedReplyMediaCache = Map<string, Promise<{ path: string; contentType?: string }>>;
 
 export function createReplyMediaSourcePreparer(
   params: ReplyMediaSourcePreparationParams,
   readSource?: CapturedSessionEntryReadSource,
-): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
-  return createReplyMediaSourcePreparerWithCache(params, readSource);
-}
-
-function createReplyMediaSourcePreparerWithCache(
-  params: ReplyMediaSourcePreparationParams,
-  readSource?: CapturedSessionEntryReadSource,
-  sharedPersistedMediaBySource?: PersistedReplyMediaCache,
-): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
+  sharedCopies?: Map<string, { path: string; contentType?: string }>,
+): (sources: readonly string[], options?: ReplyMediaCopyOptions) => Promise<PreparedReplyMedia> {
   const agentId =
     params.agentId ??
     (params.sessionKey
@@ -196,9 +192,10 @@ function createReplyMediaSourcePreparerWithCache(
         workspaceAccess: params.workspaceMediaAccess?.readFile ? "ro" : "none",
       })
     : undefined;
-  const persistedMediaBySource: PersistedReplyMediaCache =
-    sharedPersistedMediaBySource ?? new Map();
-  const sandboxPersistedMediaBySource: PersistedReplyMediaCache = new Map();
+  const persistedMediaBySource = new Map<string, Promise<{ path: string; contentType?: string }>>();
+  const replyCopies = params.reuseCopies
+    ? new Map<string, { path: string; contentType?: string }>()
+    : undefined;
 
   const resolveSandboxWorkspace = async () => {
     sandboxWorkspacePromise ??= import("../../agents/sandbox/context.js").then(
@@ -244,13 +241,7 @@ function createReplyMediaSourcePreparerWithCache(
     ) {
       throw new Error("Attachment path is outside the remote workspace.");
     }
-    const cacheKey = JSON.stringify([
-      media,
-      sessionWorkspaceDir,
-      workspaceDir,
-      sourceRoot,
-      params.workspaceMediaRoot,
-    ]);
+    const cacheKey = JSON.stringify([media, sessionWorkspaceDir, workspaceDir, sourceRoot]);
     const cached = persistedMediaBySource.get(cacheKey);
     if (cached) {
       return await cached;
@@ -318,6 +309,22 @@ function createReplyMediaSourcePreparerWithCache(
         ...saved,
         contentType: saved.contentType ?? mimeTypeFromFilePath(media) ?? "application/octet-stream",
       }))
+      .then(async (saved) => {
+        if (!sharedCopies) {
+          return saved;
+        }
+        const digest = createHash("sha256")
+          .update(await fs.readFile(saved.path))
+          .digest("hex");
+        const copyKey = `${cacheKey}:${digest}`;
+        const earlier = sharedCopies.get(copyKey);
+        if (!earlier) {
+          sharedCopies.set(copyKey, saved);
+          return saved;
+        }
+        await fs.rm(saved.path, { force: true });
+        return earlier;
+      })
       .catch((err: unknown) => {
         persistedMediaBySource.delete(cacheKey);
         throw err;
@@ -488,9 +495,9 @@ function createReplyMediaSourcePreparerWithCache(
     params.allowHostWorkspace === false ||
     resolveSandboxConfigForAgent(params.cfg, agentId).backend !== "ssh"
   ) {
-    return prepareSources;
+    return (sources) => prepareSources(sources);
   }
-  return async (sources) => {
+  return async (sources, options) => {
     if (!sources.some(isLikelyLocalMediaSource)) {
       return prepareSources(sources);
     }
@@ -538,7 +545,7 @@ function createReplyMediaSourcePreparerWithCache(
           return prepareSources(sources);
         }
         const readable = sandbox.workspaceAccess !== "none";
-        return await createReplyMediaSourcePreparerWithCache(
+        return await createReplyMediaSourcePreparer(
           {
             ...params,
             workspaceDir: sandbox.workspaceDir,
@@ -557,7 +564,7 @@ function createReplyMediaSourcePreparerWithCache(
               : undefined,
           },
           readSource,
-          readable ? sandboxPersistedMediaBySource : undefined,
+          options?.separateCopies ? undefined : replyCopies,
         )(sources);
       },
     );
@@ -663,17 +670,20 @@ export function applyPreparedReplyMedia(
 export function createReplyMediaPathNormalizer(
   params: Parameters<typeof createReplyMediaSourcePreparer>[0],
   readSource?: CapturedSessionEntryReadSource,
-): (payload: ReplyPayload) => Promise<ReplyPayload> {
+): ReplyMediaContext["normalizePayload"] {
   const prepare = createReplyMediaSourcePreparer(params, readSource);
-  return async (payload) =>
+  return async (payload, options) =>
     applyPreparedReplyMedia(
       payload,
-      await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls),
+      await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls, options),
     );
 }
 
 export type ReplyMediaContext = {
-  normalizePayload: (payload: ReplyPayload) => Promise<ReplyPayload>;
+  normalizePayload: (
+    payload: ReplyPayload,
+    options?: ReplyMediaCopyOptions,
+  ) => Promise<ReplyPayload>;
 };
 
 export function createReplyMediaContext(
@@ -685,6 +695,6 @@ export function createReplyMediaContext(
     normalizePayload:
       params.mediaNormalizationOwner === "gateway"
         ? async (payload) => payload
-        : createReplyMediaPathNormalizer(params),
+        : createReplyMediaPathNormalizer({ ...params, reuseCopies: true }),
   };
 }

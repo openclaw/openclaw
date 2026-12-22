@@ -259,6 +259,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
+    if (classified.partialDelivery) {
+      delete content.mediaUrls;
+    }
     if (params.isLatestToolResult) {
       terminalSourceReply =
         deliveredCurrentSourceReply && sourceReplyFinal === true

@@ -320,7 +320,7 @@ export async function prepareToolExecutionEnd(
       })
     : undefined;
   const committedMediaUrls =
-    didDeliverMessagingResult && isMessagingSend
+    didDeliverMessagingResult && isMessagingSend && !messageDelivery?.partialDelivery
       ? [...argumentMediaUrls, ...collectMessagingMediaUrlsFromToolResult(result)]
       : [];
   const extractionResult = applyToolSendReceiptForExtraction(result, toolSendReceiptResult);
