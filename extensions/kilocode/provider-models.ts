@@ -78,6 +78,7 @@ function toPricePerMillion(perToken: string | undefined, fallback = 0): number {
 function parseModality(
   entry: GatewayModelEntry,
   chat: boolean | undefined,
+  audioDecision: boolean | undefined,
 ): ModelDefinitionConfig["input"] {
   const modalities = entry.architecture?.input_modalities;
   const hasImage =
@@ -87,7 +88,7 @@ function parseModality(
   if (hasImage) {
     input.push("image");
   }
-  if (chat !== false && readLiveModelAudioInputDecision(entry) === true) {
+  if (chat !== false && audioDecision === true) {
     input.push("audio");
   }
   return input;
@@ -154,14 +155,21 @@ export async function discoverKilocodeModels(
             continue;
           }
           const chat = readLiveModelChatCapability(entry);
+          const audioDecision = readLiveModelAudioInputDecision(entry);
+          const inference =
+            chat === false
+              ? { chat: false }
+              : audioDecision === false
+                ? { chat: true, audioInput: false }
+                : undefined;
           const fallbackCost =
             entry.id === KILOCODE_DEFAULT_MODEL_ID ? KILOCODE_DEFAULT_COST : undefined;
           models.push({
             id: entry.id,
             name: entry.name || entry.id,
-            ...(chat === false ? { inference: { chat: false } } : {}),
+            ...(inference ? { inference } : {}),
             reasoning: parseReasoning(entry),
-            input: parseModality(entry, chat),
+            input: parseModality(entry, chat, audioDecision),
             ...(Array.isArray(entry.supported_parameters)
               ? { compat: { supportsTools: entry.supported_parameters.includes("tools") } }
               : {}),

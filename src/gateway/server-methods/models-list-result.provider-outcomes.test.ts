@@ -1176,4 +1176,69 @@ it("resolves attempt audio denial from the matching physical route variant even 
       },
     ),
   ).toBeUndefined();
+
+  const { buildOpenAICompatibleLiveModels } =
+    await import("../../plugin-sdk/provider-catalog-live-normalize.internal.js");
+  const [exactSeedDenied] = buildOpenAICompatibleLiveModels(
+    [{ id: "vendor/denied-audio", input_modalities: ["text"] }],
+    {
+      api: "openai-completions",
+      baseUrl: "https://llm.chutes.ai/v1",
+      models: [
+        {
+          id: "vendor/denied-audio",
+          name: "Denied Audio",
+          reasoning: false,
+          input: ["text", "image"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 8192,
+        },
+      ],
+    },
+  );
+  assert(exactSeedDenied);
+  const chutesAdmitted = {
+    ...exactSeedDenied,
+    provider: "chutes",
+    api: "openai-completions" as const,
+    baseUrl: "https://llm.chutes.ai/v1",
+  };
+  const staleChutesAudioCfg = {
+    models: {
+      providers: {
+        chutes: {
+          api: "openai-completions",
+          baseUrl: "https://llm.chutes.ai/v1",
+          models: [
+            {
+              id: "vendor/denied-audio",
+              name: "Denied Audio",
+              reasoning: false,
+              input: ["text", "audio"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+          ],
+        },
+      },
+    },
+  } as OpenClawConfig;
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "chutes",
+        id: "vendor/denied-audio",
+        api: "openai-completions",
+        baseUrl: "https://llm.chutes.ai/v1",
+        input: ["text", "image"],
+      },
+      staleChutesAudioCfg,
+      {
+        entries: [chutesAdmitted],
+        routeVariants: [chutesAdmitted],
+      },
+    ),
+  ).toBeUndefined();
 });

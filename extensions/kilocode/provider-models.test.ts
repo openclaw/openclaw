@@ -185,7 +185,10 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
     },
   ]);
   expect(modelById(models, "vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
-  expect(modelById(models, "vendor/denied-audio")?.input).toEqual(["text", "image"]);
+  expect(modelById(models, "vendor/denied-audio")).toMatchObject({
+    input: ["text", "image"],
+    inference: { chat: true, audioInput: false },
+  });
   expect(modelById(models, "vendor/transcribe-only")).toMatchObject({
     input: ["text"],
     inference: { chat: false },

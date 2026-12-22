@@ -543,7 +543,6 @@ function buildOpenAICompatibleLiveModel(
     ["input_modalities", "inputModalities", "input"],
   );
   const audioDecision = readLiveModelAudioInputDecision(record);
-  const explicitAudioCapability = readLiveModelAudioCapability(capabilities);
   const exactRouteAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
   const allowExactAudio = chat && exactRouteAllowsAudio && audioDecision === true;
 
@@ -554,10 +553,7 @@ function buildOpenAICompatibleLiveModel(
     const exactInput = Array.isArray(exact.input)
       ? applyAudioInputModality(exact.input, allowExactAudio, audioDecision === false)
       : undefined;
-    const audioDenied =
-      chat &&
-      (explicitAudioCapability === false ||
-        (audioDecision === false && Array.isArray(exact.input) && exact.input.includes("audio")));
+    const audioDenied = chat && audioDecision === false;
     const inferenceChanged =
       chat !== (exact.inference?.chat ?? true) ||
       (audioDenied && exact.inference?.audioInput !== false);

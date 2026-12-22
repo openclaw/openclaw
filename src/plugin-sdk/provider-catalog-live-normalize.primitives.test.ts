@@ -145,6 +145,27 @@ describe("live model catalog primitive fields", () => {
     expect(deniedById.get("vendor/claude-v2")?.api).toBe("anthropic-messages");
     expect(deniedById.get("vendor/claude-v2")?.input).toEqual(["text", "image"]);
 
+    const [exactModalityDenied] = buildOpenAICompatibleLiveModels(
+      [{ id: "seeded-text-image", input_modalities: ["text"] }],
+      {
+        api: "openai-completions",
+        baseUrl: "https://api.example.com/v1",
+        models: [
+          {
+            id: "seeded-text-image",
+            name: "Seeded Text Image",
+            reasoning: false,
+            input: ["text", "image"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+    );
+    expect(exactModalityDenied?.input).toEqual(["text", "image"]);
+    expect(exactModalityDenied?.inference).toEqual({ chat: true, audioInput: false });
+
     const peerConflicted = buildOpenAICompatibleLiveModels(
       [
         {

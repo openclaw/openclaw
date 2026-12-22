@@ -148,7 +148,7 @@ it("preserves advertised audio input modalities and honors explicit audio denial
   expect(models.map(({ id, input, inference }) => [id, input, inference])).toEqual([
     ["vendor/omni-audio", ["text", "image", "audio"], undefined],
     ["vendor/audio-only-input", ["text", "audio"], undefined],
-    ["vendor/denied-audio", ["text", "image"], undefined],
+    ["vendor/denied-audio", ["text", "image"], { chat: true, audioInput: false }],
     ["vendor/transcribe-only", ["text"], { chat: false }],
   ]);
 });

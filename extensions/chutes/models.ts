@@ -84,17 +84,22 @@ export async function discoverChutesModels(
         }
         seen.add(id);
         const chat = readLiveModelChatCapability(entry);
+        const audioDecision = readLiveModelAudioInputDecision(entry);
+        const inference =
+          chat === false
+            ? { chat: false }
+            : audioDecision === false
+              ? { chat: true, audioInput: false }
+              : undefined;
         models.push({
           id,
           name: id,
-          ...(chat === false ? { inference: { chat: false } } : {}),
+          ...(inference ? { inference } : {}),
           reasoning: entry.supported_features?.includes("reasoning") === true,
           input: [
             "text",
             ...(entry.input_modalities?.includes("image") ? (["image"] as const) : []),
-            ...(chat !== false && readLiveModelAudioInputDecision(entry) === true
-              ? (["audio"] as const)
-              : []),
+            ...(chat !== false && audioDecision === true ? (["audio"] as const) : []),
           ],
           cost: normalizeChutesModelPricing(entry.pricing) ?? {
             input: 0,

@@ -122,7 +122,11 @@ it("limits discovered models to every available route regardless of provider ord
     { id: "test/reversed-provider-order", contextWindow: 262144 },
     { id: bundledModel.id, contextWindow: 64000 },
   ]);
-  expect(models[2]).toEqual({ ...bundledModel, contextWindow: 64000 });
+  expect(models[2]).toEqual({
+    ...bundledModel,
+    inference: { chat: true, audioInput: false },
+    contextWindow: 64000,
+  });
 });
 
 it("bounds output by every available route, the context and the model default", async () => {
