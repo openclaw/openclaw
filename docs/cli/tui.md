@@ -47,7 +47,7 @@ Related guide: [TUI](/web/tui)
 | `--thinking <level>`         | (model default)                           | Thinking level override.                                                           |
 | `--message <text>`           | (none)                                    | Send an initial message after connecting.                                          |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`          | Agent timeout. Invalid values log a warning and are ignored.                       |
-| `--history-limit <n>`        | `200`                                     | History entries to load on attach.                                                 |
+| `--history-limit <n>`        | `200`                                     | Entries to load (positive integer). Gateway rejects >1,000; local caps at 1,000.   |
 
 Aliases: `openclaw chat` and `openclaw terminal` invoke this command with
 `--local` implied.

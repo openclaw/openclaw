@@ -360,7 +360,7 @@ disabled by default inside tmux and GNU Screen. Sixel is not supported.
 - `--thinking <level>`: Override thinking level for sends
 - `--message <text>`: Send an initial message after connecting. If the selected history is unavailable, the TUI reports that the initial message was not sent; it does not replay it automatically after session recovery.
 - `--timeout-ms <ms>`: Agent timeout in ms (defaults to `agents.defaults.timeoutSeconds`)
-- `--history-limit <n>`: History entries to load (default `200`)
+- `--history-limit <n>`: History entries to load (default `200`; see [CLI options](/cli/tui#options) for accepted values).
 
 <Warning>
 When you set `--url`, the TUI does not fall back to config or environment credentials. Pass `--token` or `--password` explicitly, plus `--tls-fingerprint` when the target uses a pinned certificate. Missing explicit credentials is an error. In local mode, do not pass `--url`, `--token`, `--password`, or `--tls-fingerprint`.
