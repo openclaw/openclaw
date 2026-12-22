@@ -89,6 +89,26 @@ const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string
   ],
 ]);
 
+// These reviews cover only the named plugin's exact packed file, not other copies of a dependency.
+const REVIEWED_PACKED_FILES = new Map<string, { sha256: string; ruleId: string; limit: number }>([
+  [
+    "@openclaw/diffs:node_modules/playwright-core/lib/vite/traceViewer/assets/workbench-B9SN2Xrl.js",
+    {
+      sha256: "a2d1eced444a715405e45df4c4c9465ff8a1c2e762fe531e3fc7a87e9043e67f",
+      ruleId: "dynamic-code-execution",
+      limit: 5,
+    },
+  ],
+  [
+    "@openclaw/llama-cpp-provider:dist/.setup/direct-io-default-Dnz5juhs.mjs",
+    {
+      sha256: "dd8c058c54b4a97e230df65514686f67cb1d638d3049a24e701e0cb103976654",
+      ruleId: "dangerous-exec",
+      limit: 1,
+    },
+  ],
+]);
+
 const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
   ["dangerous-exec:node_modules/@anthropic-ai/sdk/bin/cli", 1],
   ["dangerous-exec:node_modules/@anthropic-ai/sdk/tools/agent-toolset/node.browser.js", 1],
@@ -145,6 +165,7 @@ const REVIEWED_DEPENDENCY_FINDING_LIMITS = new Map<string, number>([
 
 type CriticalFinding = Pick<SkillScanFinding, "line" | "ruleId"> & {
   contentSha256: string;
+  reviewedLimit?: number;
   path: string;
 };
 
@@ -313,10 +334,22 @@ export function scanPluginNpmArtifactSecurity(params: {
       if (scannedFiles > MAX_FILES || scannedBytes > MAX_TOTAL_BYTES) {
         throw new Error("Plugin npm security scan exceeds its artifact limits.");
       }
+      const review = REVIEWED_PACKED_FILES.get(`${params.packageName}:${packedPath}`);
+      let contentSha256: string | undefined;
+      if (review) {
+        contentSha256 = createHash("sha256").update(content).digest("hex");
+        if (contentSha256 !== review.sha256) {
+          throw new Error(
+            `${params.packageName}: reviewed npm artifact content changed: ${packedPath} contentSha256=${contentSha256}`,
+          );
+        }
+      }
       for (const finding of scanSource(Buffer.from(content).toString("utf8"), packedPath)) {
         if (finding.severity === "critical") {
+          contentSha256 ??= createHash("sha256").update(content).digest("hex");
           critical.push({
-            contentSha256: createHash("sha256").update(content).digest("hex"),
+            contentSha256,
+            reviewedLimit: review && (finding.ruleId === review.ruleId ? review.limit : 0),
             line: finding.line,
             path: normalizeFindingPath(packedPath),
             ruleId: finding.ruleId,
@@ -339,9 +372,11 @@ export function scanPluginNpmArtifactSecurity(params: {
       : `${layout}:${params.packageName}:${finding.ruleId}:${finding.path}`;
     const count = (observed.get(key) ?? 0) + 1;
     observed.set(key, count);
-    const reviewedLimit = dependencyPath
-      ? REVIEWED_DEPENDENCY_FINDING_LIMITS.get(key)
-      : REVIEWED_CRITICAL_FINDING_LIMITS.get(key);
+    const reviewedLimit =
+      finding.reviewedLimit ??
+      (dependencyPath
+        ? REVIEWED_DEPENDENCY_FINDING_LIMITS.get(key)
+        : REVIEWED_CRITICAL_FINDING_LIMITS.get(key));
     const reviewedContentSha256 = dependencyPath
       ? undefined
       : REVIEWED_CRITICAL_FINDING_CONTENT_SHA256.get(key);
