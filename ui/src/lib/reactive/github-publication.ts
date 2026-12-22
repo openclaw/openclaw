@@ -55,12 +55,15 @@ export function projectGitHubPublicationTasks() {
           holders.delete(key);
         }
       }
+      const next: GitHubPublicationBinding[] = [];
       for (const key of keys) {
         const holder = holders.get(key) ?? { binding: null };
         holders.set(key, holder);
         synchronize(key, holder);
+        if (holder.binding) {
+          next.push(holder.binding);
+        }
       }
-      const next = keys.flatMap((key) => holders.get(key)?.binding ?? []);
       if (
         next.length !== bindings.length ||
         next.some((binding, index) => binding !== bindings[index])
