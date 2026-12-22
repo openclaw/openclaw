@@ -138,12 +138,13 @@ export async function resolveRootSubagentRequester(
 
 /** Snapshot live delegated inputs; restart selection resolves their ancestry. */
 export function* listLiveSubagentSessions(): Generator<
-  SubagentRootRequester & { sessionId?: string }
+  SubagentRootRequester & { sessionId?: string; sourceRunId: string }
 > {
   for (const runId of listLiveAgentRunIds()) {
     const entry = subagentRuns.get(runId);
     if (entry && isSubagentRunLive(entry)) {
       yield {
+        sourceRunId: runId,
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,

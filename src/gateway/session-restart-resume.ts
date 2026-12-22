@@ -153,7 +153,16 @@ async function persistRunningSessions(
               ...session,
               sessionId: entry.sessionId,
             });
-            if (!session.needsResume && queued.queuedInputIds.length === 0) {
+            const completedSelectedRun =
+              session.sourceRunId &&
+              entry.status === "done" &&
+              entry.lastRunId === session.sourceRunId &&
+              !entry.lifecycleRunId &&
+              (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
+            if (
+              (!session.needsResume || completedSelectedRun) &&
+              queued.queuedInputIds.length === 0
+            ) {
               summary.record(
                 session.agentId,
                 sessionKey,
@@ -163,7 +172,7 @@ async function persistRunningSessions(
               continue;
             }
             const { marker, notice } = prepareLiveRestartResumeMarker(chatRef(session), entry, {
-              ...(session.scheduledAutomation ? { resumeTurn: false } : {}),
+              ...(session.scheduledAutomation || completedSelectedRun ? { resumeTurn: false } : {}),
               ...(directChat ? { directChat: true } : {}),
               queuedInputIds: queued.queuedInputIds,
               queuedInputSources: queued.queuedInputSources,
@@ -174,7 +183,10 @@ async function persistRunningSessions(
               session,
               preserve: queued.preserve,
               notice:
-                params.collectNotice && session.needsResume && !session.scheduledAutomation
+                params.collectNotice &&
+                session.needsResume &&
+                !completedSelectedRun &&
+                !session.scheduledAutomation
                   ? notice
                   : undefined,
             });

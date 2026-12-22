@@ -35,6 +35,7 @@ export type SessionIdentity = {
   storePath: string;
   sessionId?: string;
   needsResume: boolean;
+  sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
   directChat?: boolean;
@@ -91,12 +92,17 @@ export async function selectRestartSessions(
         sessionKey: root.sessionKey,
         sessionId: root === start ? input.sessionId : undefined,
         needsResume: input.needsResume !== false,
+        sourceRunId: root === start ? input.sourceRunId : undefined,
         scheduledAutomation: root === start && input.scheduledAutomation,
         parked: input.parked,
         directChat: input.directChat,
         operatorSource: root === start ? input.operatorSource : undefined,
       });
     } else {
+      // A completion for one owner cannot suppress another owner's work.
+      if (root !== start || existing.sourceRunId !== input.sourceRunId) {
+        existing.sourceRunId = undefined;
+      }
       existing.scheduledAutomation ||= root === start && input.scheduledAutomation;
       existing.needsResume =
         !existing.scheduledAutomation &&
@@ -165,7 +171,12 @@ export async function selectRestartSessions(
     }
     const run = getAgentRunContext(runId);
     if (run?.sessionKey && !run.cronRunsByJobId?.size) {
-      add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
+      add({
+        sessionKey: run.sessionKey,
+        agentId: run.agentId,
+        sessionId: run.sessionId,
+        sourceRunId: runId,
+      });
     }
   }
   inputs.push(...listLiveSubagentSessions(), ...listYieldWaitingSessions());
