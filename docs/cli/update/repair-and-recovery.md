@@ -10,17 +10,18 @@ sidebarTitle: "Recovery and rollback"
 
 What to do when [`openclaw update`](/cli/update) fails or leaves the Gateway stopped. For normal updates, see [Updating](/install/updating).
 
-**Manual procedure** below means the [manual npm, pnpm, or bun procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun). A newer target cannot fix an older installed updater, so some failures need it once.
+**Manual procedure** below means the [manual npm, pnpm, or bun procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
 
 ## Before you upgrade
 
 Keep the same service account, profile, and state/config paths throughout.
 
 1. Create a [verified backup](#before-updating-create-a-verified-backup).
-2. Compare `openclaw --version` with `openclaw gateway status --deep`. In `openclaw status --json`, `update.root` should match `gatewayService.layout.packageRootReal`. `gatewayService.layout.entrypointReal` names the service binary; `gatewayService.installationDrift` explains a mismatch.
-3. Check Node with `node -p "process.execPath + ' ' + process.version"`. The service can use a different one. See [supported Node versions](/install/node).
-4. Run `openclaw update --dry-run` and resolve named checks. An unavailable service manager only skips the automatic restart. An unresolved service path means it could not be verified, not that no Gateway is running.
-5. If paths differ, find each one with `type -a openclaw node`, or `Get-Command openclaw -All` and `Get-Command node -All` on Windows. Use the intended installation's absolute launcher.
+2. Check that the CLI and Gateway use the same installation: `openclaw gateway status --deep`.
+3. Check that your Node version is [supported](/install/node). The service can use a different Node than your shell.
+4. Run `openclaw update --dry-run` and fix what it names.
+
+If the CLI and Gateway differ, find each installation with `type -a openclaw node`, or `Get-Command openclaw -All` and `Get-Command node -All` on Windows.
 
 ### Before updating: create a verified backup
 
@@ -33,7 +34,7 @@ openclaw backup create --output ~/Backups/openclaw --verify
 
 The archive can contain credentials, so store it with owner-only permissions. See [Backup](/cli/backup) for omitted files. For a byte-for-byte copy, stop the Gateway and take a filesystem, volume, or VM snapshot.
 
-Large legacy histories need room for the originals, a temporary spool, and the new database at once. Check both the system temporary volume and the state volume. See [Session SQLite migration](/cli/doctor#session-sqlite-migration).
+A migration of a large old history needs room for the old files and the new database at once. See [Session SQLite migration](/cli/doctor#session-sqlite-migration).
 
 ## Recover a failed update
 
@@ -55,11 +56,11 @@ Run repair from a terminal outside the Gateway, not through the agent's exec too
 
 ### Triage a failure
 
-A failed interactive update offers **Diagnose update failure**, **Report update failure**, or **Exit** (default). Reporting previews the sanitized issue and asks for confirmation. Diagnosis asks before it starts the first agent on `PATH` (Claude Code, Codex, OpenCode, then Pi) with your own account, tokens, and approval settings.
+After a failed update in a terminal, choose **Diagnose update failure**, **Report update failure**, or **Exit** (default). Both ask before they do anything. Diagnosis starts a coding agent with your own account and permissions.
 
-Unattended failures (`--yes`, `--json`, no terminal, managed handoffs, `gateway run` startup) save diagnostics and print `openclaw triage --run --update-result <path>`. With `--json`, triage output goes to stderr.
+Unattended updates save diagnostics and print `openclaw triage --run --update-result <path>`.
 
-To start it yourself, run `openclaw triage` or `openclaw triage --agent codex`. `--non-interactive` starts no agent; `--update-result <path>` adds a saved failure. See [Triage](/cli/triage#automatic-failure-handoff).
+To start it yourself, run `openclaw triage`. See [Triage](/cli/triage).
 
 ### Recover in the Control UI
 
@@ -69,11 +70,7 @@ To start it yourself, run `openclaw triage` or `openclaw triage --agent codex`. 
 2. Open **View details** and fix the failing step.
 3. Select **Retry update**. Running sessions are interrupted. If only the plugin step failed, use the plugin command shown instead.
 
-**Diagnose update** investigates and never retries. **Copy debug report** gives redacted Markdown; over plain `http://`, copy the text by hand. **Report update failure** previews a redacted report for an administrator to confirm. Only the Gateway owner or an internal system administrator can submit through the host `gh`.
-
-### CLI fallback
-
-Follow [Recover a failed update](#recover-a-failed-update) on the Gateway host. If the CLI is damaged, repair it first.
+**Diagnose update** investigates and never retries. **Copy debug report** gives redacted text. **Report update failure** shows a redacted report before it is posted. Only the Gateway owner or an internal system administrator can post it through the host's `gh`.
 
 ### If you are stuck
 
@@ -90,53 +87,42 @@ See [recovery](/install/updating/legacy-linux-profiles#recover-an-older-linux-us
 
 ### Unattended repair on your own inference
 
-Updates and rollback do not need inference. To repair with your configured inference, run `openclaw triage --run` on the Gateway host. It runs Doctor, at most one repair turn, and Doctor again. See [Triage](/cli/triage#installation-target-and-embedded-handoff).
+To repair with a model configured in OpenClaw, run `openclaw triage --run` on the Gateway host. See [Triage](/cli/triage#installation-target-and-embedded-handoff).
 
 ### Interrupted during an update
 
-Ctrl-C or `SIGTERM` during `activating`, `restarting`, or `verifying` rolls back an update that has not finished activating. A Gateway already running the new version stays up. If a running Gateway owns the update, only the progress display stops.
+Ctrl-C during `activating`, `restarting`, or `verifying` rolls back an update that has not finished activating.
 
-If the updater was killed, run `openclaw update status`, then `openclaw update repair`. If it reports offline maintenance, retry when Doctor exits.
-
-The next `openclaw update` also finishes a killed update, unless:
-
-- the killed update used `--no-restart` and the Gateway is still stopped
-- the Gateway started that update, or it may still be running
-- its ownership record is gone, for example after a reboot on Windows or in a container
-- a source checkout changed, or its build matches the one it replaced
-- finishing the installed version fails
-
-It then names the command to run.
+If the updater was killed, run `openclaw update status`, then `openclaw update repair`. The next `openclaw update` also finishes the work when it can, or names the command to run.
 
 ## Rollback
 
 ### Protected release rollback
 
-Prepared-release updates of Git, npm, pnpm, and Bun installs migrate private database copies. If the new release fails, the previous release and original data return, and writes from the trial are discarded.
+Updates migrate copies of your databases. If the new release fails, the previous release and the original data return. Anything written while the new release was being tried is lost.
 
 <Warning>
 Larger PostgreSQL stores migrate in place without data rollback. The update output names them. Back them up first.
 </Warning>
 
-- If the copy cannot be prepared, for example after a revoked `CREATE` grant, startup exits 78 and names the obstruction.
-- `--no-restart` delays copying until the next start.
-- PostgreSQL needs server space for both copies, which are not an off-server backup. See [PostgreSQL updates](/gateway/postgresql#updates-and-schema-migrations).
+- If the copy cannot be made, startup exits with code 78 and names the problem.
+- PostgreSQL needs server space for both copies. See [PostgreSQL updates](/gateway/postgresql#updates-and-schema-migrations).
 - Never lower version markers or drop namespaces to start an older build. Use a build that supports the current schema, or restore a matching backup.
 
 ### Automatic schema-neutral rollback
 
-When an in-place package update fails verification, `openclaw update` restores the previous package, launcher, service definition, and config (mode `0600`), then verifies the Gateway, including `/readyz`. It exits nonzero with `rolled-back`, `after.version`, and `↩️ OpenClaw update rolled back to <previous>: <reason>`.
+When a package update fails its checks, `openclaw update` restores the previous package, service definition, and config, then checks the Gateway. It exits nonzero with `↩️ OpenClaw update rolled back to <previous>: <reason>`.
 
 Other outcomes:
 
 - `recovery.service: "failed"`: the restored service is unhealthy. Run `openclaw gateway status --deep`.
-- `state-migrated-no-rollback`: the schema (`user_version`) or config changed after activation. Keep the installed version and run the printed repair command.
-- `rollback-state-unverified`: a new database may not suit the previous package. Keep the installed version and run `openclaw update repair`.
+- `state-migrated-no-rollback`: databases or config changed after activation. Keep the installed version and run the printed repair command.
+- `rollback-state-unverified`: the previous package may not be able to read the databases. Keep the installed version and run `openclaw update repair`.
 - `rollback-project-changed`: other global pnpm or Bun packages changed, so the new version stays installed. Check `openclaw gateway status --deep` before restarting, then follow the report.
 - Doctor timed out: inspect any PIDs named in the report, then run `openclaw update repair`.
 - Repair refused with migrations pending: run `openclaw doctor --fix`, then `openclaw gateway start`.
 
-Changed `$include` paths also block rollback; Doctor's own config migrations do not. Newer schemas are never downgraded.
+Databases are never converted back to an older format.
 
 If a switch from Git warns that an old CLI wrapper remains, remove the named path, or `PATH` can keep starting the old checkout.
 
@@ -144,11 +130,9 @@ If a switch from Git warns that an old CLI wrapper remains, remove the named pat
 
 ### Full-state recovery requires a backup
 
-Automatic rollback restores databases only when the Gateway was stopped, the new version never started, and nothing wrote to them. Otherwise it reports `state-migrated-no-rollback` with the snapshot location, for manual recovery only.
+Automatic rollback restores databases only when nothing has written to them since the update started. Otherwise it reports `state-migrated-no-rollback` and the location of the snapshot. Restoring that snapshot is a manual step.
 
-Migrated files stay as `<database>.migrated-<runId>` with a `<database>.migrated-<runId>.receipt.json` until the [next verified update](#what-automatic-cleanup-deletes). See [Recovery limits](/cli/update/how-updates-run#recovery-limits) for disk needs.
-
-A pending recovery record blocks updates. Do not alter retained artifacts or use `update finalize` to bypass it.
+If an unfinished recovery blocks updates, do not delete its files. Run `openclaw update repair`.
 
 ### Downgrade
 
@@ -176,7 +160,6 @@ Do not mix databases, config, or `-wal` and `-shm` files from different generati
 
 - If an older service refuses newer config, reinstall it from the newer version, or run `openclaw doctor --fix --non-interactive`.
 - `OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS=1` is for intentional CLI recovery only. Service startup ignores it, and it does not bypass database checks.
-- Some older revisions need the retired `fleet_cells` table and reject newer databases. Do not recreate it.
 - Queued WhatsApp replies can lose their group context on the older version.
 - For package backups, see [replacing the package directory](/cli/update/how-updates-run#replacing-the-package-directory).
 - Set `OPENCLAW_NO_AUTO_UPDATE=1` in the Gateway environment so the [auto-updater](/install/updating/automatic-updates#auto-updater) does not reapply the newer release.
@@ -199,11 +182,11 @@ See also [`openclaw update` reason codes](/cli/update#reason-codes). For any oth
 - `runtime-artifact-publication`: stop the Gateway that uses this installation, then retry. On macOS use `openclaw gateway stop`; a disabled LaunchAgent can respawn. For a second profile, see [below](#another-profile-uses-this-installation).
 - `update-ledger-busy`: no run started; exit 0. Retry later.
 - `plugin-target-unavailable`: nothing changed. Retry later, use `openclaw update --tag <older-version>`, or disable the plugin. Extended-stable rejects `--tag`; switch channels instead.
-- `preflight-insufficient-space`: free space for the checkout's `.artifacts` (POSIX) and the package-manager store. See [Git checkout flow](/cli/update#git-checkout-flow).
+- `preflight-insufficient-space`: free space for the build and the package-manager store.
 - `preflight-local-replay-conflict`: rebase the named local commits onto the update target, or drop them.
 - `deps-install-failed`, `build-failed`, `ui-build-failed`: fix the error in the failing step.
-- `global-install-failed`: check `Rollback outcome` in the report and `logs/support/` in the state directory. For `EACCES`, `EPERM`, or a prefix mismatch, fix the prefix permissions. If incomplete, rerun the [installer](/install/installer).
-- `ETARGET`, `E404`, `EINTEGRITY` at `package-install`: the updater already retried without cache (`--prefer-online`, or Bun `--no-cache`). Run `npm cache verify`, check the registry, and run `npm view <spec> version`. Older updaters without the retry need the manual procedure once.
+- `global-install-failed`: check `Rollback outcome` in the report and `logs/support/` in the state directory. For `EACCES` or `EPERM`, fix the permissions. If the install is incomplete, rerun the [installer](/install/installer).
+- `ETARGET`, `E404`, `EINTEGRITY` at `package-install`: run `npm cache verify`, check the registry, and run `npm view <spec> version`.
 - `Plugin dependency <name> is unresolvable inside the temporary update copy`: warning only; a plugin uses an undeclared optional package.
 - `doctor-failed`: run `openclaw doctor` and resolve its findings. After two identical failures, automatic updates pause until you run `openclaw update` or a new version appears.
 - `restart-disabled`, `restart-unavailable`: restore a supervisor or enable Gateway restarts.
@@ -228,18 +211,18 @@ The updater does not manage another profile's Gateway, such as a [rescue bot](/g
 
 ### Doctor cannot enter maintenance during finalization
 
-`Doctor could not enter maintenance` at `finalize:doctor`, or `An agent database is in use`, means another process holds the state. Doctor prints its PID and waits up to 20 minutes for a CLI command or agent run. An idle CLI from an older release can hold it for 30 minutes, and a running Gateway never releases it.
+`Doctor could not enter maintenance` or `An agent database is in use` means another OpenClaw process uses the state. The message shows its PID.
 
-Stop the holder, run `openclaw update repair`, then check `openclaw update status --json`. Do not delete lock files. A recorded `lease loss` is `expired`, `replaced`, `missing`, `storage-failed`, or `admission-failed`.
+Stop that process, or the Gateway, and run `openclaw update repair`. Do not delete lock files.
 
 On Windows, `windows-task-inspection-failed` means the service account could not query Task Scheduler. Fix that, then run `openclaw gateway status --deep`.
 
 ### Node and global install permissions
 
-- `node-runtime-preflight`: upgrade the named runtime (nvm, fnm, Volta, or system Node), then run the printed command. It uses the original `openclaw.mjs` launcher and your target (`--channel extended-stable` or `--tag`). To change a service's pinned Node path, change its definition. If no Node version fits, choose a compatible target. See [Node.js](/install/node).
+- `node-runtime-preflight`: upgrade the named runtime (nvm, fnm, Volta, or system Node), then run the printed command. If no Node version fits, choose a compatible target. See [Node.js](/install/node).
 - `global-install-foreign-destination`: the destination belongs to another or unknown installation. Switch the runtime back and use the original absolute launcher. Or, if its owner agrees, run the printed `gateway install --force` command, then update. See [Gateway service recovery](/cli/doctor/recovery#gateway-service-recovery).
 - `global-install-permission-denied`: if you own the directory, run the printed `chmod u+rwx` command. Otherwise have its administrator update, or use a [user-writable npm prefix](/install/node#permission-errors-on-npm-install-g-linux).
-- `nlink=2` or higher on a receipt or journal: let updater processes finish, run `openclaw doctor --fix`, and retry. Do not loosen permissions or delete the journal.
+- `nlink=2` or higher on a receipt or journal: wait until no updater runs, then run `openclaw doctor --fix` and retry. Do not delete the file.
 
 In containers, redeploy the target image with the same mounts. Package changes inside a running container do not last.
 
@@ -290,7 +273,7 @@ openclaw gateway status --deep
 
 ### Candidate migration rehearsal timeouts
 
-For `candidate-migration-rehearsal: <step> exceeded budget after <n> s (<last output>)` or `candidate-checks-timeout`, retry with a longer `--timeout`.
+For `candidate-migration-rehearsal: <step> exceeded budget` or `candidate-checks-timeout`, retry with a longer `--timeout`.
 
 ### Published 2026.9.4 on large agent fleets
 
@@ -335,7 +318,7 @@ An unverified Gateway or a refused state or config write still blocks.
 
 ### Agent schema markers disagree
 
-`Agent schema markers disagree for <path>` means the agent database's `user_version` and recorded `schema_version` differ, so OpenClaw cannot tell which conversions ran. `openclaw doctor --fix` cannot repair this. Do not edit either marker.
+`Agent schema markers disagree for <path>` means OpenClaw cannot tell which conversions ran on the agent database. `openclaw doctor --fix` cannot repair this. Do not edit the database.
 
 1. Stop the Gateway through its service owner. Preserve the whole state directory, including `-wal`, `-shm`, and `-journal` files.
 2. If you have a verified backup from before the disagreement, restore it. Later changes are lost. Follow [Restore a full archive](/install/backups#restore-a-full-archive):
@@ -375,19 +358,19 @@ Doctor keeps legacy audit files it cannot import. Do not delete or rewrite them.
 
 ### Retained updater runtime
 
-`Runtime retained at <path>: <reason>` names an `openclaw-update-runtime-*` directory with the updater's code. `openclaw doctor --fix` removes it once unused, also from the service's `TMPDIR`, `TMP`, and `TEMP` ([Doctor checks](/cli/doctor/checks)). Containers keep it. Run Doctor before [uninstalling](/install/uninstall#remove-the-cli).
+`Runtime retained at <path>: <reason>` names a leftover `openclaw-update-runtime-*` directory. `openclaw doctor --fix` removes it once it is unused. Run Doctor before [uninstalling](/install/uninstall#remove-the-cli).
 
-In containers that refuse file cloning (`FICLONE`), such as Proxmox LXC, updaters 2026.9.7 to 2026.9.9 can fail; use the manual procedure once. Do not disable native filesystem support; Doctor needs it.
+In containers that refuse file cloning (`FICLONE`), such as Proxmox LXC, updaters 2026.9.7 to 2026.9.9 can fail; use the manual procedure once.
 
 ## Original state captures
 
-A direct CLI update tries to copy the original config, includes, local databases, agent trajectories, and declared plugin resources to `<state-directory>.update-captures/<run-id>`. Standalone `doctor --fix` keeps its newest pre-repair copy; `--full-integrity-check` forces a fresh one.
+An update tries to keep a copy of your original config, databases, and plugin data in `<state-directory>.update-captures/<run-id>`. `doctor --fix` keeps its newest copy from before a repair.
 
 <Warning>
 Captures are not a rollback point. The update proceeds after **NO ORIGINAL-STATE SNAPSHOT** or, when space is short, **this update has no original-state snapshot to restore from**. Take a [verified backup](#before-updating-create-a-verified-backup).
 </Warning>
 
-`openclaw update status --json` lists them as `manual` (Doctor), `incomplete` (keep `manifest.json.partial`), or `unreadable` (from another state directory, configuration, or run). Each has a `.openclaw-private-update-capture` marker. Preview what can be removed with [`openclaw update cleanup --dry-run`](#update-cleanup).
+Preview what can be removed with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
 
 ### Inspect migration preservation
 
@@ -399,7 +382,7 @@ openclaw database verify-preservation /path/to/original/manifest.json /path/to/c
   --candidate-sha256 <candidate-manifest-sha256> --json
 ```
 
-Use the digest recorded before migration, and do not move captures. It supports agent schemas from 24 to the current version, the current shared-state schema, unchanged declared plugin stores, 4096 resources, and 512 tables per database. `preserved-with-warnings` means known gaps only; changed or unreadable evidence exits nonzero. A pass does not authorize migration or rollback.
+Use the digest recorded before the migration, and do not move the captures. `preserved-with-warnings` lists known gaps. Changed or unreadable data exits nonzero.
 
 ## `update repair`
 
@@ -408,16 +391,15 @@ openclaw update repair
 openclaw update repair --channel beta
 ```
 
-| Flag                                             | Description                                                                                                                                            |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--channel <stable\|extended-stable\|beta\|dev>` | Persist the channel first. On extended-stable, official plugins on the default or `latest` target the installed core version. Git checkouts reject it. |
-| `--json`                                         | Print one JSON document.                                                                                                                               |
-| `--timeout <seconds>`                            | Override each phase deadline. By default Doctor has none, plugin updates get 20 minutes, and other phases scale with database size.                    |
-| `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                                                      |
-| `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                                                |
-| `--no-restart`                                   | Accepted for parity. Repair still restores a Gateway that it or the update stopped.                                                                    |
-
-An invalid `--channel` exits 1 and changes nothing. With `--json`, it returns `ok: false` and `error.type: "cli_error"`.
+| Flag                                             | Description                                                                                                            |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `--channel <stable\|extended-stable\|beta\|dev>` | Save this channel first. Git checkouts reject `extended-stable`.                                                       |
+| `--json`                                         | Print one JSON document.                                                                                               |
+| `--timeout <seconds>`                            | Time limit for each phase. Default: none for Doctor, 20 minutes for plugin updates, and by database size for the rest. |
+| `--full-integrity-check`                         | Run full database integrity checks during migrations.                                                                  |
+| `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                      |
+| `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                |
+| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it or the update stopped.                                             |
 
 ### What repair does
 
@@ -425,30 +407,30 @@ Repair finishes an interrupted update. It runs `openclaw doctor --fix`, syncs tr
 
 It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped.
 
-If only a stale history row remains, repair marks it `failed` / `abandoned` and leaves the service alone (`reconciledRuns`, `status: "ok"`, `mode: "repair"`, `restart: false`).
+If only an old history entry was unfinished, repair closes it and leaves the service alone.
 
 Refusals:
 
 - `Stop the Gateway first (openclaw gateway stop --force)`: stop that profile's Gateway and retry. On macOS, if stop fails, run the printed `launchctl bootout` command from the owning user's GUI session.
 - Another update is `alive` or `not observed`: wait, or stop the named driver PID on its host.
-- `Handoff descendants remain alive or unverified`: run `openclaw gateway stop`, `openclaw update repair`, then `openclaw gateway start`. With unknown owners, wait at least 45 minutes. On Windows, or Linux with restricted `/proc`, use the account that started the update.
-- `Another update executor owns this installation`: run `openclaw update repair` after the named processes exit; it records `finalize:handoff-settlement`. Otherwise it exits **2** with `status: "warning"`, `nextAction`, and `retainedUpdateCustody` (`key`, `owner`, `leaseVersion`, `lastActivityAt`, `reason`). An older CLI needs the manual procedure or a [source checkout update](/install/updating/update-methods#source-checkout-servers-reference-script) first.
+- `Handoff descendants remain alive or unverified`: run `openclaw gateway stop`, `openclaw update repair`, then `openclaw gateway start`. If it cannot name the processes, wait at least 45 minutes and use the account that started the update.
+- `Another update executor owns this installation`: run `openclaw update repair` again after the named processes exit. An older CLI needs the manual procedure or a [source checkout update](/install/updating/update-methods#source-checkout-servers-reference-script) first.
 
 ### Package recovery cases
 
 If the installed CLI lacks a repair, use the manual procedure, then run `openclaw doctor --fix` and `openclaw update repair` before you start the Gateway service.
 
-- Closed, no action needed: `superseded-by-manual-install`, `publication-settled-external-change`, `recovery-lease-identity-changed`, `recovery-lease-missing`, and `legacy package record settled by identity and version; content could not be re-verified`.
 - Refused because package files changed: restore them, remove extra `package.json` files under `dist/`, and retry.
 - `update-executor-settlement-failed` with `Parent executor is suspended for its candidate.`: wait for that updater to exit, then run `openclaw update repair --yes --json` from the updated installation. Check the result before restarting the Gateway.
 - `anchor-retired`: see [completed receipts](#recover-a-completed-receipt-with-an-older-updater).
 - `prepared`, `publishing`, `publication-complete`: rerun repair. After a remount, see [below](#recover-an-unfinished-publication-after-a-remount).
+- `superseded-by-manual-install`, `publication-settled-external-change`, and other settled results need no action.
 
 If repair prints another recovery command, run it. For an unfinished rollback, follow `openclaw update status --json`.
 
 ### Recorded data risk
 
-A mark such as `rollback-state-unverified` or `state-migrated-no-rollback` often comes from a timeout, not damage. `openclaw update repair` and the next `openclaw update` check the databases and clear the mark if they are consistent (`finalize:data-at-risk-verified:<run>`). An `active-mutation` mark clears only once no other process holds the state.
+A `rollback-state-unverified` or `state-migrated-no-rollback` result often comes from a timeout, not damage. `openclaw update repair` and the next `openclaw update` check the databases and clear the mark if they are fine.
 
 Otherwise repair changes nothing and names the problem. Run `openclaw triage`, or:
 
@@ -459,22 +441,20 @@ Otherwise repair changes nothing and names the problem. Run `openclaw triage`, o
 
 ### Output, exit codes, and deadlines
 
-With `--json`, diagnostics go to stderr.
+| Exit code     | Meaning                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `0`           | Complete, possibly with warnings.                                                              |
+| `1`           | A phase ran out of time.                                                                       |
+| `2`           | Not finished: another OpenClaw process uses the state or owns the update. Stop it, then rerun. |
+| other nonzero | `repair-failed`, an unverified Gateway, unreadable state, or invalid configuration.            |
 
-- **0**: complete, or `status: "warning"` with `postUpdate.plugins.warnings` or `postUpdate.doctor.warnings`.
-- **2**: Doctor maintenance deferred or update ownership unsettled. For `skipped` / `doctor-maintenance-pending`, stop the Gateway and other OpenClaw processes using that state, then rerun.
-- **1**: a phase passed its deadline.
-- **Other nonzero**: `repair-failed`, an unverified Gateway, unreadable state, invalid configuration, or failed readiness.
-
-`coreUpdate: "completed"` means everything finished; `coreUpdate: "pending"` means work remains. A failure can still say **verified serving** when the Gateway is healthy.
-
-A deadline reports `status: "failed"`, `stuckPhase`, `elapsedMs`, `error`, and `phaseTimings`. It can add `doctorOutput` (`phase` `pre-plugin` or `post-plugin`, `receivedBytes`, `lastOutputAgeMs`, redacted `excerpt`, `omitted: "capture-limit"`), `childProcesses` (`pid`, `parentPid`, `command`), `childProcessesTruncated`, and `childProcessInspection: "unavailable"`. Include these when you report a stall.
+In JSON, `coreUpdate: "completed"` means everything finished and `"pending"` means work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped. Include them when you report a problem.
 
 ### Plugins during repair
 
 A plugin with changed capabilities keeps its old files and reports `PLUGIN_CAPABILITY_CONSENT_REQUIRED`. Review it with `openclaw update repair` in an interactive terminal. In automation, run `openclaw update repair --accept-capabilities` after reviewing.
 
-With `OPENCLAW_SERVICE_REPAIR_POLICY=external`, the external owner still stops and restarts the Gateway. Repair skips the managed Codex version check; run `doctor --lint --only codex/managed-app-server`.
+With `OPENCLAW_SERVICE_REPAIR_POLICY=external`, the external owner still stops and restarts the Gateway. Check the managed Codex version yourself with `openclaw doctor --lint --only codex/managed-app-server`.
 
 ## `update cleanup`
 
@@ -513,61 +493,40 @@ If it fails:
 
 Sizes are logical bytes, not guaranteed reclaimed space.
 
+<a id="what-automatic-cleanup-deletes"></a>
+
 ### Automatic cleanup
 
-Updates run cleanup when no recovery is pending, without touching the Gateway. There is no age or size limit. For external supervisors that use `update migrate` and `update finish`, `diagnostics` has the summary.
+After an update with a healthy Gateway, OpenClaw removes the recovery copies of that update and of earlier finished ones. After `--no-restart`, they stay until a later successful update. For a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) first.
 
-An update removes its own capture and Doctor originals once Gateway health is verified. After `--no-restart` they stay until a later successful update. For a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) first.
-
-### What automatic cleanup deletes
-
-After an update is verified, cleanup deletes only files the updater recorded:
-
-- that update's Doctor backups (`<database>.pre-startup-migration-<id>.bak`, `.scoped.bak`), linked by `updateRunId` in `session-sqlite-migration-runs/`
-- that update's snapshots (`<package-backup>.databases`, or `.artifacts/<name>.databases` for Git)
-- the backups, receipted `<database>.migrated-<runId>` files, captures, and snapshots of earlier finished updates
-
-It also deletes an older Doctor backup once a newer verified backup of that database exists. It never deletes:
+It deletes only files that the updater recorded. It keeps:
 
 - Doctor cron repair backups (`openclaw.sqlite.doctor-cron-*.bak`)
-- backups or `.migrated-*` files without a manifest, receipt, or matching update
-- anything a pending recovery or unfinished update uses
-- a `.databases` snapshot the latest verified update kept, or one not recorded by the newest 100 updates (`orphan-database-snapshot`)
-- files elsewhere or with other names, such as your own `openclaw.sqlite.bak`
+- anything that an unfinished update or recovery needs
+- backups it cannot match to an update (`Kept: not provably ours`); see [below](#explicitly-retire-an-unmanifested-original)
+- your own files, such as `openclaw.sqlite.bak`
 
-Snapshots of a Git checkout outside your home directory are not found. The `recovery-artifact-cleanup` step lists the result. For `Kept: not provably ours`, see [below](#explicitly-retire-an-unmanifested-original).
-
-[`openclaw backup create`](/cli/backup) includes these originals unless you pass `--exclude-migration-backups`. Releases have [their own retention](/reference/database-schemas/layout#immutable-release-retention-inventory).
+[`openclaw backup create`](/cli/backup) includes these copies unless you pass `--exclude-migration-backups`.
 
 ### Capture and snapshot reasons
 
-The text summary counts captures on an `Update captures:` line. Cleanup removes `candidate` items:
+`update cleanup` lists each copy as `candidate` (it can be removed) or `protected` (it is kept):
 
-- `verified-update-capture`: update with verified Gateway health
-- `superseded-update-capture`, `superseded-by-verified-update`: a later update succeeded
-- `unsealed-update-capture`: incomplete capture (`Original update capture failed`) after a later verified update
-- `never-activated-update-capture`: update failed before repair or activation
-- `unchanged-update-capture`: already-current run
-- `superseded-doctor-capture`: older `doctor-<id>` capture
-
-It keeps `protected` items:
-
-- `awaiting-later-completed-update`: success without verified health, or migration originals
-- `awaiting-later-verified-update`: incomplete capture or snapshot
-- `unfinished-update-run`, `pending-update-recovery`: update or rollback unsettled
-- `unresolved-failed-update`: manual recovery source of a failed update
-- `retained-doctor-capture`: newest Doctor copy
-- `superseded-unsealed-capture`, `orphan-update-capture`: no matching update; select it by path
-- `unmanifested-update-capture`, `unreadable-update-history`: unreadable capture, file, or history
-- `orphan-database-snapshot`: unrecorded snapshot; cannot be selected
+| Protected reason                                                    | Why it is kept                                                       |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `awaiting-later-completed-update`, `awaiting-later-verified-update` | Removed after a later successful update.                             |
+| `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`. |
+| `unresolved-failed-update`                                          | You may need it to recover a failed update.                          |
+| `retained-doctor-capture`                                           | The newest Doctor copy.                                              |
+| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path, as shown below.               |
+| `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                       |
+| `orphan-database-snapshot`                                          | A snapshot without a record. It cannot be selected.                  |
 
 After `database-snapshot-retirement-failed`, rerun cleanup. With `database.postgres.recoveryCaptures: "server"`, fix the PostgreSQL connection first.
 
-Never delete protected captures in `<state-directory>.update-captures/` by hand.
-
 ### Explicitly retire an unmanifested original
 
-For a `.pre-startup-migration-*.bak` file without a manifest, or a capture without a matching update, name the exact path. Preview, stop the Gateway, then replace `--dry-run` with `--yes`:
+To remove a `.pre-startup-migration-*.bak` file or capture that has no matching update, name its exact path. Preview, stop the Gateway, then replace `--dry-run` with `--yes`:
 
 ```bash
 openclaw update cleanup --dry-run --include-unmanifested /path/to/state/state/openclaw.sqlite.pre-startup-migration-old.bak
@@ -577,11 +536,9 @@ Active databases, files a pending recovery needs, links, and unknown locations a
 
 ## Package-publication recovery
 
-Supported POSIX npm updates print a recovery command with `--anchor` and `--operation` before they swap the package. Keep it. `status` reads the operation, `repair` resumes it, and `retire` removes its obsolete files. Keep other package managers stopped, and never recreate the journal or remove artifacts.
+On Linux and macOS, npm updates print a recovery command with `--anchor` and `--operation` before they swap the package. Keep it. `status` shows the operation, `repair` finishes it, and `retire` removes its old files. Do not run other package managers meanwhile, and do not delete the files yourself.
 
-- On FreeBSD, `repair` and `retire` need the installation's `@openclaw/proc-safe` dependency. Older helpers can only run `status`.
-- Bun recovery needs a supported Bun with WAL-reset-safe SQLite, not Node.
-- `openclaw update status --json` shows a completed operation as `packageActivation`. For an older journal it names the original helper to use first.
+On FreeBSD, `repair` and `retire` need the installation's `@openclaw/proc-safe` dependency.
 
 ### Unfinished publication and rollback
 
@@ -597,7 +554,7 @@ They refuse when:
 
 ### Recover an unfinished publication after a remount
 
-A reboot or remount can change device numbers. If an updater from 2026.10.5 or later refuses, run `openclaw update repair` from a separate terminal. Earlier ones report `device number changed only` or `Package publication journal does not match its installation`: install 2026.10.5 or newer with the manual procedure, then run `openclaw update repair --yes`.
+A reboot or remount can change device numbers. On 2026.10.5 or later, run `openclaw update repair` from a separate terminal. Earlier versions report `device number changed only` or `Package publication journal does not match its installation`: install 2026.10.5 or newer with the manual procedure, then run `openclaw update repair --yes`.
 
 If the installed updater cannot read the journal, use a separately installed newer OpenClaw with an external Node or Bun:
 
@@ -611,7 +568,7 @@ It reports `publication-not-started`, `publication-settled-external-change`, or 
 
 ### Recover a completed receipt with an older updater
 
-An installed 2026.9.8 or 2026.9.9 updater can reject a completed `anchor-retired` receipt when device numbers change. The Gateway can keep running. Run the [recovery command](#recover-an-unfinished-publication-after-a-remount) from a newer OpenClaw with `status` in place of `repair`. If it reports `complete`, run it again with `retire`, which archives the receipt as `.superseded-<id>`. Then retry `openclaw update`.
+After a reboot or remount, updaters 2026.9.8 and 2026.9.9 can reject a finished `anchor-retired` receipt. The Gateway can keep running. Run the [recovery command](#recover-an-unfinished-publication-after-a-remount) from a newer OpenClaw with `status` in place of `repair`. If it reports `complete`, run it again with `retire`, then retry `openclaw update`.
 
 ### npm plugin rollback
 
