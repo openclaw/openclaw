@@ -11,6 +11,7 @@ import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
+  unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
@@ -111,8 +112,17 @@ async function buildExecutableResolution(
 }
 
 export function isPosixScriptShell(executable: string): boolean {
-  const shell = normalizeExecutableToken(executable);
-  return shell !== "fish" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell);
+  return POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(executable));
+}
+
+export function isShellApplet(execution: ExecutableResolution): boolean {
+  const { resolvedPath, resolvedRealPath } = execution;
+  return Boolean(
+    resolvedPath &&
+    resolvedRealPath &&
+    resolvedPath !== resolvedRealPath &&
+    unwrapKnownShellMultiplexerInvocation([resolvedRealPath, resolvedPath]).kind === "unwrapped",
+  );
 }
 
 function unresolvedLauncher(
@@ -206,12 +216,17 @@ export async function resolveExternalLaunchers(params: {
     };
     let shellPosition = lookup.shellCommand;
     for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
-      if (shellPosition && (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")) {
+      if (
+        shellPosition &&
+        sourceArgv[0] === wrapper &&
+        (wrapper === "command" || wrapper === "exec")
+      ) {
         blocksScript ||=
           wrapper === "exec" && (sourceArgv[1] ?? "").startsWith("-") && sourceArgv[1] !== "--";
         shellPosition = wrapper !== "exec";
         continue;
       }
+      blocksScript ||= shellPosition && wrapper === "builtin";
       shellPosition = false;
       launchers.push(await resolveExternalLauncher(sourceArgv, lookup));
     }

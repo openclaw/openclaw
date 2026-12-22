@@ -38,6 +38,7 @@ import {
 } from "./exec-authorization-plan.js";
 import {
   isPosixScriptShell,
+  isShellApplet,
   isSystemLauncherTarget,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
@@ -418,7 +419,10 @@ async function resolveSegmentAllowlistMatch(params: {
       ? rawExecutable
       : undefined;
   const candidatePath = resolvePolicyTargetCandidatePath(resolution, params.context.cwd);
-  const trustPath = await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
+  const trustPath =
+    executableResolution && isShellApplet(executableResolution)
+      ? candidatePath
+      : await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
   const candidateResolution =
     candidatePath && executableResolution
       ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
@@ -673,29 +677,36 @@ async function evaluateSegments(
   return result;
 }
 
-function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
-  const execution = resolveExecutionTargetResolution(segment.resolution);
-  const independent = (token: string | undefined, resolved = execution) => {
-    if (!token || token.startsWith("~")) {
+function hasStableExecutableLookup(
+  token: string | undefined,
+  resolved: ExecutableResolution | null,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  if (!token || token.startsWith("~")) {
+    return false;
+  }
+  if (path.isAbsolute(token)) {
+    return true;
+  }
+  const search = env?.PATH ?? process.env.PATH;
+  if (token.includes("/") || search === undefined) {
+    return false;
+  }
+  for (const dir of search.split(":")) {
+    if (!path.isAbsolute(dir)) {
       return false;
     }
-    if (path.isAbsolute(token)) {
+    if (resolved?.rawExecutable === token && resolved.resolvedPath === path.join(dir, token)) {
       return true;
     }
-    const search = context.env?.PATH ?? process.env.PATH;
-    if (token.includes("/") || search === undefined) {
-      return false;
-    }
-    for (const dir of search.split(":")) {
-      if (!path.isAbsolute(dir)) {
-        return false;
-      }
-      if (resolved?.rawExecutable === token && resolved.resolvedPath === path.join(dir, token)) {
-        return true;
-      }
-    }
-    return true;
-  };
+  }
+  return true;
+}
+
+function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
+  const execution = resolveExecutionTargetResolution(segment.resolution);
+  const independent = (token: string | undefined, resolved = execution) =>
+    hasStableExecutableLookup(token, resolved, context.env);
   const argv = segment.resolution?.effectiveArgv ?? segment.argv;
   const target = resolvePolicyTargetResolution(segment.resolution);
   return (
@@ -929,16 +940,17 @@ function resolveShellWrapperScriptOperand(segment: ExecCommandSegment) {
   const { argv } = segment;
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const posix = isPosixScriptShell(shell);
-  const operand = posix
-    ? resolvePosixShellScriptOperand(
-        argv,
-        shell,
-        (option) =>
-          hasDisqualifyingShellWrapperScriptOption(option) ||
-          POSIX_INLINE_COMMAND_FLAGS.has(option) ||
-          /^-[^-]*[cs][^-]*$/i.test(option),
-      )
-    : { index: resolveOtherShellScriptIndex(argv, shell), terminator: undefined };
+  const operand =
+    posix && shell !== "fish"
+      ? resolvePosixShellScriptOperand(
+          argv,
+          shell,
+          (option) =>
+            hasDisqualifyingShellWrapperScriptOption(option) ||
+            POSIX_INLINE_COMMAND_FLAGS.has(option) ||
+            /^-[^-]*[cs][^-]*$/i.test(option),
+        )
+      : { index: resolveOtherShellScriptIndex(argv, shell), terminator: undefined };
   if (operand?.index == null) {
     return undefined;
   }
@@ -970,6 +982,7 @@ async function isTrustedSystemExecutable(
   const target = execution.resolvedRealPath;
   if (
     pinsRealPath &&
+    !isShellApplet(execution) &&
     execution.resolvedPath !== target &&
     (await isTrustedSafeBinPath({ resolvedPath: target }))
   ) {
@@ -1009,7 +1022,13 @@ async function matchRetainedShellLaunchers(
     (source.resolution?.wrapperChain?.length
       ? await resolveExternalLaunchers({ argv: source.argv, cwd, env, shellCommand: false })
       : undefined);
-  if (launch?.blocksScript) {
+  const execution = source.resolution?.execution;
+  if (
+    launch?.blocksScript ||
+    (launch?.loginTransport &&
+      execution &&
+      !hasStableExecutableLookup(execution.rawExecutable, execution, env))
+  ) {
     return undefined;
   }
   const removesWrappers =

@@ -665,13 +665,20 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "keeps blank arguments from granting an extra interpreter",
-  async () => {
+it.skipIf(process.platform === "win32").each(["bash", "fish"])(
+  "keeps blank arguments from granting an extra %s interpreter",
+  async (name) => {
     const f = fixture();
     const pattern = f.write("job.sh");
-    const shell = f.exe("bash");
-    const analysis = await f.analyze(["./bash", "./job.sh", "", "report"]);
+    const shell = f.exe(name);
+    const analysis = await f.analyze([`./${name}`, "./job.sh", "", "report"]);
+    const saved = {
+      pattern,
+      argPattern: f.hash([pattern, "report"]),
+      source: "allow-always" as const,
+    };
+    await f.reject(`./${name} ./job.sh report`, [saved]);
+    expect((await f.persist(`./${name} ./job.sh report`)).entries).toEqual([]);
     expect(await f.allowed(analysis, [{ pattern, argPattern: "^ report$" }])).toBe(false);
     expect(await f.patterns(analysis)).toEqual([]);
     expect(await f.allowed(analysis, [{ pattern: shell, argPattern: "^./job.sh  report$" }])).toBe(
@@ -686,6 +693,10 @@ it.skipIf(process.platform === "win32")(
     const f = fixture();
     const rule = [{ pattern: f.write("-x") }];
     await f.expectAllowed("command /bin/sh ./-x", rule, true);
+    for (const word of ["command ", " exec", "builtin "]) {
+      f.exe(word);
+      await f.reject(`'${word}' /bin/sh - -x report`, rule);
+    }
     f.env.PATH = f.dir + ":/usr/bin:/bin";
     const command = "env /bin/sh - -x report";
     await f.expectAllowed(command, rule, true);

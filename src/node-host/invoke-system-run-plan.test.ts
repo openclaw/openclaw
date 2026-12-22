@@ -640,11 +640,21 @@ describe("hardenApprovedExecutionPaths", () => {
       const cwd = createFixtureDir("openclaw-dispatch-");
       fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
       fs.symlinkSync("sub/dir", path.join(cwd, "link"));
-      for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice"]) {
+      for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice", "-i"]) {
         fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
       }
       fs.symlinkSync("/bin/sh", path.join(cwd, "sh "));
+      const stopped = ["/bin/sh", "-", "-i", "report"];
+      expect(await buildSystemRunApprovalPlan({ command: stopped, cwd })).toMatchObject({
+        ok: true,
+        plan: { mutableFileOperand: { argvIndex: 2 } },
+      });
+      expect(
+        await buildSystemRunApprovalPlan({ command: ["./nice", ...stopped], cwd }, false),
+      ).toMatchObject({ ok: true });
       for (const command of [
+        ["./nice", ...stopped],
+        ["/usr/bin/env", "./nice", ...stopped],
         ["/usr/bin/nice", "./sh ", "./job.sh"],
         ["/usr/bin/nice", "-n", "1", "./sh ", "./job.sh"],
         ["/usr/bin/nice", "--", "./sh ", "./job.sh"],

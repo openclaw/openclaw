@@ -1356,6 +1356,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expectOk((await invoke(relative, "darwin")).sendInvokeResult);
         expectOk((await invoke(`${prefix} '${pattern}' report`)).sendInvokeResult);
       }
+      const bare = `bash -- '${pattern}' report`;
+      for (const PATH of ["lookup:/usr/bin:/bin", ":/usr/bin:/bin"]) {
+        await withEnvAsync({ PATH }, async () => {
+          expect((await invoke(bare)).runCommand).not.toHaveBeenCalled();
+          expectOk((await invoke(`/bin/${bare}`)).sendInvokeResult);
+          expectOk((await invoke(bare, "darwin")).sendInvokeResult);
+        });
+      }
+      await withEnvAsync({ PATH: "/usr/bin:/bin:lookup" }, async () => {
+        expectOk((await invoke(bare)).sendInvokeResult);
+      });
     },
   );
 

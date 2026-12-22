@@ -89,7 +89,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   opaqueMultiplexerSeen: boolean;
   uncertainCwd: boolean;
   unboundLauncher: boolean;
-  innerLaunchers: string[];
+  launchers: string[];
 } {
   let current = argv;
   let baseIndex = 0;
@@ -97,7 +97,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   let uncertainCwd = false;
   let unboundLauncher = false;
   let ambiguousUtility = false;
-  const innerLaunchers: string[] = [];
+  const launchers: string[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
     if (normalizeExecutableToken(current[0] ?? "") === "env") {
@@ -114,16 +114,8 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
           !current
             .slice(current[1] === "--" ? 2 : 1, prelude.commandIndex)
             .every(isLookupPreservingAssignment);
-        if (!isPosixScriptShell(next[0] ?? "")) {
-          const chain = resolveExecWrapperTrustPlan(next).dispatchChain;
-          if (!chain) {
-            unboundLauncher = true;
-          } else {
-            for (const step of chain.slice(0, -1)) {
-              innerLaunchers.push(step[0] ?? "");
-            }
-          }
-        }
+        unboundLauncher ||=
+          !isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain;
       }
     } else {
       const dispatch = unwrapKnownDispatchWrapperInvocation(current);
@@ -143,6 +135,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     if (!next) {
       break;
     }
+    launchers.push(current[0] ?? "");
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
     baseIndex += current.length - next.length;
     current = next;
@@ -153,7 +146,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     opaqueMultiplexerSeen,
     uncertainCwd,
     unboundLauncher: ambiguousUtility || (unboundLauncher && isPosixScriptShell(current[0] ?? "")),
-    innerLaunchers,
+    launchers,
   };
 }
 

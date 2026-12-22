@@ -459,13 +459,14 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
     if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
+      const innerLaunchers = invocation.launchers.slice(1);
       if (
         segment.resolution?.blockedWrapper !== "env" ||
-        (params.shellCommand && invocation.innerLaunchers.length > 0)
+        (params.shellCommand && innerLaunchers.length > 0)
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      for (const name of [...invocation.innerLaunchers, invocation.argv[0] ?? ""]) {
+      for (const name of [...innerLaunchers, invocation.argv[0] ?? ""]) {
         external.push(await resolveExternalLauncher([name], params));
       }
     }

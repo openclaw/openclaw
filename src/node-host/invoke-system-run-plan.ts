@@ -4,8 +4,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import {
+  isPosixScriptShell,
   realpathForExec,
   resolveCommandResolutionFromArgv,
+  resolveExternalLauncher,
 } from "../infra/exec-command-resolution.js";
 import {
   isBlockedShellWrapperCommand,
@@ -30,7 +32,12 @@ import {
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
-import type { SystemRunBindingFailure } from "../infra/system-run-mutable-file-operand.js";
+import {
+  APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
+  type SystemRunBindingFailure,
+  unwrapArgvForMutableOperand,
+} from "../infra/system-run-mutable-file-operand.js";
+import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import { isAmbiguousShellScriptPath } from "../infra/system-run-shell-file-operand.js";
 
 type SystemRunPrepareEnv =
@@ -218,6 +225,20 @@ export async function buildSystemRunApprovalPlan(
     : { ok: true as const, snapshot: null };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
+  }
+  if (mutableFileOperand.snapshot && command.shellPayload === null) {
+    const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
+    if (launchers.length && isPosixScriptShell(argv[0] ?? "")) {
+      for (const name of [...launchers, argv[0] ?? ""]) {
+        const { resolvedPath } = await resolveExternalLauncher([name], {
+          cwd: hardening.cwd,
+          shellCommand: false,
+        });
+        if (!resolvedPath || (await pathLooksMutableForShellPayload(resolvedPath))) {
+          return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        }
+      }
+    }
   }
   return {
     ok: true,
