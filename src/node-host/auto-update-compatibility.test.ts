@@ -187,6 +187,7 @@ describe("candidate node runtime and database compatibility", () => {
     await fs.rm(fixture.statePath);
     const agentPath = path.join(fixture.stateDir, "agents/main/agent/openclaw-agent.sqlite");
     await fs.mkdir(path.dirname(agentPath), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
     const setVersion = (version: number) => {
       using agent = new DatabaseSync(agentPath);
       agent.exec(
