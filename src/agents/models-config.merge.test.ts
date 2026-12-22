@@ -469,4 +469,52 @@ describe("models-config merge", () => {
     const merged = mergeCustom({ apiKey: nextKey }, { apiKey: oldKey, baseUrl: oldUrl });
     expect(merged).toMatchObject({ apiKey: nextKey, baseUrl: oldUrl || configUrl });
   });
+
+  it("clears inherited audio grants and denials when restoring a different saved baseUrl while preserving model-owned URLs and declared destination input", () => {
+    const merged = merge.mergeWithExistingProviderSecrets({
+      declarations: {
+        chutes: provider({
+          baseUrl: agentUrl,
+          models: [model({ id: "declared-audio", input: ["text", "audio"] })],
+        }),
+      },
+      nextProviders: {
+        chutes: provider({
+          baseUrl: configUrl,
+          models: [
+            model({ id: "inherited-audio", input: ["text", "image", "audio"] }),
+            model({
+              id: "inherited-denied",
+              input: ["text", "image"],
+              inference: { chat: true, audioInput: false },
+            }),
+            model({
+              id: "declared-audio",
+              input: ["text"],
+              inference: { chat: true, audioInput: false },
+            }),
+            model({
+              id: "own-url-audio",
+              baseUrl: "https://dedicated.example/v1",
+              input: ["text", "audio"],
+              inference: { chat: true, audioInput: false },
+            }),
+          ],
+        }),
+      },
+      existingProviders: {
+        chutes: provider({ baseUrl: agentUrl, apiKey: "AGENT_KEY" }),
+      },
+      secretRefManagedProviders: new Set(),
+    });
+    const byId = new Map(merged.chutes?.models.map((entry) => [entry.id, entry]));
+    expect(merged.chutes?.baseUrl).toBe(agentUrl);
+    expect(byId.get("inherited-audio")?.input).toEqual(["text", "image"]);
+    expect(byId.get("inherited-denied")?.inference?.audioInput).toBeUndefined();
+    expect(byId.get("declared-audio")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("declared-audio")?.inference?.audioInput).toBeUndefined();
+    expect(byId.get("own-url-audio")?.baseUrl).toBe("https://dedicated.example/v1");
+    expect(byId.get("own-url-audio")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("own-url-audio")?.inference).toEqual({ chat: true, audioInput: false });
+  });
 });

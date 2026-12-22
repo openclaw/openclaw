@@ -427,20 +427,32 @@ export function projectLiveCatalogRow({
     selected.model = model;
   }
   if (entry.chat !== false && entry.audioDecision !== undefined) {
-    const currentDecision = readLiveModelAudioInputDecision(selected.model);
-    if (!entry.audioDecision && currentDecision !== false) {
-      selected.model = {
-        ...selected.model,
-        inference: { ...asOptionalRecord(selected.model.inference), audioInput: false },
-      };
-    } else if (entry.audioDecision && currentDecision === undefined) {
-      selected.model = {
-        ...selected.model,
-        inference: { ...asOptionalRecord(selected.model.inference), audioInput: true },
-      };
-    }
+    selected.model = applySelectedLiveModelAudioDecision(selected.model, entry.audioDecision);
   }
   return selected;
+}
+
+export function applySelectedLiveModelAudioDecision<T extends Record<string, unknown>>(
+  model: T,
+  audioDecision: boolean | undefined,
+): T {
+  if (audioDecision === undefined || readLiveModelChatCapability(model) === false) {
+    return model;
+  }
+  const currentDecision = readLiveModelAudioInputDecision(model);
+  if (!audioDecision && currentDecision !== false) {
+    return {
+      ...model,
+      inference: { ...asOptionalRecord(model.inference), audioInput: false },
+    };
+  }
+  if (audioDecision && currentDecision === undefined) {
+    return {
+      ...model,
+      inference: { ...asOptionalRecord(model.inference), audioInput: true },
+    };
+  }
+  return model;
 }
 
 export type EligibleLiveModelCapabilities = {

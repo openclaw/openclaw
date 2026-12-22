@@ -1,11 +1,11 @@
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
+  applySelectedLiveModelAudioDecision,
   buildLiveModelProviderConfig,
   buildOpenAICompatibleLiveModels,
   collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
-  readLiveModelAudioInputDecision,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
   readLiveModelChatCapability,
@@ -190,15 +190,12 @@ export async function discoverHuggingfaceModels(
         }
       }
       for (const [id, entry] of selected) {
-        const decision = eligibleCapabilities.get(id)?.audioDecision;
-        if (decision === undefined || readLiveModelChatCapability(entry) === false) {
-          continue;
-        }
-        const currentDecision = readLiveModelAudioInputDecision(entry);
-        if (!decision && currentDecision !== false) {
-          selected.set(id, { ...entry, inference: { ...entry.inference, audioInput: false } });
-        } else if (decision && currentDecision === undefined) {
-          selected.set(id, { ...entry, inference: { ...entry.inference, audioInput: true } });
+        const next = applySelectedLiveModelAudioDecision(
+          entry,
+          eligibleCapabilities.get(id)?.audioDecision,
+        );
+        if (next !== entry) {
+          selected.set(id, next);
         }
       }
       // Only bundled IDs have trusted defaults. Classify the selected listing

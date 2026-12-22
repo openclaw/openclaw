@@ -482,11 +482,27 @@ export function modelForChangedRoute(
     thinkingLevelMap: _map,
     catalogReasoningEfforts: _efforts,
     compat: _compat,
+    inference: existingInference,
+    input: existingInput,
     ...inventory
   } = model;
   const authored = declared && authoredModelThinking(declared);
+  let inference = existingInference;
+  if (existingInference?.audioInput !== undefined) {
+    const { audioInput: _audioInput, ...rest } = existingInference;
+    inference = Object.keys(rest).length > 0 ? rest : undefined;
+  }
+  let input: ProviderConfig["models"][number]["input"] = existingInput;
+  if (declared?.input !== undefined) {
+    input = declared.input;
+  } else if (existingInput?.includes("audio")) {
+    const filtered = existingInput.filter((modality) => modality !== "audio");
+    input = filtered.length > 0 ? filtered : ["text"];
+  }
   return {
     ...inventory,
+    input,
+    ...(inference !== undefined ? { inference } : {}),
     ...(sizeSource?.parameterCount !== undefined
       ? { parameterCount: sizeSource.parameterCount }
       : {}),
