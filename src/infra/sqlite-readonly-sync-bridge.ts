@@ -20,9 +20,10 @@ import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
-import type {
-  SqliteReadOnlyWorkerOutput,
-  SqliteReadOnlyWorkerResult,
+import {
+  SQLITE_READONLY_SESSION_READY_ARG,
+  type SqliteReadOnlyWorkerOutput,
+  type SqliteReadOnlyWorkerResult,
 } from "./sqlite-readonly-worker-protocol.js";
 
 const STATE_IDLE = 0;
@@ -246,9 +247,12 @@ export function runSqliteReadOnlySyncBridge(params: {
 } {
   const processCwd = tryProcessCwd();
   const adjustOomScore = shouldAdjustChildOomScore({ env: params.env });
+  const sessionArgv = params.sessionArgv.includes(SQLITE_READONLY_SESSION_READY_ARG)
+    ? [...params.sessionArgv]
+    : [...params.sessionArgv, SQLITE_READONLY_SESSION_READY_ARG];
   const launch: SyncRelayLaunch = {
     executable: process.execPath,
-    argv: params.sessionArgv,
+    argv: sessionArgv,
     cwd: processCwd ?? tmpdir(),
     inheritCwd: processCwd !== undefined,
     adjustOomScore,

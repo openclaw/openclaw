@@ -66,6 +66,7 @@ function retireChild(entry, error) {
   }
   setChildIdle(entry, false);
   entry.retired = true;
+  entry.resolveReady();
   if (entry.pending && error) {
     entry.pending.failure ??= error;
   }
@@ -85,19 +86,25 @@ async function closeChild(entry) {
   }
   entry.retired = true;
   const timer = setTimeout(() => {
+    entry.resolveReady();
     try {
       entry.child.kill("SIGKILL");
     } catch {}
   }, CLOSE_GRACE_MS);
   timer.unref();
   try {
-    entry.child.send("close", (error) => {
-      if (error) {
-        try {
-          entry.child.kill("SIGKILL");
-        } catch {}
-      }
-    });
+    if (!entry.workerReady) {
+      await entry.readyPromise;
+    }
+    if (!entry.nativeClosed) {
+      entry.child.send("close", (error) => {
+        if (error) {
+          try {
+            entry.child.kill("SIGKILL");
+          } catch {}
+        }
+      });
+    }
   } catch {
     try {
       entry.child.kill("SIGKILL");
@@ -125,6 +132,10 @@ function spawnChild(launch) {
   const closedPromise = new Promise((resolve) => {
     closeResolve = resolve;
   });
+  let readyResolve;
+  const readyPromise = new Promise((resolve) => {
+    readyResolve = resolve;
+  });
   const entry = {
     child,
     launch,
@@ -132,6 +143,12 @@ function spawnChild(launch) {
     stderr: "",
     outputBytes: 0,
     retired: false,
+    nativeClosed: false,
+    workerReady: false,
+    readyPromise,
+    resolveReady: () => {
+      readyResolve();
+    },
     spawned: false,
     spawnReported: false,
     receivedMessage: false,
@@ -177,6 +194,11 @@ function spawnChild(launch) {
   child.stderr?.on("data", (data) => captureOutput(data, true));
   child.on("message", (message) => {
     entry.receivedMessage = true;
+    if (message === "ready" && !entry.workerReady) {
+      entry.workerReady = true;
+      entry.resolveReady();
+      return;
+    }
     if (entry.retired) {
       return;
     }
@@ -208,7 +230,9 @@ function spawnChild(launch) {
     if (typeof child.pid === "number" && Atomics.load(control, 2) === child.pid) {
       Atomics.store(control, 2, 0);
     }
+    entry.nativeClosed = true;
     entry.retired = true;
+    entry.resolveReady();
     if (active === entry) {
       active = null;
     }
@@ -294,18 +318,27 @@ async function handleRequest(message) {
         retireChild(entry, { kind: "error", message: "timed out" });
       }, message.timeoutMs);
       entry.pending = pending;
-      try {
-        entry.child.send({ id: childReqId, args: message.args }, (error) => {
-          if (error) {
-            retireChild(entry, { kind: "error", message: error.message });
+      const sendRequest = async () => {
+        if (!entry.workerReady) {
+          await entry.readyPromise;
+          if (entry.retired) {
+            return;
           }
-        });
-      } catch (error) {
-        retireChild(entry, {
-          kind: "error",
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
+        }
+        try {
+          entry.child.send({ id: childReqId, args: message.args }, (error) => {
+            if (error) {
+              retireChild(entry, { kind: "error", message: error.message });
+            }
+          });
+        } catch (error) {
+          retireChild(entry, {
+            kind: "error",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
+      void sendRequest();
     });
 
     if (reply.kind === "result") {

@@ -41,6 +41,7 @@ import {
 } from "./sqlite-readonly-worker-context.js";
 import { createSqliteReadOnlyWorkerPool } from "./sqlite-readonly-worker-pool.js";
 import {
+  SQLITE_READONLY_SESSION_READY_ARG,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   readSqliteReadOnlyWorkerValue,
   sqliteReadOnlyWorkerRequestArgs,
@@ -666,7 +667,7 @@ export function runSqliteReadOnlyWorkerSync(
       argv: sessionArgv,
       moduleUrl,
       runtimeGeneration,
-    } = sqliteReadOnlyWorkerArgv(["session"]);
+    } = sqliteReadOnlyWorkerArgv(["session", SQLITE_READONLY_SESSION_READY_ARG]);
     const bridgeResult = runSqliteReadOnlySyncBridge({
       pathname,
       args: sqliteReadOnlyWorkerRequestArgs(pathname, { mode }),

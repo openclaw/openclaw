@@ -8,6 +8,8 @@ import { onDiagnosticEvent, setDiagnosticsEnabledForProcess } from "../diagnosti
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { readSqliteShmPosixLocks } from "../sqlite-posix-locks.test-support.js";
 import { cleanupSnapshotOperations } from "../sqlite-readonly-location-cleanup.js";
+import { runSqliteReadOnlySyncBridge } from "../sqlite-readonly-sync-bridge.js";
+import { SQLITE_READONLY_SESSION_READY_ARG } from "../sqlite-readonly-worker-protocol.js";
 import { readBackupEngine, readBackupEngineAsync, readBackupEngines } from "./physical-store.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
@@ -269,5 +271,85 @@ it("retires an idle sync relay under critical memory pressure while active reads
     await expect(inFlight).resolves.toEqual({ engine: "sqlite" });
   } finally {
     spawns.dispose();
+  }
+});
+
+it("waits for child readiness before sending the first sync request and enforces startup deadline", async () => {
+  await cleanupSnapshotOperations();
+  const root = directories.make("physical-store-readiness-");
+  const delayedChild = path.join(root, "delayed-ready-child.mjs");
+  const hungChild = path.join(root, "hung-ready-child.mjs");
+  fs.writeFileSync(
+    delayedChild,
+    [
+      "let handler;",
+      'process.on("message", (message) => {',
+      "  handler?.(message);",
+      "});",
+      "setTimeout(() => {",
+      "  handler = (message) => {",
+      '    if (message === "close") {',
+      "      process.disconnect?.();",
+      "      return;",
+      "    }",
+      '    process.send?.({ id: message.id, result: { ok: true, value: { engine: "sqlite" } } });',
+      "  };",
+      `  if (process.argv.includes(${JSON.stringify(SQLITE_READONLY_SESSION_READY_ARG)})) {`,
+      '    process.send?.("ready");',
+      "  }",
+      "}, 150);",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(hungChild, "setInterval(() => {}, 1000);\n", "utf8");
+
+  try {
+    const delayed = runSqliteReadOnlySyncBridge({
+      pathname: path.join(root, "delayed.sqlite"),
+      args: ["backup-engine", path.join(root, "delayed.sqlite")],
+      sessionArgv: [delayedChild, "session"],
+      env: process.env,
+      timeoutMs: 2_000,
+      timeoutErrorMessage: "delayed child timed out",
+    });
+    expect(delayed.output).toEqual({
+      kind: "launched",
+      stdout: JSON.stringify({ ok: true, value: { engine: "sqlite" } }),
+      stderr: "",
+      status: 0,
+    });
+    expect(delayed.runtimeCheck.started).toBe(true);
+
+    const hung = runSqliteReadOnlySyncBridge({
+      pathname: path.join(root, "hung.sqlite"),
+      args: ["backup-engine", path.join(root, "hung.sqlite")],
+      sessionArgv: [hungChild, "session"],
+      env: process.env,
+      timeoutMs: 300,
+      timeoutErrorMessage: "startup readiness timed out",
+    });
+    expect(hung.output.kind).toBe("launch-failed");
+    if (hung.output.kind === "launch-failed") {
+      expect(hung.output.error.message).toBe("startup readiness timed out");
+      expect((hung.output.error as NodeJS.ErrnoException).code).toBe("ETIMEDOUT");
+    }
+    expect(hung.runtimeCheck.started).toBe(false);
+
+    const recovered = runSqliteReadOnlySyncBridge({
+      pathname: path.join(root, "recovered.sqlite"),
+      args: ["backup-engine", path.join(root, "recovered.sqlite")],
+      sessionArgv: [delayedChild, "session"],
+      env: process.env,
+      timeoutMs: 2_000,
+      timeoutErrorMessage: "recovered child timed out",
+    });
+    expect(recovered.output).toEqual({
+      kind: "launched",
+      stdout: JSON.stringify({ ok: true, value: { engine: "sqlite" } }),
+      stderr: "",
+      status: 0,
+    });
+  } finally {
+    await cleanupSnapshotOperations();
   }
 });
