@@ -126,11 +126,17 @@ function formatBrowserExternalToolResult(params: {
   return textResult(wrapped.wrappedText, params.payload);
 }
 
+/** A browser request failed because its tab is gone, directly or as the cause. */
+export function isTabNotFoundError(err: unknown): boolean {
+  const record = asNullableRecord(err);
+  const notFound =
+    (record?.status === 404 || String(err).includes("404:")) &&
+    String(err).includes("tab not found");
+  return notFound || (record?.cause !== undefined && isTabNotFoundError(record.cause));
+}
+
 function isChromeStaleTargetError(usesChromeMcp: boolean, err: unknown): boolean {
-  const status = err && typeof err === "object" && "status" in err ? err.status : null;
-  const msg = String(err);
-  const isTabNotFound = (status === 404 || msg.includes("404:")) && msg.includes("tab not found");
-  return usesChromeMcp && isTabNotFound;
+  return usesChromeMcp && isTabNotFoundError(err);
 }
 
 function canRetryChromeActAfterSoleTargetRefresh(request: BrowserActRequest): boolean {
@@ -179,7 +185,12 @@ export async function executeBrowserTabAction(context: {
   profile?: string;
   proxyRequest: BrowserProxyRequest | null;
   nodeRoute?: Parameters<typeof createBrowserToolSessionTabs>[0]["nodeRoute"];
-  sessionTabs: ReturnType<typeof createBrowserToolSessionTabs>;
+  sessionTabs: Pick<
+    ReturnType<typeof createBrowserToolSessionTabs>,
+    "touch" | "untrack" | "trackOpened"
+  >;
+  /** A target the tool filled in from the session's last tab, not the caller. */
+  implicitTargetId?: string;
   capabilities: BrowserToolCapabilities;
   isUserBrowserProfile: boolean;
   boundTargetId?: string;
@@ -199,6 +210,7 @@ export async function executeBrowserTabAction(context: {
     proxyRequest,
     nodeRoute,
     sessionTabs,
+    implicitTargetId,
     capabilities,
     isUserBrowserProfile,
     toolTimeoutMs,
@@ -461,10 +473,13 @@ export async function executeBrowserTabAction(context: {
           freshTargetId && normalizeOptionalString(effectiveRequest.targetId)
             ? { ...effectiveRequest, targetId: freshTargetId }
             : null;
-        // This is same-agent continuity, not identity recovery: only target-independent
-        // waits may retry, against the one freshly listed tab. Ref-scoped and scripted
-        // operations require explicit fresh selection (and a fresh snapshot for refs).
-        if (retryRequest && canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)) {
+        // Retarget only a caller's explicit tab: a session's remembered tab
+        // must not adopt whichever tab another session left open.
+        if (
+          retryRequest &&
+          effectiveRequest.targetId !== implicitTargetId &&
+          canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)
+        ) {
           const retried = await dispatchAct(retryRequest);
           return await finishActResult(retried.result, retried.targetId);
         }

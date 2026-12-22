@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
 
@@ -223,6 +224,7 @@ export function mockSingleBrowserProxyNode() {
 
 export function resetBrowserToolMocks() {
   vi.clearAllMocks();
+  resolveGlobalMap(Symbol.for("openclaw.browser.session-current-tab")).clear();
   gatewayMocks.hasGatewayToolRoutingContext.mockReturnValue(true);
   gatewayMocks.readGatewayToolOperatorScopes.mockReturnValue(undefined);
   browserHostAvailabilityMocks.isBrowserHostAvailable.mockReset().mockReturnValue(false);
