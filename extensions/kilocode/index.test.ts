@@ -4,7 +4,13 @@ import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-ru
 import { describe, expect, it } from "vitest";
 import plugin from "./index.js";
 
-async function createPayloadRunner() {
+function asRecord(value: unknown) {
+  return value as Record<string, unknown>;
+}
+
+async function createPayloadRunner(
+  hook: "wrapStreamFn" | "wrapSimpleCompletionStreamFn" = "wrapStreamFn",
+) {
   const provider = await registerSingleProviderPlugin(plugin);
   return (
     modelId: string,
@@ -18,7 +24,7 @@ async function createPayloadRunner() {
       capturedPayload = payload;
       return {} as never;
     };
-    const wrapped = provider.wrapStreamFn?.({
+    const wrapped = provider[hook]?.({
       provider: "kilocode",
       modelId,
       thinkingLevel,
@@ -47,6 +53,45 @@ describe("kilocode provider plugin", () => {
     });
     expect(run("kilo-auto/balanced", makePayload(), "high")).not.toHaveProperty("reasoning");
   });
+
+  it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
+    "honors per-call effort, exclusions and final caller fields through %s",
+    async (hook) => {
+      const run = await createPayloadRunner(hook);
+      const supported = "openai/gpt-5.4";
+      const payload = () => ({ reasoning_effort: "high" });
+      for (const id of ["kilo-auto/balanced", "x-ai/grok-4"]) {
+        expect(run(id, payload(), "high", { reasoning: "low" })).toEqual({});
+      }
+      expect(run(supported, payload(), "high", { reasoning: "low" })).toEqual({
+        reasoning: { effort: "low" },
+      });
+      expect(run(supported, payload(), "high", { reasoning: "off" })).toEqual({});
+      expect(run(supported, { reasoning: { max_tokens: 128 } }, "high")).toEqual({
+        reasoning: { max_tokens: 128 },
+      });
+      expect(
+        run(supported, payload(), "high", {
+          onPayload: (request) => {
+            const body = asRecord(request);
+            body.reasoning_effort = "medium";
+            asRecord(body.reasoning).exclude = true;
+          },
+        }),
+      ).toEqual({ reasoning_effort: "medium", reasoning: { exclude: true } });
+      for (const fields of [
+        { reasoning_effort: "low" },
+        { reasoning: { effort: "low" } },
+        { reasoning_effort: "low", reasoning: { exclude: true } },
+      ]) {
+        expect(
+          run(supported, payload(), "high", {
+            onPayload: (request) => Object.assign(asRecord(request), fields),
+          }),
+        ).toEqual(fields);
+      }
+    },
+  );
 
   it("normalizes string stop after caller payload hooks", async () => {
     const run = await createPayloadRunner();
