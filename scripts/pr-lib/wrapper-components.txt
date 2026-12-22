@@ -881,6 +881,7 @@ src/config/sessions/session-pending-input-custody-error.ts
 src/config/sessions/session-pending-input-end-cause.types.ts
 src/config/sessions/session-pending-input-operations.types.ts
 src/config/sessions/session-predicate-columns.ts
+src/config/sessions/session-transcript-write-scope-match.ts
 src/config/sessions/session-transcript-writer-claim-error.ts
 src/config/sessions/session-source-authority.ts
 src/config/sessions/session-sqlite-target-paths.ts
@@ -894,6 +895,7 @@ src/config/sessions/session-store-target-runtime.ts
 src/config/sessions/supported-session-store.ts
 src/config/sessions/session-transcript-mutation-projection.ts
 src/config/sessions/session-transcript-projection-error.ts
+src/config/sessions/session-transcript-projection-unavailable.ts
 src/config/sessions/session-transcript-projection-facts-scope.ts
 src/config/sessions/session-transcript-projection-facts.ts
 src/config/sessions/session-transcript-projection-facts.types.ts
