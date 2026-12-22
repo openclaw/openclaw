@@ -20,10 +20,14 @@ type BindingRow = ReturnType<
 
 type Relocation = { row: BindingRow; identity: string; key: string };
 
+function readStoredSessionId(stored: ReturnType<typeof asOptionalRecord>) {
+  return typeof stored?.sessionId === "string" ? stored.sessionId.trim() : "";
+}
+
 function readActiveLinkIdentity(row: BindingRow, prefix: (typeof KEY_PREFIXES)[number]) {
   const agentId = row.key.slice(prefix.length).split(":", 1)[0];
   const stored = asOptionalRecord(row.value);
-  const sessionId = typeof stored?.sessionId === "string" ? stored.sessionId.trim() : "";
+  const sessionId = readStoredSessionId(stored);
   return stored?.state === "active" && agentId && sessionId
     ? `${agentId}\0${sessionId}`
     : undefined;
@@ -39,7 +43,7 @@ function readBindingCandidate(row: BindingRow, prefix: (typeof KEY_PREFIXES)[num
   const agentId = identity[1]!;
   const keyIdentity = identity[2]!;
   const stored = asOptionalRecord(row.value);
-  const sessionId = typeof stored?.sessionId === "string" ? stored.sessionId.trim() : "";
+  const sessionId = readStoredSessionId(stored);
   const stable = prefix === "session-key:";
   if (
     !stored ||
@@ -269,7 +273,9 @@ export const codexOrphanedSessionBindingMigration: PluginDoctorStateMigration = 
           }
           // A newly occupied destination must not replace either binding.
           if (!(await store.registerIfAbsent(row.key, row.value))) {
-            throw new Error("Codex session binding changed during recovery rollback");
+            throw new Error("Codex session binding changed during recovery rollback", {
+              cause: error,
+            });
           }
         }
       }
