@@ -98,7 +98,7 @@ intend to make the live requests described below.
 With `--check`, exit codes are:
 
 - `0`: no configured-route auth or runtime issue was found, and no selected credential is expiring. This does not prove that a model request will succeed.
-- `1`: a route has missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness.
+- `1`: no default model resolves, or a route has missing or expired auth, an incompatible route, an unavailable runtime, or indeterminate readiness.
 - `2`: a selected credential is expiring, with no condition that requires exit code `1`.
 
 Command failures, such as failure to resolve a required config secret, also exit
