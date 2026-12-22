@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { formatUncaughtError } from "../infra/errors.js";
 import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import {
@@ -185,6 +186,43 @@ console.log("service-path-import-ok");`,
       });
     }
   });
+  it.skipIf(process.platform === "win32")(
+    "reads a plain unquoted environment value as the wrapper shell does",
+    async () => {
+      const { plistPath, envFile, wrapper } = fixture("plist-env-unquoted", {});
+      const options = {
+        requireEffective: true,
+        expectedEnvironmentWrapperPath: wrapper,
+        expectedEnvironmentFilePath: envFile,
+      };
+      await writePlist(plistPath, {
+        programArguments: ["/bin/sh", wrapper, envFile, ...programArguments],
+      });
+      await writeFile(envFile, "export PLAIN=sk-a_1/b:c=d \nexport QUOTED='kept'\n", 0o600);
+      const shell = spawnSync("/bin/sh", ["-c", '. "$1"; printf %s "$PLAIN"', "sh", envFile], {
+        encoding: "utf8",
+      });
+      const command = await readCommand(plistPath, options);
+      expect(shell.stdout).toBe("sk-a_1/b:c=d");
+      expect(command?.environment).toEqual({ PLAIN: shell.stdout, QUOTED: "kept" });
+      for (const [line, problem] of [
+        ...["$(id)", "two words", " other", "~/x", "a;b", "a\\b", "*", "'a'b", ""].map((value) => [
+          `export LITELLM_KEY=${value}`,
+          "Unsupported value for LITELLM_KEY in the service environment file.",
+        ]),
+        ["SECRET=hidden", "Unsupported syntax on line 2 in the service environment file."],
+      ]) {
+        await writeFile(envFile, `# comment\n${line}\n`, 0o600);
+        const error = await readCommand(plistPath, options).catch((reason: unknown) => reason);
+        expect(formatUncaughtError(error)).toContain(problem);
+        expect(formatUncaughtError(error)).toContain("replace the line with export NAME='value'");
+        expect(formatUncaughtError(error)).not.toContain(line);
+      }
+      await writeFile(envFile, "# comment\nexport SECRET='hidden'\n", 0o600);
+      const repaired = await readCommand(plistPath, options);
+      expect(repaired?.environment).toEqual({ SECRET: "hidden" });
+    },
+  );
   it("observes Program instead of a generated-looking argv executable", async () => {
     const { plistPath, wrapper, envFile } = fixture("program-wrapper", {});
     await writeFile(envFile, "export FIXTURE='value'\n", 0o600);

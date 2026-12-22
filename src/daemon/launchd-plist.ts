@@ -34,6 +34,14 @@ type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
   generatedEnvironmentLabel?: string;
 };
 
+class LaunchAgentEnvironmentError extends Error {
+  constructor(problem: string) {
+    super(
+      `Effective LaunchAgent service command could not be inspected. ${problem} in the service environment file. Back up that file, replace the line with export NAME='value' using the final value after any shell expansion, then retry.`,
+    );
+  }
+}
+
 export function quoteLaunchAgentEnvironmentValue(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -161,7 +169,7 @@ async function readLaunchAgentEnvironmentFile(
     const match = line.match(/^export\s+([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/);
     if (!match) {
       if (options?.requireEffective) {
-        throw new Error("Unsupported LaunchAgent environment syntax");
+        throw new LaunchAgentEnvironmentError(`Unsupported syntax on line ${index + 1}`);
       }
       continue;
     }
@@ -178,9 +186,10 @@ async function readLaunchAgentEnvironmentFile(
     // Strict inspection accepts the writer's literal syntax, never shell expressions.
     if (
       options?.requireEffective &&
+      !/^[\w@%+=:,./-]+[ \t]*$/.test(value) &&
       quoteLaunchAgentEnvironmentValue(parsedValue) !== value.trim()
     ) {
-      throw new Error("Unsupported LaunchAgent environment value");
+      throw new LaunchAgentEnvironmentError(`Unsupported value for ${key}`);
     }
     environment[key] = parsedValue;
   }
@@ -262,7 +271,7 @@ export async function readLaunchAgentProgramArgumentsFromFile(
     const plist = await decodeLaunchdPlistMetadata(contents, options?.timeoutMs);
     return await resolveLaunchAgentProgramArguments(plist, plistPath, options);
   } catch (error) {
-    if (hasCommandProcessCleanupError(error)) {
+    if (hasCommandProcessCleanupError(error) || error instanceof LaunchAgentEnvironmentError) {
       throw error;
     }
     if (options?.requireEffective) {
