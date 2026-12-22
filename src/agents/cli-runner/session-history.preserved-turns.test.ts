@@ -220,8 +220,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         { role: "assistant", content: `Stopped partial\n${STOPPED_PARTIAL_MODEL_TAG}` },
       ]),
     );
+    const guidance = "Review the notes. ".padEnd(3_000, "x") + "Use the confirmed guidance";
     const opening = await append(33, {
-      ...makeUserMessage("Use the confirmed guidance", 33_000),
+      ...makeUserMessage(guidance, 33_000),
       idempotencyKey: "channel-user:v1:spawning-input",
     });
     const steer = (tick: number, text: string, steerTargetRunId: string) =>
@@ -248,7 +249,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     const fork = await forkContext("spawning-run");
     expect(fork).toContain(
       JSON.stringify([
-        { role: "user", content: "Use the confirmed guidance" },
+        { role: "user", content: guidance },
         ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
       ]),
     );
