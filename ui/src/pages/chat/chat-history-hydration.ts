@@ -62,9 +62,10 @@ import {
   publishChatSessionProjection,
   publishChatSessionProjectionMessages,
 } from "./history-merge.ts";
+import { soleActiveRunId } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
-import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
+import { retainPersistedStreamPrefix, validRunStart } from "./stream-causal-boundary.ts";
 import {
   historyReplacedVisibleStream,
   visibleAssistantStreamParts,
@@ -353,15 +354,22 @@ export async function hydrateChatHistory(
           sessionInfo: response.sessionInfo,
         }
       : null;
-    if (!state.chatRunId) {
-      const { sessionInfo: row } = response;
-      const clock = state.chatRunClock;
-      if (!run && row && !isSessionRunStateActive(row)) {
-        clearWorkingProgress(sessionKey);
-      }
-      if (clock && (clock.sessionKey !== sessionKey || !row?.activeRunIds?.includes(clock.runId))) {
-        state.chatRunClock = null;
-      }
+    const { sessionInfo: row } = response;
+    const clock = state.chatRunClock;
+    if (!state.chatRunId && !run && row && !isSessionRunStateActive(row)) {
+      clearWorkingProgress(sessionKey);
+    }
+    if (
+      clock &&
+      (clock.sessionKey !== sessionKey ||
+        (state.chatRunId
+          ? clock.runId !== state.chatRunId
+          : !row?.activeRunIds?.includes(clock.runId)) ||
+        (clock.provisional &&
+          row &&
+          (soleActiveRunId(row) !== clock.runId || !validRunStart(row.startedAt))))
+    ) {
+      state.chatRunClock = null;
     }
     const runProjectionsBeforeApply = readRuns();
     const applyRun = (
@@ -389,7 +397,6 @@ export async function hydrateChatHistory(
       projection: ReturnType<typeof getChatSessionProjection>,
     ) => {
       if (sessionId) {
-        const row = response.sessionInfo;
         observeReconnectHistoryIdentity(
           state,
           sessionId,

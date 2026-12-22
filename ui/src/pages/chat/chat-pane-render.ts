@@ -206,21 +206,17 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,
     };
+    const sending = state.chatQueue.find(isSubmitting);
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: state.chatRunId ?? state.chatQueue.find(isSubmitting)?.sendRunId,
+      localRunId: state.chatRunId ?? sending?.sendRunId ?? sending?.pendingRunId,
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
     const sole = soleActiveRunId(selectedSession);
-    const activeRunId = projectionRunId ?? sole ?? null;
+    const rowStart = sole ? validRunStart(selectedSession?.startedAt) : null;
+    const activeRunId = projectionRunId ?? (rowStart ? sole : null) ?? null;
     const clock = matchingRunClock(state, activeRunId);
-    const ownedStart = clock?.provisional ? null : validRunStart(clock?.startedAt);
-    const rowStart =
-      activeRunId === sole
-        ? validRunStart(selectedSession?.startedAt)
-        : !selectedSession
-          ? validRunStart(clock?.startedAt)
-          : null;
+    const owned = clock?.provisional && selectedSession ? null : validRunStart(clock?.startedAt);
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -520,8 +516,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog ? null : (ownedStart ?? rowStart),
-      provisionalStart: !ownedStart && (!projectionRunId || rowStart !== null),
+      streamStartedAt: catalog ? null : (owned ?? (sole === activeRunId ? rowStart : null)),
       runId: catalog ? null : activeRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,

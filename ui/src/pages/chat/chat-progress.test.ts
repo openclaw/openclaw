@@ -49,32 +49,50 @@ describe("resolveWorkingProgress", () => {
     vi.setSystemTime(105_000);
     expect(progress("run", 110_000, [], [], [])).toEqual(first);
   });
-  it.each(["direct", "delta", "row"])("does not backdate a fresh turn (%s)", (source) => {
+  it("does not backdate a fresh turn before or after its start arrives", () => {
     vi.useFakeTimers();
     vi.setSystemTime(60_000);
-    const row = progress(null, null, [], [], []);
+    const { key } = progress(null, null, [], [], []);
     vi.setSystemTime(2_885_000);
-    if (source !== "direct") {
-      expect(progress("fresh", null, [], [], [], null, false).startedAt).toBe(2_885_000);
-    }
-    expect(progress("fresh", 2_880_000, [], [], [], null, source === "row")).toMatchObject({
-      key: row.key,
-      startedAt: 2_880_000,
+    expect(progress("fresh", null, [], [], [])).toMatchObject({
+      key,
+      startedAt: 2_885_000,
     });
+    expect(progress("fresh", 2_880_000, [], [], [])).toMatchObject({ key, startedAt: 2_880_000 });
   });
+  it.each([undefined, false])(
+    "prefers a keyed start after idle (provisional: %s)",
+    (provisional) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(60_000);
+      clearWorkingProgress(SESSION);
+      const { key } = progress(null, null, [], [], []);
+      vi.setSystemTime(2_885_000);
+      const clock = { sessionKey: SESSION, runId: "fresh", startedAt: 2_880_000, provisional };
+      expect(progress("fresh", clock, [], [], [])).toMatchObject({
+        key,
+        startedAt: clock.startedAt,
+      });
+      expect(progress("fresh", null, [], [], []).startedAt).toBe(clock.startedAt);
+    },
+  );
   it("retains an anonymous row only until a different owner is known", () => {
     const old = progress("old", 100, [], [], []);
-    expect(progress(null, null, [], [], []).key).toBe(old.key);
+    expect(progress(null, null, [], [], [])).toMatchObject({ key: old.key, runId: null });
     expect(progress("fresh", 200, [], [], []).key).not.toBe(old.key);
   });
-  it("keeps the provisional start through a tool receipt until the snapshot corrects it", () => {
+  it("uses the roster only until a matching activity or submission supplies a start", () => {
+    const roster = { sessionKey: SESSION, runId: "live", startedAt: 25_000, provisional: true };
     const tool = { runId: "live", __openclawToolStreamReceivedAt: 100_000 };
-    const row = progress("live", 25_000, [], [], [], null, true);
-    expect(progress("live", 25_000, [], [], [tool], null, true)).toEqual(row);
-    expect(progress("live", 95_000, [], [], [tool], null, false)).toEqual({
-      ...row,
-      startedAt: 95_000,
-    });
+    const preamble = { runId: "live", ts: 100_000, toolCallId: "read" };
+    expect(progress("live", roster, [], [preamble], [tool]).startedAt).toBe(25_000);
+    expect(progress("live", roster, [], [{ runId: "live", ts: 95_000 }], []).startedAt).toBe(
+      95_000,
+    );
+    expect(
+      progress("next", { ...roster, runId: "next" }, [send("next", 96_000, "sending")], [], [])
+        .startedAt,
+    ).toBe(96_000);
   });
   beforeEach(() => resetWorkingProgress());
   afterEach(() => {

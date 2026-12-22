@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { runClock } from "./chat-gateway.test-support.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 // @vitest-environment node
 import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
@@ -118,7 +119,7 @@ function createConcurrentToolStreamState() {
   const [foregroundMessage] = messages;
   const state = {
     chatStream: "foreground still running",
-    chatRunClock: { sessionKey: "main", runId: "run-foreground", startedAt: 5 },
+    chatRunClock: runClock("run-foreground", 5),
     chatStreamSegments: ["foreground", "background"].map((side, index) =>
       streamSegment(`before ${side}`, index + 2, { runId: `run-${side}`, toolCallId }),
     ),
@@ -145,7 +146,7 @@ it.each([
     sessionKey: "main",
     chatRunId: "run",
     chatStream: "Checking",
-    chatRunClock: { sessionKey, runId, startedAt: 10 },
+    chatRunClock: { ...runClock(runId, 10), sessionKey },
   };
   expect(visibleParts(state, visibleStreamOptions)).toMatchObject([{ timestamp: 100 }]);
   retainPersistedStreamPrefix(state);
@@ -161,7 +162,7 @@ it("settles a paged steered run before unrelated input", () => {
   const state = idle({
     chatRunId: "run",
     chatStream: "Partial",
-    chatRunClock: { sessionKey: "main", runId: "run", startedAt: 1 },
+    chatRunClock: runClock("run", 1),
   });
   const materialized = materialize(messages, state);
   expectTexts(materialized, "Original", "Steer", "Partial", "Next");
@@ -381,7 +382,7 @@ it("keeps an interrupted run fallback outside a later terminal run", () => {
     idle({
       chatRunId: "run-a",
       chatStream: "Interrupted A",
-      chatRunClock: { sessionKey: "main", runId: "run-a", startedAt: 2 },
+      chatRunClock: runClock("run-a", 2),
     }),
   )[1];
   const userB = user("Run B", 3, "run-b:user");
@@ -393,7 +394,7 @@ it("keeps an interrupted run fallback outside a later terminal run", () => {
 it("reconciles a stream segment only inside its persisted ordinary-user interval", () => {
   const state = idle({
     chatStream: "Before steer. After steer.",
-    chatRunClock: { sessionKey: "main", runId: "active-run", startedAt: 4 },
+    chatRunClock: runClock("active-run", 4),
     chatStreamSegments: [streamSegment("Before steer.", 3, { runId: "active-run" })],
   });
   const messages = [
@@ -446,7 +447,7 @@ it("does not require transient keyed commentary to be present in history", () =>
 it("still materializes the current stream tail when persistCommentary is false", () => {
   const state = idle({
     chatStream: "draft answer",
-    chatRunClock: { sessionKey: "main", runId: "active-run", startedAt: 3 },
+    chatRunClock: runClock("active-run", 3),
     chatStreamSegments: [streamSegment("transient preamble", 2, { itemId: "preamble-1" })],
   });
   const messages = [user("latest ask", 1)];

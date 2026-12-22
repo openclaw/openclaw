@@ -11,7 +11,7 @@ import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
-import { createState } from "./chat-gateway.test-support.ts";
+import { createState, runClock } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { createState as createInFlightState } from "./chat-history.inflight.test-support.ts";
@@ -501,7 +501,7 @@ function runningSession(chatStream: string, overrides: Partial<ChatState> = {}):
     ...createState({
       chatRunId: runId,
       chatStream,
-      chatRunClock: { sessionKey: "main", runId, startedAt: 100 },
+      chatRunClock: runClock(runId, 100),
       ...overrides,
     }),
     knownAgentRunIds: new Set([runId]),
@@ -528,7 +528,7 @@ function createLiveToolHistoryState(
   const state = createInFlightState({ messages, thinkingLevel: "low" });
   state.chatMessages = [messages[0]];
   state.chatRunId = "run-1";
-  state.chatRunClock = { sessionKey: state.sessionKey, runId: "run-1", startedAt: 100 };
+  state.chatRunClock = { ...runClock("run-1", 100), sessionKey: state.sessionKey };
   vi.stubGlobal("window", globalThis);
   onTestFinished(() => {
     vi.unstubAllGlobals();
@@ -633,7 +633,7 @@ function createActiveStreamingState() {
   return createState({
     chatRunId: "run-user",
     chatStream: "Working...",
-    chatRunClock: { sessionKey: "main", runId: "run-user", startedAt: 123 },
+    chatRunClock: runClock("run-user", 123),
   });
 }
 
@@ -652,7 +652,7 @@ describe("handleChatGatewayEvent", () => {
   it("does not promote delta receipt time into a known run start", () => {
     vi.setSystemTime(60_000);
     const state = createState({
-      chatRunClock: { sessionKey: "main", runId: "previous", startedAt: 1_000 },
+      chatRunClock: runClock("previous", 1_000),
     });
     receive(state, "delta", { message: replyText("First") });
     vi.setSystemTime(65_000);
@@ -836,7 +836,7 @@ describe("handleChatGatewayEvent", () => {
     const state = runningSession("Delivered answer", {
       sessionKey: "main",
       chatRunId: runId,
-      chatRunClock: { sessionKey: "main", runId, startedAt: 123 },
+      chatRunClock: runClock(runId, 123),
       chatRunStartup: { state: "activity", runId },
     });
     state.chatStreamSegments = [{ text: "Retained commentary", ts: 122, toolCallId: "call-1" }];
@@ -907,7 +907,7 @@ describe("handleChatGatewayEvent", () => {
     const state = createState({
       chatRunId: "run-1",
       chatStream: "Draft",
-      chatRunClock: { sessionKey: "main", runId: "run-1", startedAt: 2 },
+      chatRunClock: runClock("run-1", 2),
       chatMessages: [
         userText("Ask", { idempotencyKey: "run-1:user" }, 1),
         {
@@ -928,7 +928,7 @@ describe("handleChatGatewayEvent", () => {
     const state = createState({
       chatRunId: "run-1",
       chatStream: "Before steer.",
-      chatRunClock: { sessionKey: "main", runId: "run-1", startedAt: 2 },
+      chatRunClock: runClock("run-1", 2),
       chatMessages: [
         userText("Ask", { idempotencyKey: "run-1:user" }, 1),
         steer("Steer", "steer-1", 3),
@@ -1083,7 +1083,7 @@ describe("handleChatGatewayEvent", () => {
     expect(state).toMatchObject({
       chatRunId: "run-user",
       chatStream: "Working...",
-      chatRunClock: { sessionKey: "main", runId: "run-user", startedAt: 123 },
+      chatRunClock: runClock("run-user", 123),
     });
     expect(state.chatMessages).toEqual(message ? [message] : []);
   });
@@ -1093,7 +1093,7 @@ describe("handleChatGatewayEvent", () => {
     const state = createState({
       chatRunId: "run-1",
       chatStream: "After tool.",
-      chatRunClock: { sessionKey: "main", runId: "run-1", startedAt: 100 },
+      chatRunClock: runClock("run-1", 100),
       chatStreamSegments: [{ text: "First thought.", ts: 90, toolCallId: "call-1" }],
     });
     receive(state, "error", { errorMessage: "gateway disconnected", message: terminal });
@@ -1586,7 +1586,7 @@ describe("loadChatHistory retry handling", () => {
       expect(state).toMatchObject({
         chatRunId: "run-1",
         chatStream: stream,
-        chatRunClock: { sessionKey: "main", runId: "run-1", startedAt: 100 },
+        chatRunClock: runClock("run-1", 100),
       });
       expect(state.chatToolMessages).toEqual(remainingTools.map((index) => liveTools[index]));
       expect(state.toolStreamOrder).toEqual(
@@ -1631,7 +1631,7 @@ describe("loadChatHistory retry handling", () => {
     expect(state).toMatchObject({
       chatRunId: "run-1",
       chatStream: "Still answering.",
-      chatRunClock: { sessionKey: "main", runId: "run-1", startedAt: 100 },
+      chatRunClock: runClock("run-1", 100),
       chatToolMessages: [],
       toolStreamOrder: [],
     });
@@ -1648,7 +1648,7 @@ describe("loadChatHistory retry handling", () => {
       chatMessages: [persistedUser],
       chatRunId: null,
       chatStream: "Partial answer before history catch-up.",
-      chatRunClock: { sessionKey: "main", runId: "previous", startedAt: 50 },
+      chatRunClock: runClock("previous", 50),
     });
     await loadChatHistory(state);
     expectTranscript(

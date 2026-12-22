@@ -19,8 +19,10 @@ type StreamRolloverState = Pick<
   "sessionKey" | "chatRunId" | "chatStream" | "chatRunClock" | "chatStreamSegments"
 >;
 
-export function validRunStart(value: unknown) {
-  return typeof value === "number" && value > 0 && value <= Date.now() ? value : null;
+export function validRunStart(...values: unknown[]) {
+  const now = Date.now();
+  const starts = values.filter((v): v is number => typeof v === "number" && v > 0 && v <= now);
+  return starts.length ? Math.min(...starts) : null;
 }
 
 export function matchingRunClock(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
@@ -28,9 +30,16 @@ export function matchingRunClock(state: Partial<StreamRolloverState>, runId = st
   return clock && clock.sessionKey === state.sessionKey && clock.runId === runId ? clock : null;
 }
 
-export function readOwnedChatRunStartedAt(state: Partial<StreamRolloverState>) {
-  const clock = matchingRunClock(state);
+export function ownedRunStart(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
+  const clock = matchingRunClock(state, runId);
   return clock?.provisional ? null : validRunStart(clock?.startedAt);
+}
+
+export function clearChatRunClock(host: Partial<StreamRolloverState>, runId?: string | null) {
+  const clock = host.chatRunClock;
+  if (!runId || clock?.sessionKey !== host.sessionKey || clock?.runId === runId) {
+    host.chatRunClock = null;
+  }
 }
 
 export function replaceChatStream(
@@ -160,7 +169,7 @@ export function retainPersistedStreamPrefix(
       ...(host.chatStreamSegments ?? []),
       {
         text,
-        ts: readOwnedChatRunStartedAt(host) ?? Date.now(),
+        ts: ownedRunStart(host) ?? Date.now(),
         runId: host.chatRunId,
         persisted: true,
       },

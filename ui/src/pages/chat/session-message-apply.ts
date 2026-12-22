@@ -18,7 +18,7 @@ import {
   reduceChatSessionProjection,
   setActiveChatRun,
 } from "./history-merge.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { clearChatRunClock, persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 import { resetToolStreamRun } from "./tool-stream-state.ts";
@@ -170,9 +170,7 @@ export function applySessionMessagePayload(
     ) {
       state.chatStream = null;
       if (runActive === false) {
-        if (state.chatRunClock?.runId === assistantOwnerRunId) {
-          state.chatRunClock = null;
-        }
+        clearChatRunClock(state, assistantOwnerRunId);
         resetToolStreamRun(state, assistantOwnerRunId, { preserveInlineViews: true });
       }
     }

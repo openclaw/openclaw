@@ -26,6 +26,7 @@ import {
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
+import { matchingRunClock } from "../stream-causal-boundary.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
 import { userMessageDelivery } from "./chat-message-group-frame.ts";
@@ -121,6 +122,9 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
+  const { runId, sessionKey, streamStartedAt: startedAt, historyState } = props;
+  const clock = historyState && matchingRunClock(historyState, runId);
+  const provisional = Boolean(historyState && (!clock || clock.provisional));
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -141,7 +145,10 @@ export function projectChatTranscript(
     reasoning,
     showReasoning,
     streamStartedAt: props.streamStartedAt,
-    provisionalStart: props.provisionalStart,
+    workingClock:
+      runId && startedAt && !props.initialTurnId
+        ? { sessionKey, runId, startedAt, provisional }
+        : null,
     queue: props.queue,
     initialTurnId: props.initialTurnId,
     pendingInputs: props.pendingInputs,

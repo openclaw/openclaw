@@ -25,6 +25,7 @@ function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
 
 beforeEach(installTranscriptDomMocks);
 afterEach(() => {
+  vi.useRealTimers();
   resetChatComposerState();
   resetTranscriptTestDom();
   vi.restoreAllMocks();
@@ -113,26 +114,21 @@ const expectElapsed = (container: HTMLElement, label: string) =>
     expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(label),
   );
 
-it.each([
-  [null, "fresh"],
-  ["old", null],
-  ["old", "fresh"],
-] as const)("keeps the working clock scoped to its run (%s → %s)", async (from, to) => {
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+it("starts a fresh timer after anonymous work without an idle render", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
   const container = createComposerContainer();
-  const draw = (runId: string | null, streamStartedAt: number | null) =>
-    renderChatInto(container, {
-      runActive: true,
-      runId,
-      stream: runId ? "" : null,
-      streamStartedAt,
-    });
-  renderChatInto(container);
-  draw(from, 1_000);
+  renderChatInto(container, { runActive: false });
+  flush();
+  renderChatInto(container, { runActive: true, runId: null, streamStartedAt: null });
   await expectElapsed(container, "1s");
-  clock.mockReturnValue(2_826_000);
-  draw(to, to ? 2_821_000 : null);
-  await expectElapsed(container, to ? "5s" : "1s");
+  now.mockReturnValue(2_826_000);
+  renderChatInto(container, {
+    runActive: true,
+    runId: "fresh",
+    stream: "",
+    streamStartedAt: 2_821_000,
+  });
+  await expectElapsed(container, "5s");
 });
 
 it("projects the submitting turn ahead of a stale roster", () => {
@@ -150,7 +146,8 @@ it("projects the submitting turn ahead of a stale roster", () => {
 it.each([false, true])(
   "does not inherit a live sibling clock without history (identified %s)",
   async (identified) => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(100_000);
     const { state, pane, context } = createRefreshChatPane();
     state.sessionKey = "main";
     state.chatRunId = identified ? "survivor" : null;
@@ -169,7 +166,7 @@ it.each([false, true])(
     };
     render();
     await expectElapsed(container, "1s");
-    now.mockReturnValue(105_000);
+    vi.advanceTimersByTime(5_000);
     state.sessionsResult = reconcileSessionRunTerminal(state.sessionsResult, {
       sessionKeys: ["main"],
       runId: "earlier",

@@ -28,3 +28,9 @@ export function createState(overrides: Partial<ChatState> = {}): ChatState {
     ...overrides,
   };
 }
+
+export const runClock = (runId: string, startedAt: number) => ({
+  sessionKey: "main",
+  runId,
+  startedAt,
+});

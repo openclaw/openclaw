@@ -54,6 +54,7 @@ import {
   setChatRunOwner,
 } from "./history-merge.ts";
 import { type ChatInputHistoryState, clearSubmittedChatInput } from "./input-history.ts";
+import { clearChatRunClock } from "./stream-causal-boundary.ts";
 import {
   materializeVisibleStreamState,
   type ToolStreamReconciliationState,
@@ -580,9 +581,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
   }
   if (options.clearLocalRun) {
     host.chatStream = null;
-    if (!runId || host.chatRunClock?.runId === runId) {
-      host.chatRunClock = null;
-    }
+    clearChatRunClock(host, runId);
     if (!runId || host.chatReasoning?.runId === runId) {
       host.chatReasoning = null;
     }

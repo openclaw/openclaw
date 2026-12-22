@@ -768,8 +768,40 @@ it.each([
   expect(state.chatRunClock?.startedAt).toBe(expected);
   history.inFlightRun.startedAt = 95_000;
   await loadChatHistory(state);
-  expect(state.chatRunClock?.startedAt).toBe(95_000);
+  expect(state.chatRunClock?.startedAt).toBe(kind === "overlap" ? 90_000 : 95_000);
 });
+
+it("keeps a pending submission start after dequeue and a later snapshot", async () => {
+  const history = activeHistory("live");
+  const state = createState(history);
+  state.chatQueue = [{ id: "prompt", text: "Check", pendingRunId: "live", createdAt: 100 }];
+  adoptStartedChatRun(state, "live", 200);
+  state.chatQueue = [];
+  history.inFlightRun!.startedAt = 300;
+  await loadChatHistory(state);
+  expect(state.chatRunClock?.startedAt).toBe(100);
+});
+
+it.each(["foreign", "sibling", "overlap", "untimed"])(
+  "drops a %s clock while live",
+  async (kind) => {
+    const history = activeHistory("live");
+    history.inFlightRun = undefined;
+    if (kind !== "untimed") {
+      history.sessionInfo!.activeRunIds = ["other", "live"];
+    }
+    const state = createState(history);
+    state.chatRunId = "live";
+    state.chatRunClock = {
+      sessionKey: kind === "foreign" ? "foreign" : state.sessionKey,
+      runId: kind === "sibling" ? "other" : "live",
+      startedAt: 100,
+      provisional: kind === "overlap" || kind === "untimed",
+    };
+    await loadChatHistory(state);
+    expect(state.chatRunClock).toBeNull();
+  },
+);
 
 it("keeps anonymous work across active history but drops a foreign clock", async () => {
   const history = activeHistory("live");
