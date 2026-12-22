@@ -12,6 +12,7 @@ import {
   type OAuthCredentials,
   throwIfOAuthLoginAborted,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -174,6 +175,8 @@ export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<Stenc
   }
   const progress = ctx.prompter.progress("Waiting for omp pass approval…");
   let completed = false;
+  // The code is spent once Stencil issues tokens, so keep them across retries.
+  let credentials: OAuthCredentials | undefined;
   try {
     let intervalMs = Math.ceil(intervalSeconds * 1000);
     while (Date.now() < expiresAt) {
@@ -183,19 +186,20 @@ export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<Stenc
         break;
       }
       try {
-        const token = await requestOAuthJson(
-          "token",
-          {
-            form: {
-              grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-              device_code: deviceCode,
+        credentials ??= parseToken(
+          await requestOAuthJson(
+            "token",
+            {
+              form: {
+                grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+                device_code: deviceCode,
+              },
             },
-          },
-          ctx.signal,
-          assertCurrent,
+            ctx.signal,
+            assertCurrent,
+          ),
         );
         assertCurrent();
-        const credentials = parseToken(token);
         // Stencil rotates refresh tokens, so core needs a stable account id to
         // accept a refreshed credential as the same account.
         const account = await requestOAuthJson(
@@ -219,7 +223,11 @@ export async function loginStencilOAuth(ctx: ProviderAuthContext): Promise<Stenc
       } catch (error) {
         assertCurrent();
         const code = error instanceof StencilOAuthError ? error.code : undefined;
-        if (code === "slow_down") {
+        if (
+          code === "slow_down" ||
+          code === "temporarily_unavailable" ||
+          isTransientNetworkError(error)
+        ) {
           intervalMs = Math.min(intervalMs + 5_000, MAX_TIMER_TIMEOUT_MS);
         } else if (code === "access_denied") {
           throw new ProviderAuthFailure("device_code_denied", { cause: error });

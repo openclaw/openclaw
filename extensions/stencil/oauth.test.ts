@@ -108,6 +108,26 @@ it.each([
   expect(guardedFetch).toHaveBeenCalledTimes(2);
 });
 
+it("survives dropped connections before and after approval", async () => {
+  const dropped = () =>
+    guardedFetch.mockRejectedValueOnce(
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      }),
+    );
+  device();
+  dropped();
+  reply({ error: "temporarily_unavailable" }, 503);
+  reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
+  dropped();
+  reply({ sub: "account-1" });
+  const result = loginStencilOAuth(context().ctx);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(result).resolves.toMatchObject({ access: "access", accountId: "account-1" });
+  // The approved device code is exchanged once; only the account lookup repeats.
+  expect(guardedFetch).toHaveBeenCalledTimes(6);
+});
+
 it("rejects a sign-in without the account id that token rotation needs", async () => {
   device();
   reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
