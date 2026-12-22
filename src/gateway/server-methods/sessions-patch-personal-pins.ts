@@ -26,6 +26,7 @@ import {
 import { isSameSessionSharingTarget } from "../session-sharing-target-read.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { PERSONAL_PIN_PROFILE_REQUIRED, sessionPinRequester } from "./session-pin-requester.js";
+import { pruneDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import {
   SESSION_PATCH_ADDRESS_KEYS,
   type SessionPatchTargetIdentity,
@@ -259,7 +260,7 @@ export async function patchPersonalSessionPins(
           errorShape(ErrorCodes.FORBIDDEN, PERSONAL_PIN_PROFILE_REQUIRED),
         );
       }
-      const raw = prefs.entries[preferenceKey];
+      let raw = prefs.entries[preferenceKey];
       if (raw !== undefined && !Array.isArray(raw)) {
         return respond(
           false,
@@ -267,7 +268,7 @@ export async function patchPersonalSessionPins(
           reject("Invalid rail shortcuts. Repair the profile preference before editing pins."),
         );
       }
-      const entries: unknown[] = raw ?? DEFAULT_RAIL_SHORTCUTS;
+      let entries: unknown[] = raw ?? DEFAULT_RAIL_SHORTCUTS;
       while (accepted.size) {
         const next = setPersonalSessionPins(entries, [...accepted.keys()], pinned);
         if (next.length === entries.length) {
@@ -297,20 +298,34 @@ export async function patchPersonalSessionPins(
           continue;
         }
         if (!result?.ok) {
-          if (result?.error.code === "value-too-large") {
-            return respond(
-              false,
-              undefined,
-              reject(
-                "Your sidebar is full. Remove an existing pin or rail shortcut and try again.",
-              ),
+          let failure = result?.error.code;
+          if (failure === "value-too-large") {
+            const pruned = await pruneDeletedSessionShortcuts(
+              context,
+              owner.profileId,
+              raw ?? null,
+              () => owner.assertCurrent(),
             );
+            if (Array.isArray(pruned)) {
+              raw = entries = pruned;
+              continue;
+            }
+            if (!pruned) {
+              return respond(
+                false,
+                undefined,
+                reject(
+                  "Your sidebar is full. Remove an existing pin or rail shortcut and try again.",
+                ),
+              );
+            }
+            failure = pruned;
           }
           return respond(
             false,
             undefined,
             reject(
-              result && result.error.code === "conflict"
+              failure === "conflict"
                 ? "Personal pins changed. Refresh the list and retry."
                 : "Could not save personal pins.",
             ),
