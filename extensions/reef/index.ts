@@ -19,7 +19,7 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
           message: "Invalid Reef friend request",
           details: { mutationAccepted: false },
         });
-        return;
+        return undefined;
       }
       const { runWithLocalStateMutationOwner } =
         await import("openclaw/plugin-sdk/gateway-runtime");
