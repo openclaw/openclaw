@@ -307,7 +307,7 @@ describe("applyModelDefaults catalog seeding", () => {
           id: "gpt-5.6-sol",
           name: "GPT-5.6 Sol",
           reasoning: true,
-          input: ["text", "image"],
+          input: ["text", "image", "document"],
           contextWindow: 400_000,
           contextTokens: 272_000,
           maxTokens: 128_000,
