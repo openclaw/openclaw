@@ -10,7 +10,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createPluginMetadataSnapshot } from "../../config/plugin-auto-enable.test-helpers.js";
-import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
@@ -42,6 +41,19 @@ import {
   createHostSandboxFsBridge,
 } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { createUnsafeMountedSandbox } from "../test-helpers/unsafe-mounted-sandbox.js";
+import {
+  writeAuthProfiles,
+  withTempAgentDir,
+  ONE_PIXEL_GIF_B64,
+  readPngDimensions,
+  withTempWorkspacePng,
+  registerImageToolEnvReset,
+  makeModelDefinition,
+  expectImageToolExecOk,
+  firstImageRequest,
+  fetchCallAt,
+  withTempSandboxState,
+} from "./image-tool.fixtures.test-support.js";
 import { createImageTool } from "./image-tool.js";
 import {
   createLargeColorBlockPng,
@@ -54,7 +66,6 @@ import {
   replyImageOk,
   resolveConfiguredImageModelForTest,
   testing,
-  type ToolTextResult,
 } from "./image-tool.test-support.js";
 import { resolveMediaToolInboundRoots } from "./media-tool-shared.js";
 import { createPdfTool } from "./pdf-tool.js";
@@ -271,66 +282,6 @@ vi.mock("../minimax-vlm.js", async () => {
   };
 });
 
-async function writeAuthProfiles(agentDir: string, profiles: unknown) {
-  await fs.mkdir(agentDir, { recursive: true });
-  await fs.writeFile(
-    path.join(agentDir, "auth-profiles.json"),
-    `${JSON.stringify(profiles, null, 2)}\n`,
-    "utf8",
-  );
-}
-
-async function withTempAgentDir<T>(run: (agentDir: string) => Promise<T>): Promise<T> {
-  const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-image-"));
-  try {
-    return await run(agentDir);
-  } finally {
-    await fs.rm(agentDir, { recursive: true, force: true });
-  }
-}
-
-const ONE_PIXEL_GIF_B64 = "R0lGODlhAQABAIABAP///wAAACwAAAAAAQABAAACAkQBADs=";
-
-function readPngDimensions(buffer: Buffer): { width: number; height: number } {
-  if (buffer.length < 24 || buffer.toString("ascii", 12, 16) !== "IHDR") {
-    throw new Error("PNG dimensions not found");
-  }
-  return {
-    width: buffer.readUInt32BE(16),
-    height: buffer.readUInt32BE(20),
-  };
-}
-
-async function withTempWorkspacePng(
-  cb: (args: { workspaceDir: string; imagePath: string }) => Promise<void>,
-  options?: { parentDir?: string },
-) {
-  const parentDir = options?.parentDir ?? os.tmpdir();
-  const workspaceParent = await fs.mkdtemp(path.join(parentDir, "openclaw-workspace-image-"));
-  try {
-    const workspaceDir = path.join(workspaceParent, "workspace");
-    await fs.mkdir(workspaceDir, { recursive: true });
-    const imagePath = path.join(workspaceDir, "photo.png");
-    await fs.writeFile(imagePath, Buffer.from(ONE_PIXEL_PNG_B64, "base64"));
-    await cb({ workspaceDir, imagePath });
-  } finally {
-    await fs.rm(workspaceParent, { recursive: true, force: true });
-  }
-}
-
-function registerImageToolEnvReset(priorFetch: typeof global.fetch, keys: string[]) {
-  beforeEach(() => {
-    for (const key of keys) {
-      vi.stubEnv(key, "");
-    }
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    global.fetch = priorFetch;
-  });
-}
-
 function stubMinimaxResponse(baseResp = { status_code: 0, status_msg: "" }) {
   minimaxUnderstandImageMock.mockReset();
   vi.stubEnv("MINIMAX_API_KEY", "minimax-test");
@@ -462,64 +413,7 @@ function installFastLocalImageProviderStubs(...providers: MediaUnderstandingProv
   });
 }
 
-function makeModelDefinition(id: string, input: Array<"text" | "image">): ModelDefinitionConfig {
-  return {
-    id,
-    name: id,
-    reasoning: false,
-    input,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 8_192,
-  };
-}
-
-async function expectImageToolExecOk(
-  tool: {
-    execute: (toolCallId: string, input: { prompt: string; path: string }) => Promise<unknown>;
-  },
-  imagePath: string,
-) {
-  const result = await tool.execute("t1", {
-    prompt: "Describe the image.",
-    path: imagePath,
-  });
-  expectToolText(result, "ok");
-  expect((result as ToolTextResult).details).toMatchObject({ text: "ok" });
-}
-
-function firstImageRequest(mock: { mock: { calls: unknown[][] } }): ImageDescriptionRequest {
-  const request = mock.mock.calls.at(0)?.[0];
-  if (!request) {
-    throw new Error("expected describeImage call");
-  }
-  return request as ImageDescriptionRequest;
-}
-
-function fetchCallAt(mock: { mock: { calls: unknown[][] } }, index: number): unknown[] {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`expected fetch call ${index + 1}`);
-  }
-  return call;
-}
-
 type ImageToolInstance = ReturnType<typeof createRequiredImageTool>;
-
-async function withTempSandboxState(
-  run: (ctx: { stateDir: string; agentDir: string; sandboxRoot: string }) => Promise<void>,
-) {
-  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-image-sandbox-"));
-  const agentDir = path.join(stateDir, "agent");
-  const sandboxRoot = path.join(stateDir, "sandbox");
-  await fs.mkdir(agentDir, { recursive: true });
-  await fs.mkdir(sandboxRoot, { recursive: true });
-  try {
-    await run({ stateDir, agentDir, sandboxRoot });
-  } finally {
-    await fs.rm(stateDir, { recursive: true, force: true });
-  }
-}
 
 async function withMinimaxImageToolFromTempAgentDir(
   run: (tool: ImageToolInstance) => Promise<void>,
@@ -1618,6 +1512,7 @@ describe("image compression policy", () => {
   it.each([
     { route: "override", supplied: "captured", expected: "captured", maxSidePx: 96 },
     { route: "fallback", supplied: "captured", expected: "captured", maxSidePx: 96 },
+    { route: "override fallback", supplied: "captured", expected: "captured", maxSidePx: 96 },
     { route: "primary", supplied: "none", expected: "ambient", maxSidePx: 192 },
   ])(
     "uses $supplied metadata for $route image selection and compression",
@@ -1625,13 +1520,14 @@ describe("image compression policy", () => {
       const state = await createOpenClawTestState({ label: "image-captured-planning" });
       try {
         const provider = "image-planning";
+        const usesFallback = route === "fallback" || route === "override fallback";
         const cfg = {
           agents: {
             defaults: {
               imageQuality: "high",
               imageModel: {
                 primary: `${provider}/${route === "fallback" ? "unavailable" : "entry"}`,
-                ...(route === "fallback" ? { fallbacks: [`${provider}/entry`] } : {}),
+                ...(usesFallback ? { fallbacks: [`${provider}/entry`] } : {}),
               },
             },
           },
@@ -1723,12 +1619,13 @@ describe("image compression policy", () => {
           tool.execute("image", {
             path: `data:image/png;base64,${source.toString("base64")}`,
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
+            ...(route === "override fallback" ? { model: `${provider}/unavailable` } : {}),
           }),
         );
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))
-          .toEqual(route === "fallback" ? ["unavailable", expected] : [expected]);
+          .toEqual(usesFallback ? ["unavailable", expected] : [expected]);
         expect.soft(observed.at(-1)).toMatchObject({ width: maxSidePx, height: maxSidePx });
       } finally {
         resetModelGenerationFixtureState();
@@ -1741,13 +1638,49 @@ describe("image compression policy", () => {
     await expect(
       testing.resolveImageCompressionPolicy({
         cfg: cfgWithImageModelMetadata,
-        imageModelConfig: { primary: "anthropic/claude-opus-4-6" },
         modelOverride: "gpt-5.5",
         imageCount: 1,
       }),
     ).resolves.toMatchObject({
       models: [{ maxSidePx: 6000, preferredSidePx: 2048, tokenMode: "detail" }],
     });
+  });
+
+  it("keeps configured primary provider for bare overrides and fallbacks", async () => {
+    const attempts: string[] = [];
+    const describeImage = async ({ provider, model }: { provider: string; model: string }) => {
+      attempts.push(`${provider}/${model}`);
+      return provider === "openai" ? Promise.reject(new Error("down")) : { text: "ok", model };
+    };
+    const mk = (id: string) => ({ id, capabilities: ["image" as const], describeImage });
+    installImageUnderstandingProviderDeps(["openai", "anthropic", "vision-proxy"].map(mk), {
+      useDefaultResolveModelAsync: true,
+    });
+    const p = cfgWithImageModelMetadata.models.providers;
+    const haiku = "claude-haiku-4-5";
+    const gpt = "openai/gpt-5.5";
+    const mediaInput = { image: { maxSidePx: 512 } };
+    const collision = { ...makeModelDefinition(haiku, ["text", "image"]), mediaInput };
+    const proxy = { ...p.openai, models: [collision] };
+    const primary = "anthropic/claude-opus-4-8";
+    const run = async (model: string, fallbacks?: string[], withProxy = false) => {
+      attempts.length = 0;
+      const imageModel = fallbacks ? { primary, fallbacks } : { primary };
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { imageQuality: "high", imageModel } },
+        models: { providers: withProxy ? { ...p, "vision-proxy": proxy } : p },
+      };
+      const req = { cfg, imageModelConfig: imageModel, modelOverride: model, imageCount: 1 };
+      const policy = await testing.resolveImageCompressionPolicy(req);
+      const tool = createRequiredImageTool({ config: cfg, agentDir: os.tmpdir() });
+      await tool.execute("image", { path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`, model });
+      return [policy.models?.map((m) => m.maxSidePx), [...attempts]];
+    };
+    expect(await run(haiku, undefined, true)).toEqual([[1568], [`anthropic/${haiku}`]]);
+    expect(await run(gpt, [haiku])).toEqual([
+      [6000, 1568],
+      [gpt, `anthropic/${haiku}`],
+    ]);
   });
 
   it("uses bundled Anthropic media limits and handles unknown fallback models", async () => {

@@ -57,8 +57,8 @@ export async function prepareImageCompressionPolicy(params: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ImageCompressionPolicy> {
-  const overrideConfig = resolveImageModelConfigForOverride(params);
-  const effectiveImageModelConfig = overrideConfig ?? params.imageModelConfig;
+  const effectiveImageModelConfig =
+    params.imageModelConfig ?? resolveImageModelConfigForOverride(params);
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
