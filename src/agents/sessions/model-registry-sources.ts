@@ -286,9 +286,10 @@ export function readGeneratedPluginModelCatalogProviders<
           delete metadata.family;
         }
         const { inference: discoveredInference, ...discovered } = model;
-        const inheritedInference = samePhysicalRoute
-          ? row.inference
-          : withoutRouteAudio({ inference: row.inference }).inference;
+        const inheritedInference =
+          samePhysicalRoute && !discovered.input?.includes("audio")
+            ? row.inference
+            : withoutRouteAudio({ inference: row.inference }).inference;
         const audioDenied = discoveredInference?.audioInput === false;
         const inference =
           discoveredInference?.chat === false

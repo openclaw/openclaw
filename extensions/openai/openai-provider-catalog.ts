@@ -168,6 +168,7 @@ function buildOpenAICodexModelFromLiveRow(
     ...(reasoningLevels?.includes("max") ? { max: "max" as const } : {}),
   };
 
+  const audioDecision = readers.readLiveModelAudioInputDecision(row);
   return normalizeOpenAICodexCatalogModel({
     id: modelId,
     name: readLiveModelCatalogStringField(row, "display_name") ?? fallback?.name ?? modelId,
@@ -175,6 +176,7 @@ function buildOpenAICodexModelFromLiveRow(
     baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
     reasoning: (reasoningLevels?.length ?? 0) > 0 || fallback?.reasoning || false,
     input: resolveCodexModelInput(row, fallback),
+    ...(audioDecision === false ? { inference: { chat: true, audioInput: false } } : {}),
     cost: fallback?.cost ?? OPENAI_UNKNOWN_MODEL_COST,
     contextWindow,
     maxTokens,

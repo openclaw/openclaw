@@ -523,9 +523,12 @@ export async function planOpenClawModelsJson(params: {
       if (config.models?.length) {
         configuredModelSources.set(id, new Map(config.models.map((model) => [model.id, null])));
       }
-      const fresh = discoveredCatalogs.get(id)?.provider;
-      const reuseSaved = unavailable?.get(id) || (selected && !selected.includes(id));
-      const saved = fresh ?? (reuseSaved ? generatedCatalogProviders[id] : undefined);
+      const retained = unavailable?.get(id) ? generatedCatalogProviders[id] : undefined;
+      const fresh = retained ? undefined : discoveredCatalogs.get(id)?.provider;
+      const saved =
+        retained ??
+        fresh ??
+        (selected && !selected.includes(id) ? generatedCatalogProviders[id] : undefined);
       if (!Array.isArray(saved?.models)) {
         continue;
       }
@@ -536,7 +539,7 @@ export async function planOpenClawModelsJson(params: {
         configuredModelSources,
         inheritedRoutes,
         context.pluginMetadataSnapshot?.owners,
-        fresh ? { config, sourceModelFields } : undefined,
+        fresh || retained ? { config, sourceModelFields } : undefined,
       );
       mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
     }

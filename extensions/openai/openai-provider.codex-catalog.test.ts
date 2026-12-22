@@ -154,6 +154,12 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
         },
         thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" },
       });
+      expect(openai?.models.find((model) => model.id === "gpt-5.5")?.inference?.audioInput).toBe(
+        false,
+      );
+      expect(
+        openai?.models.find((model) => model.id === "gpt-5.3-codex-spark")?.inference?.audioInput,
+      ).toBeUndefined();
       const liveSol = openai?.models.find((model) => model.id === "gpt-5.6-sol");
       expect(
         provider.resolveThinkingProfile?.({

@@ -161,6 +161,26 @@ describe("azure-openai-responses", () => {
     },
   );
 
+  it("does not materialize or send an admitted recording to a different Azure resource", async () => {
+    const handoff = vi.fn(async () => ({
+      messages: [
+        {
+          role: "user" as const,
+          timestamp: 1,
+          content: [{ type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" }],
+        },
+      ],
+    }));
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://different.openai.azure.com/openai/v1");
+    const result = await run({
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
+    expect(result.errorMessage).toContain("recording");
+  });
+
   it("serializes input_audio on Azure Responses only when audio input is admitted", async () => {
     const audioContext: ProviderContext = {
       messages: [

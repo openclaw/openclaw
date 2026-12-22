@@ -1554,6 +1554,25 @@ it("distinguishes defaulted text input from explicit text-only choices across pi
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     input: ["text"] as Array<"text" | "image">,
   };
+  const restricted = {
+    models: {
+      providers: {
+        google: {
+          api: googleProRoute.api,
+          baseUrl: "https://generativelanguage.googleapis.com",
+          models: [
+            {
+              ...googleCfg.models!.providers!.google!.models[0]!,
+              id: googleProRoute.id,
+              input: ["text" as const],
+            },
+          ],
+        },
+      },
+    },
+  };
+  expect(supportsRecordingInput(googleProRoute, googleProRoute, { cfg: restricted })).toBe(false);
+  expect(resolveAttemptProviderInput(googleProRoute, restricted)).toBeUndefined();
   expect(supportsRecordingInput(googleProRoute, googleProRoute, { cfg: googleCfg })).toBe(true);
   expect(resolveAttemptProviderInput(googleProRoute, googleCfg)).toEqual(["text", "audio"]);
 

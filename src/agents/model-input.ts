@@ -5,7 +5,7 @@ import {
   transportMedia,
 } from "@openclaw/ai/provider-types";
 import {
-  findConfiguredProviderModel,
+  createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import { hasDefaultedInput } from "../config/model-provider-rows.js";
@@ -32,19 +32,46 @@ type ConfiguredModelRef = {
   api?: string;
 };
 
-function configuredInput(params: ConfiguredModelRef) {
-  const providerConfig = resolveMergedModelProviderConfig(params.cfg, params.provider);
-  const model = findConfiguredProviderModel(
+function providerInputResolver(cfg: OpenClawConfig | undefined, provider: string) {
+  const providerConfig = resolveMergedModelProviderConfig(cfg, provider);
+  const find = createConfiguredProviderModelResolver(
     providerConfig,
-    params.provider,
-    splitTrailingAuthProfile(params.modelId).model,
-    createProviderModelCatalogIdNormalizer(params.provider),
+    provider,
+    createProviderModelCatalogIdNormalizer(provider),
   );
-  return {
-    api: model?.api ?? providerConfig?.api,
-    baseUrl: model?.baseUrl ?? providerConfig?.baseUrl,
-    modalities: model?.input,
-    authoredInput: model?.input !== undefined && !hasDefaultedInput(model),
+  const normalize = providerConfig?.models?.length
+    ? resolveBundledProviderPolicySurface(provider)?.normalizeConfig
+    : undefined;
+  return (modelId: string) => {
+    const model = find(splitTrailingAuthProfile(modelId).model);
+    const api = model?.api ?? providerConfig?.api;
+    const baseUrl = model?.baseUrl ?? providerConfig?.baseUrl;
+    const normalized =
+      model && baseUrl && normalize
+        ? normalize({ provider, providerConfig: { api, baseUrl, models: [] } })
+        : undefined;
+    return {
+      api,
+      baseUrl: normalized?.baseUrl ?? baseUrl,
+      modalities: model?.input,
+      authoredInput: model?.input !== undefined && !hasDefaultedInput(model),
+    };
+  };
+}
+
+function configuredInput(params: ConfiguredModelRef) {
+  return providerInputResolver(params.cfg, params.provider)(params.modelId);
+}
+
+export function createConfiguredInputLookup(cfg: OpenClawConfig) {
+  const resolvers = new Map<string, ReturnType<typeof providerInputResolver>>();
+  return ({ provider, modelId }: ConfiguredModelRef) => {
+    let resolve = resolvers.get(provider);
+    if (!resolve) {
+      resolve = providerInputResolver(cfg, provider);
+      resolvers.set(provider, resolve);
+    }
+    return resolve(modelId);
   };
 }
 
@@ -53,11 +80,12 @@ export function hasAuthoredInputWithoutAudio(params: {
   provider: string;
   modelId: string;
   route: RecordingRoute;
+  lookup?: typeof configuredInput;
 }): boolean {
   if (!params.cfg) {
     return false;
   }
-  const endpoint = configuredInput({
+  const endpoint = (params.lookup ?? configuredInput)({
     cfg: params.cfg,
     provider: params.provider,
     modelId: params.modelId,
@@ -191,6 +219,7 @@ export function supportsRecordingInput(
   options?: {
     cfg?: OpenClawConfig;
     authoredInput?: boolean;
+    lookup?: typeof configuredInput;
     manifestRegistry?: { plugins: readonly PluginManifestRecord[] };
   },
 ): boolean {
@@ -207,6 +236,7 @@ export function supportsRecordingInput(
     options?.authoredInput ??
     hasAuthoredInputWithoutAudio({
       cfg: options?.cfg,
+      lookup: options?.lookup,
       provider: model.provider,
       modelId: model.id,
       route,

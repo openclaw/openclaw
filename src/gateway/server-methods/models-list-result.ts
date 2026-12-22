@@ -25,7 +25,7 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { supportsRecordingInput } from "../../agents/model-input.js";
+import { createConfiguredInputLookup, supportsRecordingInput } from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -439,6 +439,7 @@ export async function prepareModelsListResult({
       const includeDetails = params.params.includeDetails;
       const projectionIsCurrent =
         view === "provider-config" ? isCurrent : () => isCurrent() && decisions.isCurrent();
+      const lookup = createConfiguredInputLookup(cfg);
       const fastMode = createModelSpeedPolicyResolver({
         cfg,
         agentId,
@@ -578,6 +579,7 @@ export async function prepareModelsListResult({
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
           supportsRecordingInput(entry, route, {
             cfg,
+            lookup,
             manifestRegistry: metadataSnapshot?.manifestRegistry,
           });
         const deniedInput =

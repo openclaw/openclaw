@@ -105,10 +105,15 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
     contents: requestParams.contents,
   };
   if (systemInstruction !== undefined) {
-    wire.systemInstruction =
-      typeof systemInstruction === "string"
-        ? { role: "user", parts: [{ text: systemInstruction }] }
-        : systemInstruction;
+    if (isRecord(systemInstruction) && Array.isArray(systemInstruction.parts)) {
+      wire.systemInstruction = systemInstruction;
+    } else {
+      const parts = Array.isArray(systemInstruction) ? systemInstruction : [systemInstruction];
+      wire.systemInstruction = {
+        role: "user",
+        parts: parts.map((part) => (typeof part === "string" ? { text: part } : part)),
+      };
+    }
   }
   if (tools !== undefined) {
     wire.tools = tools;

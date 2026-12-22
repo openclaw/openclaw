@@ -986,6 +986,8 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
 
   generateContentStream.mockClear();
   for (const [size, override] of [
+    [19_999_828, { systemInstruction: { text: "sys" } }],
+    [19_999_828, { systemInstruction: [{ text: "sys" }] }],
     [19_999_800, { httpOptions: { extraBody: { extraPayload: "B".repeat(200) } } }],
     [
       19_999_000,
@@ -1024,7 +1026,7 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
           return {
             ...next,
             config: {
-              ...next.config,
+              ...("systemInstruction" in override ? {} : next.config),
               ...override,
             },
           };

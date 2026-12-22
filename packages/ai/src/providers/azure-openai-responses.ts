@@ -62,6 +62,14 @@ export const streamAzureOpenAIResponses: StreamFunction<
     options,
     resolveRequestModel: (requestModel) => {
       const { baseUrl } = resolveAzureConfig(requestModel, options);
+      if (
+        options?.[PROVIDER_MODEL_INPUT]?.includes("audio") &&
+        (!requestModel.baseUrl || baseUrl !== normalizeAzureBaseUrl(requestModel.baseUrl))
+      ) {
+        throw new Error(
+          "Azure OpenAI endpoint changed after recording admission. Select the model again before sending audio.",
+        );
+      }
       return baseUrl === requestModel.baseUrl ? requestModel : { ...requestModel, baseUrl };
     },
     createClient: (requestModel) => {

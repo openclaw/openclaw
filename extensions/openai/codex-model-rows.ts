@@ -13,6 +13,7 @@ const OPENAI_CODEX_GPT_56_CONTEXT_WINDOW = 372_000;
 
 export type OpenAILiveModelReaders = Pick<
   typeof import("openclaw/plugin-sdk/provider-catalog-live-runtime"),
+  | "readLiveModelAudioInputDecision"
   | "readLiveModelCatalogBooleanField"
   | "readLiveModelCatalogPositiveSafeIntegerField"
   | "readLiveModelCatalogStringField"

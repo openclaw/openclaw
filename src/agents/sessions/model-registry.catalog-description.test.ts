@@ -214,21 +214,23 @@ describe("ModelRegistry generated catalog description", () => {
           upstreamPricing: {},
         },
         () => {
-          const rows = readGeneratedPluginModelCatalogProviders({
-            catalogPluginId: pluginId,
-            pluginMetadataSnapshot,
-            isProviderAvailable: () => true,
-            config: {},
-            providers: {
-              [provider]: {
-                baseUrl: regionalUrl,
-                api: "openai-completions",
-                models: [{ ...discovered("same-region-class"), input: ["text", "audio"] }],
+          for (const endpoint of [regionalUrl, baseUrl]) {
+            const rows = readGeneratedPluginModelCatalogProviders({
+              catalogPluginId: pluginId,
+              pluginMetadataSnapshot,
+              isProviderAvailable: () => true,
+              config: {},
+              providers: {
+                [provider]: {
+                  baseUrl: endpoint,
+                  api: "openai-completions",
+                  models: [{ ...discovered("same-region-class"), input: ["text", "audio"] }],
+                },
               },
-            },
-          });
-          expect(rows[provider]?.models[0]).toMatchObject({ input: ["text", "image", "audio"] });
-          expect(rows[provider]?.models[0]).not.toHaveProperty("inference.audioInput");
+            });
+            expect(rows[provider]?.models[0]).toMatchObject({ input: ["text", "image", "audio"] });
+            expect(rows[provider]?.models[0]).not.toHaveProperty("inference.audioInput");
+          }
           return ModelRegistry.fromCapturedSources(
             AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
             "/unused/models.json",

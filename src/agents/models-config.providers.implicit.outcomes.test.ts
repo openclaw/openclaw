@@ -136,7 +136,13 @@ it("does not offer audio-only credentials to chat catalog hooks", async () => {
   );
 });
 
-it.each(["unavailable", "ready", "auth-rejected", "profile-unavailable"] as const)(
+it.each([
+  "unavailable",
+  "static-fallback",
+  "ready",
+  "auth-rejected",
+  "profile-unavailable",
+] as const)(
   "keeps saved audio only during an unavailable same-route discovery (%s)",
   async (status) => {
     await withOpenClawTestState({ label: "catalog-audio-reopen" }, async (state) => {
@@ -159,15 +165,31 @@ it.each(["unavailable", "ready", "auth-rejected", "profile-unavailable"] as cons
         plugin(
           id,
           "simple",
-          async () => ({
-            providers: {},
-            outcomes: [
-              status === "profile-unavailable"
-                ? { provider: id, status: "unavailable", profileId: "fixture:other" }
-                : { provider: id, status },
-            ],
-          }),
-          { pluginId: id },
+          async () => {
+            if (status === "static-fallback") {
+              throw new Error("offline");
+            }
+            return {
+              providers: {},
+              outcomes: [
+                status === "profile-unavailable"
+                  ? { provider: id, status: "unavailable", profileId: "fixture:other" }
+                  : { provider: id, status },
+              ],
+            };
+          },
+          {
+            pluginId: id,
+            ...(status === "static-fallback"
+              ? {
+                  staticCatalog: {
+                    run: async () => ({
+                      provider: { baseUrl, api, models: [modelDefinition("voice")] },
+                    }),
+                  },
+                }
+              : {}),
+          },
         ),
       ];
       const sparse = modelDefinition("voice");
@@ -212,7 +234,7 @@ it.each(["unavailable", "ready", "auth-rejected", "profile-unavailable"] as cons
         rows
           .filter((row: { input?: string[] }) => row.input?.includes("audio"))
           .map((row: { id: string }) => row.id),
-      ).toEqual(status === "unavailable" ? ["voice"] : []);
+      ).toEqual(status === "unavailable" || status === "static-fallback" ? ["voice"] : []);
     });
   },
 );
