@@ -37,7 +37,10 @@ export function cronRunResultEvent(
     deliveryStatus: result.deliveryState.status,
     deliveryError: result.deliveryState.error,
     deliverySuppressionReason: result.deliveryState.deliverySuppressionReason,
-    failureNotificationDelivery: failureNotificationDeliveryFromJobState(job),
+    failureNotificationDelivery:
+      job.state.lastFailureNotificationId !== result.job.state.lastFailureNotificationId
+        ? failureNotificationDeliveryFromJobState(job)
+        : undefined,
     delivery: result.delivery,
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,

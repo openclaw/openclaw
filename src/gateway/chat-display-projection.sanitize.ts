@@ -15,6 +15,7 @@ import {
 } from "../config/sessions/session-history-visibility.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import { parseAssistantTextSignature } from "../shared/chat-message-content.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
@@ -448,11 +449,26 @@ export function sanitizeChatHistoryMessage(
       entry.role === "custom" && entry.customType === "openclaw.project-move"
         ? readRecord(entry.details)?.projectName
         : undefined;
+    const task =
+      entry.role === "custom" && entry.customType === "subagent-completion-notice"
+        ? readRecord(entry.details)
+        : undefined;
+    const taskDetails =
+      typeof task?.waiting === "boolean"
+        ? {
+            waiting: task.waiting,
+            ...(typeof task.childSessionKey === "string" &&
+            isSubagentSessionKey(task.childSessionKey)
+              ? { childSessionKey: task.childSessionKey }
+              : {}),
+          }
+        : undefined;
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
       modelChangeDetails ??
+      taskDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;

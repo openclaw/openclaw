@@ -468,6 +468,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 error instanceof WorkerRuntimeRefreshPendingError ||
                 disconnectedBeforeHandoff
               ) {
+                const matchesRecoveryPlacement = (
+                  candidate: WorkerSessionPlacementRecord | undefined,
+                ) =>
+                  candidate?.sessionKey === identity.sessionKey &&
+                  candidate.agentId === identity.agentId &&
+                  candidate.executionMode === placement.executionMode;
                 const pendingResults = await options.placements.listPendingWorkspaceResultsAsync(
                   placement.sessionId,
                 );
@@ -525,9 +531,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                             if (
                               !matchesWorkerPlacementTarget(waitingPlacement, placement) ||
                               waitingPlacement?.turnClaim ||
-                              waitingPlacement?.sessionKey !== identity.sessionKey ||
-                              waitingPlacement?.agentId !== identity.agentId ||
-                              waitingPlacement?.executionMode !== placement.executionMode ||
+                              !matchesRecoveryPlacement(waitingPlacement) ||
                               admissionFacts.pendingResult
                             ) {
                               throw new Error(
@@ -569,9 +573,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   canRecoverAdmission &&
                   !admissionRecovery.recovered &&
                   (refreshedInPlace || reclaimedSameOwner) &&
-                  reconciled.executionMode === placement.executionMode &&
-                  reconciled.agentId === identity.agentId &&
-                  reconciled.sessionKey === identity.sessionKey
+                  matchesRecoveryPlacement(reconciled)
                 ) {
                   assertAdmissionCurrent();
                   admissionRecovery.recovered = true;

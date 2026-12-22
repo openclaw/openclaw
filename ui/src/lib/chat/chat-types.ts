@@ -51,6 +51,7 @@ export type ChatAttachment = {
   mimeType: string;
   origin?: "paste" | "file";
   recordedAudio?: true;
+  recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
   browserAnnotation?: BrowserAnnotationAttachment;
@@ -100,6 +101,7 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachments?: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
@@ -191,6 +193,8 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
+  displayTargetRunId?: string | null;
+  waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
@@ -276,6 +280,7 @@ export type ChatItem =
       runError?: RunFailureNotice;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
+      helperSessionKey?: string;
       retiredPendingInput?: { id: string; preview: string };
     }
   | {

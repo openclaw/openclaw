@@ -8,7 +8,7 @@ import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
-import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -129,7 +129,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
     // Sequence numbers can have large gaps. Bound the aggregate by stored rows.
     const page = db
       .selectFrom("transcript_events")
-      .select(["seq", transcriptEventReadBytesSql().as("event_bytes")])
+      .select(["seq", transcriptEventHeaderReadBytesSql().as("event_bytes")])
       .where(
         "session_id",
         "=",
@@ -181,6 +181,18 @@ export function matchesUsageCostSqliteMutation(
   return (
     checkpoint.mtimeMs === mutation.mtimeMs &&
     (checkpoint.generation ?? null) === mutation.generation
+  );
+}
+
+type TranscriptRewrite = {
+  generation: string | null;
+  rewriteUpdatedAtMs?: number | null;
+};
+
+function sameTranscriptRewrite(previous: TranscriptRewrite, current: TranscriptRewrite): boolean {
+  return (
+    previous.generation === current.generation &&
+    previous.rewriteUpdatedAtMs === current.rewriteUpdatedAtMs
   );
 }
 
@@ -247,9 +259,8 @@ export function createUsageCostCollectionAccess(params: {
         candidate.eventCount > 0 &&
         !candidate.cold &&
         currentHeader.generation !== null &&
-        candidate.generation === currentHeader.generation &&
         Number.isSafeInteger(candidate.rewriteUpdatedAtMs) &&
-        candidate.rewriteUpdatedAtMs === currentHeader.rewriteUpdatedAtMs &&
+        sameTranscriptRewrite(candidate, currentHeader) &&
         currentHeader.maxSeq !== null &&
         (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
         candidate.maxSeq < currentHeader.maxSeq,
@@ -305,8 +316,7 @@ export function createUsageCostCollectionAccess(params: {
         }
         if (
           (header.maxSeq !== null && afterSeq < maxSeq) ||
-          latest.generation !== header.generation ||
-          latest.rewriteUpdatedAtMs !== header.rewriteUpdatedAtMs ||
+          !sameTranscriptRewrite(header, latest) ||
           latest.coldCount !== null
         ) {
           header = latest;

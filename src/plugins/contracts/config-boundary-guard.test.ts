@@ -346,9 +346,20 @@ console.log(JSON.stringify({ length: results.length, first: results[0], last: re
       "src/gateway/server-methods/agents-config-mutations.ts",
       'import { mutateConfigFileWithRetry } from "../../config/config.js";\n',
     );
+    writeFixture(
+      repoRoot,
+      "src/gateway/server-methods/plugins-install-chat.ts",
+      'import { mutateConfigFile } from "../../config/config.js";\n',
+    );
+    writeFixture(
+      repoRoot,
+      "src/gateway/server-methods/plugin-install-web-search.ts",
+      'import { mutateConfigFile } from "../../config/config.js";\n',
+    );
 
-    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot })).toEqual([
+    expect(collectDeprecatedInternalConfigApiViolations({ repoRoot }).toSorted()).toEqual([
       "src/gateway/server-methods/agents.ts:1 use the local domain config mutation helper instead of direct config writes",
+      "src/gateway/server-methods/plugins-install-chat.ts:1 use the local domain config mutation helper instead of direct config writes",
     ]);
   });
 });

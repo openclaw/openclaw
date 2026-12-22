@@ -107,6 +107,7 @@ export type SessionListFilterParams = {
   getTarget: SessionListTargetLookup;
   agentReplyFor?: (key: string) => SessionAgentActivity["reply"];
   getModelFacts?: SessionListModelFactsLookup;
+  agentKeyRuntimeMayMatch?: () => boolean;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   opts: SessionsListParams;
@@ -210,6 +211,44 @@ const staticSearchFields = new WeakMap<
 const LITERAL_SEPARATOR = "A";
 const TITLE_SEPARATOR = "\n";
 const SESSION_SEARCH_STATUSES = SessionRunStatusSchema.anyOf.map((status) => status.const);
+
+function sessionSearchRunStateTerms(search: string, titlesOnly: boolean) {
+  const statuses =
+    !titlesOnly && search
+      ? SESSION_SEARCH_STATUSES.filter((status) => status.includes(search))
+      : [];
+  const live = !titlesOnly && Boolean(search) && "live running".includes(search);
+  const idle = !titlesOnly && Boolean(search) && "idle".includes(search);
+  return { statuses, live, idle, runState: live || idle || statuses.length > 0 };
+}
+
+/**
+ * Identity of a free-text search whose matches depend only on the row and the matched agent
+ * names, so per-partition results stay valid until the partition changes. Undefined when the
+ * search can match run states or model facts, which change without a row change.
+ */
+export function sessionListSearchRowIdentity(
+  opts: Pick<SessionsListParams, "search">,
+  identityNames: ReadonlyMap<string, string | undefined> | undefined,
+  modelSearchMayMatch: (search: string) => boolean,
+): string | undefined {
+  const search = normalizeSessionSearchLiteral(opts.search);
+  if (
+    !search ||
+    sessionSearchRunStateTerms(search, false).runState ||
+    search.startsWith("agent:") ||
+    modelSearchMayMatch(search)
+  ) {
+    return undefined;
+  }
+  const agents: string[] = [];
+  for (const [agentId, name] of identityNames ?? []) {
+    if (matchesSessionListSearch([name], search)) {
+      agents.push(agentId);
+    }
+  }
+  return JSON.stringify(agents.toSorted());
+}
 
 function createActivityPulse(opts: SessionsListParams): SessionActivityPulse | undefined {
   const boundaries = opts.activityPulseBoundaries;
@@ -358,17 +397,17 @@ export function filterSessionEntries(
     Boolean(searchModelProvider && searchModelId) &&
     searchModelProvider.trimEnd() === searchModelProvider &&
     searchModelId.trimStart() === searchModelId;
-  const searchStatus =
-    !titlesOnly && search
-      ? SESSION_SEARCH_STATUSES.filter((status) => status.includes(search))
-      : [];
-  const searchLive = !titlesOnly && Boolean(search) && "live running".includes(search);
-  const searchIdle = !titlesOnly && Boolean(search) && "idle".includes(search);
-  const searchRunState = searchLive || searchIdle || searchStatus.length > 0;
+  const {
+    statuses: searchStatus,
+    live: searchLive,
+    idle: searchIdle,
+    runState: searchRunState,
+  } = sessionSearchRunStateTerms(search, titlesOnly);
   const searchAgentKey = search.startsWith("agent:");
   let identityMatches: Map<string, boolean> | undefined;
   let modelMatches: Map<string, boolean> | undefined;
   let runtimeMatches: Map<string, boolean> | undefined;
+  let sourceMatches: Map<object, boolean> | undefined;
   let searchModels: boolean | undefined;
   const matchesModelRefs = (
     key: string,
@@ -490,9 +529,9 @@ export function filterSessionEntries(
         if (identityMatch) {
           return true;
         }
-        searchModels ??=
-          searchAgentKey ||
-          expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
+        searchModels ??= searchAgentKey
+          ? (params.agentKeyRuntimeMayMatch?.() ?? true)
+          : expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
         if (!searchModels) {
           return false;
         }
@@ -525,6 +564,11 @@ export function filterSessionEntries(
           }
         }
         const source = expectDefined(params.getModelFacts, "prepared search row model facts")(key);
+        const cachedSourceMatch = sourceMatches?.get(source);
+        if (cachedSourceMatch !== undefined) {
+          return cachedSourceMatch;
+        }
+        let matched = false;
         if (!searchAgentKey) {
           const modelKey = JSON.stringify([
             "prepared",
@@ -537,16 +581,20 @@ export function filterSessionEntries(
           if (
             matchesModelRefs(modelKey, () => [source.selectedModel ?? {}, source.rowModelIdentity])
           ) {
-            return true;
+            matched = true;
           }
         }
-        const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
-        let runtimeMatch = runtimeMatches?.get(runtimeLabel);
-        if (runtimeMatch === undefined) {
-          runtimeMatch = matchesSessionListSearch([runtimeLabel], search);
-          (runtimeMatches ??= new Map()).set(runtimeLabel, runtimeMatch);
+        if (!matched) {
+          const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
+          let runtimeMatch = runtimeMatches?.get(runtimeLabel);
+          if (runtimeMatch === undefined) {
+            runtimeMatch = matchesSessionListSearch([runtimeLabel], search);
+            (runtimeMatches ??= new Map()).set(runtimeLabel, runtimeMatch);
+          }
+          matched = runtimeMatch;
         }
-        return runtimeMatch;
+        (sourceMatches ??= new Map()).set(source, matched);
+        return matched;
       }
     : undefined;
   const personalKeys = involvingActorId && params.involvementKeys(involvingActorId, true);

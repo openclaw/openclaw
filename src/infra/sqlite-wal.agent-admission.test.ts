@@ -33,8 +33,45 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     openOpenClawStateDatabase();
     const scheduled = observeSqliteWalPeriodicWork();
-    const database = openOpenClawAgentDatabase({ agentId: "main" });
-    scheduled.restore();
+    const register = walAdmission.registerSqliteWalWorkerMaintenance;
+    let deferNext = false;
+    let deferred = false;
+    const registration = vi
+      .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
+      .mockImplementation((database, execute, cancel) =>
+        register(
+          database,
+          async (request) => {
+            if (deferNext) {
+              deferNext = false;
+              deferred = true;
+              return { reclaimedPages: 0, deferred: true };
+            }
+            const result = await execute(request);
+            deferred = result?.deferred === true;
+            return result;
+          },
+          cancel,
+        ),
+      );
+    let database: ReturnType<typeof openOpenClawAgentDatabase>;
+    try {
+      database = openOpenClawAgentDatabase({ agentId: "main" });
+    } finally {
+      registration.mockRestore();
+      scheduled.restore();
+    }
+    const maintain = async () => {
+      // Slow checkpoints defer planner work to a later periodic pass.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        deferred = false;
+        await scheduled.periodic();
+        if (!deferred) {
+          return;
+        }
+      }
+      throw new Error("SQLite statistics maintenance deferred for five periodic passes");
+    };
     const db = database.db;
     const stats = () =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get()
@@ -52,12 +89,13 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
     expect(stats()).toBeUndefined();
     const exec = vi.spyOn(db, "exec");
     try {
-      await scheduled.periodic();
+      await maintain();
       const small = stats();
       expect(small).toBe("32 32 1");
       grow(33, 8192);
       expect(stats()).toBe(small);
-      await scheduled.periodic();
+      deferNext = true;
+      await maintain();
       expect(Number(String(stats()).split(" ")[0])).toBeGreaterThan(1000);
       expect(
         db.prepare("SELECT COUNT(*) AS n FROM cache_entries WHERE scope='planner'").get(),

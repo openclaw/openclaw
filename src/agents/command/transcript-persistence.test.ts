@@ -1,12 +1,19 @@
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import {
+  setRuntimeConfigSnapshot,
+  clearRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   findTranscriptEvent,
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { loadCliSessionPromptContext } from "../cli-runner/session-history.js";
+import { sessionManagerReleaseTranscript } from "../sessions/session-manager-core.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { persistAcpTurnTranscript, persistCliTurnTranscript } from "./transcript-persistence.js";
 
@@ -192,3 +199,69 @@ it.each(["CLI", "ACP"] as const)("recovers full %s answer after a later turn", a
     message: { ...assistantMessage(finalText), __openclaw: { runId } },
   });
 });
+
+it.each(["CLI fallback", "ACP fallback"] as const)(
+  "retains canonical audio and rich model context through %s persistence and fresh replay",
+  async (runtime) => {
+    const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
+    const rich =
+      "[Audio]\nTranscript:\nCompare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
+    const media = [
+      { path: "/tmp/current.ogg", contentType: "audio/ogg", transcribed: true },
+      {
+        path: "/tmp/quoted.ogg",
+        contentType: "audio/ogg",
+        transcribed: true,
+        source: "quote" as const,
+      },
+      { path: "/tmp/photo.png", contentType: "image/png" },
+    ];
+    const common = { ...(await createSession(rich)), transcriptBody: canonical };
+    const input = { text: canonical, media, idempotencyKey: "audio-input", timestamp: 17 };
+    setRuntimeConfigSnapshot({});
+    try {
+      if (runtime === "CLI fallback") {
+        await persistCliTurnTranscript({
+          ...common,
+          userMessage: buildPersistedUserTurnMessage(input),
+          result: { payloads: [{ text: "done" }], meta: { durationMs: 0 } },
+        });
+      } else {
+        await persistAcpTurnTranscript({
+          ...common,
+          userInput: input,
+          finalText: "done",
+          terminalOutcome: { reason: "completed", status: "ok" },
+        });
+      }
+      const first = await SessionManager.openAsync(common);
+      first[sessionManagerReleaseTranscript]();
+      const reopened = await SessionManager.openAsync(common);
+      try {
+        const users = reopened
+          .buildSessionContext()
+          .messages.filter((message) => message.role === "user");
+        expect(users).toHaveLength(1);
+        expect(users[0]).toMatchObject({
+          content: canonical,
+          __openclaw: {
+            media: media.map(({ source: _source, ...fact }) => fact),
+            modelPromptProjection: { version: 1, text: rich },
+          },
+        });
+      } finally {
+        reopened[sessionManagerReleaseTranscript]();
+      }
+      const replay = await loadCliSessionPromptContext({
+        sessionTarget: common,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      });
+      expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+        { content: rich },
+      ]);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
