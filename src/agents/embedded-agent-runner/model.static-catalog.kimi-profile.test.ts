@@ -84,6 +84,13 @@ const k3Profiles = [
     contextWindow: 1048576,
     enabledOnly: true,
   },
+  {
+    modelId: "kimi-for-coding",
+    input: "kimi-code",
+    profileId: "openclaw/kimi-k2-8-preview",
+    contextWindow: 1048576,
+    enabledOnly: true,
+  },
 ] as const;
 
 it.each([
@@ -146,7 +153,7 @@ async function registerKimi(source: string) {
   return registerSingleProviderPlugin(entry.default);
 }
 
-it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+it.each(["kimi-for-coding-highspeed"])(
   "keeps the %s on-only policy separate from catalog defaults",
   async (modelId) => {
     const { source, activationKey } = prepareColdKimiCatalog();
@@ -326,7 +333,7 @@ it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (l
     ["k3.1-pro", "high"],
     ["k3.1-pro-highspeed", "high"],
     ["k3.2-flash", "high"],
-    ["kimi-for-coding", undefined],
+    ["kimi-for-coding", "high"],
     ["kimi-for-coding-highspeed", undefined],
   ] as const) {
     const [sibling] = buildThinkingCatalog({ cfg: {}, provider: "kimi", model: id });
