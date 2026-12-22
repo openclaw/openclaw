@@ -103,6 +103,24 @@ struct ClientCredentialStartupTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 
+    @Test func `blocked credential maintenance is retryable with the CLI diagnosis`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var environment = fixture.environment
+        environment["TEST_EXIT_CODE"] = String(ClientCredentialStartup.maintenanceBlockedExitCode)
+        do {
+            try await ClientCredentialStartup.prepare(
+                root: fixture.executionRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: AppProfile(environment: [:]),
+                environment: environment)
+            Issue.record("Blocked credential maintenance was reported as ready")
+        } catch let error as ClientCredentialStartup.MaintenanceBlockedError {
+            #expect(error.detail.contains("synthetic preparation failure"))
+        }
+    }
+
     @Test func `a mismatched bundled build never dispatches preparation through another CLI`() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

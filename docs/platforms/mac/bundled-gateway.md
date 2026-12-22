@@ -327,7 +327,18 @@ and the Gateway, such as `LOCAL_GATEWAY_TOKEN`. Set `gateway.auth.token` to
 ### Credential recovery
 
 Credential migrations keep existing private keys and explicit pins. A migration
-conflict stops startup and shows recovery guidance. See
+conflict stops startup and shows recovery guidance.
+
+If another OpenClaw process holds the shared state while credential maintenance
+is required, or Doctor can't verify who owns a Gateway lock, the app shows
+**Local credential maintenance is blocked** with Doctor's diagnosis. The app
+doesn't stop or replace that process. Resolve the reported conflict, for
+example by stopping the other process through whatever started it, then choose
+**Retry**. **Quit OpenClaw** exits without changes. Background launches print
+the same guidance and quit. The conflict alone doesn't mean the app and Gateway
+are on incompatible versions.
+
+See
 [local client credentials](/reference/database-schemas/versioning#local-client-credentials).
 
 ## Related

@@ -347,85 +347,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.credentialStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.credentialStartupTask = nil }
-            var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
-            do {
-                let root = DeviceIdentityStore.stateDirectoryURL
-                let executionRoot = OpenClawPaths.stateDirURL
-                if BundledRuntime.isBundledApp {
-                    let prepare = {
-                        try await ClientCredentialStartup.prepare(
-                            root: executionRoot,
-                            configURL: OpenClawPaths.configURL)
+            while true {
+                var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
+                do {
+                    let root = DeviceIdentityStore.stateDirectoryURL
+                    let executionRoot = OpenClawPaths.stateDirURL
+                    if BundledRuntime.isBundledApp {
+                        let prepare = {
+                            try await ClientCredentialStartup.prepare(
+                                root: executionRoot,
+                                configURL: OpenClawPaths.configURL)
+                        }
+                        installedService = GatewayLaunchAgentManager.installedServiceCLI()
+                        if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
+                            self.credentialLogger
+                                .info("Moving the previous build's Gateway to this build before credential preparation")
+                            try await replacement.run()
+                        }
+                        try await prepare()
                     }
-                    installedService = GatewayLaunchAgentManager.installedServiceCLI()
-                    if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
-                        self.credentialLogger
-                            .info("Moving the previous build's Gateway to this build before credential preparation")
-                        try await replacement.run()
-                    }
-                    try await prepare()
-                }
-                try Task.checkCancellation()
-                // Independent native identities retain their native import owner.
-                // The shared execution root is prepared by its matching CLI first.
-                while true {
-                    do {
-                        try await ClientCredentialStartup.admitAppRoots(
-                            identityRoot: root, executionRoot: executionRoot)
-                        break
-                    } catch let busy as OpenClawNativeStateError where busy.isStateOwnerBusy {
-                        guard Self.shouldPresentCredentialAlert(for: busy, launchPlan: launchPlan) else { throw busy }
-                        try Task.checkCancellation()
-                        let (title, message) = Self.credentialMaintenanceRetryPrompt
-                        self.credentialLogger.error(
-                            "\(title, privacy: .public): \(busy.message, privacy: .public)")
-                        let alert = NSAlert()
-                        alert.alertStyle = .warning
-                        alert.messageText = title
-                        alert.informativeText = message
-                        alert.addButton(withTitle: String(localized: "Retry"))
-                        alert.addButton(withTitle: String(localized: "Quit"))
-                        // applicationShouldTerminate dismisses this panel, which answers .cancel.
-                        let response = await withCheckedContinuation { continuation in
-                            self.credentialMaintenanceAlerts.present(alert, over: nil) {
-                                continuation.resume(returning: $0)
+                    try Task.checkCancellation()
+                    // Independent native identities retain their native import owner.
+                    // The shared execution root is prepared by its matching CLI first.
+                    while true {
+                        do {
+                            try await ClientCredentialStartup.admitAppRoots(
+                                identityRoot: root, executionRoot: executionRoot)
+                            break
+                        } catch let busy as OpenClawNativeStateError where busy.isStateOwnerBusy {
+                            guard Self.shouldPresentCredentialAlert(for: busy, launchPlan: launchPlan) else { throw busy }
+                            try Task.checkCancellation()
+                            let (title, message) = Self.credentialMaintenanceRetryPrompt
+                            self.credentialLogger.error(
+                                "\(title, privacy: .public): \(busy.message, privacy: .public)")
+                            let alert = NSAlert()
+                            alert.alertStyle = .warning
+                            alert.messageText = title
+                            alert.informativeText = message
+                            alert.addButton(withTitle: String(localized: "Retry"))
+                            alert.addButton(withTitle: String(localized: "Quit"))
+                            // applicationShouldTerminate dismisses this panel, which answers .cancel.
+                            let response = await withCheckedContinuation { continuation in
+                                self.credentialMaintenanceAlerts.present(alert, over: nil) {
+                                    continuation.resume(returning: $0)
+                                }
+                            }
+                            try Task.checkCancellation()
+                            guard response == .alertFirstButtonReturn else {
+                                Self.requestTermination()
+                                return
                             }
                         }
-                        try Task.checkCancellation()
-                        guard response == .alertFirstButtonReturn else {
-                            Self.requestTermination()
-                            return
+                    }
+                    guard await MacControlServer.shared.startAndWait() else {
+                        throw GatewayHostingError(message: "The local credential control server could not start.")
+                    }
+                    try Task.checkCancellation()
+                    if startUpdater {
+                        if OpenClawConfigFile.gatewayUpdateChannel() == nil {
+                            self.updaterController.startAfterResolvingGatewayUpdateChannel()
+                        } else {
+                            self.updaterController.start()
                         }
                     }
-                }
-                guard await MacControlServer.shared.startAndWait() else {
-                    throw GatewayHostingError(message: "The local credential control server could not start.")
-                }
-                try Task.checkCancellation()
-                if startUpdater {
-                    if OpenClawConfigFile.gatewayUpdateChannel() == nil {
-                        self.updaterController.startAfterResolvingGatewayUpdateChannel()
-                    } else {
-                        self.updaterController.start()
+                    self.finishLaunchingWithCredentials(launchPlan: launchPlan)
+                    self.credentialsReady = true
+                    if self.pendingDashboardOpen {
+                        self.pendingDashboardOpen = false
+                        self.openDashboardAction()
                     }
-                }
-                self.finishLaunchingWithCredentials(launchPlan: launchPlan)
-                self.credentialsReady = true
-                if self.pendingDashboardOpen {
+                    let pendingURLs = self.pendingOpenURLs
+                    self.pendingOpenURLs.removeAll()
+                    self.handleOpenURLs(pendingURLs)
+                    return
+                } catch let blocked as ClientCredentialStartup.MaintenanceBlockedError {
+                    DeviceCredentialAccess.close()
+                    guard !Task.isCancelled else { return }
+                    self.credentialLogger
+                        .error("Credential startup failed: \(blocked.localizedDescription, privacy: .private)")
+                    if await self.retryBlockedCredentialMaintenance(blocked, launchPlan: launchPlan) { continue }
+                    self.pendingOpenURLs.removeAll()
                     self.pendingDashboardOpen = false
-                    self.openDashboardAction()
+                    guard !Task.isCancelled else { return }
+                    Self.requestTermination()
+                    return
+                } catch {
+                    self.pendingOpenURLs.removeAll()
+                    self.pendingDashboardOpen = false
+                    DeviceCredentialAccess.close()
+                    guard !Task.isCancelled else { return }
+                    self.credentialLogger
+                        .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
+                    self.showCredentialStartupFailure(error, installedService: installedService)
+                    return
                 }
-                let pendingURLs = self.pendingOpenURLs
-                self.pendingOpenURLs.removeAll()
-                self.handleOpenURLs(pendingURLs)
-            } catch {
-                self.pendingOpenURLs.removeAll()
-                self.pendingDashboardOpen = false
-                DeviceCredentialAccess.close()
-                guard !Task.isCancelled else { return }
-                self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
-                self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
     }
@@ -442,6 +457,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (
             String(localized: "OpenClaw is waiting for state maintenance"),
             String(localized: "Choose Retry when maintenance finishes."))
+    }
+
+    private func retryBlockedCredentialMaintenance(
+        _ blocked: ClientCredentialStartup.MaintenanceBlockedError,
+        launchPlan: AppLaunchRuntimePlan) async -> Bool
+    {
+        let title = String(localized: "Local credential maintenance is blocked")
+        let message = String(localized: """
+        Another OpenClaw process is using local state, or its lock owner could not be verified. \
+        OpenClaw did not stop or replace it. Resolve the reported conflict, then choose Retry.
+        """)
+        guard Self.shouldPresentCredentialAlert(for: blocked, launchPlan: launchPlan) else {
+            fputs("\(title). \(message)\n\(blocked.detail)\n", stderr)
+            return false
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        let details = NSTextView.scrollableTextView()
+        if let text = details.documentView as? NSTextView {
+            text.string = blocked.detail
+            text.isEditable = false
+            text.drawsBackground = false
+            text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        details.drawsBackground = false
+        NSLayoutConstraint.activate([
+            details.widthAnchor.constraint(equalToConstant: 380),
+            details.heightAnchor.constraint(equalToConstant: 140),
+        ])
+        alert.accessoryView = details
+        alert.addButton(withTitle: String(localized: "Retry"))
+        alert.addButton(withTitle: String(localized: "Quit OpenClaw"))
+        let response = await withCheckedContinuation { continuation in
+            self.credentialMaintenanceAlerts.present(alert, over: nil) { continuation.resume(returning: $0) }
+        }
+        return response == .alertFirstButtonReturn && !Task.isCancelled
     }
 
     static func credentialStartupAlert(

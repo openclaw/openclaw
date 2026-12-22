@@ -30,7 +30,8 @@ const runDoctorLintCli = vi.mocked(runDoctorLintCliEntry);
 // mock-isolation: Verify maintenance dispatch without executing repair, reset, or uninstall operations.
 vi.mock("../../commands/doctor.js", () => ({ doctorCommand: mocks.doctorCommand }));
 // mock-isolation: Verify the narrow credential dispatch without accessing operator credentials.
-vi.mock("../../commands/startup-client-credentials.js", () => ({
+vi.mock("../../commands/startup-client-credentials.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/startup-client-credentials.js")>()),
   prepareStartupClientCredentials: mocks.prepareStartupClientCredentials,
   prepareLegacyMacIdentityCredentials: mocks.prepareLegacyMacIdentityCredentials,
 }));
@@ -211,6 +212,17 @@ describe("registered maintenance commands", () => {
     );
     expectNoCalls(mocks.prepareStartupClientCredentials, doctorCommand);
     expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true });
+  });
+
+  it("exits with a retryable status when credential maintenance is blocked", async () => {
+    const { ClientCredentialMaintenanceBlockedError } =
+      await import("../../commands/startup-client-credentials.js");
+    mocks.prepareStartupClientCredentials.mockRejectedValueOnce(
+      new ClientCredentialMaintenanceBlockedError(new Error("state database is busy")),
+    );
+    await runCli("doctor --client-credentials --fix --non-interactive");
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith("state database is busy");
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(75);
   });
 
   it.each([
