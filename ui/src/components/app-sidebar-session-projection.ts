@@ -19,6 +19,7 @@ import {
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { SidebarChildExpansion } from "./app-sidebar-child-expansion.ts";
 import { sidebarPresencePresentation, type SidebarPresenceScope } from "./app-sidebar-presence.ts";
+import { sidebarRouteBelow, type SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import {
   catalogErrorMessages,
   catalogSessionActivity,
@@ -57,7 +58,7 @@ type SidebarSubtitleValue = ReturnType<typeof resolveSidebarSessionSubtitle>;
 
 type SidebarProjectionInput = {
   rows: SidebarRecentSession[];
-  selectedSessionKey: string | null;
+  route: SidebarRouteSelection;
   referencedRows?: readonly SidebarRecentSession[];
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   pinnedKeys?: ReadonlySet<string>;
@@ -102,6 +103,8 @@ export type SidebarVisibleSections = {
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
+  /** The route kept a row the ordinary page window would not have shown. */
+  routeShapedWindow?: boolean;
 };
 
 type SidebarPresentationHost = Pick<
@@ -137,6 +140,7 @@ type SidebarPresentationHost = Pick<
   otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
+  sidebarRouteSelection(): SidebarRouteSelection;
 };
 type SidebarHomeHost<Navigation> = SidebarPresentationHost & {
   getSessionNavigationState(): Navigation;
@@ -384,16 +388,18 @@ export class SidebarSessionProjection {
     roots: SidebarRecentSession[],
     host: Pick<
       SidebarPresentationHost,
-      "isSessionChildrenExpanded" | "isSessionChildrenFullyShown"
+      "isSessionChildrenExpanded" | "isSessionChildrenFullyShown" | "sidebarRouteSelection"
     >,
   ): SidebarRecentSession[] {
     const rows: SidebarRecentSession[] = [];
+    const route = () => host.sidebarRouteSelection();
     const append = (session: SidebarRecentSession) => {
       rows.push(session);
       if (host.isSessionChildrenExpanded(session)) {
         visibleSessionChildren({
           session,
           fullyShown: host.isSessionChildrenFullyShown(session.key),
+          route,
         }).forEach(append);
       }
     };
@@ -411,6 +417,7 @@ export class SidebarSessionProjection {
       ? grouped.agentIds.filter((id) => !grouped.collapsedAgentIds.has(id))
       : [host.expandedAgentId()];
     const revalidating = new Set<string>();
+    const { highlightedKey } = host.sidebarRouteSelection();
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
@@ -425,7 +432,7 @@ export class SidebarSessionProjection {
       }
       if (
         session.childLoadParentKeys?.length &&
-        (session.visuallyActive || host.isSessionChildrenExpanded(session))
+        (session.key === highlightedKey || host.isSessionChildrenExpanded(session))
       ) {
         for (const key of session.childLoadParentKeys) {
           revalidating.add(key);
@@ -644,8 +651,9 @@ export class SidebarSessionProjection {
               (section.id !== "ungrouped" || input.showEmptyOther) &&
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
+    const { route } = input;
     const required = (row: SidebarRecentSession) =>
-      row.active || row.containsActiveDescendant || row.pinned;
+      row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route);
     this.#stickySections = new Map();
     const soloOwnerSectionId =
       input.grouping === "person" && input.ownerFilter === "owner"
@@ -657,6 +665,7 @@ export class SidebarSessionProjection {
         sections.some(({ id }) => id !== "ungrouped" && id !== soloOwnerSectionId));
     const visibleRows: SidebarRecentSession[] = [];
     let needsListButton = roster?.hasMore === true;
+    let routeShapedWindow = false;
     const limitedSections = sections.map((section) => {
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
       const limit = input.visibleSessionLimits.get(key) ?? initialLimit;
@@ -676,10 +685,19 @@ export class SidebarSessionProjection {
         const sticky = previousWindows.get(section.id);
         let optionalSlots = visibleLimit - requiredRowCount;
         let retainedSlots = visibleLimit;
-        section.rows = section.rows.filter(
-          (row) =>
-            required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0),
-        );
+        // The same window without the route, to tell whether the route changed it.
+        let ordinarySlots = visibleLimit - section.rows.filter((row) => row.pinned).length;
+        let ordinaryRetainedSlots = visibleLimit;
+        section.rows = section.rows.filter((row) => {
+          const shown =
+            required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
+          const ordinary =
+            row.pinned ||
+            ordinarySlots-- > 0 ||
+            (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
+          routeShapedWindow ||= shown !== ordinary;
+          return shown;
+        });
       }
       const visible = collapsed ? [] : section.rows;
       const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
@@ -711,6 +729,7 @@ export class SidebarSessionProjection {
       sections: limitedSections,
       visibleRows,
       needsListButton,
+      routeShapedWindow,
     };
   }
 

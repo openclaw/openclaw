@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AcpRuntimeEvent, AcpRuntimeTurnResult } from "acpx/runtime";
@@ -20,6 +21,7 @@ import {
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
@@ -101,9 +103,11 @@ const loopback = (bearer = "b1") => ({
 });
 
 let testState: OpenClawTestState;
+let generation: AbortController;
 const snapshotMessages: AgentMessage[] = [{ role: "user", content: "hello", timestamp: 1 }];
 
 beforeEach(async () => {
+  generation = new AbortController();
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
   streamMock.consume.mockReset();
@@ -150,6 +154,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  generation.abort();
   vi.useRealTimers();
   resetGlobalHookRunner();
   vi.restoreAllMocks();
@@ -246,7 +251,7 @@ async function runAttempt(
       harnessId: `acp-${agent}`,
       label: "Fixture ACP",
       command,
-      generationSignal: new AbortController().signal,
+      generationSignal: generation.signal,
       ...(promptTextLimitBytes ? { promptTextLimitBytes } : {}),
     }),
   );
@@ -2830,6 +2835,26 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     expect(event).not.toHaveProperty("currentUserMessageId");
   });
 
+  it("releases a finished turn while the harness generation stays live", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const turn = await runInHarnessToolAuthorityForTest(makeInput(), "acpx", async (input) => {
+      const result = await runAcpHarnessAttempt({
+        input: input as AgentHarnessAttemptParamsV2,
+        runtime: makeRuntime(),
+        agent: "fixture",
+        harnessId: "acp-fixture",
+        label: "Fixture ACP",
+        command: ["fixture"],
+        generationSignal: generation.signal,
+      });
+      expect(result.terminal).toEqual({ kind: "ok" });
+      return new WeakRef(input);
+    });
+    vi.clearAllMocks();
+    await expectCollected(turn);
+    expect(generation.signal.aborted).toBe(false);
+  });
+
   it.each([
     { steer: true, rejection: undefined, available: true, accepted: true },
     { steer: true, rejection: "ACP_TURN_NOT_ACTIVE", available: true, accepted: false },
@@ -2881,6 +2906,10 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       const result = await runAttempt(makeInput(), runtime);
       expect(result.terminal).toEqual({ kind: "ok" });
       expect(handle?.messageInjectionV2?.isAvailable()).toBe(false);
+      const signal = sessionMock.openModelContext.mock.calls[0]?.[1].signal;
+      assert.ok(signal instanceof AbortSignal);
+      expect(signal.aborted).toBe(false);
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
       expect(runtime.steerTurn.mock.calls).toEqual(
         available
           ? [
@@ -3001,7 +3030,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     ]);
   });
 
-  it.each(["unsupported", "cancelled", "timed out", "turn ended"] as const)(
+  it.each(["unsupported", "cancelled", "timed out", "turn ended", "generation ended"] as const)(
     "returns input held during startup to the host exactly once when %s",
     async (exit) => {
       const turn = new AbortController();
@@ -3025,11 +3054,15 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
         source.abort(new Error("source cancelled"));
       } else if (exit === "turn ended") {
         turn.abort(new Error("turn ended"));
+      } else if (exit === "generation ended") {
+        generation.abort();
       }
       expect(await held.outcome).toMatch(/^rejected: /);
       capabilities.resolve({ controls: [], steer: true });
       turnEnd.resolve();
-      expect((await result).terminal.kind).toBe(exit === "turn ended" ? "aborted" : "ok");
+      expect((await result).terminal.kind).toBe(
+        exit === "turn ended" || exit === "generation ended" ? "aborted" : "ok",
+      );
       expect(runtime.steerTurn).not.toHaveBeenCalled();
       expect(held.onQueueAccepted).not.toHaveBeenCalled();
       expect(held.onQueueSettled).toHaveBeenCalledOnce();
