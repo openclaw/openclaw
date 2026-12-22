@@ -474,22 +474,14 @@ describe("IMAP watcher protocol boundary", () => {
       maxBytes: 403,
       truncated: true,
     },
-    {
-      boundary: "partial source",
-      body: "hello world",
-      maxBytes: 20_000,
-      truncated: true,
-      reportedSize: 1_048_577,
-    },
   ])(
     "preserves Unicode through fetched mail at the $boundary limit",
-    async ({ body, maxBytes, truncated, ...source }) => {
+    async ({ body, maxBytes, truncated }) => {
       const { server, dispatch, waitForCursor } = await startWatcher({
         account: { includeBody: true, maxBytes },
       });
       server.messages.push({
         uid: 2,
-        ...source,
         raw: `From: trusted@example.com\r\nSubject: Unicode limits\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`,
       });
       server.announce();
@@ -507,9 +499,114 @@ describe("IMAP watcher protocol boundary", () => {
         expect(message.split("\n").find((line) => line.startsWith("Snippet: "))).toBe(
           `Snippet: ${"x".repeat(239)}`,
         );
-      } else if ("reportedSize" in source) {
-        expect(message).toContain(body);
-        expect(Buffer.byteLength(message)).toBeLessThan(maxBytes);
+      }
+    },
+  );
+
+  it("reports oversized mail and keeps later mail flowing within the source limit", async () => {
+    const { server, context, dispatch, waitForCursor } = await startWatcher();
+    server.append(mailText("Oversized").padEnd(4_819_758, "x"));
+    server.messages.push({
+      uid: 3,
+      raw: mailText("Later"),
+      bodyReportedSize: 1_048_577,
+    });
+    server.append(mailText("Just over").padEnd(1_048_577, "x"));
+    server.append(mailText("At limit").padEnd(1_048_576, "x"));
+    server.messages.push({
+      uid: 6,
+      raw: mailText("Unexpected overflow").padEnd(1_048_577, "x"),
+      reportedSize: 1_048_576,
+    });
+    server.messages.push({
+      uid: 7,
+      raw: mailText("After overflow"),
+      reportedSize: "invalid",
+    });
+    server.announce();
+    await waitForCursor(7, 5_000);
+    expect(dispatch.mock.calls.map(([call]) => call.sessionKey)).toEqual([
+      "hook:imap:inbox:17:3",
+      "hook:imap:inbox:17:5",
+      "hook:imap:inbox:17:7",
+    ]);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "hook:imap:inbox:17:7",
+        message: expect.stringContaining("Subject: After overflow"),
+      }),
+    );
+    for (const [uid, size] of [
+      [2, 4_819_758],
+      [4, 1_048_577],
+      [6, 1_048_577],
+    ]) {
+      expect(context.logger.warn).toHaveBeenCalledWith(
+        `imap: account=inbox uid=${uid} gate=message-too-large skipped email: ${size} bytes exceeds the 1048576-byte source limit; original remains in mailbox`,
+      );
+    }
+    expect(server.fetchedBodies).toBe(4);
+    expect(server.connectionCount).toBe(1);
+    expect(server.messages).toHaveLength(7);
+    expect(
+      server.commands.every((command) => !/\b(?:SELECT|STORE|EXPUNGE)\b/iu.test(command)),
+    ).toBe(true);
+  });
+
+  it.each(["understated", "missing", "capped prefix", "conflicting"] as const)(
+    "backs off without skipping mail after %s message size",
+    async (sizeMode) => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const clock = createGatewaySchedulerClock();
+      const { server, state, context, dispatch } = await startWatcher({
+        clock,
+        configureServer: (fixture) => {
+          fixture.respectPartialBody = sizeMode === "capped prefix";
+        },
+      });
+      let failedSweeps = 0;
+      vi.mocked(context.logger.warn).mockImplementation((message) => {
+        if (message.includes("sweep failed=")) {
+          failedSweeps++;
+        }
+      });
+      const hasValidPrefix = sizeMode === "missing" || sizeMode === "conflicting";
+      if (hasValidPrefix) {
+        server.messages.push({ uid: 2, raw: mailText("Before size failure") });
+      }
+      server.messages.push({
+        uid: hasValidPrefix ? 3 : 2,
+        raw: hasValidPrefix
+          ? mailText("Unresolved size")
+          : mailText("Misreported size").padEnd(4_819_758, "x"),
+        ...(sizeMode === "conflicting"
+          ? { duplicateReportedSize: 1_048_577 }
+          : {
+              reportedSize:
+                sizeMode === "missing" ? null : sizeMode === "capped prefix" ? 1_048_576 : 1,
+            }),
+      });
+      server.append(mailText("Later"));
+      for (const [index, delayMs] of [5, 10, 20].entries()) {
+        if (index > 0) {
+          await clock.wake();
+        }
+        await vi.waitFor(() => expect(clock.armedAtMs).toBe(0));
+        await clock.wake();
+        await vi.waitFor(() => expect(failedSweeps).toBe(index + 1));
+        await vi.waitFor(() => expect(clock.wakes.at(-1)?.delayMs).toBe(delayMs));
+      }
+      expect(await state.cursors.lookup("inbox")).toMatchObject({
+        lastSeenUid: hasValidPrefix ? 2 : 1,
+      });
+      expect(dispatch.mock.calls.map(([call]) => call.sessionKey)).toEqual(
+        hasValidPrefix ? ["hook:imap:inbox:17:2"] : [],
+      );
+      expect(context.logger.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("skipped email"),
+      );
+      if (sizeMode === "missing" || sizeMode === "conflicting") {
+        expect(server.fetchedBodies).toBe(1);
       }
     },
   );
