@@ -772,7 +772,9 @@ async function runSetupWizardOnce(
     runtime,
   });
   await acknowledgeMigrationPromotion?.();
-  if (finalizeResult.launchedTui) {
+  if (finalizeResult.requestedServiceFailed) {
+    runtime.exit(1);
+  } else if (finalizeResult.launchedTui) {
     runtime.exit(0);
   }
 }
