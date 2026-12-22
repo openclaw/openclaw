@@ -249,6 +249,7 @@ class ChatControllerOutboxTest {
     var pendingInputsJson = "[]"
     var offPageRunId: String? = null
     var offPageQueued = true
+    var consumedRunId: String? = null
     var rejectReceiptQuery = false
     val receiptQueries = mutableListOf<JsonObject>()
     var inFlightRunId: String? = null
@@ -346,7 +347,9 @@ class ChatControllerOutboxTest {
           }
           val queuedId = offPageRunId
           val receipts =
-            if (queuedId != null && runIds?.contains(JsonPrimitive(queuedId)) == true) {
+            if (consumedRunId != null && runIds?.contains(JsonPrimitive(consumedRunId)) == true) {
+              """[{"runId":"$consumedRunId","state":"consumed","consumedByEventId":"earlier-event"}]"""
+            } else if (queuedId != null && runIds?.contains(JsonPrimitive(queuedId)) == true) {
               val queued = if (offPageQueued) ""","queued":true""" else ""
               """[{"runId":"$queuedId","state":"pending"$queued}]"""
             } else {
@@ -3481,6 +3484,18 @@ class ChatControllerOutboxTest {
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
       gateway.pendingInputsJson = "[]"
       advanceUntilIdle()
+    }
+
+  @Test
+  fun coldStartRetiresConsumedSendOutsideTheTranscriptWithoutResending() =
+    outboxTest {
+      seed(id = "consumed", text = "delivered", createdAtMs = System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
+      gateway.online = true
+      gateway.consumedRunId = "consumed"
+      controller().handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertTrue(outbox.rows().isEmpty())
+      assertTrue(gateway.sentMessages.isEmpty())
     }
 
   @Test

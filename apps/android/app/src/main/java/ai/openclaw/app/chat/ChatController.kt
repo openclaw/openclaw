@@ -6472,7 +6472,12 @@ class ChatController internal constructor(
           (row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)) == ownerAgentId
       }
     var changed = false
-    val confirmed = history.persistedOutboxAttempts(sessionRows)
+    val confirmed = history.persistedOutboxAttempts(sessionRows).toMutableMap()
+    for (row in sessionRows) {
+      if (row.status == ChatOutboxStatus.Accepted && (acknowledgedRunIdByRowId[row.id] ?: row.id) in history.consumedInputIds) {
+        confirmed[row.id] = row.attemptVersion
+      }
+    }
     if (confirmed.isNotEmpty()) {
       changed = confirmDeliveredOutboxAttempts(confirmed)
     }
@@ -8573,10 +8578,13 @@ class ChatController internal constructor(
       pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
         if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
       }
+    val consumedInputIds = mutableSetOf<String>()
     for (element in root["inputReceipts"].asArrayOrNull().orEmpty()) {
       val receipt = element.asObjectOrNull() ?: continue
-      if (receipt["state"].asJsonStringOrNull() == "pending" && receipt["queued"] == JsonPrimitive(true) && receipt["cancelled"] != JsonPrimitive(true)) {
-        receipt["runId"].asJsonStringOrNull()?.let(queuedInputIds::add)
+      val runId = receipt["runId"].asJsonStringOrNull() ?: continue
+      when (receipt["state"].asJsonStringOrNull()) {
+        "pending" -> if (receipt["queued"] == JsonPrimitive(true) && receipt["cancelled"] != JsonPrimitive(true)) queuedInputIds.add(runId)
+        "consumed" -> if (!receipt["consumedByEventId"].asJsonStringOrNull().isNullOrBlank()) consumedInputIds.add(runId)
       }
     }
     return ChatHistory(
@@ -8600,6 +8608,7 @@ class ChatController internal constructor(
       isDelta = delta,
       loadedOlder = delta && previousHistory?.loadedOlder == true,
       pendingInputIds = queuedInputIds,
+      consumedInputIds = consumedInputIds,
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true
