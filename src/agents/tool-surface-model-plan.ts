@@ -56,7 +56,9 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         tryResolveSoleAgentId(runtimeConfig))
       : undefined);
   const agentToolSearch = resolveAgentToolSearchOverride(runtimeConfig, owner);
-  const agentId = agentToolSearch === undefined ? params.agentId : owner;
+  const agentScope =
+    agentToolSearch === undefined ? undefined : { agentId: owner, config: runtimeConfig };
+  const agentId = agentScope?.agentId ?? params.agentId;
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
     : resolveBuiltInModelProfile(
@@ -88,7 +90,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const codeModeOrigins: Partial<Record<keyof CodeModeConfig, CodeModeOrigin>> = {};
   const codeModeLimitAdjustments: CodeModeLimitAdjustment[] = [];
   const codeModeConfig = resolveCodeModeConfig(
-    agentToolSearch === undefined ? params.config : runtimeConfig,
+    agentScope?.config ?? params.config,
     agentId,
     params.modelProvider && params.modelId
       ? { provider: params.modelProvider, modelId: params.modelId }
@@ -161,7 +163,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
-    agentId,
+    agentScope,
     codeModeConfig: Object.freeze(codeModeConfig),
     codeModeOrigins,
     codeModeLimitAdjustments,
