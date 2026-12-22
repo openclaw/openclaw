@@ -209,7 +209,7 @@ describe("root startup policy", () => {
   });
 });
 
-it.each([undefined, "work", "dev"])("targets recovery commands at profile %s", (profile) => {
+it.each([undefined, "work", "dev", "default"])("scopes recovery to profile %s", (profile) => {
   vi.stubEnv("OPENCLAW_PROFILE", profile);
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   const cli = profile ? `openclaw --profile ${profile}` : "openclaw";

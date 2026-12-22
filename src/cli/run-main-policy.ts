@@ -20,7 +20,7 @@ import type {
 } from "../plugins/manifest-command-aliases.runtime.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { isSimpleCommandHelpInvocation, rewriteUpdateFlagArgv } from "./argv.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import {
   resolveCliCommandPathPolicy,
   resolveCliNetworkProxyPolicy,
@@ -35,7 +35,7 @@ import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
 export const formatTuiRequiresTty = () =>
-  `OpenClaw TUI needs an interactive TTY. Use \`${formatCliCommand("openclaw agent --local ...")}\` for automation.`;
+  `OpenClaw TUI needs an interactive TTY. Use \`${formatRecoveryCommand("openclaw agent --local ...")}\` for automation.`;
 
 export function requireInteractiveTty(message: string): boolean {
   if (process.stdin.isTTY && process.stdout.isTTY) {
@@ -203,15 +203,15 @@ export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
 } {
   if (target.kind === "remote-gateway-inference") {
     return {
-      ttyMessage: `Remote Gateway inference setup needs an interactive TTY. Re-run \`${formatCliCommand("openclaw")}\` in a terminal connected to this Gateway.`,
+      ttyMessage: `Remote Gateway inference setup needs an interactive TTY. Re-run \`${formatRecoveryCommand("openclaw")}\` in a terminal connected to this Gateway.`,
       startProxy: false,
     };
   }
   if (target.kind === "onboarding") {
     return {
       ttyMessage: target.classic
-        ? `OpenClaw config is invalid. Run \`${formatCliCommand("openclaw doctor --fix")}\` before onboarding.`
-        : `Onboarding needs an interactive TTY. Use \`${formatCliCommand("openclaw onboard --non-interactive --accept-risk ...")}\` for automation.`,
+        ? `OpenClaw config is invalid. Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` before onboarding.`
+        : `Onboarding needs an interactive TTY. Use \`${formatRecoveryCommand("openclaw onboard --non-interactive --accept-risk ...")}\` for automation.`,
       startProxy: true,
     };
   }
@@ -288,12 +288,12 @@ export function resolveMissingPluginCommandMessage(
       return (
         `The \`openclaw ${normalizedPluginId}\` command is provided by the ` +
         `"${parentPluginId}" plugin, but that bundled plugin is disabled by default. Run ` +
-        `\`${formatCliCommand(`openclaw plugins enable ${parentPluginId}`)}\` to enable that CLI surface.`
+        `\`${formatRecoveryCommand(`openclaw plugins enable ${parentPluginId}`)}\` to enable that CLI surface.`
       );
     }
     if (commandAlias.kind === "runtime-slash") {
       const cliHint = commandAlias.cliCommand
-        ? `Use \`${formatCliCommand(`openclaw ${commandAlias.cliCommand}`)}\` for related CLI operations, or `
+        ? `Use \`${formatRecoveryCommand(`openclaw ${commandAlias.cliCommand}`)}\` for related CLI operations, or `
         : "Use ";
       return (
         `"${normalizedPluginId}" is a runtime slash command (/${normalizedPluginId}), not a CLI command. ` +
@@ -320,13 +320,13 @@ export function resolveMissingPluginCommandMessage(
         return (
           `"${normalizedPluginId}" may be provided by the "${toolOwner.pluginId}" plugin ` +
           `as an agent tool, not a CLI subcommand. ` +
-          `Run \`${formatCliCommand("openclaw --help")}\` to see available CLI subcommands.`
+          `Run \`${formatRecoveryCommand("openclaw --help")}\` to see available CLI subcommands.`
         );
       }
       return (
         `"${normalizedPluginId}" is an agent tool available from the "${toolOwner.pluginId}" plugin, ` +
         `not a CLI subcommand. Use it from an agent turn (model tool-use), not the CLI. ` +
-        `Run \`${formatCliCommand("openclaw --help")}\` to see available CLI subcommands.`
+        `Run \`${formatRecoveryCommand("openclaw --help")}\` to see available CLI subcommands.`
       );
     }
   }
