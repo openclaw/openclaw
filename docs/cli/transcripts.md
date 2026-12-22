@@ -93,6 +93,9 @@ requires `operator.admin`.
 
 ## Commands
 
+For `path`, choose at most one of `--dir`, `--metadata`, or `--transcript`.
+Combining them exits with status `1` without exporting files.
+
 ```bash
 openclaw transcripts list
 openclaw transcripts show <session>
@@ -100,11 +103,6 @@ openclaw transcripts show YYYY-MM-DD/<session>
 openclaw transcripts path <session>
 openclaw transcripts path YYYY-MM-DD/<session>
 openclaw transcripts path <session> --dir
-openclaw transcripts path <session> --metadata
-openclaw transcripts path <session> --transcript
-openclaw transcripts list --json
-openclaw transcripts show <session> --json
-openclaw transcripts path <session> --json
 ```
 
 | Command                       | Description                                          |
