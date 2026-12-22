@@ -83,9 +83,11 @@ Related:
 
 If a shared model catalog worker exits and its automatic runtime replacement fails,
 opening the model picker, preparing a chat, or sending a new message can check the
-failed runtime again without restarting the Gateway. The picker shows **Loading
-models…** while checking, then returns to **Models unavailable** if preparation
-still fails. Repeated foreground checks have a short cooldown. Cron and Heartbeat
+failed runtime again without restarting the Gateway. The picker retries in the
+background without a loading message. If the retry fails and the picker has no
+cached models, it shows **Models unavailable** again.
+
+Repeated foreground checks have a short cooldown. Cron and Heartbeat
 get one check per failure episode; later scheduled runs do not keep rebuilding a
 runtime that remains unavailable. Existing messages and tasks are not replayed.
 

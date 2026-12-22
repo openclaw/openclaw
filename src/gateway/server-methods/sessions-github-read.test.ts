@@ -419,6 +419,7 @@ it.each([
                 : null,
               refreshState: hasGitHubConnection ? "available" : "not_applicable",
               pending: null,
+              allowConversationalPublishing: false,
             },
             pendingPersonal,
           });
