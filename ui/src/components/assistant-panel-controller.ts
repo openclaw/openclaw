@@ -6,6 +6,7 @@ import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
 import {
   prepareSessionNavigationHandoff,
   runSessionNavigationIntent,
@@ -27,7 +28,7 @@ import {
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
-import { createDockLayout } from "./dock-layout.ts";
+import { ASSISTANT_SHEET_MAX_WIDTH, createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout } from "./dock-panel-layout.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT, HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import "../styles/rail-header.css";
@@ -48,6 +49,7 @@ export type AssistantPanelProps = {
   custodianSuppressed: boolean;
   firstUse: boolean;
   pageSessionKey: string;
+  onNavigate?: ApplicationContext["navigate"];
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
   pageAgentId: string;
   pageRouteId: RouteId;
@@ -79,6 +81,10 @@ export function createAssistantPanel(
   let firstUseHold: "none" | "held" | "released" = "none";
   const sidebarDefaults = { width: 400, minWidth: 360, maxWidth: 480, persist: persistTarget };
   const sidebars = { home: { ...sidebarDefaults }, custodian: { ...sidebarDefaults } };
+  const narrowDock = matchMedia(
+    `(${ASSISTANT_SHEET_MAX_WIDTH}px < width < ${MIN_PAGE_WIDTH + sidebars.home.minWidth}px)`,
+  );
+  const homeAsPage = () => props.pageRouteId === "chat" && narrowDock.matches;
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -219,6 +225,7 @@ export function createAssistantPanel(
       }
       initialized = mounted = true;
       stops = [
+        listen(narrowDock, "change", refresh),
         listen(document, CHAT_ROUTE_READY_EVENT, refresh),
         listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, refresh),
         listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
@@ -337,6 +344,9 @@ export function createAssistantPanel(
     if (destination === "custodian") {
       return props.custodianSuppressed;
     }
+    if (destination === "home" && homeAsPage()) {
+      return true;
+    }
     const context = getContext();
     const sessionPage =
       destination === "home" ? props.pageRouteId === "chat" : isSessionRouteId(props.pageRouteId);
@@ -425,6 +435,10 @@ export function createAssistantPanel(
   }
 
   function openDestination(nextDestination: AssistantDestination): void {
+    if (nextDestination === "home" && homeAsPage()) {
+      openHomePage();
+      return;
+    }
     destination = nextDestination;
     dockLayout.setSuppressed(restoreSuppressed());
     if (available()) {
@@ -493,7 +507,7 @@ export function createAssistantPanel(
           return false;
         }
         prepareSessionNavigationHandoff(context.gateway, target.options.pathname, sessionKey);
-        context.navigate("chat", target.options);
+        (props.onNavigate ?? context.navigate)("chat", target.options);
         return true;
       },
     });

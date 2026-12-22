@@ -11,6 +11,7 @@ import {
 import {
   controlUiSessionUrl,
   installMockGateway,
+  waitForControlUiRoute,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
@@ -273,10 +274,29 @@ suite.define(() => {
     });
   });
 
-  it("fills the phone with either built-in sheet without resizing the desktop sidebar", async () => {
+  it("keeps tablet chats full width and restores the desktop sidebar and phone sheets", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
       const sheet = panel.locator(".assistant-panel");
+      await sheet.waitFor();
+      await page.setViewportSize({ width: 820, height: 1090 });
+      const chat = page.locator("openclaw-chat-page .chat-pane-cache__pane--active");
+      await expect.poll(async () => (await chat.boundingBox())?.width).toBe(820);
+      await page.reload();
+      await chat.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      expect(await sheet.isVisible()).toBe(false);
+      const expand = chat.getByRole("button", { name: "Expand sidebar" });
+      await expand.click();
+      await page.getByRole("button", { name: "Talk to your Home agent" }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      await expand.click();
+      await page
+        .locator(`.sidebar-recent-session[data-session-key="${WORK_SESSION_KEY}"] a`)
+        .click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await expect.poll(async () => (await chat.boundingBox())?.width).toBe(820);
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
       await page.setViewportSize({ width: 560, height: 844 });
       await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(560);
       await expect

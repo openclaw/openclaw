@@ -68,6 +68,9 @@ Select **Home** in the sidebar footer, or in the toolbar when the sidebar is
 collapsed. The selected agent's main conversation opens beside your current page.
 Select the agent's name to open the full chat page.
 
+On a narrow tablet, selecting **Home** from a chat opens the main conversation
+full screen. Select another chat to see it at full width.
+
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones it opens as a full-width sheet.
 - When a panel leaves too little room for the page, the sidebar collapses. It
