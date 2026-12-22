@@ -289,10 +289,6 @@ platform: DM security, pairing, reply threading, and outbound messaging.
     OpenClaw loads this instead of the full entry when the channel is disabled
     or unconfigured. See [Setup and Config](/plugins/sdk-setup#setup-entry).
 
-    Bundled workspace channels that also need a setup-time runtime setter can use
-    `defineBundledChannelSetupEntry(...)` from
-    `openclaw/plugin-sdk/channel-entry-contract`.
-
   </Step>
 
   <Step title="Handle inbound messages">
@@ -389,7 +385,7 @@ Write colocated tests in `src/channel.test.ts`:
 
 ## What your plugin owns
 
-Core provides one shared `message` tool, so channel plugins do not implement send, edit, or react tools. Core also owns prompt wiring, the outer session key, `:thread:` bookkeeping, dispatch, and agent group-thread policy (participants, follow-up rounds, and turn budgets).
+Core provides the shared `message` tool, so channel plugins do not implement send, edit, or react tools. Core also handles prompts, session keys, dispatch, and group-thread rules.
 
 Your plugin owns:
 
@@ -412,9 +408,9 @@ Optional `agentPrompt` fields:
 | `agentPrompt.customInlineButtonHint` | `true` when the channel supplies its own inline-button guidance; core then omits its generic hints. Default `false`. Return no button instructions when the account has buttons off. |
 | `agentPrompt.questionInputMode`      | `"buttons"` only when the channel supports native `ask_user` controls. Without it the agent asks in plain text.                                                                      |
 
-Despite its name, `inboundFormattingHints` reaches every OpenClaw turn whose visible text goes to the channel: replies, heartbeats, cron and subagent announces, and cron runs without a reply route (for example `delivery.mode: "none"`) that can use the `message` tool on its default channel. A `message` send to a different channel does not get that channel's rules, and external ACP agents never receive them.
+Despite its name, `inboundFormattingHints` applies to every OpenClaw turn whose visible text goes to the channel, including heartbeats and cron runs. A `message` send to a different channel does not get that channel's rules, and external ACP agents never receive them.
 
-A channel that renders a `ModelPickerAction` declares its `ModelPickerCapabilityProfile` and encodes the typed action in an authenticated private callback. Keep approval, command, URL, web-app, question, callback, and model-picker actions distinct, and never infer picker intent from a raw callback string. Your channel checks the actor and source message.
+A channel that renders a `ModelPickerAction` declares its `ModelPickerCapabilityProfile` and encodes the typed action in an authenticated private callback. Never infer picker intent from a raw callback string. Your channel checks the actor and source message.
 
 ## Account and config helpers
 
@@ -422,7 +418,7 @@ A channel that renders a `ModelPickerAction` declares its `ModelPickerCapability
 
 `config.inspectAccount` is synchronous and returns metadata for read-only diagnostics, including for disabled accounts and unavailable credentials. Return `enabled`, `configured`, and credential status fields without resolving secrets, using the same decisions as the runtime. Without `configured`, diagnostics use a recorded Gateway value or report that the status is unavailable. Directory auto-selection needs `configured: true`.
 
-Use the async hooks when a value comes from durable storage. Core awaits the async hook whenever it exists and never falls back to the synchronous one, even after a rejection or empty result:
+Use the async hooks when a value comes from durable storage. When an async hook exists, core uses it and never falls back to the synchronous one:
 
 | Async hook                                                   | Resolves                                  |
 | ------------------------------------------------------------ | ----------------------------------------- |
@@ -432,11 +428,11 @@ Use the async hooks when a value comes from durable storage. Core awaits the asy
 | `config.resolveAllowFromAsync({ cfg, accountId })`           | Stored allowlist                          |
 | `security.resolveDmPolicyAsync({ cfg, accountId, account })` | Stored DM policy                          |
 
-Keep the synchronous signatures for older hosts, and forward async hooks through any wrapper. Resolve credentials for each operation and check authority again before a side effect; do not treat account objects as a credential cache. Saved credentials alone do not enable a channel.
+Keep the synchronous signatures for older hosts, and forward async hooks through any wrapper. Resolve credentials for each operation; do not treat account objects as a credential cache. Saved credentials alone do not enable a channel.
 
 Report changing health through `setStatus`. Account snapshot and summary hooks run on `channels.status` only for explicit live checks. They share one deadline per channel and should honor the timeout they receive.
 
-`gateway.loginWithQrStart` receives an optional `assertCredentialPersistenceCurrent()` callback. Keep it with the QR login and call it immediately before every credential write, including writes after the RPC returns. It throws when the account config or plugin has changed. Use it together with your own active-login guard. The Gateway rejects an omitted account ID when several accounts are configured.
+`gateway.loginWithQrStart` receives an optional `assertCredentialPersistenceCurrent()` callback. Call it immediately before every credential write, including writes after the RPC returns. It throws when the account config or plugin has changed. The Gateway rejects an omitted account ID when several accounts are configured.
 
 ### Config helpers
 
@@ -450,7 +446,7 @@ From `openclaw/plugin-sdk/channel-config-helpers`:
 | `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })`                                        | Doctor warnings about ambiguous global owners on channels with server-local IDs                                                                         |
 | `clearAccountFieldsFromConfigSection`                                                                       | Logout: pass `cfg`, `sectionKey`, `accountId`, and `fields`; returns `{ nextConfig, changed, cleared }` without writing                                 |
 
-`clearAccountFieldsFromConfigSection` clears root fields only for the exact `default` account and only when at least one value is truthy. Nested fields follow `clearAccountEntryFields`: an empty account ID selects `accounts.default`, and blank strings are removed without reporting `cleared` unless `markClearedOnFieldPresence: true` is set. Your plugin still writes the config and handles files and environment reporting.
+`clearAccountFieldsFromConfigSection` clears root fields only for the exact `default` account. Blank strings are removed without reporting `cleared` unless `markClearedOnFieldPresence: true` is set. Your plugin still writes the config.
 
 `commands.resolveOwnerComparisonKey` can return an extra namespaced key that makes two forms of one native identity equal. Return nothing unless the identity type is known.
 
@@ -510,13 +506,13 @@ If the channel routes DM sessions more strictly than the global config, expose i
 
 Both receive the current `cfg` and the original account, sender, and conversation. In a thread, `groupParentId` is the parent conversation (from the inbound `ThreadParentId`): if threads inherit its settings, prefer an entry for `groupId`, then `groupParentId`.
 
-A delegated run resolves the destination's policy for the original requester. Do not forward a policy you already calculated.
-
-If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the shared policy resolver. Honor `senderPolicyMode: "never"`: skip sender overlays in both the matched group and the wildcard, but still apply the base `tools` policy. OpenClaw sets this mode for trusted runs such as capped scheduled jobs. Never derive it from inbound metadata, store it, or expose it as config. Test that a wildcard `toolsBySender` entry is skipped while the matching base `tools` restriction stays.
+If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the shared policy resolver. When `senderPolicyMode` is `"never"`, skip sender overlays in both the matched group and the wildcard, but still apply the base `tools` policy. OpenClaw sets this mode for trusted runs such as capped scheduled jobs. Never derive it from inbound metadata, store it, or expose it as config.
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 
-### Native plugin command ownership
+<a id="native-plugin-command-ownership"></a>
+
+### Native plugin commands
 
 Channels that publish native command catalogs use `openclaw/plugin-sdk/plugin-command-runtime`:
 
@@ -524,7 +520,7 @@ Channels that publish native command catalogs use `openclaw/plugin-sdk/plugin-co
 2. Keep the winning candidate object in the registered handler. Use `{ kind: "non-plugin" }` for built-in and skill winners.
 3. On invocation, call `prepareDispatch(rawArgs)` on that winner, then `dispatch.execute(context)`.
 
-Do not serialize candidates or dispatches; send only their display fields to the provider. They cannot cross runtimes or channels. After a plugin registry change, running channel accounts restart with the new commands, and an old dispatch returns an unavailable result. Manually stopped accounts stay stopped.
+Do not serialize candidates or dispatches; send only their display fields to the provider. After a plugin change, running channel accounts restart with the new commands. Manually stopped accounts stay stopped.
 
 `retainNativeCatalog(provider)` is deprecated since 2026.9.2 and will be removed in the next breaking SDK release.
 
@@ -538,19 +534,17 @@ Keep mention labels out of executable command text. The `channel-inbound` helper
 - Pass the same source as `channelContext.chat.commandSource`, so displayed labels survive directive cleanup.
 - Pass the original normalized invocation as `channelContext.chat.commandInvocationText` for plugins that need the original arguments.
 
-Native handlers keep their original invocation and carry the source into a continuing agent turn. A replacement plugin prompt is a new source.
-
 ### Native mention display
 
 `mentions.readDisplayMentions(text)` lets the UI show native user references as names. Return ordered, non-overlapping UTF-16 `start`/`end` ranges that cover the whole native form, the canonical `senderId`, and an optional `fallbackLabel` already present in the text. Keep the parser pure.
 
-This changes display only, not stored text, routing, authorization, or notifications. An unlinked or hidden profile shows the fallback label or the raw ID. References inside Markdown code stay literal.
+This changes display only, not stored text, routing, authorization, or notifications.
 
 ### Direct messages
 
-`dispatchInboundDirectDm` from `openclaw/plugin-sdk/channel-inbound` takes an optional synchronous `assertAuthority: () => void`. Capture the account, peer identity, and policy first; the callback must check that they still hold now, not compare a saved token. Throw to refuse. It runs before session recording, metadata writes, and agent dispatch.
+`dispatchInboundDirectDm` from `openclaw/plugin-sdk/channel-inbound` takes an optional synchronous `assertAuthority: () => void`. The callback must check that the account, peer identity, and policy still hold now, not compare a saved token. Throw to refuse.
 
-Channel turn plans and prepared turns accept the same callback. Do not serialize it or replace it with `inboundAccessAuthorized: true`. Older hosts may ignore it, and your plugin must check authority itself before effects it starts directly, such as notices and provider requests.
+Channel turn plans and prepared turns accept the same callback. Do not replace it with `inboundAccessAuthorized: true`. Older hosts may ignore it. Check access yourself before effects your plugin starts directly, such as notices and provider requests.
 
 ### Gateway-authenticated routes
 
@@ -560,21 +554,23 @@ Routes registered with `auth: "gateway"` use the Gateway's credential checks. Af
 await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
 ```
 
-Import it from `openclaw/plugin-sdk/plugin-runtime`. It checks the device credential or Control UI cookie and its scopes again. If access expired or was revoked, rotated, or narrowed, it writes HTTP 401 and throws: let the error stop the handler, and do not write another response. Call it again before each later independent mutation; it does not cancel work already in progress. It is absent for other authentication paths and after the response ends.
+Import it from `openclaw/plugin-sdk/plugin-runtime`. It checks the credential and its scopes again. If access expired or was revoked or narrowed, it writes HTTP 401 and throws: let the error stop the handler, and do not write another response. Call it again before each later independent mutation. It is absent for other authentication paths and after the response ends.
 
-### Renewing queued ingress access
+<a id="renewing-queued-ingress-access"></a>
 
-Use `childSessionPublication: { assertCurrent, prepare }` to check source access again when a queued user request or room event starts. Despite the name, omitting `audience` does not grant public child sessions.
+### Recheck access for queued messages
 
-`prepare` reads the current channel policy and routing, with bounded retries:
+Use `childSessionPublication: { assertCurrent, prepare }` to check source access again when a queued user request or room event starts. `prepare` reads the current channel policy and routing:
 
-| Result                  | Effect                                                                                                                                                         |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Returns `assertCurrent` | The turn runs. A started ordinary turn may finish even if access changes later. The assertion should keep cancellation, not recheck access throughout the run. |
-| Returns `null`          | Access was removed. The request is dropped with no model call or channel reply, and the refusal is recorded for the session owner.                             |
-| Throws                  | Operational failure. The user gets a retryable access-verification error.                                                                                      |
+| Result                  | Effect                                                                          |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| Returns `assertCurrent` | The turn runs. A started ordinary turn may finish even if access changes later. |
+| Returns `null`          | Access was removed. The request is dropped with no model call or channel reply. |
+| Throws                  | Operational failure. The user gets a retryable access-verification error.       |
 
-### Opted-in public child sessions
+<a id="opted-in-public-child-sessions"></a>
+
+### Public child sessions
 
 Add `audience: "public"` to the same intent to let a `user_request` publish its child sessions.
 
@@ -582,9 +578,9 @@ Add `audience: "public"` to the same intent to let a `user_request` publish its 
 Supply `audience: "public"` only after explicit operator opt-in and provider-native proof that the entire supplied context is public. Never derive it from message text, permalinks, or model arguments.
 </Warning>
 
-For public publication, `assertCurrent` must synchronously check account policy and the live ingress owner. `prepare: async () => assertCurrent` runs once when the run starts. Return `null` if the route, access tier, or public proof is no longer valid.
+`assertCurrent` must synchronously check account policy and access. `prepare: async () => assertCurrent` runs once when the run starts. Return `null` if the route, access tier, or public proof is no longer valid.
 
-Only fresh, isolated, visible, immediate children of that run can be public. Private or draft, incognito, existing, forked, retargeted, and descendant sessions cannot. The intent cannot be reused for later turns and does not grant creator or admin rights.
+Only fresh, isolated, visible, immediate children of that run can be public. The setting does not apply to later turns and does not grant creator or admin rights.
 
 `onVisibleWorkSessions(sessions, creation)` is awaited before those children start, so you can save origin context. `creation.createdSessionKey` is set even when no public URL exists; `sessions` is then empty. The callback may report the same child again, so make writes idempotent by session key. Use `publicRead: true` as proof of public access; a URL alone is not proof.
 
@@ -635,7 +631,7 @@ To keep literal text from being parsed twice, accept the prepared `OutboundPaylo
 
 Raw callbacks still work.
 
-Both durable inbound helpers accept a synchronous `prepareRuntimeHandoff(cfg)` for final replies after an unrelated plugin reload. Add it when the sender credential can change outside config (environment, token files, or SecretRef values). Reject a changed sender, return a config that pins the verified credential, and do not save credentials or change other settings.
+Both durable inbound helpers accept a synchronous `prepareRuntimeHandoff(cfg)` for final replies after a plugin reload. Add it when the sender credential can change outside config (environment, token files, or SecretRef values). Reject a changed sender, and return a config that pins the verified credential. Do not save credentials or change other settings.
 
 ### Completion and queue callbacks
 
@@ -650,26 +646,26 @@ Both durable inbound helpers accept a synchronous `prepareRuntimeHandoff(cfg)` f
 
 A wrapper that overrides only `onAbandoned` misses drops: wrap `onDropped` too, or use `onSettled`. Without `onDropped`, dropped messages are abandoned and replayed.
 
-`onQueuedFollowupReplyBatch` can keep a task open while subagents work. Declare `ownsCompletion(channel)` and optionally `onYielded(runId)`, which runs once when the original run hands its reply to the batch. From then on only the batch settles the task, even if the original run fails. Pass the source's cancellation through `turnAdoptionLifecycle.abortSignal`; a plain `abortSignal` detaches when a user turn queues.
+`onQueuedFollowupReplyBatch` can keep a task open while subagents work. Declare `ownsCompletion(channel)` and optionally `onYielded(runId)`, which runs once when the original run hands its reply to the batch. From then on only the batch settles the task. Pass cancellation through `turnAdoptionLifecycle.abortSignal`; a plain `abortSignal` detaches when a user turn queues.
 
-`queuedDeliveryCorrelations` entries stay bound to their source when messages are batched:
+Each `queuedDeliveryCorrelations` entry belongs to one source message, even when messages are batched:
 
 - `shouldSuppressReply(payload)` runs before a send to the origin. Every source in a batch must agree to suppress it.
 - `onReplyDelivered` runs only after confirmed delivery.
 - `begin()` cleanup receives an optional settlement:
 
-| Settlement field             | Meaning                                                                                                                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `visibleReplySent`, `failed` | The proven delivery outcome                                                                                                                                               |
-| `completed`                  | The run succeeded, including deliberate silence. Cancellation does not count.                                                                                             |
-| `transportPending: true`     | The transport still owns delivery and will not call back. Clear activity UI without claiming success or failure, unless `visibleReplySent` or `failed` already proves it. |
-| No settlement                | The attempt was deferred, queued for retry, or reports its outcome elsewhere                                                                                              |
+| Settlement field             | Meaning                                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `visibleReplySent`, `failed` | The proven delivery outcome                                                                                         |
+| `completed`                  | The run succeeded, including deliberate silence. Cancellation does not count.                                       |
+| `transportPending: true`     | The transport still handles delivery and will not call back. Clear activity UI without claiming success or failure. |
+| No settlement                | The attempt was deferred, queued for retry, or reports its outcome elsewhere                                        |
 
 ## Delegated context reads
 
-Official plugins that OpenClaw has verified can serve delegated read actions under the provider's own access rules. The request needs current provider, account, and conversation context, or an authenticated dashboard user turn. Background and scheduled jobs use their own authorization. Normal chat, tool, account, destination, and requester policies still apply. Older and unverified plugins can read only the exact current conversation.
+Official plugins that OpenClaw has verified can serve delegated read actions under the provider's own access rules. The request needs current provider, account, and conversation context, or an authenticated dashboard user turn. Normal chat, tool, account, destination, and requester policies still apply. Older and unverified plugins can read only the exact current conversation.
 
-Channel-created jobs read through the recorded creator account, even if the provider default changes. For Discord history, a verified Control UI origin uses the scheduled agent's normal bot route; an unknown origin grants nothing. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options).
+Jobs created from a channel read through the account that created them. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options).
 
 An adapter lists its covered actions in `actions.readAuthorityActions` and, for those the provider admits, `actions.providerOwnedReadGates`. The host must also mark the action as eligible.
 
@@ -684,7 +680,7 @@ An adapter lists its covered actions in `actions.readAuthorityActions` and, for 
 
 Provider limits:
 
-- **Discord:** `permissions` inspects the bot's permissions for an allowed channel. Guild-wide reads need an allowed guild with unrestricted or wildcard channel access. An active `thread-list` that names an allowed parent `channelId` in that guild also works and returns only allowed threads under that parent; archived lists stay channel-scoped. Only direct operators get filtered `channel-list` results; delegated callers need guild-wide access.
+- **Discord:** `permissions` inspects the bot's permissions for an allowed channel. Guild-wide reads need an allowed guild with unrestricted or wildcard channel access. An active `thread-list` that names an allowed parent `channelId` also works. Only direct operators get filtered `channel-list` results; delegated callers need guild-wide access.
 - **Slack:** `member-info` covers only the current requester on the same account. `emoji-list` uses the trusted workspace. Neither needs a channel target.
 
 ### Read authority in your transport
@@ -693,22 +689,10 @@ Provider limits:
 - Keep that callback through waits and retries. Call it immediately before every provider request, including target lookups, after DNS or dispatcher preparation.
 - No callback means no extra read check applies. If it throws, stop; do not retry with a new callback.
 
-The check blocks later requests. It cannot undo one already sent. A rejected Slack attachment download removes only the files that download created.
+The check cannot undo a request already sent.
 
-### Effect authority in bundled transports
-
-Bundled transports also capture `captureEffectAuthority()` from the same subpath before a shared queue, and use its `run` method to restore the scope in a queued continuation. `withEffectAuthority` restores an explicitly captured scope elsewhere.
-
-- After preparation, call `effect.initiate(() => provider.send(...))` with your synchronous assertion inside the callback.
-- Call `initiate` again for every retry and separate chunk. Never hold several at once: later ones wait for the earlier one. A fully prepared synchronous batch uses one.
-- Pass preparation refusals through unchanged when nothing was sent. Once any part is accepted, report later failures as a partial delivery that keeps every accepted receipt.
-- Wait for a started batch to settle before you report its outcome.
-
-### Match delivery aliases
-
-Bundled actions can prove that a provider-native alias is the current conversation with `actions.messageActionTargetAliases[action].matchesCurrentConversationAsync`. It receives `{ args, accountId, toolContext }` and returns `Promise<boolean>`. The bundled registration must be loaded; external plugins cannot use it to bypass exact matching.
-
-It takes precedence over `matchesCurrentConversation`, and a false result or rejection never falls back. The synchronous callback is deprecated for storage-backed matching, with no removal version scheduled. It must return a strict `boolean`: older hosts treat a returned promise as true. Older hosts ignore the async field and still match exact targets.
+<a id="effect-authority-in-bundled-transports"></a>
+<a id="match-delivery-aliases"></a>
 
 ## Scheduled channel administration
 
@@ -721,9 +705,9 @@ Discord declares `writeAuthorityActions: ["channel-edit", "delete", "edit", "pin
 | `channel-edit`, including thread edits | Trusted operator jobs, or account jobs with an authenticated native requester                                                                                                                                       |
 | `edit`, `delete`, `pin`, `unpin`       | Trusted operator jobs, or account jobs using their recorded creator account and a known creator origin; external origins also bind the job to its provider. The adapter must also declare `providerOwnedReadGates`. |
 
-For account edits, the host supplies `requesterAccountId` and `requesterSenderId` with `senderIsOwner: false` and no `toolContext`. Use them for your normal permission checks. Model arguments cannot supply a requester. Jobs without these facts get reauthorization guidance.
+For account edits, the host supplies `requesterAccountId` and `requesterSenderId` with `senderIsOwner: false` and no `toolContext`. Use them for your normal permission checks. Model arguments cannot supply a requester.
 
-The job's execution policy, `toolsAllow`, account restrictions, enabled actions, and provider permissions still apply. A policy change affects the next message call. Revoking or narrowing the job, canceling its run, or losing plugin authority also blocks later requests in the current call. Upgrading a plugin does not give an existing job more authority.
+The job's execution policy, `toolsAllow`, account restrictions, enabled actions, and provider permissions still apply. Revoking or narrowing the job, or canceling its run, blocks later requests. Upgrading a plugin does not give an existing job more authority.
 
 To opt in, honor `ChannelMessageActionContext.assertDirectAdapterHandoff`:
 
@@ -755,10 +739,9 @@ To opt in, honor `ChannelMessageActionContext.assertDirectAdapterHandoff`:
 </CardGroup>
 
 <Note>
-Some bundled helper interfaces still exist for bundled-plugin maintenance and
-compatibility. They are not the recommended pattern for new channel plugins;
-prefer the generic channel/setup/reply/runtime subpaths from the common SDK
-surface unless you are maintaining that bundled plugin family directly.
+Some bundled helper interfaces exist only for bundled-plugin maintenance. In new channel
+plugins, use the generic channel/setup/reply/runtime subpaths. Subpaths listed as **Private-local** in
+[Plugin SDK subpaths](/plugins/sdk-subpaths) work only in bundled and official plugins.
 </Note>
 
 ## Next steps
@@ -768,7 +751,9 @@ surface unless you are maintaining that bundled plugin family directly.
 - [SDK Testing](/plugins/sdk-testing) - test utilities and contract tests
 - [Plugin Manifest](/plugins/manifest) - full manifest schema
 
-## Where each section moved
+<a id="where-each-section-moved"></a>
+
+## More channel topics
 
 - <a id="channel-message-adapter"></a><a id="message-adapter"></a><a id="progress-visibility-acceptance"></a><a id="quiet-progress-presentation"></a><a id="quiet-acknowledgement-and-coalesced-progress"></a><a id="commentary-delivery-ownership"></a><a id="tts-voice-delivery"></a>[Channel message adapter](/plugins/sdk-channel-plugins/message-adapter): the `message` adapter, progress visibility, commentary, and native TTS voice delivery.
 - <a id="durable-channel-ingress"></a><a id="inbound-ingress-(experimental)"></a><a id="inbound-ingress-experimental"></a><a id="durable-ingress-and-replay-dedupe"></a><a id="transport-classes-and-retention"></a><a id="at-least-once-side-effects"></a><a id="dynamic-policy-publication"></a><a id="account-scoped-restart-contract"></a>[Durable channel ingress](/plugins/sdk-channel-plugins/durable-ingress): the ingress resolver, replay dedupe, retention, side effects, and restarts.

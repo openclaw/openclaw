@@ -72,7 +72,7 @@ export function createSessionRowProjectionArchive(params: {
     params.release(id);
     const cold = records.dematerialize(row);
     params.put(cold);
-    if (cold.unresolvedDatabaseFacts === "category") {
+    if (!cold.storedEntry || records.hasPendingSessionRowMetadata(cold)) {
       params.dirty.add(id);
     }
     return cold;

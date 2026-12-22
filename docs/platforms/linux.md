@@ -60,14 +60,9 @@ Gateway service.
 - **Node:** the app's own node shares the desktop only. For other device commands,
   use the [CLI node host](/cli/node) with the [Linux Node plugin](#node-capabilities).
 
-An experimental AOT runtime is available from source for glibc Linux x64/arm64
-and the Apple silicon macOS Tauri build (macOS 26.2+), not Windows. Set
-`OPENCLAW_DESKTOP_RUNTIME=aot` and `OPENCLAW_DESKTOP_AOT_ARTIFACT` to a prebuilt
-[standalone artifact](/install/standalone#desktop-app-artifacts), keeping its
-`manifest.json` and runtime files together. `OPENCLAW_DESKTOP_RUNTIME=jit`
-switches back; release builds use JIT. See the
-[Linux app README](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#select-jit-or-experimental-aot)
-and [Bun](/install/bun).
+An experimental AOT runtime is available from source; see the
+[Linux app README](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#select-jit-or-experimental-aot).
+Release builds use JIT.
 
 ### First-run setup
 
@@ -160,9 +155,6 @@ the window to the tray does not stop sharing; quitting does. See
 It is off by default. On Linux it may also prevent dimming and auto-lock, and it
 needs GNOME's session manager or an xdg-desktop-portal backend with idle
 inhibition. If the OS cannot honor it, the menu marks it **inactive**.
-
-With systemd-logind, the companion also prepares its local Gateway before the
-host sleeps and resumes it after wake.
 
 ### Media codecs
 
@@ -357,10 +349,9 @@ there without a wrapper;
 
 ### Agent exec resource isolation
 
-On systemd 254+ with cgroup v2, managed units run agent commands in an
-`agent-exec` cgroup, separate from the Gateway. No setting is needed. Without
-writable delegation, OpenClaw runs without isolation and logs the reason at
-startup.
+On systemd 254+ with cgroup v2, managed services keep agent commands separate from the
+Gateway. No setting is needed. If this is not available, OpenClaw runs without it and
+logs the reason at startup.
 
 | Limit         | `agent-exec` value                                                                                     |
 | ------------- | ------------------------------------------------------------------------------------------------------ |
@@ -368,9 +359,9 @@ startup.
 | `memory.high` | The full [shared host-exec RAM allowance](/tools/exec#host-memory-protection)                          |
 | `io.max`      | Non-rotational: 250 MiB/s each direction and 40,960 IOPS. Rotational or unknown: lower, sized from RAM |
 
-If the state directory's filesystem has no block device (for example ZFS, tmpfs,
-overlayfs, or NFS, including default Proxmox LXC containers), agent disk IO is
-not capped and the Gateway logs an `IO ceiling skipped` warning.
+Disk IO is not capped when the state directory is on ZFS, tmpfs, overlayfs, or NFS,
+which includes default Proxmox LXC containers. The Gateway then logs an
+`IO ceiling skipped` warning.
 
 To enable isolation on an older managed unit, run `openclaw doctor --fix` or
 `openclaw gateway install --force`. For a custom unit, add the two `Delegate`
@@ -393,17 +384,15 @@ missing, reboot or check enclosing slices for settings such as
 
 ### Child-first OOM policy
 
-When memory runs out, OpenClaw makes its child processes the kernel's preferred
-victims so the Gateway survives. Commands, PTY shells, MCP stdio servers, local
-model and embedding services, OpenClaw-launched browsers, and file and SQLite
-helpers get `oom_score_adj` `1000`. Sandbox backends keep their own policy.
+When memory runs out, Linux kills OpenClaw's child processes first, so the Gateway
+survives. This covers commands, terminals, MCP stdio servers, local model and
+embedding services, and browsers that OpenClaw starts. Sandbox backends keep their own
+policy.
 
-To check a child, run `cat /proc/<child-pid>/oom_score_adj`. The adjustment is
-skipped when `/bin/sh` is unavailable, `/proc` is not writable, or the child
-environment sets `OPENCLAW_CHILD_OOM_SCORE_ADJ` to `0`, `false`, `no`, or `off`.
-Use that opt-out only for diagnosis; it makes the Gateway more likely to be
-killed. Local model and embedding services also skip it when their environment
-defines `SHELLOPTS`, `BASHOPTS`, or a `BASH_FUNC_*` key.
+To check a child, run `cat /proc/<child-pid>/oom_score_adj`; it should be `1000`. This
+needs `/bin/sh` and a writable `/proc`. To turn it off for diagnosis, set
+`OPENCLAW_CHILD_OOM_SCORE_ADJ` to `0`, `false`, `no`, or `off` in the child's
+environment. The Gateway is then more likely to be killed.
 
 With `OOMPolicy=continue`, only the killed child's session reports an error. If
 children are killed repeatedly, raise the memory limit, reduce concurrency, or
