@@ -620,6 +620,12 @@ describe("setup activation credentials and configuration", () => {
     "retries saved sign-in without another login (Codex: %s)",
     async (codex) => {
       const setup = await fixture({ codex });
+      let before = setup.before;
+      if (codex) {
+        setup.config.plugins!.entries!.codex!.enabled = false;
+        before = JSON.stringify(setup.config);
+        await writeConfig(setup, before);
+      }
       setup.run.mockImplementationOnce(async () => {
         if (!codex) {
           expect(setup.readProfile()?.[1]).toMatchObject(credential);
@@ -633,7 +639,7 @@ describe("setup activation credentials and configuration", () => {
       expect(await setup.activate(codex ? "codex-cli" : "provider-auth")).toMatchObject({
         ok: false,
       });
-      expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+      expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
       let kind: Parameters<typeof setup.activate>[0];
       if (codex) {
         const saved = setup.readProfile();
@@ -657,6 +663,7 @@ describe("setup activation credentials and configuration", () => {
       expectCalls(setup, 1, 2);
       if (codex) {
         expect(setup.run.mock.calls[1]?.[0].agentHarnessRuntimeOverride).toBe("codex");
+        expect((await readSnapshot()).sourceConfig.plugins?.entries?.codex?.enabled).toBe(true);
       } else {
         expect(setup.readProfile()?.[1]).toMatchObject(credential);
       }

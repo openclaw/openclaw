@@ -267,7 +267,7 @@ async function stagePreparedCandidate(
     const saved = await saveSetupCredential({
       profile,
       config: preparedConfig,
-      baseConfig: ctx.cfg,
+      baseConfig: ctx.snapshot.runtimeConfig ?? ctx.snapshot.config,
       sourceConfig: ctx.snapshot.sourceConfig,
       modelRef,
       pluginId,
