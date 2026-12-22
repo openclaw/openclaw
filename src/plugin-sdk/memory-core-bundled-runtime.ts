@@ -1,5 +1,9 @@
 import { createConfiguredProviderLocalServiceAcquirer } from "../agents/provider-local-service.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import {
+  getMemoryEmbeddingProvider,
+  prepareMemoryEmbeddingProvider,
+} from "../plugins/memory-embedding-provider-runtime.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
 import type {
   MemoryEmbeddingProvider,
@@ -23,9 +27,6 @@ type EmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions, "dime
 };
 type RuntimeFacadeModule = {
   createEmbeddingProvider: (options: EmbeddingProviderOptions) => Promise<EmbeddingProviderResult>;
-  resolveEmbeddingProviderIndexIdentity: (
-    options: EmbeddingProviderOptions,
-  ) => { provider: Pick<MemoryEmbeddingProvider, "id" | "model"> } | undefined;
 };
 type ApiFacadeModule = {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
@@ -53,21 +54,33 @@ export function getMissingLocalMemoryEmbeddingProviderMessage(): string {
   return loadApiFacadeModule().MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE;
 }
 
-const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(getRuntimeConfig);
+const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(readRuntimeConfig);
 
-export function resolveEmbeddingProviderIndexIdentity(options: EmbeddingProviderOptions) {
-  return loadRuntimeFacadeModule().resolveEmbeddingProviderIndexIdentity({
-    ...options,
-    acquireLocalService,
-  });
+export function resolveEmbeddingProviderIndexIdentity(
+  options: Omit<EmbeddingProviderOptions, "outputDimensionality"> & { fallback: "none" },
+) {
+  const adapter = getMemoryEmbeddingProvider(options.provider, options.config);
+  if (!adapter) {
+    return undefined;
+  }
+  const prepared = prepareMemoryEmbeddingProvider(adapter, { ...options, acquireLocalService });
+  return {
+    provider: prepared.resolveIndexIdentity().provider,
+    create: async () => ({ ...(await prepared.create()), requestedProvider: options.provider }),
+  };
 }
 
-export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvider"] = (
-  options,
-) => {
+type Selection = NonNullable<ReturnType<typeof resolveEmbeddingProviderIndexIdentity>>;
+
+export function createEmbeddingProvider(
+  options: EmbeddingProviderOptions & { selection?: Selection },
+): Promise<EmbeddingProviderResult> {
+  if (options.selection) {
+    return options.selection.create();
+  }
   const createOptions = {
     ...options,
     acquireLocalService,
   };
   return loadRuntimeFacadeModule().createEmbeddingProvider(createOptions);
-};
+}

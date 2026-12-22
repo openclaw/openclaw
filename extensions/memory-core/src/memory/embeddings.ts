@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   getMemoryEmbeddingProvider,
+  prepareMemoryEmbeddingProvider,
   type MemoryEmbeddingProvider,
   type MemoryEmbeddingProviderAdapter,
   type MemoryEmbeddingProviderCreateOptions,
@@ -50,26 +51,20 @@ function getAdapter(
   throw new Error(`Unknown memory embedding provider: ${id}`);
 }
 
-function resolveAdapterCreateOptions(
+function prepareAdapter(
   adapter: MemoryEmbeddingProviderAdapter,
   options: CreateEmbeddingProviderOptions,
-): MemoryEmbeddingProviderCreateOptions {
+) {
   const {
     outputDimensionality,
     createProvider: _createProvider,
     signal: _signal,
     ...base
   } = options;
-  const createOptions = {
+  return prepareMemoryEmbeddingProvider(adapter, {
     ...base,
-    fallback: "none",
-    model: options.model.trim() || adapter.defaultModel || "",
     ...(typeof outputDimensionality === "number" ? { dimensions: outputDimensionality } : {}),
-  };
-  return {
-    ...createOptions,
-    model: adapter.normalizeModel?.(createOptions) ?? createOptions.model,
-  };
+  });
 }
 
 export function resolveEmbeddingProviderFallbackModel(
@@ -109,19 +104,7 @@ export function resolveEmbeddingProviderIndexIdentity(options: CreateEmbeddingPr
       : options.provider;
   try {
     const adapter = getAdapter(provider, options.config);
-    const createOptions = resolveAdapterCreateOptions(adapter, { ...options, provider });
-    const identity = adapter.resolveIndexIdentity?.(createOptions);
-    // A routing prefix can also be a model namespace. Project it once for a
-    // cold comparison only, leaving the original selection for create().
-    const model =
-      identity?.model ??
-      adapter.resolveIndexModel?.(createOptions.model, provider) ??
-      createOptions.model;
-    return {
-      provider: { id: adapter.id, model },
-      cacheKeyData: identity?.cacheKeyData,
-      aliases: identity?.aliases,
-    };
+    return prepareAdapter(adapter, { ...options, provider }).resolveIndexIdentity();
   } catch {
     return undefined;
   }
@@ -132,8 +115,7 @@ async function createWithAdapter(
   options: CreateEmbeddingProviderOptions,
 ): Promise<EmbeddingProviderResult> {
   options.signal?.throwIfAborted();
-  const createOptions = resolveAdapterCreateOptions(adapter, options);
-  const create = () => adapter.create(createOptions);
+  const { create } = prepareAdapter(adapter, options);
   const result = await (options.createProvider
     ? options.createProvider(adapter, create)
     : create());

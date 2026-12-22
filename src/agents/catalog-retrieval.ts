@@ -250,14 +250,14 @@ async function rankEmbeddings(
     agentDir: resolveAgentDir(config, agentId),
     provider,
     model,
-    fallback: "none",
+    fallback: "none" as const,
   };
-  const expected = resolveEmbeddingProviderIndexIdentity(options)?.provider;
-  if (!expected?.model) {
+  const selection = resolveEmbeddingProviderIndexIdentity(options);
+  if (!selection?.provider.model) {
     return [];
   }
   assertCurrent();
-  const result = await createEmbeddingProvider(options);
+  const result = await createEmbeddingProvider({ ...options, selection });
   const client = result.provider;
   if (!client) {
     return [];
@@ -266,8 +266,8 @@ async function rankEmbeddings(
     if (
       result.fallbackFrom !== undefined ||
       result.requestedProvider !== provider ||
-      client.id !== expected.id ||
-      client.model !== expected.model
+      client.id !== selection.provider.id ||
+      client.model !== selection.provider.model
     ) {
       return [];
     }
