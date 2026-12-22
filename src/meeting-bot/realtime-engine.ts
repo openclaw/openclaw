@@ -4,10 +4,14 @@ import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 import type { RealtimeVoiceAgentConsultToolPolicy } from "../talk/agent-consult-tool.js";
 import { isRealtimeVoiceAudioAudible } from "../talk/audio-energy.js";
+import { readInternalRealtimeVoiceProviderApi } from "../talk/provider-internal.js";
 import type { RealtimeVoiceTool, RealtimeVoiceToolCallEvent } from "../talk/provider-types.js";
 import type { RealtimeVoiceSessionHarness } from "../talk/realtime-session-harness.js";
 import { resolveRealtimeVoiceBargeIn } from "../talk/realtime-session-policy.js";
-import type { RealtimeVoiceBridgeSession } from "../talk/session-runtime.js";
+import type {
+  RealtimeVoiceBridgeSession,
+  RealtimeVoiceBridgeSessionParams,
+} from "../talk/session-runtime.js";
 import type { TalkEventInput } from "../talk/talk-events.js";
 import {
   resolveMeetingRealtimeAudioFormat,
@@ -362,7 +366,23 @@ export async function startMeetingRealtimeEngine(params: {
     ) {
       requireIsolatedInput();
     }
-    bridge = harness.createBridge({
+    const resetContinuity = (reason: string) => {
+      if (continuityResetActive) {
+        return;
+      }
+      continuityResetActive = true;
+      realtimeReady = false;
+      outputOwner.reset();
+      toolContinuity.reset(reason);
+      const turnId = harness.talk.activeTurnId;
+      invalidateOutputPlayback();
+      harness.flushOutput(outputQueue.clear);
+      harness.finishOutputAudio(reason);
+      if (turnId) {
+        harness.talk.cancelTurn({ turnId, payload: { ...outputTalkPayload, reason } });
+      }
+    };
+    const bridgeParams: RealtimeVoiceBridgeSessionParams = {
       provider: resolved.provider,
       capabilities: resolved.capabilities,
       cfg: params.fullConfig,
@@ -476,24 +496,7 @@ export async function startMeetingRealtimeEngine(params: {
           continuityResetActive = false;
         }
         if (event.direction === "client" && event.type === "session.continuity.reset") {
-          if (continuityResetActive) {
-            return;
-          }
-          continuityResetActive = true;
-          realtimeReady = false;
-          outputOwner.reset();
-          outputGenerationActive = false;
-          toolContinuity.reset(event.type);
-          const turnId = harness.talk.activeTurnId;
-          invalidateOutputPlayback();
-          harness.flushOutput(outputQueue.clear);
-          harness.finishOutputAudio(event.type);
-          if (turnId) {
-            harness.talk.cancelTurn({
-              turnId,
-              payload: { ...outputTalkPayload, reason: event.type },
-            });
-          }
+          resetContinuity(event.type);
           return;
         }
         outputOwner.noteEvent(event);
@@ -574,6 +577,20 @@ export async function startMeetingRealtimeEngine(params: {
         );
       },
       onClose: (reason) => {
+        if (
+          reason === "completed" &&
+          realtimeReady &&
+          !stopped &&
+          bridge &&
+          readInternalRealtimeVoiceProviderApi(resolved.provider)?.isBridgeExpired?.(bridge.bridge)
+        ) {
+          resetContinuity("expired");
+          params.logger.info(
+            `${params.platform.logScope} ${realtimeLogScope} voice session expired; reconnecting`,
+          );
+          void reconnect();
+          return;
+        }
         outputGenerationActive = false;
         realtimeReady = false;
         harness.finishOutputAudio(reason);
@@ -592,7 +609,21 @@ export async function startMeetingRealtimeEngine(params: {
           payload: outputTalkPayload,
         });
       },
-    });
+    };
+    const reconnect = async () => {
+      try {
+        bridge = harness.createBridge(bridgeParams);
+        await bridge.connect();
+      } catch (error) {
+        if (!stopped) {
+          params.logger.warn(
+            `${params.platform.logScope} ${realtimeLogScope} voice reconnect failed: ${formatErrorMessage(error)}`,
+          );
+          stopAfterFailure("voice reconnect");
+        }
+      }
+    };
+    bridge = harness.createBridge(bridgeParams);
     if (bridge.bridge.outputAudioMode === "continuous") {
       requireIsolatedInput();
     }

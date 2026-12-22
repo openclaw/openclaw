@@ -101,7 +101,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   private connected = false;
   private closed = false;
   private closingPromise: Promise<void> | undefined;
-  private closeReason: "completed" | "error" = "completed";
+  private closeReason: "completed" | "error" | "expired" = "completed";
   private providerSessionClosed = false;
   private peer: OpenAIQuicksilverAudioPeerContract | undefined;
   private audioOutput: RealtimeVoiceAudioOutputPort | undefined;
@@ -183,6 +183,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
 
   close(options?: RealtimeVoiceCloseOptions): void | Promise<void> {
     return this.teardown("completed", undefined, options?.disposition ?? "detach");
+  }
+
+  get expired(): boolean {
+    return this.closeReason === "expired";
   }
 
   isConnected(): boolean {
@@ -466,11 +470,12 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         onFatalError: (error) => this.fail(error),
         onSessionClosed: (reason) => {
           this.providerSessionClosed = true;
-          if (reason === "content" || reason === "connection_lost") {
-            this.closeReason = "error";
-          }
           void this.teardown(
-            reason === "content" || reason === "connection_lost" ? "error" : "completed",
+            reason === "expired"
+              ? "expired"
+              : reason === "content" || reason === "connection_lost"
+                ? "error"
+                : "completed",
           );
         },
         onSessionStarted: (expiresAt) => {
@@ -516,12 +521,8 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     if (this.timer) {
       clearTimeout(this.timer);
     }
-    this.timer = setTimeout(
-      () => {
-        void this.teardown("completed");
-      },
-      Math.max(0, ttlMs),
-    ).unref();
+    const reason = ttlMs > 0 || this.ready ? "expired" : "completed";
+    this.timer = setTimeout(() => void this.teardown(reason), ttlMs).unref();
   }
 
   private fail(error: Error): void {
@@ -541,7 +542,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   }
 
   private teardown(
-    reason: "completed" | "error",
+    reason: OpenAIQuicksilverGatewayBridge["closeReason"],
     beforeClose?: () => void,
     disposition: RealtimeVoiceCloseDisposition = "detach",
   ): void | Promise<void> {
@@ -570,6 +571,8 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         .then((receiptReason) => {
           if (receiptReason === "content" || receiptReason === "connection_lost") {
             this.closeReason = "error";
+          } else if (receiptReason === "remote_hangup" && this.closeReason === "expired") {
+            this.closeReason = "completed";
           }
         })
         .catch((error: unknown) => {
@@ -595,7 +598,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       try {
         beforeClose?.();
       } finally {
-        this.config.onClose?.(this.closeReason);
+        this.config.onClose?.(this.closeReason === "error" ? "error" : "completed");
       }
     }
   }
