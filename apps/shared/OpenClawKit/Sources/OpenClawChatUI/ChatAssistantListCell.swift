@@ -287,7 +287,8 @@ struct ChatReplyPage {
             isComplete: true,
             defaultDisclosureSummary: ChatMarkdownRenderSnapshot.disclosureSummary,
             completed: cache)
-        guard snapshot.isComplete, snapshot.images.isEmpty, !snapshot.placedImages else { return nil }
+        guard snapshot.isComplete, snapshot.images.isEmpty, !snapshot.placedImages,
+              !snapshot.blocks.contains(where: \.holdsViewState) else { return nil }
         if snapshot.blocks.count == 1, case let .prose(prose) = snapshot.blocks[0], prose.inlineContent == nil {
             return self.paragraphs(prose.attributed, filePaths: snapshot.filePaths)
         }
@@ -358,6 +359,38 @@ struct ChatReplySlice: Equatable {
         }
         if end > 0 { result.append(Self(blocks: 0..<end, items: nil)) }
         return result.reversed()
+    }
+}
+
+extension ChatMarkdownRenderedBlock {
+    fileprivate var holdsViewState: Bool {
+        switch self {
+        case .disclosure: true
+        case let .code(code): code.holdsViewState
+        case let .list(list): list.holdsViewState
+        case let .quote(blocks): blocks.contains(where: \.holdsViewState)
+        case .image, .prose, .heading, .math, .table, .thematicBreak: false
+        }
+    }
+}
+
+extension ChatMarkdownList {
+    fileprivate var holdsViewState: Bool {
+        self.items.contains { item in
+            item.content.contains { content in
+                switch content {
+                case .markdown: false
+                case let .code(code): code.holdsViewState
+                case let .list(list): list.holdsViewState
+                }
+            }
+        }
+    }
+}
+
+extension ChatCodeBlock {
+    fileprivate var holdsViewState: Bool {
+        self.language == "mermaid" || self.preview != nil
     }
 }
 
