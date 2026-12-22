@@ -87,29 +87,15 @@ export function readCronInventory(
       ),
     );
   }
-  return readFullCronInventory(client, params, options).then((page) =>
-    selectPage(
-      page,
-      params,
-      (job) => job.state.lastRunStatus ?? job.state.lastStatus,
-      (jobs) => sortCronJobs(jobs, params.sortBy ?? "nextRunAtMs", params.sortDir ?? "asc"),
-    ),
-  );
-}
-
-export function readFullCronInventory(
-  client: GatewayBrowserClient,
-  params: Omit<CronListParams, "compact">,
-  options: ReadOptions = {},
-) {
   const owner = getCronInventory(client);
-  return readRows(
-    client,
-    owner,
-    owner.full,
-    inventoryQuery({ ...params, compact: false }),
-    updateFull,
-    options,
+  return readRows(client, owner, owner.full, inventoryQuery(params), updateFull, options).then(
+    (page) =>
+      selectPage(
+        page,
+        params,
+        (job) => job.state.lastRunStatus ?? job.state.lastStatus,
+        (jobs) => sortCronJobs(jobs, params.sortBy ?? "nextRunAtMs", params.sortDir ?? "asc"),
+      ),
   );
 }
 
@@ -327,14 +313,6 @@ function queryKey(params: CronListParams) {
       .filter((key) => Reflect.get(params, key) !== undefined)
       .map((key) => [key, Reflect.get(params, key)]),
   );
-}
-
-export function cachedSessionAutomations(
-  client: GatewayBrowserClient,
-  session: { sessionKey: string; sessionAgentId: string },
-) {
-  const key = queryKey(inventoryQuery({ ...session, compact: true }));
-  return getCronInventory(client).compact.get(key)?.value?.jobs;
 }
 
 export function cronInventoryHasJob(

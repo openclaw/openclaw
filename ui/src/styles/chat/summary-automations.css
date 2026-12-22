@@ -16,7 +16,7 @@ openclaw-chat-summary-automations {
     }
   }
 
-  details:not([open]) > .chat-details__caption > .chat-summary__automation-pause-all {
+  details:not([open]) > summary > button {
     display: none;
   }
 
@@ -83,19 +83,22 @@ openclaw-chat-summary-automations {
 
   &:hover {
     background: var(--surface-hover);
-
-    .chat-summary__automation-paused {
-      background: var(--bg-hover);
-    }
-
-    .chat-summary__automation-attention {
-      box-shadow: 0 0 0 2px var(--bg-hover);
-    }
   }
 
   &:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+}
+
+.chat-summary__automation:hover,
+.session-automation-mobile__list-row:hover {
+  .chat-summary__automation-paused {
+    background: var(--bg-hover);
+  }
+
+  .chat-summary__automation-attention {
+    box-shadow: 0 0 0 2px var(--bg-hover);
   }
 }
 

@@ -118,7 +118,7 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
                     handleNavigationClick(event, () => props.onOpenAutomation(job().id))
                   }
                 >
-                  <span class="session-automation-mobile__list-icon">
+                  <span class="chat-summary__automation-icon">
                     <Icon name="clock" />
                     {job().autoDisabled ? (
                       <span class="chat-summary__automation-attention" />

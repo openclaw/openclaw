@@ -6,7 +6,7 @@ import { gatewayPresentationScope } from "../../../app/gateway-presentation-scop
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { canExecuteCronJob, canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
-import { cachedSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
+import { readCompactCronInventory, readCronInventory } from "../../../lib/cron/inventory.ts";
 import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
 import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
 import { createCronReadState } from "../../../lib/cron/state.ts";
@@ -49,6 +49,7 @@ export function createSessionAutomationInventory(
   const [revision, setRevision] = createSignal(0);
   const publish = () => setRevision((value) => value + 1);
   let cron = createCronReadState<CronCompactJob>();
+  let allJobs: readonly CronCompactJob[] = [];
   const [receipt, setReceipt] = createSignal<{
     state: typeof cron;
     result: Promise<void>;
@@ -134,6 +135,8 @@ export function createSessionAutomationInventory(
       next.cronJobsTotal = cron.cronJobsTotal;
       next.cronJobsHasMore = cron.cronJobsHasMore;
       next.cronJobsNextOffset = cron.cronJobsNextOffset;
+    } else {
+      allJobs = [];
     }
     presentationScope = nextPresentationScope;
     cron = next;
@@ -183,10 +186,22 @@ export function createSessionAutomationInventory(
     const failed = current.cronJobsError !== null;
     dirty ||= !visible() || failed;
     if (!failed && !current.cronLoading && !current.cronJobsLoadingMore && loaded()) {
-      const rows = sessionJobs();
-      if (rows) {
-        pausedTogether?.reconcile(rows);
+      if (current.cronJobsHasMore && current.client) {
+        const inventory = await readCompactCronInventory(
+          current.client,
+          current.cronSessionFilter,
+          {
+            canRead: current.canRefresh,
+          },
+        ).catch(() => undefined);
+        if (!active || current !== cron) {
+          return;
+        }
+        allJobs = inventory?.jobs ?? current.cronJobs;
+      } else {
+        allJobs = current.cronJobs;
       }
+      pausedTogether?.reconcile(allJobs);
       if (failedAction && !hasTargets(failedAction)) {
         failedAction = undefined;
       }
@@ -210,15 +225,6 @@ export function createSessionAutomationInventory(
     canCallGatewayMethod(gateway()?.snapshot, "cron.update", "operator.write", {
       requireAdvertisement: false,
     });
-  function sessionJobs() {
-    if (!cron.cronJobsHasMore) {
-      return cron.cronJobs;
-    }
-    return cron.client && cron.cronSessionFilter
-      ? cachedSessionAutomations(cron.client, cron.cronSessionFilter)
-      : undefined;
-  }
-
   function hasTargets(action: BatchAction) {
     if (!loaded() || !cron.client || !cron.cronSessionFilter) {
       return false;
@@ -227,16 +233,14 @@ export function createSessionAutomationInventory(
       const group = pausedTogether?.jobs();
       return Boolean(
         group &&
-        sessionJobs()?.some(
+        allJobs.some(
           (job) =>
             !job.enabled && !job.autoDisabled && group.get(job.id)?.updatedAtMs === job.updatedAtMs,
         ),
       );
     }
-    return (
-      sessionJobs()?.some(
-        (job) => job.enabled && !job.autoDisabled && readOnlyJobs.get(job.id) !== job.updatedAtMs,
-      ) ?? true
+    return allJobs.some(
+      (job) => job.enabled && !job.autoDisabled && readOnlyJobs.get(job.id) !== job.updatedAtMs,
     );
   }
 
@@ -281,9 +285,14 @@ export function createSessionAutomationInventory(
     publish();
     let failed = false;
     try {
-      const { jobs } = await readFullCronInventory(
+      const { jobs } = await readCronInventory(
         client,
-        { ...cronSessionFilter, includeDeliveryPreviews: false },
+        {
+          ...cronSessionFilter,
+          includeDeliveryPreviews: false,
+          includeDisabled: true,
+          limit: Number.MAX_SAFE_INTEGER,
+        },
         { refresh: true, canRead: () => isCurrent() && current.canRefresh?.() === true },
       );
       for (const job of jobs) {
