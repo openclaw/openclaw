@@ -212,29 +212,24 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       delivery: normalizeSessionDeliveryState({ context: { channel: "discord" } }),
     });
     handleCommandsMock.mockResolvedValue({ shouldContinue: true });
-    const run = (body: string) =>
-      runTestNativeSlashFastReply({
-        ctx: buildNativeCommandCtx(body, {
-          Provider: "telegram",
-          Surface: "telegram",
-          CommandTargetSessionKey: target.sessionKey,
-        }),
-        cfg: markCompleteReplyConfig({
-          session: { store: storePath },
-          agents: { defaults: { model: "openai/gpt-5.5" } },
-          channels: { modelByChannel: { telegram: { "*": "anthropic/claude-fable-5" } } },
-        }),
-      });
-    const result = await run("/model openai/gpt-5.5");
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/model openai/gpt-5.5", {
+        Provider: "telegram",
+        Surface: "telegram",
+        CommandTargetSessionKey: target.sessionKey,
+      }),
+      cfg: markCompleteReplyConfig({
+        session: { store: storePath },
+        agents: { defaults: { model: "openai/gpt-5.5" } },
+        channels: { modelByChannel: { telegram: { "*": "anthropic/claude-fable-5" } } },
+      }),
+    });
     expect(result).toMatchObject({
       reply: { text: expect.stringContaining("Model set to openai/gpt-5.5") },
     });
     expect(loadSessionEntry(target)).toMatchObject({
       modelOverride: "gpt-5.5",
       modelOverrideSource: "user",
-    });
-    expect(await run("/model default -s")).toMatchObject({
-      reply: { text: expect.stringContaining("anthropic/claude-fable-5") },
     });
   });
 

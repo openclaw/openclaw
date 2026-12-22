@@ -18,7 +18,10 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
-import { shouldClearSessionModelPin } from "../../gateway/session-utils-model-selection.js";
+import {
+  resolveSessionChannelModelRef,
+  shouldClearSessionModelPin,
+} from "../../gateway/session-utils-model-selection.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
@@ -185,7 +188,14 @@ export async function handleDirectiveOnly(
   if (modelResolution.errorText) {
     return rejectModelTransaction(modelResolution.errorText);
   }
-  const { modelSelection, profileOverride } = modelResolution;
+  const { modelSelection: requested, profileOverride } = modelResolution;
+  const channel = requested?.resetToDefault
+    ? resolveSessionChannelModelRef({ ...params, entry: sessionEntry })
+    : undefined;
+  const modelSelection =
+    channel && requested && (params.operatorAuthority?.modelPolicy?.allows(channel) ?? true)
+      ? { ...requested, ...channel }
+      : requested;
   if (modelSelection && isModelSelectionLocked(sessionEntry)) {
     return rejectModelTransaction(MODEL_SELECTION_LOCKED_MESSAGE);
   }
@@ -541,7 +551,7 @@ export async function handleDirectiveOnly(
       }
     }
     if (
-      modelSelection &&
+      requested &&
       params.canPersistStickyModelSelection === true &&
       params.stickyModelSelectionTarget
     ) {
@@ -551,7 +561,7 @@ export async function handleDirectiveOnly(
       }
       configuredDefaultUpdate = persistStickyModelSelectionBestEffort({
         agentId: activeAgentId,
-        model: `${modelSelection.provider}/${modelSelection.model}`,
+        model: `${requested.provider}/${requested.model}`,
         target: params.stickyModelSelectionTarget,
       });
     }
@@ -692,7 +702,6 @@ export async function handleDirectiveOnly(
   if (modelSelection) {
     parts.push(
       formatModelSelectionScopeAck({
-        session: params,
         selection: modelSelection,
         configuredDefaultUpdate,
         ...(params.stickyModelSelectionTarget
