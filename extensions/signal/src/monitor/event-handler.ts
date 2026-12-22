@@ -720,6 +720,9 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     const rawMessage = dataMessage?.message ?? "";
     const normalizedMessage = renderSignalMentions(rawMessage, dataMessage?.mentions);
     const messageText = normalizedMessage.trim();
+    const formattedMessage = dataMessage?.textStyles?.length
+      ? renderSignalMentions(rawMessage, dataMessage.mentions, dataMessage.textStyles).trim()
+      : messageText;
     const groupId = dataMessage?.groupInfo?.groupId ?? reaction?.groupInfo?.groupId ?? undefined;
     const isGroup = Boolean(groupId);
     if (groupId && (dataMessage?.adminDelete || dataMessage?.remoteDelete)) {
@@ -964,7 +967,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         limit: deps.historyLimit,
         entry: {
           sender: envelope.sourceName ?? senderDisplay,
-          body: messageText || visibleQuoteText,
+          body: formattedMessage || visibleQuoteText,
           media: toHistoryMediaEntries(mediaFacts),
           timestamp: inboundTimestamp,
           messageId,
@@ -1062,7 +1065,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     }
 
     const bodyText = formatSignalUnavailableMediaText({
-      body: messageText,
+      body: formattedMessage,
       viewOnce: dataMessage.viewOnce === true,
       unavailableAttachmentCount,
     });
