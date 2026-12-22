@@ -191,14 +191,27 @@ it("fills in a sender's own source without replacing anyone's saved source", () 
     expect(filled["person-0"]).toBeUndefined();
     expect(filled["person-6"]).toEqual(others["person-6"]);
 
-    const own = { ...saved(profile.id), scopes: ["operator.read"] };
+    const own = { ...saved(profile.id), scopes: ["operator.sessions.write"] };
     await seed({ [profile.id]: own });
     await send();
     expect((await read())[profile.id]).toEqual(own);
 
-    await seed({ [profile.id]: { ...own, scopes: [] } });
-    await send();
-    expect((await read())[profile.id]?.scopes).toEqual(["operator.write"]);
+    const ended = {
+      kind: "member" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      accountId: "acct",
+      role: "worker",
+      authority: { v: 2, clawId: "claw", generation: "g1", grantId: "replaced" } as const,
+    };
+    for (const unusable of [
+      { ...own, scopes: [] },
+      { ...own, scopes: ["operator.read", "operator.talk"] },
+      { ...own, openclawIdPrincipal: ended },
+    ]) {
+      await seed({ [profile.id]: unusable });
+      await send();
+      expect((await read())[profile.id]).toEqual(filled[profile.id]);
+    }
   }));
 
 it("keeps an incognito session's recorded sources through reset but not into a new node", () => {

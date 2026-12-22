@@ -3,7 +3,11 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
+import {
+  intersectOperatorScopes,
+  operatorScopeSatisfied,
+} from "../shared/operator-scope-compat.js";
+import { isOpenClawIdScheduledPrincipalCurrent } from "./openclaw-id/tunnel-principal.js";
 import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { isScheduledOnlyOperatorAuthority } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
@@ -59,11 +63,19 @@ function nextOperatorSources(
   return next;
 }
 
+function isUsableSource(source: OperatorRunRecoverySnapshot): boolean {
+  const principal = source.openclawIdPrincipal;
+  return (
+    operatorScopeSatisfied("operator.sessions.write", source.scopes) &&
+    (!principal || isOpenClawIdScheduledPrincipalCurrent(principal) !== false)
+  );
+}
+
 export async function recordSessionOperatorSource(
   params: SessionTarget & {
     storePath: string;
     authority: AdmittedRunOperatorAuthority | undefined;
-    /** Work started on someone's behalf fills in their source; only their own message replaces it. */
+    /** Fills in a missing or unusable source; only a direct message replaces a usable one. */
     keepExisting?: true;
     log: { warn: (message: string) => void };
   },
@@ -78,7 +90,7 @@ export async function recordSessionOperatorSource(
     return (
       stored !== undefined &&
       (scheduledOnly ||
-        (params.keepExisting === true && stored.scopes.length > 0) ||
+        (params.keepExisting === true && isUsableSource(stored)) ||
         JSON.stringify(stored) === JSON.stringify(source))
     );
   };

@@ -43,7 +43,6 @@ import {
   validateAgentToolSessionCreation,
 } from "../session-creation-provenance.js";
 import { prepareSessionDeviceFolder } from "../session-device-folder.js";
-import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { notifyPublicSessionPublished } from "../session-publication-grant.js";
 import { prepareSessionRepositoryWorkspace } from "../session-repository-preparation.js";
 import {
@@ -729,13 +728,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         }
       },
       afterCreate: async (session) => {
-        await recordSessionOperatorSource({
-          agentId: session.agentId,
-          sessionKey: session.key,
-          storePath: session.storePath,
-          authority: (await operatorCapture.preparation)?.authority,
-          log: context.logGateway,
-        });
         await prepareRequiredWorkerCreatedSession({
           requiredProfile,
           pendingWorktree: Boolean(preparedWorktree?.pendingWorktree),
