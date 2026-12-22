@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../../../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../../../test-helpers/control-ui-e2e-screenshot.ts";
 import {
+  calendarPlugin,
   captureScreenshot,
   describeControlUiE2e,
   enabledWorkboardCapabilities,
@@ -37,6 +38,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       cases: recommendations.map((card) => ({
         match: { id: card.id },
         response: {
+          detail: { packageName: "@openclaw/" + card.id.slice(3) },
           plugin: {
             id: card.id,
             catalog: { name: card.name, official: card.official, categories: [] },
@@ -78,7 +80,20 @@ describeControlUiE2e("Chat plugin installation status", () => {
       }
       expect(await cards.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
       expect(await cards.getByRole("button", { name: "Install", exact: true }).count()).toBe(2);
+      await gateway.deferNext("plugins.install");
+      await cards.first().getByRole("button", { name: "Install", exact: true }).click();
+      const install = await gateway.waitForRequest("plugins.install");
+      expect(install.params).toEqual({ source: "clawhub", packageName: "@openclaw/calendar" });
+      await cards.first().getByRole("button", { name: "Installing…", exact: true }).waitFor();
       await gateway.setMethodResponse("plugins.catalog.get", details(true));
+      await gateway.resolveDeferred("plugins.install", {
+        ok: true,
+        plugin: calendarPlugin,
+        restartRequired: false,
+      });
+      await cards.first().locator(".chat-clawhub-card__installed").waitFor();
+      expect(page.url()).not.toContain("/plugins");
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(1);
       await gateway.setMethodResponse("plugins.uiDescriptors", enabledWorkboardCapabilities());
       await gateway.emitGatewayEvent("plugins.changed", { generation: 1 });
       await expect.poll(() => cards.locator(".chat-clawhub-card__installed").count()).toBe(2);

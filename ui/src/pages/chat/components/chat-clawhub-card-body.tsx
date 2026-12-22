@@ -8,6 +8,7 @@ import { createGatewayConnectionLifecycle } from "../../../lib/gateway-connectio
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import {
   loadPluginDiscoveryDetail,
+  type PluginInstallRequest,
   type PluginsInspectResult,
 } from "../../../lib/plugins/index.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
@@ -15,7 +16,9 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ClawHubSkillDetail } from "../../../lib/skills/index.ts";
 import { loadSkillStatusReport } from "../../../lib/skills/status-report.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../../plugins/plugin-icon-owner.ts";
+import { installRequestForDiscoveryDetail } from "../../plugins/plugins-page-model.ts";
 import { resolvePluginCatalogIconUrl } from "../../plugins/presentation.ts";
+import { installPluginFromChatCard } from "./chat-clawhub-card-install.ts";
 import { subscribeClawHubCardUpdates } from "./chat-clawhub-card-updates.ts";
 import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
@@ -33,6 +36,7 @@ type CardPresentation = Pick<
 type CardStatus = CardPresentation & {
   installed: boolean;
   canInstall: boolean;
+  install?: PluginInstallRequest;
   /** An installed plugin still has an account this operator can sign in to. */
   needsSignIn: boolean;
 };
@@ -81,6 +85,11 @@ export function ChatClawHubCardBody(
     revision();
     return state;
   };
+  let attempt: "pending" | "review" | "installed" | "retry" | undefined;
+  const installState = () => {
+    revision();
+    return attempt;
+  };
   let generation = 0;
   let controller: AbortController | undefined;
   let previousArgs: unknown[] = [];
@@ -123,6 +132,7 @@ export function ChatClawHubCardBody(
   function load(force = false) {
     const snapshot = context.gateway.snapshot;
     if (connection.transition(snapshot)) {
+      attempt = undefined;
       resetIcons();
     }
     const card = props.recommendation;
@@ -159,6 +169,7 @@ export function ChatClawHubCardBody(
       previous.kind !== card.kind ||
       (previous.kind === "skill" && card.kind === "skill" && previous.registry !== card.registry)
     ) {
+      attempt = undefined;
       resetIcons();
       presentCard(card);
     }
@@ -167,7 +178,8 @@ export function ChatClawHubCardBody(
         try {
           const result = await (async (): Promise<CardStatus> => {
             if (card.kind === "plugin") {
-              const { plugin } = await loadPluginDiscoveryDetail(client, card.id, signal);
+              const detail = await loadPluginDiscoveryDetail(client, card.id, signal);
+              const { plugin } = detail;
               signal.throwIfAborted();
               const pluginId = plugin.local.installed ? plugin.local.pluginId : undefined;
               // The plugin page owns sign-in; only offer it where that page can start it.
@@ -180,6 +192,15 @@ export function ChatClawHubCardBody(
                     )
                   : undefined;
               signal.throwIfAborted();
+              const action = plugin.catalog.official && installRequestForDiscoveryDetail(detail);
+              // Copy only catalog identity. A recommendation cannot grant consent.
+              const install: PluginInstallRequest | undefined = !action
+                ? undefined
+                : action.source === "official"
+                  ? { source: action.source, pluginId: action.pluginId }
+                  : action.source === "clawhub"
+                    ? { source: action.source, packageName: action.packageName }
+                    : undefined;
               return {
                 ...card,
                 name: plugin.catalog.name,
@@ -190,6 +211,7 @@ export function ChatClawHubCardBody(
                 official: plugin.catalog.official,
                 installed: plugin.local.installed,
                 canInstall: plugin.local.action === "install",
+                install,
                 needsSignIn: Boolean(
                   inspection?.mcpAuth?.some((server) => server.state !== "authorized"),
                 ),
@@ -272,6 +294,47 @@ export function ChatClawHubCardBody(
           Boolean(current?.iconUrl && catalogIcons.isLoading(current.iconUrl)) ||
           (statusPending() && !current?.pluginId && !current?.iconUrl);
   };
+  async function handleInstall() {
+    const result = readyStatus();
+    const scope = connection.capture();
+    if (
+      !scope ||
+      !result ||
+      result.installed ||
+      result.id !== props.recommendation?.id ||
+      attempt === "pending"
+    ) {
+      return;
+    }
+    const allowed = canCallGatewayMethod(
+      context.gateway.snapshot,
+      "plugins.install",
+      "operator.admin",
+    );
+    if (!result.install || !allowed || attempt === "review" || attempt === "installed") {
+      props.onOpenListing(!result.official && allowed && result.canInstall);
+      return;
+    }
+    // Synchronous admission precedes the config queue and Solid's next flush.
+    attempt = "pending";
+    notify();
+    const outcome = await installPluginFromChatCard(
+      context,
+      scope.client,
+      result.install,
+      result.id,
+    );
+    if (!connection.isCurrent(scope) || result.id !== props.recommendation?.id) {
+      return;
+    }
+    attempt = outcome === "pending" ? undefined : outcome;
+    notify();
+    if (outcome === "review") {
+      props.onOpenListing();
+    } else if (outcome === "installed") {
+      load(true);
+    }
+  }
   const statusSkeleton = (
     <>
       <span class="skeleton chat-clawhub-card__status-skeleton" aria-hidden="true" />
@@ -378,9 +441,14 @@ export function ChatClawHubCardBody(
                         <button
                           type="button"
                           class="btn primary chat-clawhub-card__install"
-                          onClick={() => props.onOpenListing(readyStatus()?.canInstall === true)}
+                          disabled={installState() === "pending"}
+                          onClick={() => void handleInstall()}
                         >
-                          {t("pluginsPage.install")}
+                          {installState() === "pending"
+                            ? t("pluginsPage.installing")
+                            : installState() === "retry"
+                              ? t("pluginsPage.retryInstall")
+                              : t("pluginsPage.install")}
                         </button>
                       }
                     >
