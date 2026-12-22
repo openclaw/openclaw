@@ -50,7 +50,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const runtimeConfig = selectLiveRuntimeConfig(params.config);
   const owner =
     params.agentId ??
-    (runtimeConfig && params.sessionKey
+    (runtimeConfig
       ? (resolveSelectedSessionAgentId({ config: runtimeConfig, sessionKey: params.sessionKey }) ??
         tryResolveLegacyDataOwnerAgentId(runtimeConfig) ??
         tryResolveSoleAgentId(runtimeConfig))
@@ -88,7 +88,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const codeModeOrigins: Partial<Record<keyof CodeModeConfig, CodeModeOrigin>> = {};
   const codeModeLimitAdjustments: CodeModeLimitAdjustment[] = [];
   const codeModeConfig = resolveCodeModeConfig(
-    params.config,
+    agentToolSearch === undefined ? params.config : runtimeConfig,
     agentId,
     params.modelProvider && params.modelId
       ? { provider: params.modelProvider, modelId: params.modelId }
