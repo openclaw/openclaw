@@ -364,42 +364,61 @@ it("delivers a finished answer even when another child is still running", async 
   expect(h.chunks()).toEqual(["enough"]);
 });
 
-it("keeps a late completion that arrives during reconnect history recovery", async () => {
-  const h = await staggeredPrompt([pendingYield("a")]);
-  const reading = createDeferred();
-  const history = createDeferred<{ messages: unknown[] }>();
-  const successor = createDeferred<{ status: string }>();
-  const snapshot = h.messages.slice();
-  h.request.mockImplementation(async (method, params) => {
-    if (method === "agent.wait") {
-      return params?.runId === "late"
-        ? successor.promise
-        : { status: "ok", terminalReply: { disposition: "silent" } };
-    }
-    if (method === "chat.history" && params?.limit !== 1) {
-      if (h.messages.length === snapshot.length) {
-        reading.resolve();
-        return history.promise;
+it.each(["stable", "offset", "reset"])(
+  "keeps a late completion during %s reconnect history recovery",
+  async (paging) => {
+    const h = await staggeredPrompt([pendingYield("a")]);
+    const reading = createDeferred();
+    const history = createDeferred<Record<string, unknown>>();
+    const successor = createDeferred<{ status: string }>();
+    const snapshot = h.messages.slice();
+    h.request.mockImplementation(async (method, params) => {
+      if (method === "agent.wait") {
+        return params?.runId === "late"
+          ? successor.promise
+          : { status: "ok", terminalReply: { disposition: "silent" } };
       }
-      return { messages: h.messages };
-    }
-    return {};
-  });
-  h.agent.handleGatewayDisconnect("closed");
-  h.agent.handleGatewayReconnect();
-  await reading.promise;
-  const late = completion("late", "a");
-  h.messages.push(late, answer("late", "recovered"));
-  const arrival = h.event("session.message", { message: late });
-  await nextEventLoopTurn();
-  history.resolve({ messages: snapshot });
-  await arrival;
-  await nextEventLoopTurn();
-  expect(h.settlement).not.toHaveBeenCalled();
-  successor.resolve({ status: "ok" });
-  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
-  expect(h.chunks()).toEqual(["recovered"]);
-});
+      if (method === "chat.history" && params?.limit !== 1) {
+        if (params?.cursor === "delta") {
+          return { kind: "reset" };
+        }
+        if (params?.offset === 1 || params?.cursor === "older") {
+          return { messages: snapshot.slice(0, -1) };
+        }
+        if (h.messages.length === snapshot.length) {
+          reading.resolve();
+          return history.promise;
+        }
+        return { messages: h.messages };
+      }
+      return {};
+    });
+    h.agent.handleGatewayDisconnect("closed");
+    h.agent.handleGatewayReconnect();
+    await reading.promise;
+    const late = completion("late", "a");
+    h.messages.push(late, answer("late", "recovered"));
+    const arrival = h.event("session.message", { message: late });
+    await nextEventLoopTurn();
+    history.resolve(
+      paging === "stable"
+        ? { messages: snapshot }
+        : {
+            messages: snapshot.slice(-1),
+            hasMore: true,
+            ...(paging === "reset"
+              ? { olderCursor: "older", deltaCursor: "delta" }
+              : { nextOffset: 1 }),
+          },
+    );
+    await arrival;
+    await nextEventLoopTurn();
+    expect(h.settlement).not.toHaveBeenCalled();
+    successor.resolve({ status: "ok" });
+    await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.chunks()).toEqual(["recovered"]);
+  },
+);
 
 it.each([
   { wakeArmed: false },
@@ -422,35 +441,67 @@ it("honors a stop for the original yield while waiting on the remaining child", 
   expect(h.waits).toEqual(["early"]);
 });
 
-it("delivers the missing part of a visible yield before the completed child reply", async () => {
-  const messages: unknown[] = [];
-  const h = createPromptScenario({
-    request: (method, params) => {
-      if (method === "agent.wait") {
-        return params?.runId === "resume"
-          ? { status: "ok" }
-          : {
-              status: "ok",
-              yielded: true,
-              terminalReply: { disposition: "visible", text: "Waiting for the result." },
-            };
-      }
-      return method === "chat.history" ? { messages } : {};
-    },
-  });
-  const { runId, result } = await h.active();
-  await h.chat(runId, { state: "delta", message: answer(runId, "Waiting") });
-  h.agent.handleGatewayDisconnect("closed");
-  messages.push(
-    spawn(runId, "a"),
-    answer(runId, "Waiting for the result."),
-    completion("resume", "a"),
-    answer("resume", "Final answer"),
-  );
-  h.agent.handleGatewayReconnect();
-  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-  expect(messageChunks(h.sessionUpdate)).toEqual(["Waiting", " for the result.", "Final answer"]);
-});
+it.each(["waiting", "disconnected", "interrupted"])(
+  "delivers the missing part of a visible yield when %s before child adoption",
+  async (phase) => {
+    const messages: unknown[] = [];
+    const checking = createDeferred();
+    const reset = createDeferred<Record<string, unknown>>();
+    const h = createPromptScenario({
+      request: (method, params) => {
+        if (method === "agent.wait") {
+          return params?.runId === "resume"
+            ? { status: "ok" }
+            : {
+                status: "ok",
+                yielded: true,
+                terminalReply: { disposition: "visible", text: "Waiting for the result." },
+              };
+        }
+        if (method === "chat.history" && phase === "interrupted" && messages.length === 2) {
+          if (params?.cursor === "delta") {
+            checking.resolve();
+            return reset.promise;
+          }
+          if (params?.offset === 1 || params?.cursor === "older") {
+            return { messages: messages.slice(0, 1) };
+          }
+          return {
+            messages: messages.slice(-1),
+            hasMore: true,
+            nextOffset: 1,
+            olderCursor: "older",
+            deltaCursor: "delta",
+          };
+        }
+        return method === "chat.history" ? { messages } : {};
+      },
+    });
+    const { runId, result } = await h.active();
+    await h.chat(runId, { state: "delta", message: answer(runId, "Waiting") });
+    messages.push(spawn(runId, "a"));
+    if (phase !== "disconnected") {
+      await h.chat(runId, { yielded: true });
+    }
+    h.agent.handleGatewayDisconnect("closed");
+    messages.push(answer(runId, "Waiting for the result."));
+    const receipt = completion("resume", "a");
+    if (phase === "interrupted") {
+      h.agent.handleGatewayReconnect();
+      await checking.promise;
+      messages.push(receipt, answer("resume", "Final answer"));
+      const arrival = h.event("session.message", { message: receipt });
+      await nextEventLoopTurn();
+      reset.resolve({ kind: "reset" });
+      await arrival;
+    } else {
+      messages.push(receipt, answer("resume", "Final answer"));
+      h.agent.handleGatewayReconnect();
+    }
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(messageChunks(h.sessionUpdate)).toEqual(["Waiting", " for the result.", "Final answer"]);
+  },
+);
 
 it("cancels a yielded prompt without following late session messages", async () => {
   const messages: unknown[] = [];

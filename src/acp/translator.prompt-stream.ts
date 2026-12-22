@@ -251,7 +251,7 @@ export class AcpTranslatorPromptStream {
           continue;
         }
         if (evt.event === "session.message") {
-          await pending.yieldWait(message);
+          await pending.yieldWait({ message });
         } else if (typeof runId !== "string" || pending.run.routes.get(runId) !== "reply") {
           await pending.yieldWait();
         }
@@ -1152,16 +1152,31 @@ export class AcpTranslatorPromptStream {
       void this.agentEvents.recoverPendingApprovals(pending);
       return true;
     };
-    const wait = (message?: unknown): Promise<void> =>
-      withReadLock(async () => {
+    let queued = 0;
+    let interrupted = false;
+    const wait: NonNullable<AcpPendingPrompt["yieldWait"]> = (update) => {
+      const { message, parent } = update ?? {};
+      queued++;
+      return withReadLock(async () => {
+        queued--;
         if (!active()) {
           return;
         }
-        if (message) {
-          resume(message);
+        if (message && (resume(message) || !interrupted)) {
           return;
         }
         try {
+          // A live receipt can win even when paging fails. Recover the
+          // parent's suffix before either path can clear its stream prefix.
+          if (parent?.terminalReply?.disposition === "visible") {
+            const { unavailable } = await this.emitCommittedReplyRemainder(pending, parent);
+            if (unavailable) {
+              this.log(`yielded parent update unavailable: ${unavailable}`);
+            }
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+          }
           const messages = await readYieldHistory(
             this.gateway,
             pending.sessionKey,
@@ -1178,23 +1193,19 @@ export class AcpTranslatorPromptStream {
             pending.yieldWait = undefined;
             return finishWithoutChildren?.();
           }
-          // A receipt can already be in this page. Deliver the parent's committed
-          // suffix before adopting the child clears the parent's stream prefix.
-          if (recoveredParent?.terminalReply?.disposition === "visible") {
-            const { unavailable } = await this.emitCommittedReplyRemainder(
-              pending,
-              recoveredParent,
-            );
-            if (unavailable) {
-              this.log(`yielded parent update unavailable: ${unavailable}`);
-            }
-            if (!active() || pending.disconnectContext) {
-              return;
-            }
-          }
           pending.yieldedChildren = children;
-          messages.some(resume);
+          interrupted = false;
+          if (!messages.some(resume) && message) {
+            resume(message);
+          }
         } catch (error) {
+          // A live completion can invalidate a paged read while waiting on
+          // this lock. Match confirmed children first. A new event needs a
+          // fresh snapshot only if it cannot use the confirmed receipts.
+          if (queued) {
+            interrupted = true;
+            return;
+          }
           if (active() && !pending.disconnectContext && !signal?.aborted) {
             this.log(`yield recovery failed: ${String(error)}`);
             await this.finishPrompt(pending.sessionId, pending, "end_turn", {
@@ -1203,9 +1214,10 @@ export class AcpTranslatorPromptStream {
           }
         }
       });
+    };
     pending.yieldWait = wait;
     pending.disconnectContext = undefined;
-    return wait();
+    return wait({ parent: recoveredParent });
   }
 
   private async followReplyRun(pending: AcpPendingPrompt, runId: string): Promise<void> {
@@ -1260,7 +1272,7 @@ export class AcpTranslatorPromptStream {
     if (terminal?.status === "ok") {
       if (pending.yieldWait) {
         pending.disconnectContext = undefined;
-        await pending.yieldWait();
+        await pending.yieldWait({ parent: result });
         return;
       }
       if (result.yielded === true) {
