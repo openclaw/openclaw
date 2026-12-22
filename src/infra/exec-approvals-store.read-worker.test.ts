@@ -597,3 +597,30 @@ it.each(["fulfilled", "throwing launch", "unknown"] as const)(
     }
   },
 );
+
+it("loads a persisted allowlist pattern and keeps POSIX backslash filenames distinct", async () => {
+  const { env } = fixture(true);
+  const trusted = "/home/user/bin/tool";
+  const backslashFile = String.raw`/home/user/bin\\tool`;
+  const entry = { id: "persisted-tool", pattern: trusted };
+  await updateExecApprovals({
+    update: {
+      kind: "replace",
+      file: { version: 1, agents: { main: { allowlist: [entry] } } },
+    },
+  });
+  const readCurrent = await prepareExecApprovalsCurrentRead(
+    captureOpenClawStateWorkerContext({ env }),
+  );
+  const stored = readCurrent().agents?.main?.allowlist ?? [];
+  expect(stored.map((item) => ({ id: item.id, pattern: item.pattern }))).toEqual([entry]);
+  const resolve = (targetPath: string) => ({
+    kind: "executable" as const,
+    rawExecutable: targetPath,
+    executableName: "tool",
+    resolvedPath: targetPath,
+    resolvedRealPath: targetPath,
+  });
+  expect(matchAllowlist(stored, resolve(trusted))?.id).toBe(entry.id);
+  expect(matchAllowlist(stored, resolve(backslashFile))).toBeNull();
+});
