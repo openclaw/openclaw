@@ -111,6 +111,19 @@ export async function replayAgentDeletionTerminalWrites(
   }
 }
 
+export function hasPendingAgentDeletionWorkAdmission(target: AgentWorkAdmissionTarget): boolean {
+  if (sessionWorkAdmissionClosures.size === 0) {
+    return false;
+  }
+  const agent = agentWorkAdmissionIdentity(target);
+  return [...sessionWorkAdmissionClosures].some(
+    (owner) =>
+      owner.identities.length === 0 &&
+      owner.reason instanceof AgentDeletionPendingError &&
+      matchesAgentWorkAdmission(owner.agent, agent),
+  );
+}
+
 export function assertAgentSessionWriteAdmission(
   options: OpenClawAgentDatabaseOptions,
   logicalAgentId = options.agentId,

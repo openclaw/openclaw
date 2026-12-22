@@ -17,7 +17,12 @@ import {
   registryContainsRuntimePluginIds,
 } from "../plugins/active-runtime-registry.js";
 import { hasConfiguredActivationPath } from "../plugins/gateway-startup-plugin-config.js";
+import {
+  AgentDeletionPendingError,
+  hasPendingAgentDeletionWorkAdmission,
+} from "../sessions/session-agent-work-admission.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { resolveAuthProfileDatabaseOwnerId } from "./auth-profiles/sqlite.js";
 import {
   resolveAgentRuntimePluginLoadPlan,
   resolveAgentRuntimePluginSelections,
@@ -206,6 +211,11 @@ function canTransferPluginGeneration(
   );
 }
 
+function isInputDeletionPending(input: PreparedModelRuntimeInput): boolean {
+  const agentId = input.agentId ?? resolveAuthProfileDatabaseOwnerId(input.agentDir);
+  return hasPendingAgentDeletionWorkAdmission({ agentId, env: input.env });
+}
+
 export async function refreshPreparedModelRuntimeSnapshotsNow(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
@@ -244,6 +254,9 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
       continue;
     }
     knownKeys.add(key);
+    if (isInputDeletionPending(input)) {
+      continue;
+    }
     let owner = owners.get(key);
     if (!owner && options.preservePluginGenerations && options.agentIds?.size === 1) {
       const previous = configured.get(ownerKey({ ...input, runtimePluginSelections: undefined }));
@@ -298,24 +311,44 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     )?.catalogInventory;
     return owner;
   });
-  await publishPreparedModelRuntimeOwnerBatch({
-    ownersToPublish: candidates,
-    owners,
-    agentBuildCompletions,
-    buildTimeoutMs: progress ? undefined : context.buildTimeoutMs,
-    isPublicationCurrent,
-    isBuildCurrent: isPublicationCurrent,
-    onBuildStats: options.onBuildStats,
-    retainNativeInventory: options.retainNativeInventory,
-    selectPluginGeneration: options.preservePluginGenerations
-      ? (owner) => owner.pluginGeneration
-      : undefined,
-    pluginMetadataSnapshot: options.pluginMetadataSnapshot,
-    registerEntriesAfterBuildStart: true,
-    progress,
-    acquisitionSignal: context.acquisitionSignal,
-  });
-  return candidates;
+  let remaining = candidates;
+  while (remaining.length > 0) {
+    try {
+      await publishPreparedModelRuntimeOwnerBatch({
+        ownersToPublish: remaining,
+        owners,
+        agentBuildCompletions,
+        buildTimeoutMs: progress ? undefined : context.buildTimeoutMs,
+        isPublicationCurrent,
+        isBuildCurrent: isPublicationCurrent,
+        onBuildStats: options.onBuildStats,
+        retainNativeInventory: options.retainNativeInventory,
+        selectPluginGeneration: options.preservePluginGenerations
+          ? (owner) => owner.pluginGeneration
+          : undefined,
+        pluginMetadataSnapshot: options.pluginMetadataSnapshot,
+        registerEntriesAfterBuildStart: true,
+        progress,
+        acquisitionSignal: context.acquisitionSignal,
+      });
+      if (remaining.length < candidates.length) {
+        for (const owner of remaining) {
+          owner.catalogRecovery = undefined;
+        }
+      }
+      break;
+    } catch (error) {
+      if (!(error instanceof AgentDeletionPendingError)) {
+        throw error;
+      }
+      const next = remaining.filter((owner) => !isInputDeletionPending(owner.input));
+      if (next.length === remaining.length) {
+        throw error;
+      }
+      remaining = next;
+    }
+  }
+  return remaining;
 }
 
 function createCatalogReplacementCallbacks(

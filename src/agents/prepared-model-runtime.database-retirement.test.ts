@@ -4,6 +4,11 @@ import { sleepWithAbort } from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import {
+  AgentDeletionPendingError,
+  assertAgentSessionWriteAdmission,
+} from "../sessions/session-agent-work-admission.js";
+import { closeAgentWorkAdmissions } from "../sessions/session-controller.lifecycle.js";
 import * as agentDatabase from "../state/openclaw-agent-execution.js";
 import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import {
@@ -139,4 +144,88 @@ it("applies an auth removal that retires an owner during config database prepara
     release.resolve();
     await outcome;
   }
+});
+
+it.each(["before-refresh", "during-database-prep"] as const)(
+  "skips a draining agent %s and still converges live agents",
+  async (timing) => {
+    fixture.mocks.configuredAgentIds = ["default", "draining"];
+    const cfg = {};
+    await refreshPreparedModelRuntimeSnapshots(cfg, {
+      gatewayLifecycle: true,
+      catalogMode: "static",
+    });
+    const reason = new AgentDeletionPendingError(
+      "Agent draining deletion is draining active work.",
+    );
+    let reopen: (() => void) | undefined;
+    if (timing === "before-refresh") {
+      reopen = closeAgentWorkAdmissions({ agentId: "draining", reason });
+    }
+    const preparedAgentIds: string[] = [];
+    using preparation = vi
+      .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
+      .mockImplementation(async (options) => {
+        preparedAgentIds.push(options.agentId);
+        if (timing === "during-database-prep" && options.agentId === "draining") {
+          reopen ??= closeAgentWorkAdmissions({ agentId: "draining", reason });
+        }
+        assertAgentSessionWriteAdmission(options);
+      });
+    try {
+      await expect(
+        refreshPreparedModelRuntimeSnapshots(cfg, { catalogMode: "static" }),
+      ).resolves.toBeUndefined();
+      expect(
+        getPreparedModelRuntimeSnapshot({
+          config: cfg,
+          agentId: "default",
+          agentDir: fixture.state.agentDir("default"),
+        })?.isCurrent(),
+      ).toBe(true);
+      expect(
+        getPreparedModelRuntimeSnapshot({
+          config: cfg,
+          agentId: "draining",
+          agentDir: fixture.state.agentDir("draining"),
+        }),
+      ).toBeUndefined();
+      if (timing === "before-refresh") {
+        expect(preparedAgentIds).not.toContain("draining");
+      } else {
+        expect(preparedAgentIds).toContain("draining");
+      }
+      expect(preparation).toHaveBeenCalled();
+    } finally {
+      reopen?.();
+    }
+    await refreshPreparedModelRuntimeSnapshots(cfg, { catalogMode: "static" });
+    expect(
+      getPreparedModelRuntimeSnapshot({
+        config: cfg,
+        agentId: "draining",
+        agentDir: fixture.state.agentDir("draining"),
+      })?.isCurrent(),
+    ).toBe(true);
+  },
+);
+
+it("still fails refresh on non-deletion database preparation errors", async () => {
+  fixture.mocks.configuredAgentIds = ["default", "failing"];
+  const cfg = {};
+  const failure = new Error("disk read failed");
+  using preparation = vi
+    .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
+    .mockImplementation(async (options) => {
+      if (options.agentId === "failing") {
+        throw failure;
+      }
+    });
+  await expect(
+    refreshPreparedModelRuntimeSnapshots(cfg, {
+      gatewayLifecycle: true,
+      catalogMode: "static",
+    }),
+  ).rejects.toBe(failure);
+  expect(preparation).toHaveBeenCalled();
 });
