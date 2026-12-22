@@ -7,7 +7,8 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import {
-  childAdmissionCancelled,
+  type CancellationReservation,
+  markLateAdmission,
   rejectPendingDirectChild,
 } from "./native-child-admission-checks.js";
 import {
@@ -134,14 +135,7 @@ class Monitor {
   private readonly retiredChildren = new RetiredNativeChildPaths(this.childThreadIdsByAgentPath);
   private readonly interruptModelExecution?: MonitorOptions["interruptModelExecution"];
   private readonly interruptChildAndWait?: MonitorOptions["interruptChildAndWait"];
-  private readonly cancellationReservations = new Map<
-    ParentState,
-    {
-      params: NativeDescendantCancellation;
-      accepted: boolean;
-      lateAdmission: boolean;
-    }
-  >();
+  private readonly cancellationReservations = new Map<ParentState, CancellationReservation>();
   private readonly cancellationTurnWaiters = new Map<ChildState, () => void>();
   private readonly removeNotificationHandler: () => void;
   private readonly removeCloseHandler: () => void;
@@ -1255,7 +1249,8 @@ class Monitor {
     const status = normalizeIdentifier(readString(turn, "status"));
     if (status === "interrupted") {
       this.removePendingSpawnAdmissionEvidenceForChild(childState.childThreadId);
-      this.rejectPendingDirectChild(
+      rejectPendingDirectChild(
+        this.admissionCustody,
         state,
         childState.childThreadId,
         "Codex child turn interrupted",
@@ -1273,7 +1268,8 @@ class Monitor {
       const latestTurnId = this.knownChildren.get(childState.childThreadId)?.turnId;
       if (!latestTurnId || latestTurnId === turnId) {
         this.recovery.markTerminalThread(childState.childThreadId, state.parentThreadId);
-        this.rejectPendingDirectChild(
+        rejectPendingDirectChild(
+          this.admissionCustody,
           state,
           childState.childThreadId,
           "Codex child turn completed",
@@ -1614,7 +1610,13 @@ class Monitor {
     owner?: ParentOwner,
     history = state.historyOwner,
   ): boolean {
-    return childAdmissionCancelled(this.cancellationReservations.get(state), state, owner, history);
+    const reservation = this.cancellationReservations.get(state);
+    const requestMatches = reservation?.params.acceptsRequest(owner?.requestCustody) === true;
+    const generationMatches =
+      (owner ? owner.requesterSessionId : history?.sessionId) === reservation?.params.sessionId &&
+      (owner ? owner.requesterLifecycleRevision : history?.lifecycleRevision) ===
+        reservation?.params.lifecycleRevision;
+    return markLateAdmission(reservation, owner, generationMatches && requestMatches);
   }
   private registerChildThread(
     state: ParentState,
@@ -2252,13 +2254,6 @@ class Monitor {
     }
   }
 
-  private rejectPendingDirectChild(
-    state: ParentState,
-    childThreadId: string,
-    reason: string,
-  ): void {
-    rejectPendingDirectChild(this.admissionCustody, state, childThreadId, reason);
-  }
   private updateChildThreadOwnership(
     operation: "claim" | "retain" | "release",
     childThreadId: string,

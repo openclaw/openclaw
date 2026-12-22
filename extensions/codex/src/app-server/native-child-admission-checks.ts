@@ -4,23 +4,18 @@ import type {
   ParentOwner,
   ParentState,
 } from "./native-subagent-monitor-types.js";
-export function childAdmissionCancelled(
-  reservation:
-    | { params: NativeDescendantCancellation; accepted: boolean; lateAdmission: boolean }
-    | undefined,
-  state: ParentState,
-  owner?: ParentOwner,
-  history = state.historyOwner,
+export type CancellationReservation = {
+  params: NativeDescendantCancellation;
+  accepted: boolean;
+  lateAdmission: boolean;
+};
+
+export function markLateAdmission(
+  reservation: CancellationReservation | undefined,
+  owner: ParentOwner | undefined,
+  matchesReservation: boolean,
 ): boolean {
-  const requestMatches = reservation?.params.acceptsRequest(owner?.requestCustody) === true;
-  const generationMatches =
-    (owner ? owner.requesterSessionId : history?.sessionId) === reservation?.params.sessionId &&
-    (owner ? owner.requesterLifecycleRevision : history?.lifecycleRevision) ===
-      reservation?.params.lifecycleRevision;
-  if (
-    owner?.descendantsCancelled ||
-    (reservation?.accepted && generationMatches && requestMatches)
-  ) {
+  if (owner?.descendantsCancelled || (reservation?.accepted && matchesReservation)) {
     if (reservation) {
       reservation.lateAdmission = true;
     }
