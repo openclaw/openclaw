@@ -1,11 +1,17 @@
 import type { SessionCatalogSession } from "../../../packages/gateway-protocol/src/index.ts";
+import { t } from "../i18n/index.ts";
+import { formatRelativeTimestamp } from "../lib/format.ts";
 import type { CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import {
   groupCatalogSessionsByPerson,
   groupCatalogSessionsByProject,
 } from "../lib/sessions/catalog-session-groups.ts";
-import { projectSidebarSessionReference } from "./app-sidebar-agent-session-rows.ts";
+import {
+  projectSidebarSessionReference,
+  type SidebarReferenceMemo,
+} from "./app-sidebar-agent-session-rows.ts";
+import { sidebarRouteBelow } from "./app-sidebar-route-selection.ts";
 import type {
   CatalogBackingSessionDisplay,
   SidebarSessionCatalog,
@@ -13,8 +19,24 @@ import type {
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { sidebarCatalogLiveRows } from "./app-sidebar-session-snooze-visibility.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarProjectionHost } from "./sidebar-projection-memo.ts";
+
+export function formatSidebarTimestamp(timestampMs: number | null | undefined): string {
+  const now = Date.now();
+  if (
+    timestampMs != null &&
+    Number.isFinite(timestampMs) &&
+    timestampMs <= now &&
+    now - timestampMs < 60_000
+  ) {
+    return t("common.now");
+  }
+  return formatRelativeTimestamp(timestampMs, {
+    fallback: "",
+    suffix: timestampMs != null && timestampMs > now,
+  });
+}
 
 export type SidebarCatalogRuntime = {
   memoizedSidebarCatalogRows: typeof memoizedSidebarCatalogRows;
@@ -41,7 +63,6 @@ export function createCatalogSessionRowRef(
     nativeSessionKey: string | undefined;
   },
 ): NonNullable<CatalogBackingSessionDisplay["rowRef"]> {
-  // Menu focus lives outside the row while its replacement mounts.
   let restoreReleasedMenuFocus = false;
   return (element, controls, previousFocus) => {
     const row = readRow();
@@ -84,7 +105,6 @@ export function createCatalogSessionRowRef(
     }
     return () => {
       stop();
-      // Releasing an adopted row must also release its native menu and trigger.
       if (mountedSessionKey && host.sidebarMenus.sessionMenu?.session.key === mountedSessionKey) {
         restoreReleasedMenuFocus = true;
         host.sidebarMenus.closeSessionMenu();
@@ -93,7 +113,6 @@ export function createCatalogSessionRowRef(
   };
 }
 
-/** Converted entries share one prepared tree map across disclosure, rendering and activity. */
 export function memoizedSidebarCatalogRows(
   memo: SidebarProjectionMemo<ReadonlyMap<string, SidebarRecentSession>>,
   host: SidebarProjectionHost,
@@ -119,6 +138,13 @@ export function memoizedSidebarCatalogRows(
         }
       }
       const projected = new Map<string, SidebarRecentSession>();
+      if (adopted.size === 0) {
+        return projected;
+      }
+      // Share the current agent's visibility and child index only within this projection.
+      // A later projection can have new filters even when the roster is unchanged.
+      const referenceMemo: SidebarReferenceMemo | undefined =
+        adopted.size > 1 ? new SidebarProjectionMemo() : undefined;
       for (const row of sidebarCatalogLiveRows(host.sessionData)) {
         if (adopted.has(row.key) && !projected.has(row.key)) {
           projected.set(
@@ -128,6 +154,7 @@ export function memoizedSidebarCatalogRows(
               row,
               agentId: host.sessionNavigationAgentId(row),
               navigationState,
+              referenceMemo,
               resolveAttention: host.resolveSessionAttention,
               involvingMe: host.sessionInvolvingMeFilterActive,
               ownerId: host.sessionOwnerFilterId,
@@ -151,7 +178,6 @@ export function catalogSessionGroups(
       : null;
 }
 
-/** The lazy placement owner reveals every boundary once per native navigation epoch. */
 export function revealSidebarCatalogSelection(
   host: SidebarProjectionHost &
     Pick<SessionListHost, "toggleSection" | "setVisibleSessionLimit"> & {
@@ -161,7 +187,7 @@ export function revealSidebarCatalogSelection(
 ) {
   const disclosure = host.sessionProjection.children;
   const row = host.catalogSessionRows().get(disclosure.selectedRootKey ?? "");
-  if (!row?.containsActiveDescendant) {
+  if (!row || !sidebarRouteBelow(row, host.sidebarRouteSelection())) {
     return;
   }
   const revealSection = (id: string) => {

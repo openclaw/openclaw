@@ -1,18 +1,3 @@
-/**
- * Synthetic policy-mutation receipt capture and native MessagePort delivery.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/exec-approvals-receipt-measure.ts \
- *   --arm base --iterations 5000
- * Repeat with --arm candidate, alternating AB/BA; measure allocation separately
- * with --allocation. Setup captures an actual mutation-owner receipt for 200
- * synthetic allowlist rows. Base reconstructs the previous independent file copy;
- * candidate shares that same committed postimage. Both preserve all policy data.
- * Measured CPU/allocation includes production receipt capture plus MessagePort
- * send/receive in one isolate; SQL, setup, and authority admission are excluded.
- * This is a mutation-receipt benchmark, not authorization-usage or Gateway load.
- * --workload usage measures ordinary authorization replies separately using the
- * 40-agent/20-rule census fixture. Base includes the old raw/hash/path snapshot;
- * candidate includes only its consumed file. Its commit receipt stays unchanged.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { Session, type HeapProfiler } from "node:inspector/promises";
@@ -92,7 +77,6 @@ try {
   };
   const wait = Atomics.wait;
   try {
-    // Setup only: service the synthetic host's admission while its local writer waits.
     Atomics.wait = () => {
       owner.service();
       return "ok";
@@ -144,7 +128,7 @@ try {
       );
       assert(result[0]?.ok);
       const snapshot = snapshotFromExecApprovalsDatabase(database.db);
-      assert.deepEqual(result[0].file, snapshot.file);
+      assert.deepEqual(result, [{ ok: true }]);
       ordinaryReply = values.arm === "base" ? [{ ok: true, snapshot }] : result;
     }
     owner.service();

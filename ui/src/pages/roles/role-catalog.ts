@@ -1,5 +1,3 @@
-// Plain owner logic for the Roles settings page: reads gateway.roles from a config snapshot and
-// turns one role change into a config.patch request. The Gateway validates and owns the result.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../../../src/shared/participation-tools.js";
 
@@ -22,7 +20,7 @@ export type RoleDefinition = {
   [key: string]: unknown;
 };
 
-export type RoleCatalog = {
+type RoleCatalog = {
   defaultRole: string | null;
   githubMappings: Readonly<Record<string, string>>;
   roles: readonly { name: string; definition: RoleDefinition }[];
@@ -68,25 +66,78 @@ export function isValidRoleName(name: string): boolean {
   return ROLE_NAME.test(name);
 }
 
+export function personalRole(
+  catalog: Pick<RoleCatalog, "defaultRole" | "githubMappings" | "roles">,
+  profiles: readonly { id: string; role?: string; effectiveRole?: string; roleSource?: string }[],
+  personId: string,
+): string | null {
+  const person = profiles.find((profile) => profile.id === personId);
+  const role = person?.effectiveRole;
+  if (
+    !role ||
+    person.roleSource !== "assigned" ||
+    person.role !== role ||
+    catalog.defaultRole === role ||
+    !catalog.roles.some((entry) => entry.name === role) ||
+    Object.values(catalog.githubMappings).includes(role)
+  ) {
+    return null;
+  }
+  return profiles.some(
+    (profile) =>
+      profile.id !== personId && (profile.effectiveRole === role || profile.role === role),
+  )
+    ? null
+    : role;
+}
+
+export function personalRoleName(role: string, person: string): string {
+  const slug = person
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  const name = (role + "-" + (slug || "copy")).slice(0, 64).replace(/-+$/u, "");
+  return isValidRoleName(name) ? name : role + "-copy";
+}
+
 export function isAdminRole(definition: RoleDefinition): boolean {
   return definition.scopes.includes(ADMIN_SCOPE);
 }
 
-/** Effective participant tools: the explicit list, or every default plus any additions. */
 export function participantTools(definition: RoleDefinition): readonly string[] {
   const { invitedTools, invitedAlsoAllow } = definition.sessions;
   return invitedTools ?? [...new Set([...DEFAULT_PARTICIPANT_TOOLS, ...(invitedAlsoAllow ?? [])])];
 }
 
-/** Drops fields the Gateway would reject for the chosen session access. */
+export function withParticipantTools(
+  definition: RoleDefinition,
+  tools: readonly string[],
+): RoleDefinition {
+  const copy = structuredClone(definition);
+  const { sessions } = copy;
+  if (sessions.invitedTools) {
+    sessions.invitedTools = [...new Set([...sessions.invitedTools, ...tools])];
+    return copy;
+  }
+  const current = participantTools(definition);
+  const added = tools.filter((tool) => !current.includes(tool));
+  if (added.length) {
+    sessions.invitedAlsoAllow = [...new Set([...(sessions.invitedAlsoAllow ?? []), ...added])];
+  }
+  return copy;
+}
+
+export function acceptsInvitations(others: SessionsOthers): boolean {
+  return others === "invited" || others === "view" || others === "suggest";
+}
+
 export function normalizeRoleDefinition(definition: RoleDefinition): RoleDefinition {
   const sessions = { ...definition.sessions };
-  if (sessions.others !== "invited") {
+  if (!acceptsInvitations(sessions.others)) {
     delete sessions.maxInvitedAccess;
-    delete sessions.invitedPermission;
-    delete sessions.invitedTools;
-    delete sessions.invitedAlsoAllow;
-  } else if (sessions.maxInvitedAccess !== "send") {
+  }
+  if (sessions.maxInvitedAccess !== "send") {
     delete sessions.invitedPermission;
     delete sessions.invitedTools;
     delete sessions.invitedAlsoAllow;
@@ -94,9 +145,8 @@ export function normalizeRoleDefinition(definition: RoleDefinition): RoleDefinit
   return { ...definition, sessions };
 }
 
-export type RoleIssue = "noAgents" | "noScopes";
+type RoleIssue = "noAgents" | "noScopes";
 
-/** Problems that would leave people with the role unable to connect or work. */
 export function roleIssues(definition: RoleDefinition): RoleIssue[] {
   const issues: RoleIssue[] = [];
   if (Array.isArray(definition.agents) && definition.agents.length === 0) {
@@ -132,7 +182,6 @@ export function sameDefinition(
   return stable(a) === stable(b);
 }
 
-/** A merge patch only removes keys it names as null. */
 function withRemovals(before: Record<string, unknown>, after: Record<string, unknown>) {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(after)) {
@@ -161,10 +210,6 @@ function definitionPath(name: string) {
   return "gateway.roles.definitions." + name;
 }
 
-/**
- * Saves an edited role. The editor's loaded definition must still match the base config, so a
- * concurrent change is reported instead of overwritten.
- */
 export function buildRoleEdit(
   base: Readonly<Record<string, unknown>>,
   name: string,
@@ -184,7 +229,6 @@ export function buildRoleEdit(
   }
   return {
     patch: { gateway: { roles: { definitions: { [name]: withRemovals(current, definition) } } } },
-    // Arrays that shrink, turn into "*" or disappear all count as intentional replacements.
     replacePaths: [
       ...new Set([
         ...arrayPaths(definitionPath(name), current),
@@ -215,7 +259,6 @@ export function buildRoleCreate(
   };
 }
 
-/** Removes a role and points its GitHub mappings at the replacement in the same write. */
 export function buildRoleDelete(
   base: Readonly<Record<string, unknown>>,
   name: string,
@@ -278,10 +321,6 @@ const PRESETS: Record<RolePreset, RoleDefinition> = {
   blank: { sessions: { others: "none" }, agents: "*", scopes: ["operator.sessions.read"] },
 };
 
-/**
- * The role administrators keep when roles turn on for everyone: an existing admin role
- * (preferring one named "admin"), or the first free built-in name to create one under.
- */
 export function planAdminRole(
   catalog: Pick<RoleCatalog, "roles">,
 ): { name: string; create: boolean } | null {
@@ -300,7 +339,6 @@ export function presetDefinition(preset: RolePreset): RoleDefinition {
   return structuredClone(PRESETS[preset]);
 }
 
-/** Profiles grouped by the role they currently resolve to. */
 export function profilesByRole<T extends { effectiveRole?: string }>(profiles: readonly T[]) {
   const grouped = new Map<string, T[]>();
   for (const profile of profiles) {

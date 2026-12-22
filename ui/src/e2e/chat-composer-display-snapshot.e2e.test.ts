@@ -47,6 +47,16 @@ suite.define(() => {
           authMethod: "trusted-proxy",
           authMode: "trusted-proxy",
           deferredMethods: ["connect", "sessions.describe", "sessions.list", "agents.list"],
+          methodResponses: {
+            "talk.catalog": {
+              modes: [],
+              transports: [],
+              brains: [],
+              speech: { providers: [] },
+              transcription: { providers: [] },
+              realtime: { ready: false, providers: [] },
+            },
+          },
           agentModel: "openai/reasoning-example",
           sessions: [cached],
           historyMessages: [{ role: "assistant", content: text }],
@@ -230,7 +240,6 @@ suite.define(() => {
           await control.press("Enter");
           await control.press("Space");
         }
-        // The Environment disclosure is open; only the composer pickers must stay closed.
         expect(await pane.locator(".agent-chat__input details[open], :popover-open").count()).toBe(
           0,
         );

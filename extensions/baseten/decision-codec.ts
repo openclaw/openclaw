@@ -72,7 +72,6 @@ export function decodeBasetenDecisionResult(
       return invalid;
     }
   }
-  // Baseten exposes the served model and token usage, without other native accounting fields.
   const result = decodeSystemOneResponse(batch, {
     model: payload.model,
     answers: payload.answers,

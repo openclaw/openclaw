@@ -31,7 +31,6 @@ export function resolveGitHubForkParent(value: unknown): GitHubRepositoryRef | u
   return owner && repo ? { owner, repo } : undefined;
 }
 
-/** Projects GitHub's repository response into the canonical push/head/base relationship. */
 export function resolveGitHubRepositoryTarget(
   value: unknown,
   push: GitHubRepositoryRef,

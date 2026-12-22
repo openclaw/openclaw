@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-/** Retain the declaration owners when runtime imports target generated/physical CJS. */
 export function writeStandaloneSourceDeclarations({
   sourceRoot,
   moduleAliases,
@@ -21,7 +20,6 @@ export function writeStandaloneSourceDeclarations({
   const manifestPath = require.resolve("@types/ws/package.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   const declaration = path.resolve(path.dirname(manifestPath), manifest.exports["."].types.import);
-  // Runtime aliases are CJS, but source callers use ws's ESM constructor identity.
   fs.writeFileSync(
     ws.replace(/\.js$/, ".d.ts"),
     `import type * as WS from ${JSON.stringify(declaration)} with { "resolution-mode": "import" };

@@ -28,7 +28,6 @@ export type ReplyMediaFailureCode =
   | "delivery-failed"
   | "invalid-reference";
 
-/** Adds the BTW question banner for channels that only accept plain text bodies. */
 export function formatBtwTextForExternalDelivery(payload: ReplyPayload): string | undefined {
   const text = normalizeOptionalString(payload.text);
   if (!text) {
@@ -53,7 +52,6 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
   return payload.isReasoning === true;
 }
 
-/** Producer-owned outcome for one attachment that could not be delivered. */
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
   kind: "image" | "audio" | "video" | "document";
@@ -72,8 +70,6 @@ export function readAskUserQuestionId(
   return typeof questionId === "string" && questionId ? questionId : undefined;
 }
 
-// Private device-pair -> Gateway live-display envelope key. Do not re-export
-// through Plugin SDK; this is not a third-party plugin contract.
 const PAIRING_QR_REPLY_CHANNEL_DATA_KEY = "openclawPairingQr";
 
 type PairingQrReplyChannelData = {
@@ -99,7 +95,6 @@ export function isFastModeAutoProgressPayload(payload: Pick<ReplyPayload, "chann
   return payload.channelData?.openclawProgressKind === FAST_MODE_AUTO_PROGRESS_KIND;
 }
 
-/** Reply policy facts that provider adapters use to resolve the final transport route. */
 export type ReplyDeliveryContext = {
   chatType?: "direct" | "group" | "channel" | null;
   replyToMode: ReplyToMode;
@@ -120,7 +115,6 @@ function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): strin
     .join("\n");
 }
 
-/** Appends one named, actionable fallback receipt per failed attachment. */
 export function appendReplyMediaFailures(
   text: string | undefined,
   failures: readonly ReplyMediaFailure[],
@@ -132,7 +126,6 @@ export function appendReplyMediaFailures(
   return text?.trim() ? `${text}\n${receipt}` : receipt;
 }
 
-/** Removes producer-authored fallback receipts when structured display cards supersede them. */
 export function stripReplyMediaFailureFallback(
   text: string | undefined,
   failures: readonly ReplyMediaFailure[],
@@ -162,7 +155,6 @@ export function shouldKeepPayloadDuringSilentTurn(payload: ReplyPayload): boolea
   );
 }
 
-/** Returns normalized TTS supplement metadata only when the payload has media to carry it. */
 export function getReplyPayloadTtsSupplement(
   payload: Pick<ReplyPayload, "mediaUrl" | "mediaUrls" | "ttsSupplement">,
 ): ReplyPayloadTtsSupplement | undefined {
@@ -184,7 +176,6 @@ export function isReplyPayloadTtsSupplement(
   return Boolean(getReplyPayloadTtsSupplement(payload));
 }
 
-/** Marks a reply payload as supplemental TTS media while preserving the original shape. */
 export function markReplyPayloadAsTtsSupplement<T extends ReplyPayload>(
   payload: T,
   spokenText: string = payload.spokenText ?? payload.text ?? "",
@@ -206,7 +197,6 @@ export function markReplyPayloadAsTtsSupplement<T extends ReplyPayload>(
   };
 }
 
-/** Removes visible-only fields from a payload that should be delivered as TTS supplement media. */
 export function buildTtsSupplementMediaPayload(payload: ReplyPayload): ReplyPayload {
   const supplement = getReplyPayloadTtsSupplement(payload);
   if (!supplement) {
@@ -226,10 +216,8 @@ export function buildTtsSupplementMediaPayload(payload: ReplyPayload): ReplyPayl
   });
 }
 
-/** WeakMap-backed metadata attached to payload objects without changing wire shape. */
 export type SessionWriterDeliveryAuthority = {
   agentId?: string;
-  /** Current facts from the original actor or its receipt-backed delivery preparation. */
   readCurrentSession?: () =>
     | {
         sessionId: string;
@@ -244,71 +232,51 @@ export type SessionWriterDeliveryAuthority = {
   storePath?: string;
 };
 
+export type ReplyInputLane = {
+  release: () => void;
+  retainDelivery: (error: unknown) => boolean;
+  releaseDedupe?: () => void;
+  adoptionFailure?: { error: unknown };
+};
+
 export type ReplyPayloadMetadata = {
-  /** Raw parsing classified the text as silent before removing its control token. */
+  providerNoticeRendered?: true;
   silentReply?: true;
-  /** The model failed after a committed recovery compaction in the same turn. */
   postCompactionModelFailure?: true;
   assistantMessageIndex?: number;
-  /** Shares the occurrence receipt so deferred delivery observes its eventual commit. */
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
-  /** First index of this block's physical assistant message; each content item advances the index. */
   assistantMessageStartIndex?: number;
-  /** Answer to a preceding user input in the same run. */
   precedingInputAnswer?: true;
-  /** Visible source represented by this block, excluding synthetic chunk wrappers. */
   blockSourceText?: string;
-  /** UTF-16 source range represented by this block within one assistant message. */
   blockSourceRange?: readonly [start: number, end: number];
-  /** An authored line break continues an already accepted source text block. */
   streamedSourceBoundary?: true;
-  /** Live source receipts retained until final text recovery settles. */
   blockReplySources?: readonly BlockReplySource[];
-  /** Persisted assistant speech facts; never serialized into channel payloads. */
   tts?: AssistantDeliveryTtsFacts;
-  /** The streaming cleaner already classified directive syntax with preceding code context. */
   ttsDirectivesParsed?: true;
-  /** Structured message-tool speech is an explicit request, independent of auto-TTS mode. */
   ttsExplicit?: true;
-  /** Original runtime MEDIA references used to identify the persisted assistant row. */
+  ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
-  /** Original references associated with each successfully normalized media URL. */
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
-  /** A delivery modifier selected the current payload media for this operation. */
+  imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
-  /** Ordered per-source failures retained until transcript/display projection. */
   assistantMediaFailures?: ReplyMediaFailure[];
-  /** The runtime owns the transcript decision for this assistant payload. */
+  assistantMediaFailureSources?: ReadonlyMap<ReplyMediaFailure, string>;
   assistantTranscriptOwned?: boolean;
-  /** The local source observer confirmed this model reply in committed chat history. */
   localTranscriptDeliveryConfirmed?: true;
-  /** Exact decoration added by normalization, not model-authored text. */
   responsePrefix?: string;
-  /** Exact usage footer appended by the host. */
   responseUsageLine?: string;
-  /** Exact channel/account transform owner that already accepted this payload. */
   channelReplyTransformOwner?: object;
-  /** Exact dispatcher that already ran its full normalization before side effects. */
   replyDispatcherNormalizationOwner?: object;
-  /** The command owner produced this terminal reply without starting an agent run. */
   commandReply?: true;
-  /** Inline acknowledgements accompany a model turn and do not own another command input. */
   inlineCommandReply?: true;
-  /** A status or fast approval exchange belongs in history, not model context. */
   contextFreeCommand?: true;
-  /** Host-owned acknowledgement after this final payload is confirmed delivered. */
+  queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
-  /** Exact key for replacing a runtime-owned assistant row after media materialization. */
   assistantTranscriptIdempotencyKey?: string;
-  /** Original session-writer claim that must still hold at final delivery. */
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
-  /** Opaque owner for one final-delivery transcript capture on a shared dispatcher. */
   finalDeliveryCapture?: object;
-  /** One host-visible status gates a child-completion wake for this exact turn. */
   continuationStatus?: true;
-  /** One-shot transfer of an identified ongoing progress surface to its core task owner. */
   progressContinuation?: ProgressContinuationCapability;
-  /** Exact persisted delivery owner; WeakMap-only and never serialized. */
   pendingFinalDeliveryCompletion?: {
     commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
     agentId?: string;
@@ -319,69 +287,45 @@ export type ReplyPayloadMetadata = {
     sessionKey: string;
     storePath: string;
   };
-  /** The final-dispatch owner joins cleanup to the core dispatcher's settled receipt. */
   pendingFinalDeliveryCleanup?: { preserveActivity?: boolean };
-  /** Explicit quote identity; false retains a producer-selected implicit reply target. */
   replyToIdExplicit?: boolean;
-  /** The host's single-use reply policy already consumed its target. */
   replyTargetSuppressed?: true;
-  /** Canonical reply policy used by both message-tool dedupe and final delivery routing. */
   replyDelivery?: ReplyDeliveryContext;
-  /** Route identity that produced replyDelivery, used to reject stale cross-route policy. */
   replyDeliverySource?: {
     channel: string;
     accountId?: string;
   };
-  /**
-   * Internal OpenClaw notices and host-owned artifacts are not assistant source
-   * replies. Dispatch may deliver them even when normal assistant source replies
-   * are message-tool-only; sendPolicy deny still wins.
-   */
   deliverDespiteSourceReplySuppression?: boolean;
-  /** An independently delivered message does not complete the active turn's answer. */
   independentDeliveryIntentId?: string;
-  /** Explicit progress/final marker retained from the source-reply owner. */
   sourceReplyFinal?: boolean;
-  /**
-   * A message-tool reply to the active internal UI source. The final payload is
-   * the live delivery vehicle unless transcriptOwner identifies an already
-   * committed reply delivered through session.message/history. The mirror
-   * makes replies durable without turning the internal UI into an outbound channel.
-   */
   sourceReplyTranscriptMirror?: {
     sessionKey: string;
     agentId?: string;
     expectedSessionId?: string;
-    /** Delivery stays live, but neither side may be appended to a transcript. */
     transcriptWriteBlocked?: boolean;
-    /** The visible reply already owns its durable transcript row. */
     transcriptOwner?: boolean;
     text?: string;
     mediaUrls?: string[];
     idempotencyKey?: string;
   };
   beforeAgentRunBlocked?: boolean;
-  /** Payload preparation generated this provider error; it is not an authored answer. */
   terminalProviderError?: true;
-  /** Model fallback uses observed failure facts, never the displayed wording. */
+  runFailureReply?: true;
+  genericRunFailure?: true;
+  rewrittenFailure?: { runId: string; originalText?: string };
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };
-  /** The warning owner observed this tool failure; presentation text is not evidence. */
   toolErrorWarning?: { toolName: string };
-  /** Warning synthesized from an observed tool error after the run produced assistant output. */
   nonTerminalToolErrorWarning?: boolean;
-  /** Host label or status about the run (truncation, restart, compaction); not the answer. */
   hostNotice?: true;
-  /** The channel notice has a canonical model-fallback transcript event in the Control UI. */
   modelFallbackNotice?: true;
-  /** Runtime queue decision; successful acceptance can use a client's queue presentation. */
-  queueAdmissionNotice?: true | "queued";
+  queueAdmissionNotice?: true | "queued" | "stuck";
 };
 
-// Source Gateways and native plugin SDK chunks must share the same payload identity.
 const replyPayloadMetadata = resolveGlobalSingleton(
   Symbol.for("openclaw.replyPayloadMetadata"),
   () => new WeakMap<object, ReplyPayloadMetadata>(),
@@ -400,6 +344,12 @@ export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata |
   return replyPayloadMetadata.get(payload);
 }
 
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
+}
+
 export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
   return Boolean(
     getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
@@ -408,13 +358,11 @@ export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
   );
 }
 
-/** Remove only recorded normalization decoration when appending a preview chunk. */
 export function stripReplyPayloadResponsePrefix(payload: object, text: string): string {
   const prefix = getReplyPayloadMetadata(payload)?.responsePrefix;
   return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
 
-/** Records attachment failures after the ones the payload already carries. */
 export function addReplyPayloadMediaFailures<T extends object>(
   payload: T,
   failures: readonly ReplyMediaFailure[] | undefined,
@@ -430,14 +378,12 @@ export function addReplyPayloadMediaFailures<T extends object>(
   });
 }
 
-/** Exact source occurrence represented by one emitted block reply. */
 export type ReplyPayloadSourceOccurrence = {
   assistantMessageIndex: number;
   sourceText: string;
   sourceRange: readonly [start: number, end: number];
 };
 
-/** Reads a complete, internally consistent source occurrence from reply metadata. */
 export function readReplyPayloadSourceOccurrence(
   payload: object,
 ): ReplyPayloadSourceOccurrence | undefined {
@@ -471,7 +417,6 @@ export function readReplyPayloadSourceOccurrence(
   };
 }
 
-/** Explicit speech remains content while the payload waits for TTS admission. */
 export function hasReplyPayloadSpeechContent(payload: object): boolean {
   return Boolean(readNonBlankString(getReplyPayloadMetadata(payload)?.tts?.text));
 }
@@ -480,7 +425,6 @@ export function isReplyPayloadTargetSuppressed(payload: object): boolean {
   return getReplyPayloadMetadata(payload)?.replyTargetSuppressed === true;
 }
 
-/** Keep derived reply fields consistent with the host's recorded target decision. */
 export function applyReplyPayloadTargetPolicy(payload: ReplyPayload): ReplyPayload {
   if (!isReplyPayloadTargetSuppressed(payload)) {
     return payload;
@@ -493,7 +437,6 @@ export function applyReplyPayloadTargetPolicy(payload: ReplyPayload): ReplyPaylo
   });
 }
 
-/** Revalidates an authority-bearing payload against a freshly loaded session row. */
 export function isReplyPayloadSessionWriterDeliveryAuthorized(
   payload: object,
   entry:
@@ -529,7 +472,6 @@ export function copyReplyPayloadMetadata<T extends object>(source: object, paylo
 
 export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): ReplyPayload[] {
   return payloads.flatMap((payload) => {
-    // Silence belongs to the last input; an earlier steered input keeps its answer.
     if (payload.isError || getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
       return [payload];
     }
@@ -540,7 +482,6 @@ export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): Re
   });
 }
 
-/** Structured no_change suppresses unsent content; ordinary silence retains its media contract. */
 export function selectAutomationReplyPayloads(
   payloads: ReplyPayload[],
   noChange: boolean,
@@ -553,7 +494,13 @@ export function selectAutomationReplyPayloads(
       : payloads;
 }
 
-/** Marks a host-owned payload as deliverable even when normal source replies are suppressed. */
+/** Queue status shown while the input waits; never part of the later answer. */
+export function isQueueStatusNotice(
+  notice: ReplyPayloadMetadata["queueAdmissionNotice"],
+): notice is "queued" | "stuck" {
+  return notice === "queued" || notice === "stuck";
+}
+
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
@@ -577,7 +524,6 @@ export function markCommandReplyForDelivery(
   return markPayload(reply);
 }
 
-/** Returns true only when a command owner produced every payload in a non-empty reply. */
 export function isCommandReplyForDelivery(
   reply: ReplyPayload | ReplyPayload[] | undefined,
 ): boolean {
@@ -588,14 +534,12 @@ export function isCommandReplyForDelivery(
   );
 }
 
-/** Returns true for internal status/notice payloads, not assistant answer content. */
 export function isReplyPayloadStatusNotice(
   payload: Pick<ReplyPayload, "isCompactionNotice" | "isFallbackNotice" | "isStatusNotice">,
 ): boolean {
   return Boolean(payload.isCompactionNotice || payload.isFallbackNotice || payload.isStatusNotice);
 }
 
-/** Host-generated errors, warnings, status lines and run labels; never the model's answer. */
 export function isHostNoticePayload(payload: ReplyPayload): boolean {
   return (
     payload.isError === true ||
@@ -604,15 +548,15 @@ export function isHostNoticePayload(payload: ReplyPayload): boolean {
   );
 }
 
-/** Classifies terminal vs. supplemental reply lanes, not content, sendability, or authority. */
 export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {
+  const metadata = getReplyPayloadMetadata(payload);
   const supplement = getReplyPayloadTtsSupplement(payload);
   return (
-    getReplyPayloadMetadata(payload)?.independentDeliveryIntentId === undefined &&
+    metadata?.independentDeliveryIntentId === undefined &&
+    metadata?.sourceReplyFinal !== false &&
     payload.isReasoning !== true &&
     payload.isCommentary !== true &&
-    (!isReplyPayloadStatusNotice(payload) ||
-      getReplyPayloadMetadata(payload)?.commandReply === true) &&
+    (!isReplyPayloadStatusNotice(payload) || metadata?.commandReply === true) &&
     (!supplement ||
       (supplement.visibleTextAlreadyDelivered !== true &&
         Boolean(readNonBlankString(payload.text))))

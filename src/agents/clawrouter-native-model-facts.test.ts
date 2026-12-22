@@ -37,8 +37,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Real ClawRouter catalog, model registry, provider runtime hooks, and runtime decisions.
-// The native side resolves the same model ids through the bundled first-party catalogs.
 it("resolves routed GPT and Claude models with the native runtime decisions", async () => {
   const { default: clawrouter } = await loadBundledPluginFacade<{
     default: Parameters<typeof registerSingleProviderPlugin>[0];
@@ -59,7 +57,6 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
       });
     });
     const credential = "synthetic-clawrouter-native-facts-key";
-    // Typical ClawRouter-only setup: a key, the default router origin, no authored routes.
     const cfg = {
       models: { providers: { clawrouter: { apiKey: credential } } },
     } as unknown as OpenClawConfig;
@@ -80,7 +77,6 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
     if (!catalog || !("provider" in catalog) || !catalog.provider) {
       throw new Error("Expected a discovered ClawRouter provider");
     }
-    // Prepared runtimes pin the bundled manifests, including disabled first-party plugins.
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: ["openai", "anthropic", "clawrouter"].map((pluginId) => {
         const loaded = loadPluginManifest(join(process.cwd(), "extensions", pluginId));
@@ -162,7 +158,6 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
         await decisions(nativeProvider, upstream),
       );
     }
-    // Pin the oracle: preferred tiers engage default Code Mode; capable Haiku 4.5 does not.
     expect(await decisions("clawrouter", "openai/gpt-6.1-sol")).toMatchObject({
       codeModeEngaged: true,
       supportsTemperature: false,
@@ -175,7 +170,6 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
       codeModeEngaged: false,
       image: { maxSidePx: 1568 },
     });
-    // Unknown ids keep generic defaults instead of borrowing a sibling's facts.
     for (const unknown of ["openai/gpt-6-unknown", "anthropic/claude-opus-6"]) {
       expect(await decisions("clawrouter", unknown)).toEqual({
         codeModeEngaged: false,
@@ -183,7 +177,6 @@ it("resolves routed GPT and Claude models with the native runtime decisions", as
         image: {},
       });
     }
-    // Every routed decision reused the one key-scoped catalog response.
     expect(new Set(catalogRequests)).toEqual(
       new Set(["https://clawrouter.openclaw.ai/v1/catalog"]),
     );
@@ -432,7 +425,6 @@ it("uses Vercel's granted native Messages SDK route for catalog, replay and stre
     expect(answer).toMatchObject({ tool_use_id: use?.id, content: "synthetic record" });
     expect(JSON.stringify(bodies[0])).not.toContain("clawrouterRoute");
 
-    // Missing router auth never acquires either ambient upstream credential.
     expect((await (await stream(model, context, {})).result()).stopReason).toBe("error");
     expect(requests).toHaveLength(1);
     reject = true;
@@ -441,7 +433,6 @@ it("uses Vercel's granted native Messages SDK route for catalog, replay and stre
     );
     expect(requests).toHaveLength(2);
 
-    // Keep the valid Chat offer: denial must not silently switch this native model to Chat.
     const denied = [
       { ...row, allowed: false },
       { ...row, offers: [row.offers[1]] },
@@ -495,7 +486,6 @@ it("uses Vercel's granted native Messages SDK route for catalog, replay and stre
   });
 });
 
-// Exercise the runner's actual model-switch cleanup and the actual Chat serializer.
 it("replays prior-provider tool history with the same strict9 IDs as native Mistral", async () => {
   await withOpenClawTestState({ label: "clawrouter-mistral-replay" }, async (state) => {
     const entry = await loadBundledPluginFacade<{

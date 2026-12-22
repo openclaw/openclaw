@@ -96,7 +96,6 @@ export type SessionMenuActionsState = {
   splitAllowed: boolean;
 };
 
-/** Canonical single-session actions shared by sidebar and chat-header menus. */
 export class SessionMenuActions {
   private readonly context = useOptionalApplication();
   private readonly gateway = this.context ? projectGateway(this.context.gateway) : undefined;
@@ -135,7 +134,7 @@ export class SessionMenuActions {
   readonly loadOwners = () => {
     this.advanced.open();
     if (this.readState().selectionCount === 1) {
-      this.ownerMenu.load();
+      this.ownerMenu.open();
     }
   };
 
@@ -169,9 +168,7 @@ export class SessionMenuActions {
         return batch || !canToggleSessionPin(session);
       case "snooze":
       case "wake":
-        return (
-          !state.snoozeAllowed || this.actionExtraDisabled("toggle-pin") || !state.archiveAllowed
-        );
+        return batch || session.archived || !state.snoozeAllowed || !state.archiveAllowed;
       case "toggle-involving-me":
         return (
           !this.involvementAvailable ||
@@ -210,7 +207,6 @@ export class SessionMenuActions {
     if (this.actionDisabled(action.kind, this.actionExtraDisabled(action.kind))) {
       return;
     }
-    // Appearance edits share one persistent picker; all other actions dismiss it.
     if (
       action.kind !== "set-icon" &&
       action.kind !== "set-color" &&
@@ -287,7 +283,6 @@ export class SessionMenuActions {
       return true;
     }
     const key = resolveAsciiShortcutKey(event);
-    // Moving these actions into Advanced must not retire their existing menu shortcuts.
     const kind = key === "f" ? "fork" : key === "d" ? "delete" : undefined;
     if (
       kind &&
@@ -318,7 +313,6 @@ export class SessionMenuActions {
     if (!input) {
       return false;
     }
-    // The shared picker owns Enter, including IME confirmation and disabled input.
     if (event.key === "Enter") {
       return true;
     }

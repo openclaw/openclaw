@@ -53,7 +53,6 @@ export function createPluginsPageIcons(host: {
       detail?: PluginDiscoveryDetailResult | null,
       previewIcon?: string,
     ): void {
-      // Both inventories follow the same rendered sorting, filtering, and collapse policy.
       installed.sync(result, rendered);
       catalog.syncCatalog(
         [

@@ -7,7 +7,7 @@ import { flush } from "../test-helpers/solid-settle.ts";
 import { SensitiveInput } from "./sensitive-input.tsx";
 
 type Props = Parameters<typeof SensitiveInput>[0];
-function fixture(props: (defaults: Props) => Props = (defaults) => defaults) {
+function fixture(props: (defaults: Props) => Props) {
   const defaults = {
     id: "secret",
     value: "secret",

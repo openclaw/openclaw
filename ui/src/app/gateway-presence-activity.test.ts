@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import {
   createGatewayStoreTestStore,
@@ -34,7 +35,6 @@ function setup(visibility: DocumentVisibilityState = "visible") {
   const input = (type: string, trusted = true) => {
     const callback = added.mock.calls.find(([event]) => event === type)?.[1];
     if (typeof callback === "function") {
-      // jsdom cannot create trusted browser input; exercise the installed listener.
       callback.call(target, { isTrusted: trusted } as Event);
     }
   };
@@ -70,11 +70,7 @@ describe("Control UI presence activity", () => {
         store.target.dispatchEvent(new Event("visibilitychange"));
         store.target.dispatchEvent(new Event("scroll"));
         store.input("pointerdown", false);
-        store.current().testOptions.onEvent?.({
-          type: "event",
-          event: "chat",
-          payload: { text: "agent output" },
-        });
+        store.current().testOptions.onEvent?.(gatewayEventFrame("chat", { text: "agent output" }));
         store.current().testOptions.onEvent?.({ type: "event", event: "tick" });
         expect(store.activityCalls()).toHaveLength(0);
         store.input("wheel");

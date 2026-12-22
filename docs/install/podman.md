@@ -7,19 +7,14 @@ title: "Podman"
 
 Run the OpenClaw Gateway in a rootless Podman container, managed by your current non-root user.
 
-The model:
-
-- Podman runs the gateway container.
-- Your host `openclaw` CLI is the control plane.
-- Persistent state lives on the host under `~/.openclaw` by default.
-- Day-to-day management uses `openclaw --container <name> ...` instead of `sudo -u openclaw`, `podman exec`, or a separate service user.
+Your host `openclaw` CLI controls the container with `openclaw --container <name> ...`. State stays on the host under `~/.openclaw` by default.
 
 ## Prerequisites
 
-- **Podman** in rootless mode, with its host init executable (normally `catatonit`) available for the launcher's `--init` flag. On minimal Debian/Ubuntu hosts, install both explicitly: `sudo apt-get install podman catatonit`. For Podman Machine, the helper must be available inside the machine.
+- **Podman** in rootless mode, plus its init helper `catatonit`. On minimal Debian/Ubuntu hosts: `sudo apt-get install podman catatonit`. With Podman Machine, the helper must be inside the machine.
 - **OpenClaw CLI** installed on the host
 - **Optional:** `systemd --user` if you want Quadlet-managed auto-start
-- **Optional:** `sudo` only if you want `loginctl enable-linger "$(whoami)"` for boot persistence on a headless host
+- **Optional:** `sudo`, to start the service at boot on a headless host
 
 ## Quick start
 
@@ -65,7 +60,7 @@ The model:
 
     Then open `http://127.0.0.1:18789/` and use the token from `~/.openclaw/.env`.
 
-    Model auth: use OpenClaw-managed auth during setup (Anthropic API keys, or OpenAI Codex login for Codex-backed OpenAI). The Podman launcher does not mount host CLI credential homes such as `~/.claude` or `~/.codex` into the setup or gateway container. Existing host CLI logins are same-host convenience paths only -- for container installs, keep provider auth in the mounted `~/.openclaw` state that setup manages.
+    Set up model auth during onboarding with an Anthropic API key or OpenAI Codex login. The container cannot use host CLI logins in `~/.claude` or `~/.codex`.
 
   </Step>
 
@@ -88,27 +83,21 @@ The model:
   </Step>
 </Steps>
 
-The manual launcher reads only a small allowlist of Podman-related keys from `~/.openclaw/.env` and passes explicit runtime env vars to the container; it does not hand the full env file to Podman.
+The manual launcher passes only selected keys from `~/.openclaw/.env` to the container, not the whole file.
 
 ## Agent sandbox backend
 
-This page covers running the Gateway itself in a Podman container. Agent sandboxing is separate. Set `agents.defaults.sandbox.backend: "podman"` to select the native Podman CLI directly. The default `"docker"` backend remains Docker-only.
-
-Podman reuses the same `agents.defaults.sandbox.docker.*` container settings as Docker but executes them through the native `podman` CLI. Browser sandboxes remain Docker-only for now.
+This page runs the Gateway itself in Podman. To run agent sandboxes in Podman, set `agents.defaults.sandbox.backend: "podman"`. It uses the same `agents.defaults.sandbox.docker.*` container settings as Docker. Browser sandboxes need Docker.
 
 See [Sandboxing](/gateway/sandboxing#podman-backend) for the config example and image-build command.
 
 ## Podman and Tailscale
 
-For HTTPS or remote browser access, follow the main Tailscale docs.
-
-Podman-specific notes:
-
 - Keep the Podman publish host at `127.0.0.1`.
 - Prefer host-managed `tailscale serve` over `openclaw gateway --tailscale serve`.
 - On macOS, if local browser device-auth context is unreliable, use Tailscale access instead of ad hoc local tunnel workarounds.
 
-See [Tailscale](/gateway/tailscale) and [Control UI](/web/control-ui).
+See [Tailscale](/gateway/tailscale) for HTTPS and remote browser access.
 
 ## Reaching model servers on the host
 
@@ -122,9 +111,9 @@ AddHost=host.docker.internal:host-gateway      # Quadlet
 Recent Podman versions also provide `host.containers.internal` automatically. Reference the host server as `http://host.docker.internal:<port>/v1` (or `http://host.containers.internal:<port>/v1`) in the provider `baseUrl`.
 
 <Note>
-With rootless Podman's default pasta networking, the host-gateway alias normally resolves to the **link-local** address `169.254.1.2`. Check its address inside the container: other network backends and custom Podman settings can map it to a different range. Custom/local model providers trust their exact configured `baseUrl` origin, but link-local origins are excluded from that trust. If the alias resolves to a link-local address, model requests through it are rejected by the SSRF guard (`Blocked: resolves to private/internal/special-use IP address`). Two fixes:
+With rootless Podman's default networking, the alias usually resolves to the link-local address `169.254.1.2`, and model requests fail with `Blocked: resolves to private/internal/special-use IP address`. Two fixes:
 
-- Prefer the host's LAN or tailnet IP as the provider `baseUrl` (for example `http://192.168.1.10:8080/v1`). That origin is trusted as configured. Base URLs outside loopback/LAN/`.local`/bare-hostname shape (for example a tailnet `100.x` IP literal) still need a credential: set a non-secret placeholder such as `apiKey: "local"`.
+- Prefer the host's LAN or tailnet IP as the provider `baseUrl` (for example `http://192.168.1.10:8080/v1`). A tailnet `100.x` address also needs a credential; a placeholder such as `apiKey: "local"` works.
 - Or keep the alias and opt in per provider with `models.providers.<id>.request.allowPrivateNetwork: true`.
 </Note>
 
@@ -154,10 +143,12 @@ For boot persistence on SSH/headless hosts, enable lingering for your current us
 sudo loginctl enable-linger "$(whoami)"
 ```
 
-The generated Quadlet service keeps a fixed, hardened default shape: `127.0.0.1` published ports (`18789` gateway, `18790` bridge), `--bind lan` inside the container, `keep-id` user namespace, `OPENCLAW_NO_RESPAWN=1`, `Restart=on-failure`, and `TimeoutStartSec=300`. It reads `~/.openclaw/.env` as a runtime `EnvironmentFile` for values such as `OPENCLAW_GATEWAY_TOKEN`, but does not consume the manual launcher's Podman-specific override allowlist. For custom publish ports, publish host, or other container-run flags, use the manual launcher instead, or edit `~/.config/containers/systemd/openclaw.container` directly and then reload and restart the service.
+The Quadlet publishes `127.0.0.1` ports `18789` (gateway) and `18790` (bridge), and restarts on failure. It reads `~/.openclaw/.env`, but ignores the manual launcher's Podman variables below. For other ports, a different publish host, or extra container flags, use the manual launcher or edit the Quadlet file, then reload and restart.
+
+Update the Quadlet by replacing the image. Do not copy its `OPENCLAW_NO_RESPAWN` setting into a host service.
 
 <Note>
-Keep the generated `--bind lan`. Bind modes `loopback` and `tailnet` select host interfaces and don't work as intended inside a container network namespace: a container has no Tailscale interface, and `tailnet` silently falls back to loopback-only, so published ports cannot reach the gateway even though startup logs report ready. Scope exposure with the Quadlet's published ports instead; if you need a raw address, use `gateway.bind: "custom"` with `gateway.customBindHost: "0.0.0.0"`.
+Keep the generated `--bind lan`. With `loopback` or `tailnet`, the Gateway listens only inside the container and published ports cannot reach it, even though startup logs report ready. Limit exposure with the published ports instead. If you need a raw address, use `gateway.bind: "custom"` with `gateway.customBindHost: "0.0.0.0"`.
 </Note>
 
 ## Config, env, and storage
@@ -167,9 +158,11 @@ Keep the generated `--bind lan`. Bind modes `loopback` and `tailnet` select host
 - **Token file:** `~/.openclaw/.env`
 - **Launch helper:** `./scripts/run-openclaw-podman.sh`
 
-The launch script and Quadlet bind-mount host state into the container: `OPENCLAW_CONFIG_DIR` -> `/home/node/.openclaw`, `OPENCLAW_WORKSPACE_DIR` -> `/home/node/.openclaw/workspace`. By default those are host directories, not anonymous container state, so `openclaw.json`, shared and per-agent SQLite auth stores, channel/provider state, sessions, and workspace survive container replacement. Setup also seeds `gateway.controlUi.allowedOrigins` for `127.0.0.1` and `localhost` on the published gateway port so the local dashboard works with the container's non-loopback bind.
+The container mounts `OPENCLAW_CONFIG_DIR` at `/home/node/.openclaw` and `OPENCLAW_WORKSPACE_DIR` at `/home/node/.openclaw/workspace`, so config, auth, sessions, and workspace survive container replacement.
 
-Useful env vars for the manual launcher (persist these in `~/.openclaw/.env`; the launcher reads that file before finalizing container/image defaults):
+Setup adds `127.0.0.1` and `localhost` on the published port to `gateway.controlUi.allowedOrigins`. If you set `gateway.publicOrigin` and leave `allowedOrigins` unset, setup does not write the list; the launcher still allows the local addresses if the port is published on localhost (the default) and the auth mode is not `trusted-proxy`.
+
+Environment variables for the manual launcher (keep them in `~/.openclaw/.env`):
 
 | Var                                        | Default          | Effect                                 |
 | ------------------------------------------ | ---------------- | -------------------------------------- |
@@ -181,17 +174,15 @@ Useful env vars for the manual launcher (persist these in `~/.openclaw/.env`; th
 | `OPENCLAW_GATEWAY_BIND`                    | `lan`            | Gateway bind mode inside the container |
 | `OPENCLAW_PODMAN_USERNS`                   | `keep-id`        | `keep-id`, `auto`, or `host`           |
 
-If you use a non-default `OPENCLAW_CONFIG_DIR` or `OPENCLAW_WORKSPACE_DIR`, set the same variables for both `./scripts/podman/setup.sh` and later `./scripts/run-openclaw-podman.sh launch` commands -- the repo-local launcher does not persist custom path overrides across shells.
+If you use a non-default `OPENCLAW_CONFIG_DIR` or `OPENCLAW_WORKSPACE_DIR`, set the same variables for both `./scripts/podman/setup.sh` and later `./scripts/run-openclaw-podman.sh launch` commands. The launcher does not save them.
 
 ## Upgrading images
 
 After you rebuild or pull a new image, restart the container or Quadlet service.
-On first startup for a new OpenClaw version, the gateway runs safe state and
-plugin repairs before reporting ready.
+The first startup on a new version repairs state and plugins before reporting ready.
 
-If the gateway exits instead of becoming ready, run the same image once with
-`openclaw doctor --fix` against the same mounted state/config, then restart the
-gateway normally:
+If the gateway exits instead, run `openclaw doctor --fix` once with the same image
+and state, then restart the gateway:
 
 ```bash
 OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-$HOME/.openclaw}"
@@ -212,8 +203,7 @@ podman run --rm -it \
 On SELinux hosts, add `,Z` to both bind mounts if Podman blocks access to the
 mounted state.
 
-After restarting the Gateway with the updated image, run the read-only
-deployment preflight through the container-aware host CLI:
+After restarting on the new image, run a read-only check from the host:
 
 ```bash
 export OPENCLAW_CONTAINER=openclaw
@@ -230,18 +220,18 @@ openclaw doctor --json
 
 ## Troubleshooting
 
-- **Token generation fails:** Setup and launch stop before saving a generated token or starting the container when the selected random source (`openssl`, Python, or `od`) fails. Repair that command and retry.
-- **Init executable missing (`lookup init binary` / `container-init binary not found on the host`):** Install `catatonit` on the Podman engine host or repair its configured `init_path`/`helper_binaries_dir` in `containers.conf`, then retry. Installing the helper inside the Gateway or sandbox image does not repair the engine host. Keep `--init` enabled; see [Host init prerequisite](/gateway/sandboxing/podman-backend#host-init-prerequisite).
-- **Permission denied (EACCES) on config or workspace:** The container runs with `--userns=keep-id` and `--user <your uid>:<your gid>` by default. Check that the host config/workspace paths are owned by your current user. One-off `podman run` commands that touch the same state need the same mapping (`--userns=keep-id`) — without it the container uid doesn't match files the gateway created, even when the host paths are owned by you.
-- **Gateway start blocked (missing `gateway.mode=local`):** Check that `~/.openclaw/openclaw.json` exists and sets `gateway.mode="local"`. `scripts/podman/setup.sh` creates this if missing.
-- **Published port unreachable but startup logs report `ready`:** The gateway bound to loopback only. `gateway.bind: "tailnet"` and `"loopback"` are host-centric (see the Quadlet note above); inside a container there is no Tailscale interface, and `tailnet` falls back to loopback-only. Use the Quadlet default (`--bind lan`) or `gateway.bind: "custom"` + `gateway.customBindHost: "0.0.0.0"`, and control exposure with published ports.
-- **Config changes rejected with `cannot verify Gateway ownership from this process`:** The running gateway locks `openclaw.json` and only admits writes from its own container/PID namespace. Run config-mutating commands through the container-aware host CLI (`openclaw --container openclaw config ...`) or `podman exec openclaw ...`; the same command from a fresh one-off container is rejected. For a replacement Gateway, stop the previous container; after an abrupt stop, [automatic takeover](/gateway/gateway-lock#container-restarts-and-replacements) can wait for its last heartbeat to expire.
-- **SELinux relabel fails on a bind mount (`failed to change selinux label: insufficient permissions`):** Rootless Podman applies `:Z`/`:z` relabels as your user and cannot relabel host directories owned by root (for example a read-only `/var/log/journal` mount). Use a plain `ro` mount without a relabel suffix for system directories you don't own; reserve `:Z` for state directories your user owns. Note that dropping the relabel only avoids the relabel operation — it doesn't grant access by itself. The files keep their original SELinux labels, and reading them still fails if the container domain isn't permitted to that label. In that case give the container an appropriate policy or remove the mount entirely.
-- **Container restarts after an image update:** Run the one-off `openclaw doctor --fix` command in [Upgrading images](#upgrading-images), then start the gateway again.
-- **Container CLI commands hit the wrong target:** Use `openclaw --container <name> ...` explicitly, or export `OPENCLAW_CONTAINER=<name>` in your shell.
-- **`openclaw update` fails with `--container`:** Expected. Rebuild/pull the image, then restart the container or the Quadlet service.
-- **Quadlet service does not start:** Run `systemctl --user daemon-reload`, then `systemctl --user start openclaw.service`. On headless systems you may also need `sudo loginctl enable-linger "$(whoami)"`.
-- **SELinux blocks bind mounts:** Leave the default mount behavior alone; the launcher auto-adds `:Z` on Linux when SELinux is enforcing or permissive.
+- **Token generation fails:** Setup needs a working `openssl`, Python, or `od`. Repair the command named in the error and retry.
+- **Init executable missing (`lookup init binary` / `container-init binary not found on the host`):** Install `catatonit` on the Podman host, or fix `init_path`/`helper_binaries_dir` in `containers.conf`. Installing it inside the image does not help. See [Host init prerequisite](/gateway/sandboxing/podman-backend#host-init-prerequisite).
+- **Permission denied (EACCES) on config or workspace:** Your current user must own the host paths. One-off `podman run` commands on the same state need `--userns=keep-id` and `--user "$(id -u):$(id -g)"`.
+- **Gateway start blocked (missing `gateway.mode=local`):** Set `gateway.mode="local"` in `~/.openclaw/openclaw.json`. `scripts/podman/setup.sh` creates this if missing.
+- **Published port unreachable but startup logs report `ready`:** The gateway bound to loopback only. Use `--bind lan`; see [Systemd (Quadlet)](#systemd-quadlet-optional).
+- **Config changes rejected with `cannot verify Gateway ownership from this process`:** Change config from inside the running container: `openclaw --container openclaw config ...` or `podman exec openclaw ...`. A separate one-off container is rejected. Stop the old container before starting a replacement; after an abrupt stop, the new one can [wait for a short timeout](/gateway/gateway-lock#container-restarts-and-replacements).
+- **SELinux blocks bind mounts:** The launcher adds `:Z` for you on Linux when SELinux is active.
+- **SELinux relabel fails on a bind mount (`failed to change selinux label: insufficient permissions`):** Rootless Podman cannot relabel root-owned host directories such as `/var/log/journal`. Mount them with plain `ro` and no `:Z`. If reading still fails, give the container an SELinux policy that allows it, or remove the mount.
+- **Container keeps restarting after an image update:** Run the one-off `openclaw doctor --fix` command in [Upgrading images](#upgrading-images), then start the gateway again.
+- **Container CLI commands hit the wrong target:** Use `openclaw --container <name> ...` or export `OPENCLAW_CONTAINER=<name>`.
+- **`openclaw update` fails with `--container`:** Expected. Rebuild or pull the image, then restart the container or the Quadlet service.
+- **Quadlet service does not start:** Run `systemctl --user daemon-reload`, then `systemctl --user start openclaw.service`. On headless systems, also enable lingering as shown above.
 
 ## Related
 

@@ -90,7 +90,90 @@ it("preserves literal requested model namespaces while deduplicating fallback ro
     candidate("custom", "model", "configured-fallback"),
   ]);
 });
+it("keeps same-model fallbacks for distinct saved accounts", () => {
+  const ref = "anthropic/claude-sonnet-4-6";
+  const cfg = createModelFallbackConfig(ref, [
+    ref,
+    `${ref}@anthropic:backup`,
+    `${ref}@anthropic:backup`,
+    `${ref}@anthropic:second`,
+  ]);
+
+  expect(
+    resolveModelCandidateChain({
+      cfg,
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      manifestPlugins: [],
+    }).map(({ configuredFallbackProfileId }) => configuredFallbackProfileId),
+  ).toEqual([undefined, "anthropic:backup", "anthropic:second"]);
+});
+
 describe("resolveImageFallbackCandidates", () => {
+  it.each([
+    ["bare primary", undefined, "moondream", "qwen2.5vl:7b", []],
+    [
+      "fallback shared by image providers",
+      undefined,
+      "ollama/moondream",
+      "qwen2.5vl:7b",
+      ["qwen2.5vl:7b"],
+    ],
+    [
+      "override of ambiguous primary",
+      "ollama/moondream",
+      "moondream",
+      "qwen2.5vl:7b",
+      ["moondream"],
+    ],
+    ["fallback alias before literal model", "ollama/moondream", "moondream", "quick", ["quick"]],
+    ["unused ambiguous fallback", "ollama/qwen2.5vl:7b", "moondream", "moondream", ["moondream"]],
+    [
+      "OpenRouter primary",
+      "ollama/moondream",
+      "openrouter/google/gemini-2.5-flash",
+      "qwen2.5vl:7b",
+      [],
+    ],
+  ] as const)(
+    "reaches the configured image provider: %s",
+    async (_name, modelOverride, primary, fallback, otherModels) => {
+      const cfg: OpenClawConfig = {
+        ...imageConfig(
+          { primary, fallbacks: [fallback] },
+          { "ollama/qwen2.5vl:7b": { alias: "quick" } },
+        ),
+        models: {
+          providers: {
+            ollama: {
+              ...configuredModels("ollama", ["moondream", "qwen2.5vl:7b"], ["text", "image"]),
+              api: "ollama",
+            },
+            other: configuredModels("other", otherModels, ["text", "image"]),
+          },
+        },
+      };
+      const result = await runImage(cfg, undefined, {
+        modelOverride,
+        run: async (provider, model) => {
+          if (provider === "ollama" && model === "qwen2.5vl:7b") {
+            return "image description";
+          }
+          throw new Error("model unavailable");
+        },
+      });
+      expect(result).toMatchObject({
+        result: "image description",
+        provider: "ollama",
+        model: "qwen2.5vl:7b",
+        attempts:
+          modelOverride === "ollama/qwen2.5vl:7b"
+            ? []
+            : [{ provider: "ollama", model: "moondream" }],
+      });
+    },
+  );
+
   it.each([
     { kind: "override", api: undefined },
     { kind: "fallback", api: "openai-completions" },
@@ -138,6 +221,47 @@ describe("resolveImageFallbackCandidates", () => {
     },
   );
 
+  it.each([
+    ["ollama/moondream", "qwen2.5vl:7b", "ollama/qwen2.5vl:7b"],
+    ["moondream", "gpt-4.1-mini", "openai/gpt-4.1-mini"],
+    ["moondream", "ollama/moondream", "openai/gpt-4.1-mini"],
+  ])(
+    "retains provider context for primary %s and override %s",
+    async (primary, modelOverride, ref) => {
+      const cfg: OpenClawConfig = {
+        ...imageConfig({ primary, fallbacks: ["gpt-4.1-mini"] }),
+        models: {
+          providers: {
+            ollama: configuredModels("ollama", ["moondream", "qwen2.5vl:7b"], ["text", "image"]),
+            other: configuredModels("other", ["qwen2.5vl:7b"], ["text", "image"]),
+          },
+        },
+      };
+      const result = await runImage(cfg, undefined, {
+        modelOverride,
+        run: async (provider, model) => {
+          if (model === "moondream") {
+            throw new Error("model unavailable");
+          }
+          return `${provider}/${model}`;
+        },
+      });
+      expect(result.result).toBe(ref);
+    },
+  );
+
+  it("retains compatibility refs ahead of matching configured image models", async () => {
+    const cfg: OpenClawConfig = {
+      ...imageConfig({ primary: "openrouter:auto" }),
+      models: {
+        providers: {
+          ollama: configuredModels("ollama", ["openrouter:auto"], ["text", "image"]),
+        },
+      },
+    };
+    expect((await runImage(cfg)).result).toBe("openrouter/openrouter/auto");
+  });
+
   it("retains provider-qualified aliases from bare configured model keys", async () => {
     const result = await runImage(
       imageConfig({ primary: "custom/pick" }, { underlying: { alias: "pick" } }),
@@ -180,12 +304,18 @@ function chain(
   return resolveModelCandidateChain({ cfg, provider, model, ...options });
 }
 
-function configuredModels(provider: string, ids: string[]) {
+function configuredModels(
+  provider: string,
+  ids: readonly string[],
+  input: Array<"text" | "image"> = ["text"],
+) {
   const baseUrl = "http://127.0.0.1:9/v1";
   const api = "openai-completions" as const;
   return {
     baseUrl,
-    models: ids.map((id) => makeProviderModelFixture<typeof api>({ id, provider, api, baseUrl })),
+    models: ids.map((id) =>
+      makeProviderModelFixture<typeof api>({ id, provider, api, baseUrl, input }),
+    ),
   };
 }
 

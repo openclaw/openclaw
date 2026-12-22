@@ -72,8 +72,6 @@ export async function openBeamMirrorEnrollment(params: {
   revalidate?: () => Promise<void>;
 }) {
   const { store } = params;
-  // A catalog candidate may carry titles or provider metadata. Enrollment storage
-  // retains only the five routing fields the operator originally selected.
   const { catalogId, hostId, threadId, agentId, sourceHomeId } = params.source;
   const source = { catalogId, hostId, threadId, agentId, sourceHomeId };
   const endpoint = new URL(params.endpoint).href;
@@ -102,8 +100,6 @@ export async function openBeamMirrorEnrollment(params: {
     if (!row.value) {
       await store.registerIfAbsent(key, { source, sourceSalt, credential });
     } else if (row.value.credential !== credential) {
-      // With no first-write intent there can be no remote publication to adopt.
-      // A stopped clean may leave exactly this local reservation across credential rotation.
       await store.compareAndApply(key, row.comparison, {
         operation: "update",
         action: "set",
@@ -150,8 +146,6 @@ export async function openBeamMirrorEnrollment(params: {
     }
     await params.revalidate?.();
     params.assertCurrent();
-    // Reauthorization changes the local credential only. A previously uncertain
-    // update retains its original bytes, request ID and revision for normal replay.
     const value = { ...previous, source, credential, head: previous.head ?? seen.head };
     const saved = await store.compareAndApply(key, row.comparison, {
       operation: "update",
@@ -167,8 +161,6 @@ export async function openBeamMirrorEnrollment(params: {
     }
   }
   if (params.explicit && row.value.head && !row.value.source && !row.value.fenced) {
-    // Explicit reselection also upgrades an older receipt without touching its
-    // receiver generation or extending the original frozen write intent.
     params.assertCurrent();
     const saved = await store.compareAndApply(key, row.comparison, {
       operation: "update",
@@ -284,8 +276,6 @@ export async function openBeamMirrorEnrollment(params: {
         }
       }
       params.assertCurrent();
-      // An uncertain first create can only be inspected. The operator chooses the
-      // exact current generation, and the poller has no path to create or enroll.
       const result = confirmGeneration
         ? await inspectBeamMirrorV2Enrollment({
             ...options,
@@ -318,8 +308,6 @@ export async function openBeamMirrorEnrollment(params: {
     async afterSourceRead(
       previous?: BeamMirrorV2Head,
     ): Promise<"clean" | "acknowledged" | "defer" | "retired"> {
-      // Authorization comes from today's protected read. A prior, already-cleaned
-      // request must finish before attempting to clean a potentially invalid newer edit.
       const observed = await store.observe(key);
       params.assertCurrent();
       const value = observed.value;
@@ -366,8 +354,6 @@ export async function openBeamMirrorEnrollment(params: {
       if (!current.pending) {
         const intent = prepareBeamMirrorV2Intent(raw, current.head);
         if (current.head.sha256 === intent.sha256) {
-          // A pre-upgrade receipt has no terminal projection fact. Its exact digest
-          // can establish one without another receiver write.
           if (completed && !current.completed) {
             params.assertCurrent();
             const saved = await store.compareAndApply(key, observed.comparison, {
@@ -406,7 +392,6 @@ export async function openBeamMirrorEnrollment(params: {
       if (!result || result === "retired") {
         return result;
       }
-      // Replaying an older pending write cannot acknowledge a later candidate.
       return pending?.beamId === beamId && pending.raw === raw.toString("base64") ? result : false;
     },
   };

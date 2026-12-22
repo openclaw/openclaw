@@ -1,6 +1,7 @@
 import { expectDefined, safeParseJsonRecord } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
@@ -54,10 +55,10 @@ async function invokeMetadata(
   });
 }
 
-function expectSuperseded(error: unknown, access = false) {
+function expectSuperseded(error: unknown) {
   expect(error).toBeInstanceOf(PreparedModelRuntimePublicationSupersededError);
   expect(error).toMatchObject({
-    message: `${access ? "Chat metadata access" : "Session"} changed while preparing its metadata. Retry the request.`,
+    message: "Session changed while preparing its metadata. Retry the request.",
   });
 }
 
@@ -75,7 +76,7 @@ const cases = [
   { write: "committed selected fully restored recreation", allowed: true },
   { write: "committed selected recreated sessionId", allowed: false },
   { write: "committed selected recreated lifecycle", allowed: false },
-  { write: "runtime config replacement", allowed: false },
+  { write: "runtime config replacement", allowed: true },
   { write: "profile alias change", allowed: true },
 ] as const;
 
@@ -96,7 +97,6 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
     });
     if (write.includes("sibling")) {
       replaceSessionEntrySync(sibling, { sessionId: "sibling", label: "sibling", updatedAt: 1 });
-      // Prepare side tables before capturing the selected metadata read.
       assignSessionOwner(sibling, {
         owner: { type: "agent", id: "main" },
         assignedBy: { type: "agent", id: "main" },
@@ -202,7 +202,6 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
             ).run(expectDefined(beforeRow?.rowid, "selected rowid"), selected.sessionKey);
             expect(readRow()).toEqual(beforeRow);
           }
-          // Publish the recreated row's committed postimage through its write owner.
           writeSelected(
             current,
             write === "committed selected recreated sessionId"
@@ -241,7 +240,7 @@ it.each(cases)("metadata read across $write", ({ write, allowed }) =>
         }
       }
     } else {
-      expectSuperseded(error, write === "runtime config replacement");
+      expectSuperseded(error);
       expect(respond).not.toHaveBeenCalled();
     }
     await cleanupSessionStateForTest({ stateDir: state.stateDir });
@@ -320,7 +319,7 @@ it.each([
         let release: (() => void) | undefined;
         let pending: Promise<void> | undefined;
         const heldRead = async (changeEntry: boolean) => {
-          const entered = createDeferred();
+          const entered = createTestCheckpoint();
           const gate = createDeferred();
           release = () => gate.resolve();
           harness.buildCommands.mockImplementationOnce(async () => {
@@ -332,11 +331,7 @@ it.each([
           const request = invoke(respond);
           pending = request;
           void request.catch(() => {});
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            request,
-            "Metadata completed before the preparation hold",
-          );
+          await entered.waitBefore(request, "Metadata completed before the preparation hold");
           try {
             if (changeEntry && allowed) {
               await patchSessionEntryCore(selected, () => ({ lastReadAt: 2 }), {
@@ -407,7 +402,6 @@ it.each([
           } else {
             const fresh = vi.fn<RespondFn>();
             await invoke(fresh);
-            // The fresh source agrees before checking the held request's result.
             expect(fresh.mock.calls).toEqual(control.respond.mock.calls);
             expect(changed.error).toBeUndefined();
             expect(changed.respond.mock.calls).toEqual(control.respond.mock.calls);

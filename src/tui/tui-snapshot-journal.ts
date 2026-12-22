@@ -1,4 +1,3 @@
-/** Replays events that arrived after an asynchronous pending-prompt snapshot began. */
 export class TuiSnapshotJournal<T extends { id: string }> {
   private readonly mutations = new Map<string, { version: number; value: T | null }>();
   version = 0;

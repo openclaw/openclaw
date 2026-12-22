@@ -66,10 +66,31 @@ describe("automation invocation tools", () => {
       const tool = invocation?.tool ?? createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
       expect(tool.description.includes("scratch_get")).toBe(state !== "inactive");
       expect(tool.description.includes("record_result")).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "Reserve blocked and needs_attention for problems the Gateway operator must act on",
+        ),
+      ).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "stay flagged in Automations across quiet no_change checks until a later run records progress or done",
+        ),
+      ).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "a delivered report or alert that only asks recipients to act records done or progress",
+        ),
+      ).toBe(state !== "inactive");
       expect(tool.description.includes("next_check")).toBe(state === "paced");
       const conversation = { agentSessionKey: "agent:main:main" };
       const user = createTestCronTool(conversation);
       const scheduled = createTestCronTool({ ...conversation, runId, selfRemoveOnlyJobId: jobId });
+      expect(user.parameters).not.toHaveProperty("properties.checks");
+      if (invocation) {
+        expect(tool.parameters).toHaveProperty("properties.checks.items");
+      } else {
+        expect(tool.parameters).not.toHaveProperty("properties.checks");
+      }
       expect(scheduled.description).toBe(user.description);
       expect(scheduled.parameters).toEqual(user.parameters);
     },
@@ -107,8 +128,10 @@ describe("automation invocation tools", () => {
 
   it("accepts one concise structured result without dispatching another turn", async () => {
     const { invocation, tool } = createInvocation();
+    const checks = [{ id: "replies", requestRepair: "Reader stopped" }];
     await expect(
       tool.execute("result", {
+        checks,
         action: "record_result",
         outcome: "no_change",
         summary: "  Nothing new.  ",
@@ -117,8 +140,10 @@ describe("automation invocation tools", () => {
       details: { ok: true, outcome: "no_change", summary: "Nothing new." },
     });
     expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
+    expect(invocation.checks).toEqual(checks);
     await expect(
       tool.execute("repeat", {
+        checks,
         action: "record_result",
         outcome: "no_change",
         summary: "Nothing new.",
@@ -129,10 +154,21 @@ describe("automation invocation tools", () => {
     await expect(
       tool.execute("duplicate", {
         action: "record_result",
-        outcome: "done",
-        summary: "Changed my mind.",
+        outcome: "no_change",
+        summary: "Nothing new.",
+        checks: [{ id: "replies", verified: true }],
       }),
     ).rejects.toThrow("record_result already accepted");
+    await expect(
+      tool.execute("changed-result", {
+        action: "record_result",
+        outcome: "done",
+        summary: "Nothing new.",
+        checks,
+      }),
+    ).rejects.toThrow("record_result already accepted");
+    expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
+    expect(invocation.checks).toEqual(checks);
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
@@ -272,7 +308,6 @@ describe("automation invocation tools", () => {
     const whole = await read({});
     expect(whole.nextRead).toBeUndefined();
     expect(whole.scratch.content).toBe(content);
-    // If only the length field overflows, prefer a verifiable page to an unmarked full reply.
     maxBytes = Buffer.byteLength(JSON.stringify(snapshot));
     expect(await read({})).toMatchObject({
       totalChars: content.length,
@@ -333,7 +368,7 @@ describe("automation invocation tools", () => {
     },
   );
 
-  it("fits the actual direct or dispatched scratch envelope at 128 tokens", async () => {
+  it("returns the same whole scratch through dispatch_action as a direct call at 128 tokens", async () => {
     const budget = 128 * 4;
     const { tool } = createInvocation(false, () => budget);
     const content = '"'.repeat(150);
@@ -356,25 +391,8 @@ describe("automation invocation tools", () => {
       createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
       "dispatch",
     );
-    let args: Record<string, unknown> | undefined = first;
-    let received = "";
-    let pages = 0;
-    while (args) {
-      const call = await dispatch.execute("page-" + pages, { id: tool.name, args });
-      const envelope = call.content[0];
-      if (envelope?.type !== "text") {
-        throw new Error("Expected dispatched scratch");
-      }
-      expect(Buffer.byteLength(envelope.text)).toBeLessThanOrEqual(budget);
-      const page = JSON.parse(JSON.parse(envelope.text).result.content[0].text);
-      expect(page.offset).toBe(received.length);
-      expect(page.scratch.content.length).toBeGreaterThan(0);
-      received += page.scratch.content;
-      args = page.nextRead;
-      pages++;
-    }
-    expect(pages).toBeGreaterThan(1);
-    expect(received).toBe(content);
+    const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
+    expect(call.content).toEqual(direct.content);
   });
 
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {

@@ -137,7 +137,6 @@ async function createFixture() {
     start: async () => {
       await run.waitForTurnAccepted();
       await notify(itemNotification("item/completed", prefix));
-      // Wait for projection, not merely a buffered wire receipt, before steering.
       await prefixCompleted.promise;
     },
     item: (item: JsonObject) => notify(itemNotification("item/completed", item)),
@@ -293,7 +292,6 @@ it("keeps one steering prefix and source through degraded tainted native complet
   await vi.advanceTimersByTimeAsync(1);
   lock.release();
   await lock.writer;
-  // Keep the deadline clock fixed while the accepted SQLite work settles.
   const result = await f.run;
   vi.useRealTimers();
 

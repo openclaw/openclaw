@@ -14,7 +14,6 @@ type MovePendingDeliveryQueueEntryNamespaceParams = Parameters<
   stateDir?: string;
 };
 
-/** Replaces a pending entry only while its authoritative serialized value is unchanged. */
 export function replacePendingDeliveryQueueEntry(
   params: Parameters<typeof replacePendingDeliveryQueueEntryInDatabase>[1] & {
     stateDir?: string;
@@ -28,10 +27,6 @@ export function replacePendingDeliveryQueueEntry(
   );
 }
 
-/**
- * Commits an asynchronously prepared replacement only if the authoritative
- * source row is unchanged, then removes or terminally fences the old owner.
- */
 export function movePendingDeliveryQueueEntryNamespace(
   params: MovePendingDeliveryQueueEntryNamespaceParams,
   context?: DeliveryQueueStateContext,

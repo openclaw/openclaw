@@ -10,6 +10,10 @@ import {
 } from "./diagnostic-events.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
@@ -19,12 +23,10 @@ const workerStarts = resolveGlobalSingleton(
   () => new AsyncLocalStorage<(script: string) => void>(),
 );
 
-/** Startup observations inherit caller scope without changing worker lifetime ownership. */
 export function runWithWorkerStartObserver<T>(observer: (script: string) => void, run: () => T): T {
   return workerStarts.run(observer, run);
 }
 
-/** Carry only the diagnostic callback across the pool's detached construction boundary. */
 export function captureWorkerStartObserver(url: URL): (() => void) | undefined {
   const observer = workerStarts.getStore();
   return observer ? () => observer(workerScriptName(url)) : undefined;
@@ -35,6 +37,7 @@ export type WorkerRequestObservation = {
   threadId?: number;
   startedAt?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
+  lockHolderOperation?: string;
   recordTransactions?(count: number): void;
   started(
     this: void,
@@ -54,7 +57,6 @@ export type WorkerRequestMetricsListener = (
   timing: Readonly<DiagnosticWorkerRequestFields["timing"]>,
 ) => void;
 
-// A request waiting this long between post and worker receipt names the worker's loop state.
 const SLOW_DELIVERY_MS = 1_000;
 
 const metricsListeners = resolveGlobalSingleton(
@@ -62,7 +64,6 @@ const metricsListeners = resolveGlobalSingleton(
   () => new Set<WorkerRequestMetricsListener>(),
 );
 
-/** Trusted exporters consume borrowed timing fields synchronously, without event snapshots. */
 export function onWorkerRequestMetrics(listener: WorkerRequestMetricsListener): () => void {
   metricsListeners.add(listener);
   return () => {
@@ -95,7 +96,6 @@ const queued = resolveGlobalSingleton(
   () => new Map<WorkerRequestKind, number>(),
 );
 
-/** One observation follows a request across admission retries and cancellation. */
 export function trackWorkerRequest(
   kind: WorkerRequestKind,
   requestClass: string,
@@ -104,6 +104,7 @@ export function trackWorkerRequest(
   const label = normalizeWorkerRequestClass(requestClass);
   const reservation = kind === "sqlite_writer" ? reservations.getStore() : undefined;
   const enqueuedAt = performance.now();
+  const trace = getActiveDiagnosticTraceContext();
   const timing: DiagnosticWorkerRequestFields["timing"] =
     kind === "sqlite_writer" &&
     (detailedTiming ||
@@ -124,6 +125,7 @@ export function trackWorkerRequest(
     phase: DiagnosticWorkerRequestFields["phase"],
     queueWaitMs?: number,
     durationMs?: number,
+    lockHolderOperation?: string,
   ) => {
     if (!areDiagnosticsEnabledForProcess()) {
       return;
@@ -133,14 +135,12 @@ export function trackWorkerRequest(
     for (const listener of metricsListeners) {
       try {
         listener(kind, label, phase, queueDepth, queueWaitMs, durationMs, completedTiming);
-      } catch {
-        // An exporter cannot interrupt worker dispatch or settlement.
-      }
+      } catch {}
     }
     if (!hasInternalDiagnosticEventInterest("worker.request", true)) {
       return;
     }
-    emitTrustedDiagnosticEvent({
+    const event = {
       type: "worker.request",
       kind,
       requestClass: label,
@@ -149,7 +149,9 @@ export function trackWorkerRequest(
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(completedTiming ? { timing: completedTiming } : {}),
-    });
+      ...(lockHolderOperation ? { lockHolderOperation } : {}),
+    } satisfies DiagnosticWorkerRequestFields;
+    runWithDiagnosticTraceContext(trace, () => emitTrustedDiagnosticEvent(event));
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);
@@ -209,7 +211,6 @@ export function trackWorkerRequest(
         timing.received !== undefined &&
         timing.received - timing.posted >= SLOW_DELIVERY_MS
       ) {
-        // Busy time outside execute means the worker loop, not transport, held the request.
         const loop = workerLoop.performance.eventLoopUtilization(workerLoop.atStart);
         const executeMs =
           timing.executeStarted !== undefined && timing.executeFinished !== undefined
@@ -220,11 +221,13 @@ export function trackWorkerRequest(
           threadId: workerLoop.threadId,
           deliveryMs: Math.round(timing.received - timing.posted),
           executeMs: Math.round(executeMs),
+          ...(timing.walCheckpointOverlapMs !== undefined
+            ? { walCheckpointOverlapMs: timing.walCheckpointOverlapMs }
+            : {}),
           workerActiveMs: Math.round(loop.active),
           workerIdleMs: Math.round(loop.idle),
           workerActiveOutsideExecuteMs: Math.round(Math.max(0, loop.active - executeMs)),
         };
-        // Small workers share this module; load logging only on this rare path.
         void import("./worker-request-delivery-report.runtime.js")
           .then(({ reportSlowWorkerDelivery }) => reportSlowWorkerDelivery(fields))
           .catch((error: unknown) => {
@@ -235,6 +238,7 @@ export function trackWorkerRequest(
         "completed",
         undefined,
         startedAt === undefined ? undefined : performance.now() - startedAt,
+        observation.lockHolderOperation,
       );
     },
   };

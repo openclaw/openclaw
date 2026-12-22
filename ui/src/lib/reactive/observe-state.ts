@@ -1,6 +1,5 @@
 import { projectMutableSource } from "./projection.ts";
 
-/** RPC admission and drafts mutate synchronously; rendering observes their publication. */
 export function observeState<T extends object>(initial: T) {
   let notify = () => {};
   const state = new Proxy(initial, {
@@ -21,7 +20,6 @@ export function observeState<T extends object>(initial: T) {
     revision: projection.revision,
     subscribe: projection.subscribe,
     dispose: projection.dispose,
-    // Nested edits and external owner receipts still need explicit publication.
     invalidate: () => notify(),
     edit(this: void, change: (value: T) => void) {
       change(state);

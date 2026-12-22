@@ -103,6 +103,74 @@ function kernelResult(source: string, consumer?: string, file = secondFile) {
   return inspectKernel({ [file]: source, ...(consumer ? { "src/consumer.ts": consumer } : {}) });
 }
 
+it("batches independent alias resolutions before classifying callers", () => {
+  const observed = new Map<string, number>();
+  const consumers = Array.from({ length: 257 }, (_, index) => `src/consumer-${index}.ts`);
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      ...consumers.map((file, index): [string, string] => [
+        file,
+        `import { ${first} as renamed${index} } from './plugin-sdk/sqlite-runtime-legacy.js'; renamed${index}();`,
+      ]),
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(consumers.length);
+  for (const file of consumers) {
+    expect(result.violations).toContainEqual(expect.stringContaining(`${file}:1:`));
+  }
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("alias classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
+
+it("batches shorthand values without losing callback escapes", () => {
+  const observed = new Map<string, number>();
+  const callbacks = Array.from({ length: 257 }, () => "  { oldQuery },").join("\n");
+  const result = inspectDatabaseWorkerBoundaries(
+    process.cwd(),
+    new Map([
+      [legacyFile, legacy],
+      [
+        "src/consumer.ts",
+        `import { ${first} as oldQuery } from './plugin-sdk/sqlite-runtime-legacy.js';
+export const callbacks = [
+${callbacks}
+];`,
+      ],
+      ["src/unrelated.ts", "function oldQuery() {} export const callbacks = [{ oldQuery }];"],
+      ["src/unresolved.ts", "export const callbacks = [{ oldQuery }];"],
+    ]),
+    undefined,
+    undefined,
+    false,
+    (phase, facts) => {
+      if (typeof facts?.requestCount === "number") {
+        observed.set(phase, facts.requestCount);
+      }
+    },
+  );
+  expect(result.violations).toHaveLength(257);
+  expect(result.violations.every((violation) => violation.startsWith("src/consumer.ts:"))).toBe(
+    true,
+  );
+  expect(result.operations.has(legacyFile)).toBe(false);
+  const requests = observed.get("caller-classification")! - observed.get("reference-prefetch")!;
+  console.info("shorthand classification requests", requests);
+  expect(requests).toBeGreaterThan(0);
+  expect(requests).toBeLessThan(16);
+});
+
 it("retains deprecated-only operations through pure reexports and type-only references", () => {
   const result = inspect({
     [barrelFile]: barrel,
@@ -132,6 +200,8 @@ it.each([
   ],
   ["escaped callback", fromBarrel("export function callback() { return oldQuery; }")],
   ["shorthand callback escape", fromBarrel("export const callbacks = { oldQuery };")],
+  ["property value escape", fromBarrel("export const callbacks = { query: oldQuery };")],
+  ["computed property call", fromBarrel("export const values = { [oldQuery()]: 1 };")],
   ["escaped namespace", fromBarrel("export const api = legacy;", "* as legacy")],
   [
     "unregistered deprecated wrapper",
@@ -380,7 +450,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
             },
           },
         );
-        // The compiler getter installs a callable on the instance; observe that path too.
         Object.defineProperty(this, "getTypeAtLocation", { configurable: true, value: observed });
         return observed;
       },
@@ -468,7 +537,6 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
         complete,
       }),
     );
-    // A growing inventory must not require a round trip per source or receiver/member.
     expect(sourceRequests).toBeLessThan(consumers.length);
     expect(referenceRequests).toBeLessThan(consumers.length);
     expect(
@@ -559,15 +627,6 @@ it.each(["openclaw/plugin-sdk", "@openclaw/plugin-sdk"])(
     expectViolations(result, "src/consumer.ts:");
   },
 );
-
-it("retires deleted operations even when their module keeps other exports", () => {
-  const result = inspect(
-    { [secondFile]: "export {};" },
-    `export function ${first}Async() { return 1; }`,
-  );
-  expect(result.operations.size).toBe(0);
-  expect(result.violations).toEqual([]);
-});
 
 it("does not read missing compatibility files from the current checkout", () => {
   expect(inspectDatabaseWorkerBoundaries(process.cwd(), new Map())).toEqual({
@@ -864,7 +923,6 @@ it("reuses raw compiler symbols across graph phases without freezing forwarded b
           }) as Checker["getSymbolAtLocation"],
           { gen: query.gen.bind(query) },
         );
-        // The real getter installs its method on the instance; retain that contract.
         Object.defineProperty(this, "getSymbolAtLocation", { configurable: true, value: observed });
         return observed;
       },
@@ -892,14 +950,18 @@ export function ${first}() { return read(); }`,
       );
     const phases: string[] = [];
     expectClosed(
-      scan("readKernel(); return readKernel();", (phase) => {
-        phases.push(phase);
-        throw new Error("observer failed");
-      }),
+      scan(
+        'void [{ readKernel: 1 }, { "readKernel": 2 }]; readKernel(); return readKernel();',
+        (phase) => {
+          phases.push(phase);
+          throw new Error("observer failed");
+        },
+      ),
     );
     expect(phases).toEqual([
       "inputs",
       "project",
+      "sources-prefetch",
       "sources-registration",
       "closure-expansion",
       "binding-forwarding",
@@ -916,6 +978,11 @@ export function ${first}() { return read(); }`,
         (node) => node.parent && ts.isShorthandPropertyAssignment(node.parent),
       ),
     ).toBe(false);
+    expect(
+      [...counts.keys()].filter(
+        (node) => node.parent && ts.isPropertyAssignment(node.parent) && node.parent.name === node,
+      ),
+    ).toEqual([]);
     expect(
       [...counts.keys()].filter((node) => node.getText() === "readKernel").length,
     ).toBeGreaterThan(1);

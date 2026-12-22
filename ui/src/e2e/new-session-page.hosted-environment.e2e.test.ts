@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
 import { nativeRuntime } from "../test-helpers/chat-model.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   createNewSessionPageE2eSuite,
   installMockGateway,
@@ -151,11 +152,102 @@ suite.define(() => {
       const option = picker.locator('[data-value="runtime:agentsapi"]');
       await pollAttribute(option, "aria-disabled").toBe("true");
       await option.waitFor();
+      expect(await option.getAttribute("aria-description")).toBe(
+        "This hosted workspace isn’t available. Check its setup or choose another workspace. " +
+          "Requires the enabled Agents API plugin, a compatible API-key model, and a hosted environment. " +
+          "ChatGPT subscriptions are not supported.",
+      );
       await option.focus();
       await page.keyboard.press("Enter");
       expect(await trigger(page, "where").getAttribute("data-hosted-runtime")).toBeNull();
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     }));
+  for (const [viewport, theme] of [
+    [mobile, "dark"],
+    [desktop, "light"],
+  ] as const) {
+    it(`scrolls hosted guidance without moving the Where picker at ${viewport.width}px`, () =>
+      withPage(viewport, async (page) => {
+        const catalog = models(false);
+        const model = catalog[0]!;
+        const choice = model.runtimeChoices![0]!;
+        model.runtimeChoices = [
+          {
+            ...choice,
+            agentRuntime: {
+              ...choice.agentRuntime,
+              id: "research",
+              workspaceEnvironment: { kind: "provider-hosted", label: "Research workspace" },
+            },
+          },
+          choice,
+        ];
+        await installMockGateway(page, {
+          methodResponses: { ...responses, "models.list": { models: catalog } },
+        });
+        await page.goto(suite.server.baseUrl + "new");
+        await page.locator(".new-session-page__message").waitFor();
+        await evaluateControlUiContext(page, (context, mode) => context.theme.setMode(mode), theme);
+        await openEnvironmentPicker(page);
+        const picker = page.locator(".oc-popover.new-session-page__where-popover");
+        const search = picker.getByRole("searchbox");
+        const tip = picker.getByRole("tooltip");
+        await picker.locator('[data-value="runtime:research"]').hover();
+        await tip.waitFor();
+        const short = await tip.boundingBox();
+        const option = picker.locator('[data-value="runtime:agentsapi"]');
+        await option.focus();
+        await page.keyboard.press("Enter");
+        const reason = picker.getByText(/ChatGPT subscriptions are not supported/);
+        await reason.waitFor({ timeout: 4000 });
+        const bounds = () =>
+          Promise.all(
+            [tip, picker, search, option, trigger(page, "where")].map((element) =>
+              element.boundingBox(),
+            ),
+          );
+        const before = await bounds();
+        expect(before[0]).toMatchObject({ width: short!.width, height: short!.height });
+        expect(
+          await reason.evaluate(
+            (el) =>
+              el.scrollTop === 0 &&
+              el.scrollHeight > el.clientHeight &&
+              el.scrollWidth <= el.clientWidth,
+          ),
+        ).toBe(true);
+        for (const box of before) {
+          expect(box).not.toBeNull();
+          expect(box!.x).toBeGreaterThanOrEqual(0);
+          expect(box!.y).toBeGreaterThanOrEqual(0);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+          expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
+        }
+        await page.keyboard.press("PageDown");
+        expect(await reason.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        await page.keyboard.press("End");
+        await expect
+          .poll(() =>
+            reason.evaluate(
+              (el) => el.scrollTop > 0 && el.scrollHeight - el.scrollTop <= el.clientHeight + 1,
+            ),
+          )
+          .toBe(true);
+        expect(await bounds()).toEqual(before);
+        expect(
+          await page.evaluate(
+            () =>
+              document.documentElement.scrollWidth <= innerWidth &&
+              document.documentElement.scrollHeight <= innerHeight,
+          ),
+        ).toBe(true);
+        await page.keyboard.press("Home");
+        expect(await reason.evaluate((el) => el.scrollTop)).toBe(0);
+        await page.keyboard.press("Escape");
+        expect(await option.evaluate((el) => el === document.activeElement)).toBe(true);
+        expect(await search.isVisible()).toBe(true);
+      }));
+  }
   it("restores the hosted environment from model preferences without exposing local projects", () =>
     withPage(mobile, async (page) => {
       const label = "OpenAI (Agents API) · Research and analysis workspace";
@@ -174,8 +266,10 @@ suite.define(() => {
       expect(
         await page.locator('[data-value="runtime:agentsapi"]').getAttribute("aria-pressed"),
       ).toBe("true");
-      expect(await page.locator('[data-value="gateway"]').getAttribute("aria-disabled")).toBe(
-        "true",
+      const local = page.locator('[data-value="gateway"]');
+      expect(await local.getAttribute("aria-disabled")).toBe("true");
+      expect(await local.getAttribute("aria-description")).toBe(
+        "Choose a model that can run outside a hosted workspace to use this option.",
       );
     }));
 });

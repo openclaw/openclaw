@@ -19,7 +19,7 @@ vi.mock("./graph.js", async (importOriginal) => ({
   fetchGraphJson: mockState.fetchGraphJson,
 }));
 
-const TOKEN = "test-graph-token";
+const TOKEN = { accessToken: "test-graph-token", origin: "https://graph.microsoft.com" };
 const channel = Object.freeze({
   id: "ch-1",
   displayName: "General",

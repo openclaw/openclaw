@@ -68,14 +68,11 @@ function readReceipt(
     throw new Error(`node worker turn ${turnId} has no physical owner`);
   }
   if (turn.state === "running" && owner.state !== "pending" && owner.state !== "running") {
-    // A predecessor can finish the physical journal without knowing about turn receipts.
-    // The active-owner index bounds settlement to this one running turn.
     turn = settleNodeWorkerActiveTurns(database, owner, undefined, true)!;
   }
   return turnReceiptFromRow(turn, owner);
 }
 
-// Turn writes and pruning leave the physical owner unchanged in this transaction.
 function turnReceiptFromRow(turn: TurnRow, owner: NodeWorkerLaunchReceipt): NodeWorkerTurnReceipt {
   const state = turn.state === "running" && owner.state === "pending" ? "pending" : turn.state;
   if (state !== "pending" && state !== "running" && !isNodeWorkerTerminalState(state)) {
@@ -110,7 +107,6 @@ function matchesProcess(
 }
 
 function pruneTerminal(database: EngineConnection, nowMs: number, excludeTurnId: string): void {
-  // A warm worker may live indefinitely; its finished turns must not accumulate with it.
   executeSqliteQuerySync(
     database,
     query(database)
@@ -130,7 +126,6 @@ function pruneTerminal(database: EngineConnection, nowMs: number, excludeTurnId:
   );
 }
 
-/** Immutable turn outcomes attached to a separately supervised physical worker. */
 export class NodeWorkerTurnKernel {
   constructor(
     private readonly databaseOptions: OpenClawStateDatabaseOptions & {

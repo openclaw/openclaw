@@ -1,4 +1,3 @@
-/** Raised when a config write loses an optimistic snapshot race. */
 export class ConfigMutationConflictError extends Error {
   readonly retryable: boolean;
 

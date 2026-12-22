@@ -20,7 +20,6 @@ const SYSTEM_SERVICE_UPDATE_DOCS =
 
 const INSPECTION_TIMEOUT_MS = 10_000;
 
-/** Shipped drivers must not check another account's state from their candidate process. */
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
   root: string;
@@ -31,9 +30,19 @@ export async function inspectSystemServiceAccountForAdmission(params: {
   if (!mismatch) {
     return undefined;
   }
+  return formatSystemServiceAccountRefusal(params, mismatch);
+}
+
+export function formatSystemServiceAccountRefusal(
+  params: {
+    root: string;
+    installation: Pick<UpdateAdmissionContext["installation"], "packageManager" | "globalRoot">;
+    target: Pick<UpdateAdmissionContext["target"], "spec" | "source" | "tag" | "channel">;
+  },
+  mismatch: SystemdServiceAccountMismatch,
+): { message: string; nextAction: string } {
   const unit = quoteCliArg(mismatch.unitName);
   const globalRoot = params.installation.globalRoot ?? path.dirname(params.root);
-  // npm's prefix owns package and launcher paths; pnpm/Bun bin paths are not in this context.
   const prefix =
     params.installation.packageManager === "npm" && path.isAbsolute(globalRoot)
       ? resolveNpmGlobalPrefixLayoutFromGlobalRoot(globalRoot)?.prefix
@@ -58,9 +67,7 @@ export async function inspectSystemServiceAccountForAdmission(params: {
         install = ["sudo", ...globalInstallArgs("npm", spec, params.root, prefix)]
           .map(quoteCliArg)
           .join(" ");
-      } catch {
-        // An unrepresentable artifact lifecycle identity keeps the docs-only install step.
-      }
+      } catch {}
     }
   }
   const nextAction = install
@@ -72,16 +79,22 @@ export async function inspectSystemServiceAccountForAdmission(params: {
   };
 }
 
-/** Match the selected system unit to this installation without opening either account's state. */
-export async function findSystemServiceAccountMismatch(params: {
+// Root updating a system unit that runs as another account replaces its package in place.
+export async function findSystemServicePackageUnit(env: NodeJS.ProcessEnv, root: string) {
+  if (process.geteuid?.() !== 0) {
+    return undefined;
+  }
+  const unit = await findSystemServiceAccountMismatch({ env, root });
+  return unit?.serviceUser && !["root", "0"].includes(unit.serviceUser) ? unit : undefined;
+}
+
+async function findSystemServiceAccountMismatch(params: {
   env: NodeJS.ProcessEnv;
   root: string;
 }): Promise<SystemdServiceAccountMismatch | undefined> {
   if (process.platform !== "linux") {
     return undefined;
   }
-  // A custom-named unit is skipped by discovery when it runs as another account;
-  // discovery reports it so the same observation can refuse here.
   const skipped: SystemdServiceAccountMismatch[] = [];
   const candidates: SystemdServiceAccountMismatch[] = [];
   try {
@@ -112,7 +125,15 @@ export async function findSystemServiceAccountMismatch(params: {
       programArguments: mismatch.programArguments,
       workingDirectory: mismatch.workingDirectory,
     });
-    if (runsThisInstallation === true) {
+    if (
+      runsThisInstallation === true ||
+      (runsThisInstallation === null &&
+        !skipped.includes(mismatch) &&
+        process.geteuid?.() === 0 &&
+        mismatch.serviceUser !== "" &&
+        mismatch.serviceUser !== "root" &&
+        mismatch.serviceUser !== "0")
+    ) {
       return mismatch;
     }
   }

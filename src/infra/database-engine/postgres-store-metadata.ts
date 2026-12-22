@@ -1,6 +1,7 @@
 import type { Client } from "pg";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { listDatabaseEngineStores } from "./registry.js";
+import { isValidSchemaMinReader } from "./schema-floor.js";
 import type { DatabaseEngineInput } from "./types.js";
 
 export class DatabasePortDataError extends Error {}
@@ -35,7 +36,6 @@ export async function assertDatabasePortNamespaceOwner(client: Client, namespace
   }
 }
 
-/** Schema-only admission reads actual metadata without requiring a port descriptor for its version. */
 export async function readPostgresStoreMetadata(
   client: Client,
   anchor: { namespace: string; storeId: string },
@@ -64,9 +64,7 @@ export async function readPostgresStoreMetadata(
   const minReader = Number(row.min_reader ?? row.version);
   if (
     !/^\d+$/u.test(row.min_reader ?? row.version) ||
-    !Number.isSafeInteger(minReader) ||
-    minReader < (version === 0 ? 0 : 1) ||
-    minReader > version
+    !isValidSchemaMinReader(version, minReader)
   ) {
     throw new DatabasePortDataError("PostgreSQL store metadata has an invalid minimum reader");
   }

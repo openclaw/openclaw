@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { isPidAlive, prepareOomScoreAdjustedSpawn } from "openclaw/plugin-sdk/process-runtime";
@@ -88,8 +89,13 @@ import {
   CDP_READY_AFTER_LAUNCH_MIN_TIMEOUT_MS,
   CDP_READY_AFTER_LAUNCH_POLL_MS,
 } from "./server-context.constants.js";
+import { withExactHostnamePolicy } from "./ssrf-policy-helpers.js";
 
 const log = createSubsystemLogger("browser").child("chrome");
+const MANAGED_CHROME_CDP_POLICY = withExactHostnamePolicy(
+  { allowPrivateNetwork: true },
+  "127.0.0.1",
+);
 const CHROME_GRACEFUL_CLOSE_COMMAND_TIMEOUT_MS = 500;
 
 function resolveOwnedManagedChromeIdentity(params: {
@@ -103,7 +109,6 @@ function resolveOwnedManagedChromeIdentity(params: {
   if (shell) {
     return shell;
   }
-  // Discovery is mode-independent; live PID, port, command, and profile checks own identity.
   const exe = resolveBrowserExecutable(params.resolved, params.profile);
   const identity = exe && readOwnedManagedChromeIdentity({ ...params, exe });
   return exe && identity ? { exe, identity } : null;
@@ -125,10 +130,6 @@ function resolveOwnedManagedChromeListener(params: {
   } else if (params.lock.status !== "missing") {
     return null;
   }
-  // Headless shell never creates SingletonLock. Discover its listener, then use
-  // the same live PID, start time, exact port, and profile proof as locked Chrome.
-  // A dead local lock can remain from an earlier full Chromium launch.
-  // Full Chrome without its lock must not gain this alternate ownership path.
   const pids = readPortListenerPids(params.profile.cdpPort);
   const [pid] = pids;
   if (pids.length !== 1 || pid === undefined) {
@@ -153,8 +154,6 @@ function isPortInUseError(err: unknown): boolean {
 }
 
 async function waitForChromeProcessExit(proc: ChildProcess, timeoutMs: number): Promise<boolean> {
-  // ChildProcess state/events identify the spawned child; a bare PID probe can
-  // mistake a later process that reused the number for the retained child.
   if (proc.exitCode != null || proc.signalCode != null) {
     return true;
   }
@@ -190,9 +189,7 @@ async function signalChromeProcess(
   }
   try {
     proc.kill(signal);
-  } catch {
-    // ignore
-  }
+  } catch {}
   return await waitForChromeProcessExit(proc, timeoutMs);
 }
 
@@ -317,8 +314,6 @@ async function probeManagedChromePorts(
   const configuredHost = new URL(profile.cdpUrl).hostname.replace(/^\[|\]$/g, "");
   const probeHosts =
     configuredHost === "127.0.0.1" ? [configuredHost] : ["127.0.0.1", configuredHost];
-  // Chromium tries IPv4 loopback first, while OpenClaw polls the configured endpoint.
-  // Probe both so neither Chrome's bind nor the later readiness check can be captured.
   for (const host of probeHosts) {
     signal?.throwIfAborted();
     await ensurePortAvailable(profile.cdpPort, host);
@@ -358,7 +353,6 @@ export type RunningChrome = {
   graphicsDiagnosticsPending?: Promise<BrowserGraphicsDiagnostics>;
 };
 
-/** A managed child survived bounded cancellation and remains actor-owned for retry. */
 export class ManagedChromeCleanupError extends Error {
   readonly code = "MANAGED_CHROME_CLEANUP_FAILED";
 
@@ -415,14 +409,8 @@ export async function isChromeReachable(
     const configuredPin = await assertCdpEndpointAllowed(cdpUrl, ssrfPolicy);
     signal?.throwIfAborted();
     if (isDirectCdpWebSocketEndpoint(cdpUrl)) {
-      // Handshake-ready direct WS endpoint — probe via WS handshake.
       return await canOpenWebSocket(cdpUrl, timeoutMs, configuredPin?.lookup, signal);
     }
-    // Either an http(s) discovery URL or a bare ws/wss root. Try
-    // /json/version discovery first. For bare ws/wss URLs, fall back to a
-    // direct WS handshake when discovery is unavailable — some providers
-    // (e.g. Browserless/Browserbase) expose a direct WebSocket root without
-    // a /json/version endpoint.
     const discoveryUrl = isWebSocketUrl(cdpUrl)
       ? normalizeCdpHttpBaseForJsonEndpoints(cdpUrl)
       : cdpUrl;
@@ -491,7 +479,6 @@ export async function isChromeCdpReady(
   ssrfPolicy?: SsrFPolicy,
   options?: {
     signal?: AbortSignal;
-    /** Record connection-owned facts before the ready result reaches route callers. */
     onDiagnostic?: (diagnostic: ChromeCdpDiagnostic) => void | Promise<void>;
   },
 ): Promise<boolean> {
@@ -532,8 +519,8 @@ export async function launchOpenClawChrome(
   if (!profile.cdpIsLoopback) {
     throw new Error(`Profile "${profile.name}" is remote; cannot launch local Chrome.`);
   }
-  return await withChromeProfileLifecycleLock(profile.name, async () =>
-    launchOpenClawChromeLocked(resolved, profile, launchOptions),
+  return await withChromeProfileLifecycleLock(profile.name, () =>
+    runInDetachedAsyncContext(() => launchOpenClawChromeLocked(resolved, profile, launchOptions)),
   );
 }
 
@@ -564,9 +551,6 @@ async function launchOpenClawChromeLocked(
     });
   }
 
-  // Surface `loopbackMode=block` before spawning Chrome. The CDP fetch and
-  // WebSocket helpers install exact-URL bypasses for `/json/version` and
-  // `ws://.../devtools/...`.
   try {
     assertManagedProxyAllowsCdpUrl(profile.cdpUrl);
   } catch (err) {
@@ -607,15 +591,11 @@ async function launchOpenClawChromeLocked(
   const profileIsNew = !(await canAccess(localStatePath));
   const needsBootstrap =
     !headlessMode.headless && (profileIsNew || !(await canAccess(preferencesPath)));
-  // Never change the encryption key source for an established profile: doing
-  // so would make its existing cookies unreadable. New profiles opt in, headed
-  // or headless: a login-keychain prompt on a locked Mac would hang Chrome.
   const useMockKeychain =
     process.platform === "darwin" &&
     ((await prepareProfileFilesystem({ type: "mock-keychain", userDataDir })).mockKeychain ||
       profileIsNew);
 
-  // Headless profiles are seeded directly; headed profiles retain Chrome's first-run bootstrap.
   const spawnOnce = async (onStderr?: (chunk: Buffer | string) => void) => {
     signal?.throwIfAborted();
     const platform = headlessOptions.platform ?? process.platform;
@@ -634,9 +614,6 @@ async function launchOpenClawChromeLocked(
       "--password-store=basic",
     ];
     if (platform === "darwin" && useMockKeychain) {
-      // This is an isolated OpenClaw-owned profile, not the user's Chrome profile.
-      // Keep its basic password store non-interactive so Chrome can encrypt and
-      // persist cookies without login-keychain prompts.
       args.push("--use-mock-keychain");
     }
     if (spawnHeadlessMode.headless) {
@@ -655,8 +632,6 @@ async function launchOpenClawChromeLocked(
     if (resolved.extraArgs.length > 0) {
       args.push(...resolved.extraArgs);
     }
-    // stdio tuple: discard stdout to prevent buffer saturation in constrained
-    // environments (e.g. Docker), while keeping stderr piped for diagnostics.
     const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {
       env: buildChromeLaunchEnv(),
     });
@@ -667,16 +642,12 @@ async function launchOpenClawChromeLocked(
     const onAbort = () => {
       try {
         proc.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
+      } catch {}
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) {
       onAbort();
     }
-    // Spawn and later kill failures arrive through EventEmitter. Keep this
-    // listener for the whole child lifetime so neither path can crash Gateway.
     proc.on("error", (err) => {
       log.debug(`managed Chrome process error: ${redactToolPayloadText(String(err))}`);
     });
@@ -763,8 +734,6 @@ async function launchOpenClawChromeLocked(
   signal?.throwIfAborted();
 
   const launchOnceAndWait = async (allowSingletonRecovery: boolean): Promise<RunningChrome> => {
-    // Keep a bounded stderr tail for diagnostics in case Chrome fails to start.
-    // Attach before awaiting spawn so immediate diagnostics cannot be lost.
     const stderrDiagnostics = createChromeLaunchStderrDiagnostics();
     const onStderr = stderrDiagnostics.append;
     let proc: ChildProcess | undefined;
@@ -793,8 +762,6 @@ async function launchOpenClawChromeLocked(
           undefined,
           signal,
         );
-        // Discovery may finish after the exact child exits. A response from
-        // that endpoint must not turn a dead launch into a running handle.
         if (hasExited()) {
           break;
         }
@@ -828,7 +795,6 @@ async function launchOpenClawChromeLocked(
             finalDiagnostic.code,
           ));
       if (launchHttpReachable) {
-        // Keep the child and its stderr until CDP commands work, not just HTTP discovery.
         const cdpDeadline = performance.now() + resolved.localCdpReadyTimeoutMs;
         while (!finalDiagnostic?.ok && !hasExited() && performance.now() < cdpDeadline) {
           const timeoutMs = Math.max(
@@ -860,8 +826,6 @@ async function launchOpenClawChromeLocked(
       if (!launchHttpReachable) {
         signal?.throwIfAborted();
         if (hasExited()) {
-          // Exit can precede the last stderr delivery. Drain for at most one
-          // existing poll interval; inherited pipes must not hold failure open.
           if (proc.stderr && !proc.stderr.destroyed && !proc.stderr.readableEnded) {
             const drain = new AbortController();
             const timer = setTimeout(() => drain.abort(), CHROME_LAUNCH_READY_POLL_MS);
@@ -957,7 +921,6 @@ async function launchOpenClawChromeLocked(
     } finally {
       releaseSpawnAbort?.();
       if (started && proc) {
-        // Chromium can answer CDP before its GPU fails; keep bounded diagnostics until close.
         proc.once("close", (code, exitSignal) => {
           if (!proc?.killed && (code !== 0 || exitSignal)) {
             log.error(
@@ -995,7 +958,6 @@ function cdpBrowserProcessId(result: unknown): number | null {
   return browser?.id ?? null;
 }
 
-/** Read the mode of a browser process proven to own this host's loopback CDP port. */
 export async function inspectLocalChromeHeadlessMode(params: {
   profile: ResolvedBrowserProfile;
   browserWebSocketUrl: string;
@@ -1051,7 +1013,6 @@ export async function inspectLocalChromeHeadlessMode(params: {
   }
 }
 
-/** Verify that a managed CDP endpoint belongs to the exact spawned browser pid. */
 export async function isChromeCdpOwnedByPid(
   cdpUrl: string,
   pid: number,
@@ -1090,7 +1051,6 @@ export async function isChromeCdpOwnedByPid(
 async function requestGracefulChromeClose(
   running: Pick<RunningChrome, "pid" | "cdpPort">,
   timeoutMs: number,
-  ssrfPolicy?: SsrFPolicy,
   ownsCurrentProcess?: () => boolean,
 ): Promise<boolean> {
   const commandTimeoutMs = Math.max(
@@ -1102,7 +1062,7 @@ async function requestGracefulChromeClose(
     const endpoint = await getChromeWebSocketEndpoint(
       `http://127.0.0.1:${running.cdpPort}`,
       Math.min(commandTimeoutMs, CHROME_STOP_PROBE_TIMEOUT_MS),
-      ssrfPolicy,
+      MANAGED_CHROME_CDP_POLICY,
     );
     if (!endpoint) {
       return false;
@@ -1110,8 +1070,6 @@ async function requestGracefulChromeClose(
     await withCdpSocket(
       endpoint.url,
       async (send) => {
-        // The fixed port can be rebound while this handle remains retained.
-        // Never ask a replacement browser to close on behalf of the old child.
         const processInfo = await send("SystemInfo.getProcessInfo");
         if (
           cdpBrowserProcessId(processInfo) !== running.pid ||
@@ -1132,8 +1090,6 @@ async function requestGracefulChromeClose(
     return commandSent;
   } catch (err) {
     log.debug(`Chrome graceful close skipped: ${safeChromeCdpErrorMessage(err)}`);
-    // Chrome may close the socket before acknowledging Browser.close. Once the
-    // command was sent, still give it time to flush the profile and exit.
     return commandSent;
   }
 }
@@ -1151,8 +1107,6 @@ async function managedChromeProfileReleaseReason(
   } catch {
     return "The Chromium CDP port is still occupied or could not be verified free";
   }
-  // A changed profile port or a closing listener does not release shell data:
-  // unlike full Chrome there is no singleton lock to expose its live writer.
   const shellReason = headlessShellProfileInUseReason(userDataDir);
   if (shellReason) {
     return shellReason;
@@ -1166,7 +1120,6 @@ async function managedChromeProfileReleaseReason(
   );
 }
 
-/** Stop only the exact managed Chrome owned by this profile across runtimes. */
 export async function stopOwnedOpenClawChrome(
   resolved: ResolvedBrowserConfig,
   profile: ResolvedBrowserProfile,
@@ -1221,12 +1174,9 @@ async function stopOwnedOpenClawChromeLocked(
   const { exe, identity } = owner;
   const { pid } = identity;
 
-  // Browser runtimes do not share child handles; revalidate the exact process
-  // before either CDP close or signal-based cleanup can affect a replacement.
   const gracefulCloseRequested = await requestGracefulChromeClose(
     { pid, cdpPort: profile.cdpPort },
     timeoutMs,
-    resolved.ssrfPolicy,
     () => {
       const current = readOwnedManagedChromeIdentity({ pid, exe, profile, userDataDir });
       return current !== null && sameManagedChromeIdentity(identity, current);
@@ -1258,15 +1208,10 @@ export async function stopOpenClawChrome(
   timeoutMs = CHROME_STOP_TIMEOUT_MS,
 ) {
   const proc = running.proc;
-  // The fixed CDP port may already belong to a replacement. Once the
-  // tracked child exits, never send Browser.close to the current listener.
   if (proc.exitCode != null || proc.signalCode != null) {
     return;
   }
 
-  // Gateway shutdown/restart awaits the Browser plugin stop chain into this
-  // method. Browser.close keeps cookies in Chromium's protected profile;
-  // signals remain a bounded fallback without duplicating credentials.
   const gracefulCloseRequested = await requestGracefulChromeClose(running, timeoutMs);
   if (gracefulCloseRequested && (await waitForChromeProcessExit(proc, timeoutMs))) {
     return;
@@ -1282,4 +1227,3 @@ export async function stopOpenClawChrome(
     );
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

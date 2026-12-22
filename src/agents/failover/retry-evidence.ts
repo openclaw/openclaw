@@ -5,6 +5,11 @@ import {
   parseRetryAfterTextSeconds,
 } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import {
+  formatZonedTimestamp,
+  resolveReportedTimeZone,
+} from "../../infra/format-time/format-datetime.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
   extractErrorHttpStatus,
@@ -14,9 +19,11 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
 import {
+  extractAuthWrappedTransientHttpStatus,
   INCOMPLETE_ASSISTANT_STREAM_RE,
-  MALFORMED_SSE_MESSAGE_RE,
   isPeriodicUsageLimitErrorMessage,
+  isTooManyConcurrentRequestsErrorMessage,
+  MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
@@ -27,9 +34,9 @@ type RateLimitWindow =
 
 const RETRYABLE_HTTP_STATUS_CODES = new Set([429, 500, 502, 503, 504, 524]);
 const RATE_LIMIT_RETRY_CONTEXT_RE =
-  /rate.?limit|too many requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
+  /rate.?limit|too many (?:concurrent )?requests|resource[_ -]?exhausted|daily (?:request|usage) limit|requests? per day|tokens? per day|quota[_ -]?exceeded/i;
 const TRANSIENT_RETRY_EVIDENCE_RE =
-  /overloaded|rate.?limit|too many requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
+  /overloaded|rate.?limit|too many (?:concurrent )?requests|service.?unavailable|server.?error|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed? out|timeout|terminated|websocket.?closed|websocket.?error|ended without|http2 request did not get a response|retry delay|you can retry your request|try your request again|please retry your request|resource[_ -]?exhausted/i;
 const LONG_WINDOW_RATE_LIMIT_RE =
   /\b(?:daily|weekly|monthly|tokens per day|requests per day|per[- ](?:day|week|month)|usage limits?|subscription|insufficient[_ -]?quota|current quota|quota[_ -]?exceeded|(?:go|free)usagelimiterror|available balance|out of budget)\b/i;
 const SHORT_RATE_LIMIT_UNIT_RE =
@@ -57,12 +64,10 @@ const PROVIDER_PLAN_WINDOW_CODES: ReadonlySet<string> = new Set([
 const RETRY_AFTER_VALUE_RE = RETRY_AFTER_TEXT_RE;
 const MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS = 60;
 
-/** HTTP statuses the provider SDK transport permits retrying. */
 export function isRetryableProviderHttpStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 429 || status >= 500;
 }
 
-/** Extract guarded HTTP status evidence for retry and diagnostic consumers. */
 export function extractFailoverHttpStatus(
   message: string | undefined,
   options?: { includeLabeledStatus?: boolean },
@@ -81,16 +86,23 @@ function resolveRetrySignalStatus(signal: Pick<FailoverSignal, "message" | "stat
   return signal.status ?? extractFailoverHttpStatus(signal.message);
 }
 
-/** Narrow evidence that replaying the same assistant request may succeed within this session. */
 function hasTransientRetryEvidence(
-  signal: Pick<FailoverSignal, "code" | "message" | "status">,
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details">,
 ): boolean {
   const status = resolveRetrySignalStatus(signal);
+  const wrappedStatus =
+    extractAuthWrappedTransientHttpStatus(signal.message) ??
+    signal.details?.reduce<number | undefined>(
+      (found, detail) => found ?? extractAuthWrappedTransientHttpStatus(detail),
+      undefined,
+    );
   return (
     (status !== undefined && RETRYABLE_HTTP_STATUS_CODES.has(status)) ||
+    (wrappedStatus !== undefined && isRetryableProviderHttpStatus(wrappedStatus)) ||
     INCOMPLETE_ASSISTANT_STREAM_RE.test(signal.message ?? "") ||
     MALFORMED_SSE_MESSAGE_RE.test(signal.message ?? "") ||
     TRANSIENT_RETRY_EVIDENCE_RE.test(signal.message ?? "") ||
+    Boolean(signal.details?.some(isTooManyConcurrentRequestsErrorMessage)) ||
     isTransientNetworkError({ code: signal.code })
   );
 }
@@ -118,16 +130,73 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
   return defined.length > 0 ? Math.max(...defined) : undefined;
 }
 
-/** Explicit retry time in error text: prose hints and serialized google.rpc.RetryInfo. */
-function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
-  return maxDefined(parseGoogleRetryDelaySeconds(message), proseRetrySeconds(message, nowMs));
+const CLAUDE_LIMIT_RESET_RE =
+  /\byou['’]ve hit your (?:(?:(?<kind>[\w-]+) )?limit ·|individual usage limit · (?:ask your admin for a higher limit · )?your (?<plan>session|weekly|5-hour|opus|sonnet|fable) limit) resets (?:(?<weekday>sun|mon|tue|wed|thu|fri|sat) |(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?<day>\d{1,2})(?:st|nd|rd|th)?,? (?:at )?)?(?<hour>1[0-2]|0?[1-9])(?::(?<minute>[0-5]\d))? ?(?<period>am|pm)(?: \((?<zone>[a-z][\w+/-]*)\))?(?=[.,;!\r\n]|$)/i;
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const WEEKDAYS = "sun mon tue wed thu fri sat".split(" ");
+const DAY_MS = 86_400_000;
+
+function claudeResetSeconds(message: string | undefined, nowMs: number): number | undefined {
+  const parts = message?.match(CLAUDE_LIMIT_RESET_RE)?.groups;
+  if (!parts) {
+    return undefined;
+  }
+  const zone = parts.zone
+    ? resolveReportedTimeZone(parts.zone)
+    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!zone) {
+    return undefined;
+  }
+  const localNow = formatZonedTimestamp(new Date(nowMs), { timeZone: zone });
+  if (!localNow) {
+    return undefined;
+  }
+  const today = localNow.slice(0, 10);
+  const hour = (Number(parts.hour) % 12) + (parts.period?.toLowerCase() === "pm" ? 12 : 0);
+  const clock = `T${String(hour).padStart(2, "0")}:${parts.minute ?? "00"}`;
+  let days: string[];
+  if (parts.month && parts.day) {
+    const year = Number(today.slice(0, 4));
+    const month = MONTHS.indexOf(parts.month.slice(0, 3).toLowerCase()) + 1;
+    const date = `${String(month).padStart(2, "0")}-${parts.day.padStart(2, "0")}`;
+    days = [`${year}-${date}`, `${year + 1}-${date}`];
+  } else {
+    const midnight = Date.parse(today);
+    const weekday = WEEKDAYS.indexOf(parts.weekday?.toLowerCase() ?? "");
+    const offset = weekday < 0 ? 0 : (weekday - new Date(midnight).getUTCDay() + 7) % 7;
+    days = [offset, offset + (parts.weekday ? 7 : 1)].map((daysAhead) =>
+      new Date(midnight + daysAhead * DAY_MS).toISOString().slice(0, 10),
+    );
+  }
+  const kind = (parts.kind ?? parts.plan)?.toLowerCase();
+  const maxDelay = kind === "session" || kind === "5-hour" ? 5 * 60 * 60_000 : 35 * DAY_MS;
+  for (const day of days) {
+    const wallTime = day + clock;
+    for (const fold of ["earlier", "later"] as const) {
+      const reset = parseOffsetlessIsoDateTimeInTimeZone(wallTime, zone, fold);
+      if (!reset.ok) {
+        if (!parts.day && day === today && localNow.slice(11, 16) > clock.slice(1)) {
+          break;
+        }
+        return undefined;
+      }
+      const delay = Date.parse(reset.iso) - nowMs;
+      if (delay > 0) {
+        return delay <= maxDelay ? delay / 1000 : undefined;
+      }
+    }
+  }
+  return undefined;
 }
 
-/**
- * Extracts the provider retry floor from error text and response headers. The greatest
- * explicit instruction (Retry-After headers, RetryInfo, retry prose) wins; an exhausted
- * bucket's full-refill reset applies only when the provider gave no explicit time.
- */
+function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
+  return maxDefined(
+    parseGoogleRetryDelaySeconds(message),
+    proseRetrySeconds(message, nowMs),
+    claudeResetSeconds(message, nowMs),
+  );
+}
+
 export function resolveRetryAfterMs(
   message: string | undefined,
   nowMs = Date.now(),
@@ -142,6 +211,10 @@ export function resolveRetryAfterMs(
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
+}
+
+export function readErrorRetrySignal(message: string, error: unknown, rawMessage = message) {
+  return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
 }
 
 /** Usage-window evidence is distinct from a temporary throttle's retry floor. */
@@ -159,20 +232,31 @@ export function hasLongWindowRateLimitEvidence(
   );
 }
 
-/** Explicit shared token-bucket exhaustion, distinct from per-request throttling. */
+const ORGANIZATION_MINUTE_LIMIT =
+  /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
+
 export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
-  const unit = message?.match(
-    /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i,
-  )?.[1];
-  return unit?.toLowerCase() === "tokens";
+  return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
 }
 
-/** Classify provider rate-limit text without deciding a caller's retry policy. */
+export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
+  return Boolean(
+    message &&
+    (ORGANIZATION_MINUTE_LIMIT.test(message) ||
+      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
+        message,
+      )),
+  );
+}
+
 export function classifyRateLimitWindow(
-  message: string | undefined,
+  message: string | Pick<FailoverSignal, "message" | "errorType"> | undefined,
   nowMs = Date.now(),
 ): RateLimitWindow {
-  const raw = message?.trim();
+  if (typeof message === "object" && message.errorType === "usage_limit_reached") {
+    return { kind: "long" };
+  }
+  const raw = (typeof message === "object" ? message.message : message)?.trim();
   if (!raw) {
     return { kind: "unknown" };
   }
@@ -196,22 +280,20 @@ export function classifyRateLimitWindow(
   return { kind: "unknown" };
 }
 
-/** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status">;
+  signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
 }): boolean {
+  const reason =
+    params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (
-    (params.classification?.kind === "reason" &&
-      params.classification.reason === "route_unavailable") ||
+    (params.classification?.kind === "reason" && params.classification.sameModelRetry === false) ||
+    reason === "route_unavailable" ||
     !hasTransientRetryEvidence(params.signal)
   ) {
     return false;
   }
-  const reason =
-    params.classification?.kind === "reason" ? params.classification.reason : undefined;
   const status = resolveRetrySignalStatus(params.signal);
-  // Preserve 4xx server-error retries unless a validation code proves rejection.
   if (
     reason === "format" &&
     (status === undefined ||
@@ -222,7 +304,7 @@ export function shouldRetryFailoverSignal(params: {
   ) {
     return false;
   }
-  const hasLongLimitWindow = classifyRateLimitWindow(params.signal.message).kind === "long";
+  const hasLongLimitWindow = classifyRateLimitWindow(params.signal).kind === "long";
   return !(
     hasLongLimitWindow &&
     (reason === "billing" || reason === "rate_limit" || hasRateLimitRetryContext(params.signal))

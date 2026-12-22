@@ -35,7 +35,6 @@ import {
 } from "./session-transcript-retained-data.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
-/** Native adapter for the deprecated synchronous manager and process-held incognito. */
 export function loadTranscriptSuffixEventsBoundedSync(
   scope: SessionTranscriptReadScope,
   startSeq: number,
@@ -146,7 +145,6 @@ export function loadTranscriptSuffixEventsBoundedFromDatabase(
   );
 }
 
-// Compilation belongs to the connection; each snapshot binds fresh selection parameters.
 const previousIndexedEventReader = createSqliteQueryCache((db: EngineConnection) =>
   prepareSqliteQueryTakeFirstSync<
     { sessionId: string; beforeSeq: number },
@@ -159,7 +157,6 @@ const previousIndexedEventReader = createSqliteQueryCache((db: EngineConnection)
         "=",
         parameter((params) => params.sessionId),
       )
-      // Resolve the position using metadata before touching the one winning payload.
       .where(
         "active.active_position",
         "=",
@@ -179,7 +176,6 @@ const previousIndexedEventReader = createSqliteQueryCache((db: EngineConnection)
   ),
 );
 
-/** Reads the nearest active indexed event before a raw transcript sequence. */
 export function readPreviousIndexedTranscriptEventSync(
   scope: SessionTranscriptReadScope,
   beforeSeq: number,

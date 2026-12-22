@@ -5,6 +5,7 @@ import { withSessionActorStorage } from "./session-actor-storage-acquisition.js"
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { PendingInputSourceSnapshot } from "./session-pending-input-operations.types.js";
+import type { RegisteredRunOccurrence } from "./session-pending-input-source.types.js";
 import type { PendingInputScope } from "./session-pending-input-store.js";
 import {
   parseSessionPendingInputMessage,
@@ -13,6 +14,7 @@ import {
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
+import type { InternalSessionEntry } from "./types.js";
 
 async function readPendingInputSource<T>(
   scope: PendingInputScope,
@@ -20,11 +22,21 @@ async function readPendingInputSource<T>(
   pendingOnly: boolean,
   includeCompletion: boolean,
   consume: (snapshot: PendingInputSourceSnapshot) => T,
+  {
+    registeredRun,
+    requesterSettleOnly,
+  }: {
+    registeredRun?: RegisteredRunOccurrence;
+    requesterSettleOnly?: true;
+  } = {},
 ) {
   const sessionId = scope.sessionId;
   const sessionKey = scope.sessionKey;
   const memory = captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} });
   if (memory) {
+    if (registeredRun) {
+      return undefined;
+    }
     return withSessionActorStorage(
       scope,
       {
@@ -42,6 +54,7 @@ async function readPendingInputSource<T>(
               idempotencyKey,
               pendingOnly,
               includeCompletion,
+              requesterSettleOnly,
             },
           },
           binding.authority,
@@ -76,6 +89,8 @@ async function readPendingInputSource<T>(
         input: {
           kind: "source",
           sessionKey: resolveSqliteSessionKey(sessionKey, resolved.agentId),
+          registeredRun,
+          requesterSettleOnly,
           sessionId,
           idempotencyKey,
           pendingOnly,
@@ -97,7 +112,73 @@ async function readPendingInputSource<T>(
   );
 }
 
-/** Read one admitted source for explicit retry comparison; this never authorizes replay. */
+export function hasRegisteredRunInput(
+  scope: PendingInputScope,
+  wireKey: string,
+  registeredRun: RegisteredRunOccurrence,
+) {
+  return readPendingInputSource(
+    scope,
+    wireKey.trim(),
+    false,
+    false,
+    ({ committed }) =>
+      committed?.idempotencyKey === wireKey && committed["__openclaw"]?.steerTargetRunId == null,
+    { registeredRun },
+  );
+}
+
+export async function hasCommittedRequesterSettleInput(
+  scope: PendingInputScope,
+  idempotencyKey: string,
+): Promise<boolean> {
+  return (
+    (await readPendingInputSource(
+      scope,
+      idempotencyKey,
+      false,
+      false,
+      ({ current, pending, committed, committedRequesterSettle }) =>
+        current &&
+        !pending &&
+        (committedRequesterSettle === true ||
+          (committed?.provenance?.sourceTool === "subagent_settle" &&
+            readMessageIdempotencyKey(committed) === idempotencyKey)),
+      { requesterSettleOnly: true },
+    )) ?? false
+  );
+}
+
+export async function readQueuedWriterInputForYieldedSession(
+  scope: Omit<PendingInputScope, "sessionId">,
+  entry: InternalSessionEntry,
+) {
+  const writer = entry.activeWriterRunId;
+  if (
+    !writer ||
+    !entry.lifecycleRunId ||
+    writer === entry.lifecycleRunId ||
+    entry.status !== undefined ||
+    !Number.isFinite(entry.endedAt) ||
+    entry.pendingFinalDelivery
+  ) {
+    return undefined;
+  }
+  return readPendingInputSource(
+    { ...scope, sessionId: entry.sessionId },
+    `${writer}:user`,
+    true,
+    false,
+    ({ current, pending }) =>
+      current &&
+      pending?.run_id === writer &&
+      pending.state === "queued" &&
+      pending.consumed_event_id === null
+        ? pending
+        : undefined,
+  );
+}
+
 export function readSessionSubmittedInput(
   scope: PendingInputScope,
   idempotencyKey: string,
@@ -140,7 +221,6 @@ export async function readSessionSubmittedInput(
         ? {
             message,
             ...(snapshot.completion ? { completion: snapshot.completion } : {}),
-            // A consumed receipt still supplies the original request, not its aggregate transcript.
             source: pending ? ("pending" as const) : ("transcript" as const),
             ...(pending && pending.consumed_event_id == null
               ? { state: pending.state, endCause: readSessionPendingInputEndCause(pending) }
