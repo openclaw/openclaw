@@ -837,7 +837,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
       );
       const control = retainCronControlSource({
         job,
-        patch: { enabled: true },
+        executionChanged: false,
         capture: {
           operatorSource: source({ ...handshake, controlUiAdmin: true }),
           assertOperatorSourceCurrent: () => {},
