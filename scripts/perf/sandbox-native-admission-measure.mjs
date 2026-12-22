@@ -19,6 +19,8 @@ const { values } = parseArgs({
     after: { type: "string" },
     "before-sha256": { type: "string" },
     "after-sha256": { type: "string" },
+    backend: { type: "string", default: "podman" },
+    layout: { type: "string", default: "legacy" },
     stable: { type: "string", default: "2026.12.16" },
     pairs: { type: "string", default: "5" },
     sandboxes: { type: "string", default: "85" },
@@ -33,6 +35,16 @@ const { values } = parseArgs({
   },
 });
 assert.equal(process.platform, "linux");
+assert(["docker", "podman"].includes(values.backend));
+assert(["legacy", "current"].includes(values.layout));
+const backend = values.backend;
+const fixtureArm = values.layout === "current" ? "after" : "stable";
+assert(!values["legacy-source"] || (backend === "podman" && values.layout === "legacy"));
+const dockerHost = process.env.DOCKER_HOST;
+if (backend === "docker") {
+  assert(dockerHost?.startsWith("unix:///"), "Set DOCKER_HOST to the isolated test daemon");
+  assert(!dockerHost.includes("/opt/mattermost/"), "Production Docker is forbidden");
+}
 assert(process.getuid() !== 0, "Use a disposable unprivileged Linux user");
 assert(values.before && values.after && values.output);
 assert.match(values.stable, /^\d{4}\.\d{1,2}\.\d{1,2}(?:-[a-z0-9.-]+)?$/u);
@@ -64,7 +76,8 @@ for (const dir of [data, proof, runtime, engineHome, path.join(proof, "bin")]) {
 }
 const prefix = `ocna-${randomUUID().slice(0, 8)}-`;
 const token = randomUUID();
-const realPodman = execFileSync("which", ["podman"], { encoding: "utf8" }).trim();
+const realEngine = execFileSync("which", [backend], { encoding: "utf8" }).trim();
+const engineArgs = backend === "podman" ? ["--remote=false"] : ["--host", dockerHost];
 const env = {
   ...process.env,
   HOME: engineHome,
@@ -101,15 +114,20 @@ for (const key of [
 ]) {
   delete env[key];
 }
+if (backend === "docker") {
+  env.DOCKER_HOST = dockerHost;
+}
 const storageRoot = path.join(engineHome, "storage");
 const storageRunRoot = path.join(runtime, "storage");
-env.CONTAINERS_CONF = path.join(engineHome, "containers.conf");
-env.CONTAINERS_STORAGE_CONF = path.join(engineHome, "storage.conf");
-await fs.writeFile(env.CONTAINERS_CONF, "[engine]\nremote=false\n");
-await fs.writeFile(
-  env.CONTAINERS_STORAGE_CONF,
-  `[storage]\ndriver="overlay"\nrunroot=${JSON.stringify(storageRunRoot)}\ngraphroot=${JSON.stringify(storageRoot)}\nrootless_storage_path=${JSON.stringify(storageRoot)}\n`,
-);
+if (backend === "podman") {
+  env.CONTAINERS_CONF = path.join(engineHome, "containers.conf");
+  env.CONTAINERS_STORAGE_CONF = path.join(engineHome, "storage.conf");
+  await fs.writeFile(env.CONTAINERS_CONF, "[engine]\nremote=false\n");
+  await fs.writeFile(
+    env.CONTAINERS_STORAGE_CONF,
+    `[storage]\ndriver="overlay"\nrunroot=${JSON.stringify(storageRunRoot)}\ngraphroot=${JSON.stringify(storageRoot)}\nrootless_storage_path=${JSON.stringify(storageRoot)}\n`,
+  );
+}
 const run = (bin, args, options = {}) =>
   execFileSync(bin, args, {
     env,
@@ -126,7 +144,7 @@ const execute = (bin, args, options = {}) =>
     maxBuffer: 32 * 1024 * 1024,
     ...options,
   }).then((x) => x.stdout);
-const podman = (args) => run(realPodman, ["--remote=false", ...args]);
+const engine = (args) => run(realEngine, [...engineArgs, ...args]);
 const json = (text) => {
   const results = parseJsonOutputValues(text);
   assert(results.length, "Missing JSON output");
@@ -169,8 +187,8 @@ for (const arm of ["before", "after"]) {
   };
 }
 assert.notEqual(packages.before.identity.commit, packages.after.identity.commit);
-const shim = `#!/usr/bin/env node\nimport fs from 'node:fs';import {spawnSync} from 'node:child_process';const a=process.argv.slice(2);const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const start=Date.now();const r=spawnSync(${JSON.stringify(realPodman)},["--remote=false",...a],{stdio:'inherit'});if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,ms:Date.now()-start,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
-await fs.writeFile(path.join(proof, "bin/podman"), shim, { mode: 0o700 });
+const shim = `#!/usr/bin/env node\nimport fs from 'node:fs';import {spawnSync} from 'node:child_process';const a=process.argv.slice(2);const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const start=Date.now();const r=spawnSync(${JSON.stringify(realEngine)},[...${JSON.stringify(engineArgs)},...a],{stdio:'inherit'});if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,ms:Date.now()-start,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
+await fs.writeFile(path.join(proof, `bin/${backend}`), shim, { mode: 0o700 });
 const roots = {};
 const [npmMajor, npmMinor] = run("npm", ["--version"]).trim().split(".").map(Number);
 for (const arm of ["stable", "before", "after"]) {
@@ -229,7 +247,7 @@ const rpc = async (method, params = {}, admin = false) =>
     ]),
   );
 const list = async () => json(await cli(["sandbox", "list", "--json"])).containers;
-const inspect = (id) => JSON.parse(podman(["inspect", id]))[0];
+const inspect = (id) => JSON.parse(engine(["inspect", id]))[0];
 const key = (i) => `agent:${i < managed ? "main" : "other"}:dashboard:native-admission-${i}`;
 const measuredKeys = [
   ...new Set([key(0), ...Array.from({ length: repetitions }, (_, i) => key(i % managed))]),
@@ -379,7 +397,7 @@ async function measured(name, sessionKey, expected) {
   assert.equal(inspect(expected.name).Id, expected.id);
   assert(
     commands().some((command) => command.trace === gatewayTrace),
-    "Gateway-side Podman trace missing",
+    "Gateway-side container trace missing",
   );
   return {
     name,
@@ -391,27 +409,31 @@ async function measured(name, sessionKey, expected) {
   };
 }
 const runtimeIds = () =>
-  podman(["ps", "-aq", "--no-trunc"]).trim().split("\n").filter(Boolean).toSorted();
+  engine(["ps", "-aq", "--no-trunc", "--filter", `name=${prefix}`])
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .toSorted();
 const assertInventory = (saved) =>
   assert.deepEqual(
     runtimeIds(),
     saved.map((row) => row.id).toSorted(),
-    "Run-owned Podman inventory changed",
+    "Run-owned container inventory changed",
   );
 async function reset(saved) {
   assertInventory(saved);
   for (const x of saved) {
     if (inspect(x.id).State.Running) {
-      podman(["stop", "--time", "2", x.id]);
+      engine(["stop", "--time", "2", x.id]);
     }
   }
   await fs.rm(data, { recursive: true, force: true });
   run("cp", ["-a", "--reflink=auto", snapshot, data]);
   for (const row of saved.filter((entry) => entry.running)) {
-    podman(["start", row.id]);
+    engine(["start", row.id]);
   }
   try {
-    await start("stable", `refresh-${randomUUID()}`);
+    await start(fixtureArm, `refresh-${randomUUID()}`);
     for (const sessionKey of measuredKeys) {
       await turn(sessionKey);
     }
@@ -466,7 +488,7 @@ try {
         skipBootstrap: true,
         sandbox: {
           mode: "all",
-          backend: "podman",
+          backend,
           scope: "session",
           workspaceAccess: "none",
           workspaceRoot: path.join(data, "sandboxes"),
@@ -494,21 +516,27 @@ try {
     const r = await fetch(`http://127.0.0.1:${mockPort}/health`);
     return r.status < 500;
   }, "mock provider");
-  const engineInfo = JSON.parse(podman(["info", "--format", "json"]));
-  assert.equal(engineInfo.host.security.rootless, true);
-  assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
-  assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
+  const engineInfo = JSON.parse(
+    engine(["info", "--format", backend === "docker" ? "{{json .}}" : "json"]),
+  );
+  if (backend === "podman") {
+    assert.equal(engineInfo.host.security.rootless, true);
+    assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
+    assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
+  } else {
+    assert(engineInfo.ID, "Docker daemon identity missing");
+  }
   storeVerified = true;
   const imageExists = () => {
     try {
-      podman(["image", "inspect", values["sandbox-image"]]);
+      engine(["image", "inspect", values["sandbox-image"]]);
       return true;
     } catch {
       return false;
     }
   };
   if (!imageExists()) {
-    podman([
+    engine([
       "build",
       "-t",
       values["sandbox-image"],
@@ -528,13 +556,19 @@ try {
     managed,
     entries,
     repetitions,
-    engine: { host: engineInfo.host, store: engineInfo.store },
+    backend,
+    layout: values.layout,
+    fixtureArm,
+    engine:
+      backend === "podman"
+        ? { host: engineInfo.host, store: engineInfo.store }
+        : { id: engineInfo.ID, version: engineInfo.ServerVersion, root: engineInfo.DockerRootDir },
     cpus: os.availableParallelism(),
     memory: os.totalmem(),
     load: os.loadavg(),
     root,
   });
-  await start("stable", "fixture");
+  await start(fixtureArm, "fixture");
   for (let i = 0; i < count; i++) {
     await rpc("sessions.create", {
       key: key(i),
@@ -561,7 +595,10 @@ try {
   for (const row of rows) {
     const c = inspect(row.containerName);
     owned.add(c.Id);
-    assert.equal(c.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
+    assert.equal(
+      c.Config.Labels["openclaw.sharedWorkspaceCutover"],
+      values.layout === "current" ? "1" : undefined,
+    );
     saved.push({
       id: c.Id,
       name: row.containerName,
@@ -590,7 +627,7 @@ try {
   await stop();
   for (const x of saved) {
     if (inspect(x.id).State.Running) {
-      podman(["stop", "--time", "2", x.id]);
+      engine(["stop", "--time", "2", x.id]);
     }
   }
   const active = measuredKeys.map(runtimeFor);
@@ -603,12 +640,14 @@ try {
     }
   }
   for (const x of active) {
-    podman(["start", x.id]);
+    engine(["start", x.id]);
     x.running = true;
   }
   run("cp", ["-a", "--reflink=auto", data, snapshot]);
   await record({
     type: "fixture",
+    backend,
+    layout: values.layout,
     runtimeCount: saved.length,
     managedCount: managed,
     managedEntries: (await fs.readdir(path.join(data, "sandboxes"))).length,
@@ -628,6 +667,8 @@ try {
       await assertPreserved(saved);
       const row = {
         type: "sample",
+        backend,
+        layout: values.layout,
         arm,
         sample,
         readyMs,
@@ -687,7 +728,7 @@ try {
       ),
       "Preservation marker must be in the writable layer",
     );
-    podman([
+    engine([
       "exec",
       "--user",
       "0:0",
@@ -698,11 +739,11 @@ try {
       "fixture",
       marker,
     ]);
-    podman(["stop", "--time", "2", fixture.id]);
+    engine(["stop", "--time", "2", fixture.id]);
     const stoppedMarker = path.join(proof, "stopped-layer-marker");
-    podman(["cp", `${fixture.id}:${markerPath}`, stoppedMarker]);
+    engine(["cp", `${fixture.id}:${markerPath}`, stoppedMarker]);
     assert.equal(await fs.readFile(stoppedMarker, "utf8"), marker);
-    podman(["start", fixture.id]);
+    engine(["start", fixture.id]);
     assert.equal(inspect(fixture.id).State.Running, true);
     await fs.writeFile(path.join(proof, "commands.jsonl"), "");
     await fs.writeFile(path.join(proof, "measure"), "");
@@ -723,7 +764,7 @@ try {
     assert.notEqual(retired.Name, overlapping.Name);
     assert(!(await list()).some((row) => row.containerName === fixture.created.containerName));
     const recovered = path.join(proof, "retained-marker");
-    podman(["cp", `${fixture.id}:${markerPath}`, recovered]);
+    engine(["cp", `${fixture.id}:${markerPath}`, recovered]);
     assert.equal(await fs.readFile(recovered, "utf8"), marker);
     const offset = commands().length;
     const warm = await measured("overlap-warm", key(0), original);
@@ -780,7 +821,7 @@ try {
       }
     }
   }
-  await record({ type: "summary", summary, regressions });
+  await record({ type: "summary", backend, layout: values.layout, summary, regressions });
   if (regressions.length) {
     process.exitCode = 1;
   }
@@ -796,7 +837,7 @@ try {
   } catch {}
   for (const id of owned) {
     try {
-      podman(["rm", "--force", id]);
+      engine(["rm", "--force", id]);
     } catch {}
   }
   if (!values.retain) {
