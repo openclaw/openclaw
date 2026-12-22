@@ -796,53 +796,65 @@ export function buildOpenAICompatibleLiveModels(
   const chatKindFields = new Set(
     listing.flatMap(({ kinds }) => kinds.filter((kind) => kind.chat).map((kind) => kind.field)),
   );
-  const models = listing
-    .map(({ row, kinds }) =>
-      buildOpenAICompatibleLiveModel(
+  const projected = listing
+    .map(({ row, kinds }) => {
+      const model = buildOpenAICompatibleLiveModel(
         row,
         fallback,
         acceptUnknownModel,
         kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
         unknownModelChatEvidence,
         metadataPolicy,
-      ),
-    )
-    .filter((model): model is ModelDefinitionConfig => Boolean(model));
+      );
+      return model ? { model, chat: readLiveModelChatCapability(row) } : undefined;
+    })
+    .filter((entry): entry is { model: ModelDefinitionConfig; chat: boolean | undefined } =>
+      Boolean(entry),
+    );
   const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) => {
     const record = asOptionalRecord(row);
     return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
   });
-  const byId = new Map<string, ModelDefinitionConfig>();
-  for (const model of models) {
-    const previous = byId.get(model.id);
-    if (!previous || model.inference?.chat !== false || previous.inference?.chat === false) {
-      byId.set(model.id, model);
+  const byId = new Map<string, { model: ModelDefinitionConfig; chat: boolean | undefined }>();
+  for (const entry of projected) {
+    const previous = byId.get(entry.model.id);
+    if (
+      !previous ||
+      previous.chat === entry.chat ||
+      entry.chat === true ||
+      previous.chat === undefined
+    ) {
+      byId.set(entry.model.id, entry);
     }
   }
-  for (const [id, model] of byId) {
+  const reconciled = new Map<string, ModelDefinitionConfig>();
+  for (const [id, { model }] of byId) {
     const decision = eligibleCapabilities.get(id)?.audioDecision;
     if (
       model.inference?.chat === false ||
       decision === undefined ||
       !modelTransportRoutesPhysicallyMatch(fallback, model)
     ) {
+      reconciled.set(id, model);
       continue;
     }
     const routeAllowsAudio = (model.api ?? fallback.api) !== "anthropic-messages";
     if (!decision && model.inference?.audioInput !== false) {
-      byId.set(id, {
+      reconciled.set(id, {
         ...model,
         input: applyAudioInputModality(model.input, false, true),
         inference: { ...model.inference, chat: true, audioInput: false },
       });
     } else if (decision && routeAllowsAudio && !model.input.includes("audio")) {
-      byId.set(id, {
+      reconciled.set(id, {
         ...model,
         input: applyAudioInputModality(model.input, true),
       });
+    } else {
+      reconciled.set(id, model);
     }
   }
-  return [...byId.values()].toSorted((a, b) => a.id.localeCompare(b.id));
+  return [...reconciled.values()].toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
 const UPSTREAM_PROVIDER_API_BY_PACKAGE = new Map<

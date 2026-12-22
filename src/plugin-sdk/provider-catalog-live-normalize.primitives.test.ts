@@ -269,6 +269,22 @@ describe("live model catalog primitive fields", () => {
         expect(reconciled?.input).toEqual(["text", "audio"]);
         expect(reconciled?.inference?.chat).not.toBe(false);
       }
+      const bareAudio = { id: "vendor/voice", input_modalities: ["text", "audio"] };
+      const disabledChat = { id: "vendor/voice", capabilities: { completion_chat: false } };
+      for (const rows of [
+        [bareAudio, disabledChat],
+        [disabledChat, bareAudio],
+      ]) {
+        const [reconciled] = buildOpenAICompatibleLiveModels(
+          rows,
+          { api: "openai-completions", baseUrl: "https://proxy.example.com/v1", models: [] },
+          undefined,
+          undefined,
+          policy,
+        );
+        expect(reconciled?.inference?.chat).toBe(false);
+        expect(reconciled?.input).toEqual(["text"]);
+      }
     }
 
     const ordinaryDenied = {

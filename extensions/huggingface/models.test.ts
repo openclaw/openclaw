@@ -430,6 +430,7 @@ it("preserves advertised audio input modalities and honors explicit audio denial
       ...pair,
       {
         id: "vendor/dup-ignored",
+        capabilities: { completion_chat: true },
         architecture: { input_modalities: ["text", "audio"] },
         providers: [{ context_length: 64000 }],
       },
@@ -487,5 +488,25 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     const discovered = await discoverHuggingfaceModels("hf_test_token");
     expect(discovered[0]?.input).toEqual(["text", "audio"]);
     expect(discovered[0]?.inference?.chat).not.toBe(false);
+  }
+
+  const bareAudioDup = {
+    id: "vendor/dup-bare-vs-embed",
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  const explicitNonChatDup = {
+    id: "vendor/dup-bare-vs-embed",
+    capabilities: { completion_chat: false },
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [bareAudioDup, explicitNonChatDup],
+    [explicitNonChatDup, bareAudioDup],
+  ]) {
+    stubModels(pair);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    expect(discovered[0]?.inference?.chat).toBe(false);
+    expect(discovered[0]?.input).toEqual(["text"]);
   }
 });

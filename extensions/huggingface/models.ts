@@ -176,7 +176,9 @@ export async function discoverHuggingfaceModels(
           const firstChat = readLiveModelChatCapability(first);
           const nextChat = readLiveModelChatCapability(entry);
           const base =
-            firstChat !== nextChat && (nextChat === true || firstChat === false) ? entry : first;
+            firstChat !== nextChat && (nextChat === true || firstChat === undefined)
+              ? entry
+              : first;
           const nextParameterCount =
             readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
             readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
