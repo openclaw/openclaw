@@ -631,7 +631,11 @@ export function* assembleOpenClawCodingTools(
     exportedTools,
   } = resolveTurnToolSurface({
     turnTools: participatingTools.filter(
-      (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
+      (tool) =>
+        (tool.name !== "message" || options?.disableMessageTool !== true) &&
+        (tool.name !== AUTOMATIONS_TOOL_NAME ||
+          !automationsScope.denied ||
+          fixedListing !== undefined),
     ),
     sessionTools:
       participationCeiling || handoff || fixedListing
