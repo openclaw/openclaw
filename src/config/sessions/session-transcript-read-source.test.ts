@@ -31,6 +31,30 @@ import {
   withOwnedSessionTranscriptWrites,
 } from "./transcript-write-context.js";
 
+it("cancels pending transcript target discovery before opening a reader", async () => {
+  const controller = new AbortController();
+  const deadline = new Error("reload deadline");
+  const consume = vi.fn();
+  using _ = vi
+    .spyOn(preparation, "prepareSessionStoreCandidatesInWorker")
+    .mockImplementationOnce(async (_request, _pointRead, signal) => {
+      const pending = new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        queueMicrotask(() => reject(new Error("target discovery outlived the deadline")));
+      });
+      controller.abort(deadline);
+      return pending;
+    });
+  await expect(
+    withSessionTranscriptReadSource(
+      { storePath: "/tmp/synthetic/sessions.json", agentId: "main", sessionId: "reload" },
+      consume,
+      controller.signal,
+    ),
+  ).rejects.toBe(deadline);
+  expect(consume).not.toHaveBeenCalled();
+});
+
 it("carries admitted transcript identity into watermark reads without synchronous path lookup", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const scope = {
