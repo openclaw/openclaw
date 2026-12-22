@@ -3510,6 +3510,11 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
       gateway.offPageRunId = null
+      gateway.inFlightRunId = queuedId
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      gateway.inFlightRunId = null
       advanceTimeBy(121_000)
       runCurrent()
       assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())

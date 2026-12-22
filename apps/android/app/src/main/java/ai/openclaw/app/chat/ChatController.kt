@@ -6493,7 +6493,7 @@ class ChatController internal constructor(
       val acknowledgedId = acknowledgedRunIdByRowId[row.id]
       val queued = row.id in history.pendingInputIds || acknowledgedId?.let { it in history.pendingInputIds } == true
       if (queued || (inFlightRunId != null && (row.id == inFlightRunId || acknowledgedId == inFlightRunId))) {
-        if (queued) scheduleQueuedOutboxRecheck(gatewayId)
+        scheduleQueuedOutboxRecheck(gatewayId)
         // The run is still alive on the gateway; its user turn persists with the run.
         unconfirmedSightings.remove(row.id)
         continue
