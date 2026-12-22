@@ -43,10 +43,7 @@ import {
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import {
-  parseGoogleRetryDelaySeconds,
-  parseRetryAfterHeadersTiming,
-  parseRetryAfterTextSeconds,
-  RETRY_AFTER_TEXT_RE,
+  resolveHttpResponseRetryFloorSeconds,
   sleepWithAbort,
 } from "openclaw/plugin-sdk/retry-runtime";
 import {
@@ -66,7 +63,7 @@ import {
   isGoogleGemini3ProModel,
   resolveGoogleGemini3ThinkingLevel,
 } from "./thinking-api.js";
-import { collectGoogleTransportApiKeys } from "./transport-api-keys.js";
+import { collectGoogleTransportApiKeys, hasGoogleAuthHeader } from "./transport-api-keys.js";
 import {
   finalizeGoogleContinuationRequest,
   type prepareGoogleContinuation,
@@ -367,128 +364,29 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
-function resolveGoogleVertexStreamMaxRetryDelayMs(maxRetryDelayMs: number | undefined): number {
-  if (
-    typeof maxRetryDelayMs === "number" &&
-    Number.isFinite(maxRetryDelayMs) &&
-    maxRetryDelayMs >= 0
-  ) {
-    return Math.min(Math.floor(maxRetryDelayMs), GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS);
-  }
-  return GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS;
-}
-
-function maxDefinedNumber(...values: Array<number | undefined>): number | undefined {
-  let floor: number | undefined;
-  for (const value of values) {
-    if (value !== undefined && Number.isFinite(value) && value >= 0) {
-      floor = Math.max(floor ?? 0, value);
-    }
-  }
-  return floor;
-}
-
-function parseProseRetrySeconds(text: string | undefined, nowMs: number): number | undefined {
-  if (!text) {
-    return undefined;
-  }
-  let floor: number | undefined;
-  for (const match of text.matchAll(new RegExp(RETRY_AFTER_TEXT_RE, "gi"))) {
-    const seconds = parseRetryAfterTextSeconds(match[1]?.trim() ?? "", nowMs);
-    if (seconds !== undefined) {
-      floor = maxDefinedNumber(floor, seconds);
-    }
-  }
-  return floor;
-}
-
-async function resolveGoogleVertexStreamRetryDelayMs(params: {
-  response: Response;
-  retryIndex: number;
-  baseDelayMs: number;
-  maxDelayMs: number;
-  signal?: AbortSignal;
-}): Promise<number | undefined> {
-  const nowMs = Date.now();
-  const headerTiming = parseRetryAfterHeadersTiming(
-    params.response.headers,
-    nowMs,
-    params.response.status,
-  );
-  const headerFloorSeconds = headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds;
-  if (
-    headerFloorSeconds !== undefined &&
-    Math.ceil(headerFloorSeconds * 1_000) > params.maxDelayMs
-  ) {
-    return undefined;
-  }
-
-  let bodyText: string;
+async function resolveGoogleVertexStreamRetryDelayMs(
+  response: Response,
+  retryIndex: number,
+  maxDelayMs: number,
+  signal?: AbortSignal,
+): Promise<number | undefined> {
+  let bodyText: string | undefined;
   try {
-    bodyText = await readResponseTextLimited(params.response.clone(), 16 * 1024, {
-      signal: params.signal,
-    });
+    bodyText = await readResponseTextLimited(response.clone(), 16 * 1024, { signal });
   } catch {
-    if (params.signal?.aborted) {
-      throw new Error("aborted", { cause: params.signal.reason });
-    }
-    return undefined;
+    signal?.throwIfAborted();
   }
-
-  let parsedBody: unknown;
-  let errorMessage: string | undefined;
-  try {
-    parsedBody = JSON.parse(bodyText) as unknown;
-    errorMessage =
-      isRecord(parsedBody) &&
-      isRecord(parsedBody.error) &&
-      typeof parsedBody.error.message === "string"
-        ? parsedBody.error.message
-        : isRecord(parsedBody) && typeof parsedBody.message === "string"
-          ? parsedBody.message
-          : undefined;
-  } catch {
-    parsedBody = undefined;
+  const floorSeconds = resolveHttpResponseRetryFloorSeconds({
+    headers: response.headers,
+    status: response.status,
+    bodyText,
+  });
+  if (floorSeconds !== undefined) {
+    const floorMs = Math.ceil(floorSeconds * 1_000);
+    return floorMs > maxDelayMs ? undefined : floorMs;
   }
-
-  const providerFloorSeconds = maxDefinedNumber(
-    headerFloorSeconds,
-    parseGoogleRetryDelaySeconds(parsedBody ?? bodyText),
-    parseProseRetrySeconds(errorMessage ?? bodyText, nowMs),
-  );
-  if (providerFloorSeconds !== undefined) {
-    const providerFloorMs = Math.ceil(providerFloorSeconds * 1_000);
-    if (providerFloorMs > params.maxDelayMs) {
-      return undefined;
-    }
-    return providerFloorMs;
-  }
-  if (params.maxDelayMs <= 0) {
-    return 0;
-  }
-  const exponentialDelayMs = params.baseDelayMs * 2 ** Math.max(params.retryIndex - 1, 0);
-  const jitterMs = exponentialDelayMs * 0.25 * Math.random();
-  return Math.min(params.maxDelayMs, Math.round(exponentialDelayMs + jitterMs));
-}
-
-function isRetryableGoogleVertexPreStreamResponse(response: Response): boolean {
-  return response.status === 429 || response.status === 503;
-}
-
-function hasAuthHeaderOverride(headers: ModelRequestHeaders | undefined): boolean {
-  if (!headers) {
-    return false;
-  }
-  for (const [key, value] of Object.entries(headers)) {
-    const lower = key.toLowerCase();
-    if (lower !== "authorization" && lower !== "x-goog-api-key") {
-      continue;
-    }
-    if (value === null || (typeof value === "string" && value.trim().length > 0)) {
-      return true;
-    }
-  }
-  return false;
+  const backoffMs = GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS * 2 ** (retryIndex - 1);
+  return Math.min(maxDelayMs, Math.round(backoffMs * (1 + 0.25 * Math.random())));
 }
 
 function usesEffectiveGoogleVertexAdc(
@@ -498,41 +396,8 @@ function usesEffectiveGoogleVertexAdc(
 ): boolean {
   return (
     isGoogleVertexCredentialsMarker(apiKey) &&
-    !hasAuthHeaderOverride(modelHeaders) &&
-    !hasAuthHeaderOverride(optionHeaders)
-  );
-}
-
-function isGoogleVertexUnauthenticatedError(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const record = error as {
-    status?: unknown;
-    statusCode?: unknown;
-    code?: unknown;
-    errorCode?: unknown;
-    message?: unknown;
-  };
-  const status = typeof record.status === "number" ? record.status : record.statusCode;
-  if (status !== 401) {
-    return false;
-  }
-  const code = normalizeLowercaseStringOrEmpty(
-    typeof record.errorCode === "string"
-      ? record.errorCode
-      : typeof record.code === "string"
-        ? record.code
-        : undefined,
-  );
-  const message = normalizeLowercaseStringOrEmpty(
-    typeof record.message === "string" ? record.message : undefined,
-  );
-  return (
-    code.includes("unauthenticated") ||
-    message.includes("unauthenticated") ||
-    message.includes("invalid authentication credentials") ||
-    message.includes("invalid auth credentials")
+    !hasGoogleAuthHeader(modelHeaders) &&
+    !hasGoogleAuthHeader(optionHeaders)
   );
 }
 
@@ -546,10 +411,14 @@ async function fetchGooglePreStreamResponse(params: {
   signal?: AbortSignal;
 }): Promise<Response> {
   const maxRetries = params.kind === "google-vertex" ? GOOGLE_VERTEX_STREAM_MAX_RETRIES : 0;
-  const maxDelayMs = resolveGoogleVertexStreamMaxRetryDelayMs(params.maxRetryDelayMs);
-  let retryIndex = 0;
-
-  for (;;) {
+  const requestedMaxDelayMs = params.maxRetryDelayMs;
+  const maxDelayMs =
+    requestedMaxDelayMs !== undefined &&
+    Number.isFinite(requestedMaxDelayMs) &&
+    requestedMaxDelayMs >= 0
+      ? Math.min(Math.floor(requestedMaxDelayMs), GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS)
+      : GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS;
+  for (let retryIndex = 1; ; retryIndex += 1) {
     const response = await params.guardedFetch(params.url, {
       method: "POST",
       headers: params.headers,
@@ -558,25 +427,21 @@ async function fetchGooglePreStreamResponse(params: {
     });
     if (
       response.ok ||
-      params.kind !== "google-vertex" ||
-      retryIndex >= maxRetries ||
-      !isRetryableGoogleVertexPreStreamResponse(response) ||
+      retryIndex > maxRetries ||
+      (response.status !== 429 && response.status !== 503) ||
       params.signal?.aborted
     ) {
       return response;
     }
-
-    const delayMs = await resolveGoogleVertexStreamRetryDelayMs({
+    const delayMs = await resolveGoogleVertexStreamRetryDelayMs(
       response,
-      retryIndex: retryIndex + 1,
-      baseDelayMs: GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS,
+      retryIndex,
       maxDelayMs,
-      signal: params.signal,
-    });
+      params.signal,
+    );
     if (delayMs === undefined) {
       return response;
     }
-    retryIndex += 1;
     await response.body?.cancel().catch(() => undefined);
     await sleepWithAbort(delayMs, params.signal, { ref: false });
   }
@@ -843,7 +708,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             if (
               kind !== "google-vertex" ||
               !usesEffectiveGoogleVertexAdc(apiKeyForRequest, model.headers, options?.headers) ||
-              !isGoogleVertexUnauthenticatedError(error) ||
+              !(error instanceof Error && "status" in error && error.status === 401) ||
               options?.signal?.aborted
             ) {
               throw error;
