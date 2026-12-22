@@ -791,6 +791,11 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
                   cause: info.connectError,
                   connectionDetails,
                   requestDispatched: primaryRequestStarted,
+                  matchesLocalGatewayConfig:
+                    connectionDetails.urlSource === "local loopback" &&
+                    context.config.gateway?.mode === "local" &&
+                    (input.localPortOverride === undefined ||
+                      input.localPortOverride === resolveGatewayPort(context.config)),
                 })
               : info.connectError,
           );
