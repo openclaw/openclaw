@@ -12,6 +12,7 @@ import {
 } from "./codex-app-server.test-fixtures.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
+import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
 import {
   isJsonObject,
   isRpcResponse,
@@ -690,4 +691,17 @@ export function createThreadRequestAttemptParams(params: {
         : {}),
     },
   } as EmbeddedRunAttemptParams;
+}
+
+export function authoredProjectDocConfig(projectDocMaxBytes: number) {
+  return buildCodexProjectDocThreadConfig(undefined, {
+    config: { project_doc_max_bytes: projectDocMaxBytes },
+    origins: {
+      project_doc_max_bytes: {
+        name: { type: "user", file: "/codex/config.toml", profile: null },
+        version: "sha256:authored-budget",
+      },
+    },
+    layers: [],
+  });
 }

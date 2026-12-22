@@ -214,6 +214,7 @@ export async function startFreshCodexThread(
           ),
         }
       : {}),
+    reasoningEffort: response.reasoningEffort,
     restrictedThreadConfigFingerprint,
     threadPolicyFingerprint: fingerprintCodexThreadPolicy({
       developerInstructions: startParams.developerInstructions,
