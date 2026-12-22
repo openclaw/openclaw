@@ -13,6 +13,7 @@ import {
 } from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
@@ -211,7 +212,9 @@ export async function settleAgentFallbackCycle(params: {
         !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
         failureObservation === undefined) ||
         failureReason === "timeout" ||
-        failureReason === "unknown") &&
+        failureReason === "unknown" ||
+        (failureReason === undefined &&
+          failureObservation?.providerErrorCode === DEGENERATE_OUTPUT_ERROR_CODE)) &&
       suppressPendingExecFailureNotice(turn, cycle.runId)
     ) {
       runResult.meta.suppressErrorNotice = true;

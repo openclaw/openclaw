@@ -4,6 +4,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import {
@@ -90,13 +91,15 @@ it(
   },
 );
 
-for (const failure of ["connection", "billing", "empty"] as const) {
+for (const failure of ["connection", "billing", "empty", "blank"] as const) {
   it(
     failure === "connection"
       ? "delivers an owed foreground exec result after its original chat.send fails"
       : failure === "billing"
         ? "keeps selected billing visible with an owed foreground exec result"
-        : "delivers an owed exec result without a premature missing-answer notice",
+        : failure === "blank"
+          ? "delivers an owed exec result without a premature blank tool call notice"
+          : "delivers an owed exec result without a premature missing-answer notice",
     { timeout: 300_000 },
     async () => {
       let workspace = "";
@@ -105,6 +108,7 @@ for (const failure of ["connection", "billing", "empty"] as const) {
       let connectionFailures = 0;
       let billingFailures = 0;
       let emptyResponses = 0;
+      let blankCalls = 0;
       let cleanupAttempts = 0;
       const wakeRuns: string[] = [];
       const failureFrames: Array<{ runId?: string; suppressErrorNotice?: boolean }> = [];
@@ -212,6 +216,30 @@ for (const failure of ["connection", "billing", "empty"] as const) {
             });
             return undefined;
           }
+          if (failure === "blank") {
+            const id = `fc_blank_${++blankCalls}`;
+            writeOpenAiResponsesSse(response, [
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: {
+                  type: "function_call",
+                  id,
+                  call_id: id,
+                  name: "exec",
+                  arguments: "",
+                  status: "in_progress",
+                },
+              },
+              {
+                type: "response.function_call_arguments.delta",
+                output_index: 0,
+                item_id: id,
+                delta: " ".repeat(1024),
+              },
+            ]);
+            return undefined;
+          }
           if (
             failure === "billing" &&
             asNullableRecord(JSON.parse(body))?.model === billingModelId
@@ -253,6 +281,11 @@ for (const failure of ["connection", "billing", "empty"] as const) {
           expect(original).toHaveProperty("endedAt", expect.any(Number));
           if (failure === "empty") {
             expect(original).toHaveProperty("terminalReply.disposition", "empty");
+          } else if (failure === "blank") {
+            expect(blankCalls).toBeGreaterThan(0);
+            await expect
+              .poll(() => failureFrames.find((frame) => frame.runId === accepted.runId))
+              .toMatchObject({ errorDetail: { providerErrorCode: "degenerate_output" } });
           } else {
             expect(connectionFailures).toBeGreaterThan(0);
           }
