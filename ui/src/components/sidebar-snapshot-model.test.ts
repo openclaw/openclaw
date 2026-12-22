@@ -493,5 +493,11 @@ it.each([false, true])(
       pageSnapshotNavigation(nav, route, limit, false).sections[0]?.rows;
     expect(page()?.map((row) => row.key)).toEqual(newer ? [repo, ...chats] : chats);
     expect(page(15)).toHaveLength(15);
+    const selected = markSidebarRoute(repo, repo);
+    const selectedPage = (limit?: number) =>
+      pageSnapshotNavigation(nav, selected, limit, false).sections[0]?.rows.map((row) => row.key);
+    expect(selectedPage()).toEqual(newer ? [repo, ...chats] : [...chats, repo]);
+    expect(selectedPage(15)).toHaveLength(15);
+    expect(selectedPage(15)).toContain(repo);
   },
 );

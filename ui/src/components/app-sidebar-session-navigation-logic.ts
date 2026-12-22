@@ -305,7 +305,11 @@ export function pageSnapshotNavigation(
     (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
   );
   if (selected && !rows.includes(selected)) {
-    rows[rows.length - 1] = selected;
+    if (limit === undefined && other.visibleRowCount > other.collapsedVisibleRowCount) {
+      rows.push(selected);
+    } else {
+      rows[rows.length - 1] = selected;
+    }
   }
   const sections = navigation.sections.map((section) =>
     section === other ? { ...other, rows, visibleLimit, visibleRowCount: rows.length } : section,
