@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -138,3 +138,41 @@ it.each<[AudioCase, Expected]>([
     { reason: 'No credentials found for profile "missing-profile"' },
   ],
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);
+
+it("keeps transcription on the chosen profile after HTTP 429", async () => {
+  vi.stubEnv("GEMINI_API_KEY", "environment-key");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  authControl.forceMissingProvider = false;
+  authControl.store = {
+    version: 1,
+    profiles: { "google:work": { type: "api_key", provider: "google", key: "profile-key" } },
+  };
+  const requests: string[] = [];
+  await withTestDir({ prefix: "openclaw-media-profile-" }, async (agentDir) => {
+    const result = await runMediaFixture("audio", "openclaw-media-profile", {
+      agentDir,
+      cfg: {
+        tools: {
+          media: {
+            models: [{ provider: "google", model: "gemini-3-flash", profile: "google:work" }],
+            audio: { enabled: true },
+          },
+        },
+      },
+      providerRegistry: buildProviderRegistry({
+        google: {
+          id: "google",
+          capabilities: ["audio"],
+          transcribeAudio: async ({ apiKey }) => {
+            requests.push(apiKey);
+            throw new Error("HTTP 429 Too Many Requests");
+          },
+        },
+      }),
+    });
+    expect(requests).toEqual(["profile-key"]);
+    expect(result.decision.outcome).toBe("failed");
+  });
+});
