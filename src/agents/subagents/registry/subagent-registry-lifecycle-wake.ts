@@ -24,7 +24,7 @@ import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-a
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
-import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
+import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import {
   captureSubagentControllerInputWithdrawal,
@@ -306,18 +306,18 @@ export async function retireSubagentObligationsInContext(
         }
         clearRequesterSettleWait(context, scope);
         dropParkedGoal(published.requesterSessionKey);
-        const requesterAgentId = resolveSubagentRequesterAgentId(
-          context.options.getRuntimeConfig(),
-          published,
-        );
-        if (requesterAgentId && wake.requesterYieldBatch && wake.rearmGeneration !== undefined) {
-          revokeRequesterFinalAttachment({
-            requesterAgentId,
-            requesterSessionKey: published.requesterSessionKey,
-            batchRunIds: wake.batchRunIds ?? [published.runId],
-            rearmGeneration: wake.rearmGeneration,
-          });
-        }
+        finalizeRequesterFinalAttachment({
+          requesterAgentId: resolveSubagentRequesterAgentId(
+            context.options.getRuntimeConfig(),
+            published,
+          ),
+          requesterSessionKey: published.requesterSessionKey,
+          batchRunIds: [published.runId],
+          rearmGeneration: wake.rearmGeneration,
+          requesterYieldBatch: wake.requesterYieldBatch,
+          pause: false,
+          delivered: false,
+        });
         if (
           detach &&
           (published.execution.status !== "terminal" || isSubagentPausedByYield(published))
