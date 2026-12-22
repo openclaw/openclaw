@@ -1049,6 +1049,7 @@ class ChatController internal constructor(
   private val outboxBranchReconcileInFlight = AtomicBoolean(false)
   private val outboxBranchReconcileRequested = AtomicBoolean(false)
   private val outboxBranchReconcileRetryScheduled = AtomicBoolean(false)
+  private val queuedOutboxRechecks = ConcurrentHashMap.newKeySet<String>()
   private val outboxRecoveryMutex = Mutex()
   private var outboxPublicationRevision = 0L
   private var outboxRecoveryComplete = false
@@ -6222,6 +6223,19 @@ class ChatController internal constructor(
     }
   }
 
+  private fun scheduleQueuedOutboxRecheck(gatewayId: String) {
+    if (!queuedOutboxRechecks.add(gatewayId)) return
+    scope.launch {
+      delay(pendingRunTimeoutMs)
+      queuedOutboxRechecks.remove(gatewayId)
+      if (_healthOk.value && currentCacheScope()?.gatewayId == gatewayId &&
+        _outboxItems.value.any { it.status == ChatOutboxStatus.Accepted && !locallyOwnedOutboxRow(it.id) }
+      ) {
+        requestOutboxFlush()
+      }
+    }
+  }
+
   private suspend fun flushOutboxPass() {
     // The unscoped recovery sweep must succeed before this process claims a row. A transient
     // storage failure stays retryable, but never lets younger queued work bypass an ambiguous send.
@@ -6476,11 +6490,10 @@ class ChatController internal constructor(
       if (locallyOwnedOutboxRow(row.id)) continue
       // inFlightRunId must be non-null before the map compare: a missing in-flight run would
       // otherwise match rows with no acknowledged id (null == null) and block parking forever.
-      val rowInFlight =
-        (inFlightRunId != null && (row.id == inFlightRunId || acknowledgedRunIdByRowId[row.id] == inFlightRunId)) ||
-          row.id in history.pendingInputIds ||
-          acknowledgedRunIdByRowId[row.id]?.let { it in history.pendingInputIds } == true
-      if (rowInFlight) {
+      val acknowledgedId = acknowledgedRunIdByRowId[row.id]
+      val queued = row.id in history.pendingInputIds || acknowledgedId?.let { it in history.pendingInputIds } == true
+      if (queued || (inFlightRunId != null && (row.id == inFlightRunId || acknowledgedId == inFlightRunId))) {
+        if (queued) scheduleQueuedOutboxRecheck(gatewayId)
         // The run is still alive on the gateway; its user turn persists with the run.
         unconfirmedSightings.remove(row.id)
         continue

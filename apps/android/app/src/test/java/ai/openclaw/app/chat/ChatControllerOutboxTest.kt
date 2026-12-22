@@ -3484,7 +3484,7 @@ class ChatControllerOutboxTest {
     }
 
   @Test
-  fun coldStartOutboxReconciliationKeepsQueuedPendingInputAcceptedAcrossRefreshes() =
+  fun coldStartKeepsOffPageSendUntilQueueOwnershipEndsWithoutAnEvent() =
     outboxTest {
       val queuedId = "queued-after-cold-start"
       seed(
@@ -3495,7 +3495,6 @@ class ChatControllerOutboxTest {
       )
       val chat = controller()
       gateway.online = true
-      gateway.inFlightRunId = "earlier-run"
       gateway.offPageRunId = queuedId
 
       chat.load("main")
@@ -3507,9 +3506,14 @@ class ChatControllerOutboxTest {
 
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
 
-      // Clean up adopted inFlightRun before test scope exits.
-      gateway.inFlightRunId = null
-      chat.handleGatewayEvent("chat", """{"sessionKey":"main","runId":"earlier-run","seq":1,"state":"final"}""")
-      advanceUntilIdle()
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      gateway.offPageRunId = null
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(queuedId).lastError)
+      assertTrue(gateway.sentMessages.isEmpty())
     }
 }
