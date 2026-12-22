@@ -1014,7 +1014,8 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-session-content {
-  display: contents;
+  display: flex;
+  flex-direction: column;
 }
 
 .sidebar-session-content[hidden] {
