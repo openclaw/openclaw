@@ -78,12 +78,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
         attachments: item.attachments ?? [],
         hasGoal: false,
         pendingReads: 0,
-        labels: {
-          title: t("chat.queue.memoryOnlyTitle"),
-          description: t("chat.queue.memoryOnlyDescription"),
-          text: t("chat.queue.memoryOnlyText"),
-          discard: t("chat.queue.memoryOnlyDiscard"),
-        },
+        source: "queue",
         isCurrent: current,
         signal: controller.signal,
       });

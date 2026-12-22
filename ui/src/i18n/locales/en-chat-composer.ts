@@ -208,11 +208,6 @@ const catalog = {
       memoryOnlyReloadBlocked:
         "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
       memoryOnlyReview: "Review pending input",
-      memoryOnlyTitle: "Unsent pending message",
-      memoryOnlyDescription:
-        "This pending message stays only in this tab. Copy its text or download its attachments before discarding the local copy to refresh. Discarding does not cancel a message already received by the Gateway.",
-      memoryOnlyText: "Message text",
-      memoryOnlyDiscard: "Discard local copy and refresh",
       memoryOnlyChanged:
         "This message changed or is being edited. It hasn’t been discarded. Review it again before refreshing.",
       memoryOnlyUnavailable:

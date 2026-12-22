@@ -5,6 +5,11 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     queue: {
+      memoryOnlyTitle: "Unsent pending message",
+      memoryOnlyDescription:
+        "This pending message stays only in this tab. Copy its text or download its attachments before discarding the local copy to refresh. Discarding does not cancel a message already received by the Gateway.",
+      memoryOnlyText: "Message text",
+      memoryOnlyDiscard: "Discard local copy and refresh",
       steerQueuedMessage: "Steer queued message",
       resume: "Resume",
       resumePaused: "Resume paused",
