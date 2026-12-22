@@ -74,6 +74,33 @@ afterEach(() => {
 });
 
 describe("setupCommand", () => {
+  it.each([false, true])(
+    "creates a missing link target only for the first agent (nested: %s)",
+    async (nested) => {
+      await withSetupHome(async (home, { runtime, readConfig }) => {
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const target = path.join(home, "target");
+        const alias = path.join(home, "alias");
+        await fs.symlink(target, alias, linkType);
+        const workspace = nested ? path.join(alias, "child") : alias;
+        await setupCommand({ workspace }, runtime);
+        expect(runtime.exit).not.toHaveBeenCalled();
+        const expected = nested ? path.join(target, "child") : target;
+        expect(await fs.realpath(workspace)).toBe(await fs.realpath(expected));
+        const original = await readConfig();
+        expect(JSON.parse(original)).toMatchObject({ agents: { defaults: { workspace } } });
+
+        const missing = path.join(home, "missing");
+        await fs.symlink(path.join(home, "absent"), missing, linkType);
+        const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
+        await setupCommand({ workspace: nested ? path.join(missing, "child") : missing }, runtime);
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(owner).not.toHaveBeenCalled();
+        expect(await readConfig()).toBe(original);
+      });
+    },
+  );
+
   it.each([
     { nested: false, json: false },
     { nested: true, json: true },
