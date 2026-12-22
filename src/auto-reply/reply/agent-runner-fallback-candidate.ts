@@ -522,7 +522,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         }
       },
     });
-  return await params.timing.measure("model_fallback", () =>
+  return await params.timing.measureExecution("model_fallback", () =>
     withScheduledNoticePrompt(params.runId, beforePrompt, runCandidates),
   );
 }
