@@ -18,6 +18,7 @@ import {
 } from "../infra/package-release-slot.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
 export type Trial = {
@@ -251,6 +252,18 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
   if (!current) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");
+    if (process.platform === "win32") {
+      try {
+        await fs.stat(path.join(temporary, "package.json"));
+      } catch (cause) {
+        await fs.unlink(temporary).catch(ignoreMissingPath);
+        throw new UpdatePreMutationError(
+          "release-link-unavailable",
+          "Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC.",
+          { cause },
+        );
+      }
+    }
     await fs.rename(temporary, slot);
     await syncDirectoryIfSupported(prefix);
     return;
