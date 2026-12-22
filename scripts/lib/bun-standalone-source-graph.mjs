@@ -653,6 +653,13 @@ export function createStandaloneSourceGraph({
       if (exported) {
         return addEntry(exported.output);
       }
+      if (specifier.startsWith(".")) {
+        const emitted = sourceEntries.resolveModuleUrl(importer, config);
+        const entry = addEntry(path.posix.join(path.posix.dirname(emitted), specifier));
+        if (entry) {
+          return entry;
+        }
+      }
       const source = resolveSource(specifier, path.dirname(importer));
       return /\.[cm]?[jt]sx?$/.test(source)
         ? resolveOwned(source, contextFor(config), { specifier, importer, external: true })

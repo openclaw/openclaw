@@ -179,6 +179,34 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
     },
   );
 
+  it("loads a relative external from the build that emits it at runtime", () => {
+    const fixtureRoot = fixture();
+    const { sourceRoot, write } = fixtureRoot;
+    const relaySource = write(sourceRoot, "src/cli/relay.ts", "export {};\n");
+    write(sourceRoot, "src/cli/relay-entry.ts", 'import "./relay.js";\n');
+    write(sourceRoot, "src/gateway/call.ts", "export const call: number = 1;\n");
+    const relay = {
+      entry: { "native-hook-relay/entry": "src/cli/relay-entry.ts" },
+      fixedExtension: false,
+    };
+    const unified = { entry: { "gateway/call": "src/gateway/call.ts" }, fixedExtension: false };
+    const sourceEntries = createStandaloneSourceEntries({ sourceRoot, configs: [relay, unified] });
+    const graph = createStandaloneSourceGraph({
+      ...fixtureRoot,
+      sourceEntries: {
+        ...sourceEntries,
+        resolveModuleUrl: (source: string, config: object) => {
+          expect([source, config]).toEqual([relaySource, relay]);
+          return "dist/native-hook-relay/entry.js";
+        },
+      },
+      embeddedPaths: {},
+    });
+    const call = requireFilename(graph.resolveExternal("../gateway/call.js", relaySource, relay));
+    expect(graph.files.get(call)?.context.config).toBe(unified);
+    expect(graph.files.get(call)?.runtimePath).toBe("dist/gateway/call.js");
+  });
+
   it("shares the application package across synthetic contexts and preserves real child packages", () => {
     const fixtureRoot = fixture();
     const { sourceRoot, runtimeRoot, write } = fixtureRoot;
