@@ -21,6 +21,7 @@ const hoisted = vi.hoisted(() => ({
   invalidateComputerFrameIfMissing: vi.fn(),
   isCacheTtlEligibleProvider: vi.fn(() => false),
   readLastCacheTtlTimestamp: vi.fn(() => null as number | null),
+  resolveContextEngineCapabilities: vi.fn(),
 }));
 
 vi.mock("../tool-result-context-guard.js", () => ({
@@ -31,6 +32,13 @@ vi.mock("../../tools/computer-tool-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tools/computer-tool-shared.js")>()),
   invalidateComputerFrameIfMissing: hoisted.invalidateComputerFrameIfMissing,
 }));
+vi.mock("../context-engine-capabilities.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../context-engine-capabilities.js")>();
+  hoisted.resolveContextEngineCapabilities.mockImplementation(
+    actual.resolveContextEngineCapabilities,
+  );
+  return { ...actual, resolveContextEngineCapabilities: hoisted.resolveContextEngineCapabilities };
+});
 vi.mock("../cache-ttl.js", () => ({
   readCacheTtlEntries: () => [],
   isCacheTtlEligibleProvider: hoisted.isCacheTtlEligibleProvider,
@@ -116,6 +124,32 @@ describe("installEmbeddedAttemptContextGuards", () => {
     hoisted.installToolResultContextGuard.mockReturnValue(vi.fn());
     hoisted.isCacheTtlEligibleProvider.mockReturnValue(false);
     hoisted.readLastCacheTtlTimestamp.mockReturnValue(null);
+  });
+
+  it("passes the owning plugin id to mid-turn runtime context for LLM policy", () => {
+    installEmbeddedAttemptContextGuards(
+      createInput({
+        activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => "short",
+        resolveActiveContextEnginePluginId: () => "lossless-claw",
+      }) as never,
+    );
+    const loopOptions = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    hoisted.resolveContextEngineCapabilities.mockClear();
+
+    const runtimeContext = loopOptions.getRuntimeContext({
+      messages: [],
+      prePromptMessageCount: 0,
+    });
+
+    expect(runtimeContext.llm).toBeDefined();
+    expect(hoisted.resolveContextEngineCapabilities).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextEnginePluginId: "lossless-claw",
+        purpose: "context-engine.after-turn",
+      }),
+    );
   });
 
   it("retained cache-touch callbacks do not keep completed attempt continuations", async () => {
