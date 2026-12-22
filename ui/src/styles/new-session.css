@@ -2081,28 +2081,6 @@ span.new-session-page__select {
   line-height: 1.55;
 }
 
-.new-session-page__project-toolbar {
-  display: flex;
-  align-items: center;
-  padding-inline-end: var(--picker-inset);
-}
-
-.new-session-page__project-toolbar .header-search {
-  flex: 1;
-  min-width: 0;
-}
-
-.new-session-page__project-toolbar select {
-  max-width: 36%;
-  min-height: var(--picker-row-height);
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
 .new-session-page__picker-popover .header-search__icon {
   display: none;
 }

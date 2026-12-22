@@ -291,8 +291,11 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       ? rows.toSorted((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
       : rows;
   });
+  const search = createMemo(() => props.state.search, {
+    equals: (previous, next) => previous.needle === next.needle,
+  });
   const localProjects = createMemo(() =>
-    view().query ? sortedProjects().filter(props.state.search.matchesProject) : sortedProjects(),
+    search().needle ? sortedProjects().filter(search().matchesProject) : sortedProjects(),
   );
   const checkoutSuffixes = createMemo(() =>
     disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, p.repositoryIdentity]), [
@@ -394,56 +397,57 @@ export function ProjectPickerContent(props: ProjectChipProps) {
           class="new-session-page__environment-layout new-session-page__picker-navigation"
           data-chat-autotype-exempt
         >
-          <div class="new-session-page__project-toolbar">
-            <HeaderSearch
-              class="new-session-page__project-search"
-              label={t("newSession.projectSearchPlaceholder")}
-              query={props.params.place.browser.projectQuery}
-              autofocus="popover"
-              disabled={props.params.submitting || props.params.pendingPlacement}
-              inputProps={{ onCompositionEnd: recordCompositionEnd }}
-              inputRef={(node) => {
-                navigation?.inputRef(node);
-                if (props.focus) {
-                  props.focus.search = node;
-                }
-              }}
-              onQueryChange={(query) => {
-                navigation?.clear();
-                props.params.place.browser.changeProjectQuery(query);
-              }}
-              onInputKeyDown={(event) => {
-                if (navigation?.keydown(event)) {
-                  return;
-                }
-                if (
-                  event.key === "Enter" &&
-                  !isComposingKeyboardEvent(event) &&
-                  view().cloneInput &&
-                  view().projectAddAvailable
-                ) {
-                  event.preventDefault();
-                  selectClone(view().cloneInput!);
-                }
-              }}
-            />
-            <select
-              aria-label={t("newSession.sortProjects")}
-              disabled={props.params.submitting || props.params.pendingPlacement}
-              value={sort()}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                if (value === "recent" || value === "name" || value === "reverse") {
-                  navigation?.clear();
-                  setSort(value);
-                }
-              }}
-            >
-              <option value="recent">{t("newSession.sortRecent")}</option>
-              <option value="name">{t("newSession.sortName")}</option>
-              <option value="reverse">{t("newSession.sortNameReverse")}</option>
-            </select>
-          </div>
+          <HeaderSearch
+            class="new-session-page__project-search"
+            label={t("newSession.projectSearchPlaceholder")}
+            query={props.params.place.browser.projectQuery}
+            autofocus="popover"
+            trailing={
+              <select
+                class="btn btn--xs btn--ghost"
+                aria-label={t("newSession.sortProjects")}
+                disabled={props.params.submitting || props.params.pendingPlacement}
+                value={sort()}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  if (value === "recent" || value === "name" || value === "reverse") {
+                    navigation?.clear();
+                    setSort(value);
+                  }
+                }}
+              >
+                <option value="recent">{t("newSession.sortRecent")}</option>
+                <option value="name">{t("newSession.sortName")}</option>
+                <option value="reverse">{t("newSession.sortNameReverse")}</option>
+              </select>
+            }
+            disabled={props.params.submitting || props.params.pendingPlacement}
+            inputProps={{ onCompositionEnd: recordCompositionEnd }}
+            inputRef={(node) => {
+              navigation?.inputRef(node);
+              if (props.focus) {
+                props.focus.search = node;
+              }
+            }}
+            onQueryChange={(query) => {
+              navigation?.clear();
+              props.params.place.browser.changeProjectQuery(query);
+            }}
+            onInputKeyDown={(event) => {
+              if (navigation?.keydown(event)) {
+                return;
+              }
+              if (
+                event.key === "Enter" &&
+                !isComposingKeyboardEvent(event) &&
+                view().cloneInput &&
+                view().projectAddAvailable
+              ) {
+                event.preventDefault();
+                selectClone(view().cloneInput!);
+              }
+            }}
+          />
           <div
             class="new-session-page__picker-root new-session-page__picker-scroll"
             ref={scrollRef}
@@ -515,7 +519,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                               : `recent:${row.folder}`,
                         label: row.displayName,
                         icon,
-                        sub: !props.state.search.matches(row.displayName)
+                        sub: !search().matches(row.displayName)
                           ? row.kind === "folder"
                             ? row.folder
                             : row.url
@@ -595,7 +599,7 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                   {(project, index) => {
                     const subtitle = () => {
                       const identity = project().repositoryIdentity;
-                      if (!props.state.search.matches(project().displayName, identity)) {
+                      if (!search().matches(project().displayName, identity)) {
                         return project().repoRoot;
                       }
                       const suffix = checkoutSuffixes()[index()];

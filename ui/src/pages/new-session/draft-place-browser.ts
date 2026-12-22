@@ -372,10 +372,10 @@ export class DraftPlaceBrowser {
   }): ProjectRecent[] {
     const allowGatewayFolder = (folder: string) =>
       params.isAdmin || isKnownWorkspacePath(params.workspaceRoots, folder);
-    const serverRecents = this.projectRecents?.filter((recent) =>
-      recent.kind === "project"
-        ? this.projects.some((project) => project.id === recent.projectId)
-        : recent.kind === "repository" || (!recent.execNode && allowGatewayFolder(recent.folder)),
+    const serverRecents = this.projectRecents?.filter(
+      (recent) =>
+        recent.kind === "repository" ||
+        (recent.kind === "folder" && !recent.execNode && allowGatewayFolder(recent.folder)),
     );
     if (serverRecents !== undefined) {
       return serverRecents;

@@ -7,6 +7,7 @@ export function projectSearch(query: string) {
     !needle ||
     values.some((value) => value && foldSearchCase(value.normalize("NFC")).includes(needle));
   return {
+    needle,
     matches,
     matchesProject: (project: ProjectRecord) =>
       matches(project.displayName, project.repositoryIdentity, project.repoRoot),
