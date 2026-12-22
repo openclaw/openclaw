@@ -1156,7 +1156,10 @@ pr_collect_dependencies() {
   # Recovery must retain its target and lock-recover needs no Node toolchain.
   case "$requested_subcommand" in
     workspace | *-recover | worktree-recovery-plan | dependency-hold-release) ;;
-    *) node "$1" collect ;;
+    *)
+      [ "${2:-}" != materializing ] || return 0
+      node "$1" collect
+      ;;
   esac
   export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
 }
@@ -1166,7 +1169,7 @@ pr_materialize_dependencies() {
   # the complete official-main source closure before it can open the ledger.
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
-  pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs"
+  pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" materializing || return $?
   node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1183,32 +1186,39 @@ function repository(url, root) {
   return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
 }
 
-const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
+const { claimCreatedAnchor, collectUnusedDependencyCaches, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const { assertDependencyInstallSpace, projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
+  let reason = audit ? "runtime-mismatch" : "audit-missing";
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
     const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
     // Changed executable inputs may read new source paths. Keep the original
     // full-tree contract until their read set (including dependency hooks) is audited.
     const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    if (digest === audit.auditSha256 && !hasDist) {
+    reason = digest !== audit.auditSha256 ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
+    if (reason === null) {
       identity = [inputs, presence];
     }
   }
-  return createHash("sha256").update(JSON.stringify([
+  const key = createHash("sha256").update(JSON.stringify([
     identity, process.platform, process.arch, process.versions.modules,
   ])).digest("hex");
+  return { key, scope: reason === null ? "audited-inputs" : "full-tree", reason };
 }
 
 function materializeDependencies(owner, canonicalPath, destination, revision) {
-  if (process.env.OPENCLAW_PR_CACHE_COLLECTION_PID !== String(process.ppid)) {
-    try { sweepDependencyCaches(); }
-    catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
-  }
+  const collectionPending = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID !== String(process.ppid);
+  const warnCollection = (error) => console.error(`Warning: retaining PR dependency cache entries: ${error.message}`);
+  const collect = () => {
+    if (collectionPending) {
+      try { sweepDependencyCaches(); }
+      catch (error) { warnCollection(error); }
+    }
+  };
   const canonical = realpathSync(canonicalPath);
   destination = resolve(destination);
   const gitBinary = process.env.OPENCLAW_PR_GIT;
@@ -1258,10 +1268,10 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   // helper validate those pins before considering any external private donor.
   if (existsSync(destination)) {
     preflight(dirname(destination));
-    if (materialize(dirname(destination), destination)) return;
+    if (materialize(dirname(destination), destination)) { collect(); return; }
   }
   const privateDonor = preflight(root);
-  if (!privateDonor && materialize(root, destination)) return;
+  if (!privateDonor && materialize(root, destination)) { collect(); return; }
 
   // The wrapper has already authenticated this source and verified its extracted
   // inventory. Recheck ancestry and manifest identity before executing install hooks.
@@ -1279,13 +1289,34 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const auditPath = join(dirname(owner), "dependency-inputs.json");
   // Older retained wrappers without a read-set audit keep full-tree isolation.
   const audit = existsSync(auditPath) ? JSON.parse(readFileSync(auditPath, "utf8")) : null;
-  const key = dependencyKey(sourceRows, tree, audit);
+  const identity = dependencyKey(sourceRows, tree, audit);
+  const { key } = identity;
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-  const use = (lock) => holdDependencyCache(lock, entry, anchor);
-  if (!withDependencyCacheLock(cache, use)) {
-    const stage = withDependencyCacheLock(cache, lock => stageDependencyCache(lock, entry, anchor));
+  const { held, retired, holdError } = withDependencyCacheLock(cache, (lock) => {
+    let retired = [];
+    if (collectionPending) {
+      try { retired = collectUnusedDependencyCaches(lock, entry); }
+      catch (error) { warnCollection(error); }
+    }
+    try { return { held: holdDependencyCache(lock, entry, anchor), retired }; }
+    catch (holdError) { return { held: false, retired, holdError }; }
+  });
+  for (const path of retired) {
+    try { rmSync(path, { recursive: true, force: true }); }
+    catch (error) { warnCollection(error); }
+  }
+  if (holdError) throw holdError;
+  const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
+    if (holdDependencyCache(lock, entry, anchor)) return;
+    if (typeof assertDependencyInstallSpace !== "function") {
+      throw new Error("Authenticated dependency helpers cannot check installation capacity. Refresh origin/main or select a matching installed tooling donor before retrying.");
+    }
+    assertDependencyInstallSpace(cache);
+    return stageDependencyCache(lock, entry, anchor);
+  });
+  if (stage) {
     try {
       execFileSync("python3", ["-I", "-B", join(dirname(process.argv[6]), "export-tree.py"),
         gitBinary, canonical, revision, stage], { stdio: "inherit" });
@@ -1314,12 +1345,13 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
         }
       };
       verifyInventory(stage);
-      console.error(`Installing frozen scripts/pr dependencies for ${revision}.`);
       const bin = join(stage, ".pr-bin");
       mkdirSync(bin, { mode: 0o700 });
       const { env: installEnv } = bindGitInvocation(bin, gitBinary);
       // Lifecycle Git calls must not inherit a hook's checkout or index ownership.
       for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete installEnv[name];
+      assertDependencyInstallSpace(stage);
+      console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
       const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
         stdio: "inherit", env: installEnv,
       });
@@ -1349,6 +1381,11 @@ try {
   process.exitCode = 1;
 }
 EOF_TOOLING
+  local status=$?
+  [ "$status" -eq 0 ] || return "$status"
+  if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" != 1 ]; then
+    export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  fi
 }
 
 # Select trusted wrapper code independently from the canonical repository root;

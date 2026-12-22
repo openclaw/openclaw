@@ -1196,7 +1196,15 @@ export function collectUnusedDependencyCaches(lock, current = "") {
   if (deferCacheCollection === "1") {
     return [];
   }
-  let budget = 4;
+  const eligible = context.db.prepare(`
+    SELECT * FROM installations i WHERE settled = 1
+      AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.entry_key = i.key)
+    ORDER BY last_used DESC, key
+  `);
+  const eligibleInstallations = () =>
+    eligible.all().filter((row) => join(context.cache, row.key) !== current);
+  const reserved = eligibleInstallations().length > 4 ? 1 : 0;
+  let budget = 4 - reserved;
   const pending = context.db
     .prepare("SELECT * FROM pending_lifetimes")
     .all()
@@ -1417,15 +1425,8 @@ export function collectUnusedDependencyCaches(lock, current = "") {
       rmSync(row.lease_path);
     }
   }
-  const rows = context.db
-    .prepare(`
-    SELECT * FROM installations i WHERE settled = 1
-      AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.entry_key = i.key)
-    ORDER BY last_used DESC, key
-  `)
-    .all()
-    .filter((row) => join(context.cache, row.key) !== current);
-  const unused = rows
+  budget += reserved;
+  const unused = eligibleInstallations()
     .map((row) => {
       const entry = join(context.cache, row.key);
       const { identity } = installation(context, entry);
@@ -1762,8 +1763,19 @@ export function sweepDependencyCaches() {
     return;
   }
   const retired = withDependencyCacheLock(cache, (lock) => collectUnusedDependencyCaches(lock));
+  const failures = [];
   for (const path of retired) {
-    rmSync(path, { recursive: true, force: true });
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
   }
 }
 

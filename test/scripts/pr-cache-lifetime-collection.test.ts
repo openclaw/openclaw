@@ -171,12 +171,18 @@ function transitions(cache: string) {
 }
 
 describePosix("PR cache crash collection", () => {
-  it("defers shared collection without bypassing operation ownership", () => {
-    const result = spawnSync(
-      requireNodeTool("node"),
-      ["--test", resolve("test/scripts/pr-cache-deferral.node.mjs")],
-      { encoding: "utf8", timeout: 30_000 },
-    );
+  it.each([
+    [
+      "defers shared collection without bypassing operation ownership",
+      "pr-cache-deferral.node.mjs",
+    ],
+    ["prevents installation eviction starvation", "pr-cache-budget.node.mjs"],
+  ])("%s", (_name, script) => {
+    const result = spawnSync(requireNodeTool("node"), ["--test", resolve("test/scripts", script)], {
+      encoding: "utf8",
+      timeout: 30_000,
+      ...(script === "pr-cache-budget.node.mjs" ? { env: createIndependentPrFixtureEnv() } : {}),
+    });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
   });
 
