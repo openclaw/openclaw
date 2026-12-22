@@ -2104,9 +2104,10 @@ it.each([false, true])(
         })(),
         "plugin service cron",
       );
-      const update = pluginCron.update(job.id, {
+      const patch = {
         payload: { kind: "agentTurn", model: "openai/gpt-5" },
-      });
+      };
+      const update = pluginCron.update(job.id, patch);
       if (sealed) {
         await expect(update).rejects.toThrow("original requester");
         expect(await readJobs()).toEqual(before);
