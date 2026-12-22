@@ -1,5 +1,6 @@
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { createOneTimeTicketStore } from "openclaw/plugin-sdk/websocket-runtime";
+import { createBrowserTabObservation } from "../../browser-runtime-state.js";
 
 export type BrowserScreencastTokenParams = {
   profileName: string;
@@ -28,25 +29,29 @@ export function mintBrowserScreencastToken(params: BrowserScreencastTokenParams)
   token: string;
   expiresAtMs: number;
 } {
+  const observer = createBrowserTabObservation(Boolean(params.requesterSignal));
+  observer.select(params.targetId);
+  const signal = params.requesterSignal
+    ? AbortSignal.any([params.requesterSignal, observer.signal])
+    : observer.signal;
   const release = params.releaseRequester;
-  if (release && params.requesterSignal) {
-    const signal = params.requesterSignal;
-    let released = false;
-    const onAbort = () => params.releaseRequester?.();
-    params.releaseRequester = () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      signal.removeEventListener("abort", onAbort);
-      release();
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) {
-      params.releaseRequester();
+  const onAbort = () => params.releaseRequester?.();
+  params.requesterSignal = signal;
+  let released = false;
+  params.releaseRequester = () => {
+    if (released) {
+      return;
     }
+    released = true;
+    signal.removeEventListener("abort", onAbort);
+    observer.release();
+    release?.();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) {
+    params.releaseRequester();
   }
-  return tokens.mint(params, { revokeSignal: params.requesterSignal });
+  return tokens.mint(params, { revokeSignal: signal });
 }
 
 export function consumeBrowserScreencastToken(

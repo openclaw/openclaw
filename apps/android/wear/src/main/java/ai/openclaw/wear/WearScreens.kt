@@ -144,6 +144,7 @@ internal fun OpenClawWearScreens(
   themeMode: WearThemeMode,
   autoSpeak: Boolean,
   notificationsGranted: Boolean,
+  refreshEnabled: Boolean = !actionBusy,
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
   draftText: String? = null,
@@ -390,6 +391,7 @@ internal fun OpenClawWearScreens(
               autoSpeak = autoSpeak,
               notificationsGranted = notificationsGranted,
               actionBusy = actionBusy,
+              refreshEnabled = refreshEnabled,
               onThemeModeChange = onThemeModeChange,
               onAutoSpeakChange = onAutoSpeakChange,
               onRequestNotifications = onRequestNotifications,
@@ -1170,6 +1172,7 @@ private fun ControlsPage(
   autoSpeak: Boolean,
   notificationsGranted: Boolean,
   actionBusy: Boolean,
+  refreshEnabled: Boolean,
   onThemeModeChange: (WearThemeMode) -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
   onRequestNotifications: () -> Unit,
@@ -1241,7 +1244,7 @@ private fun ControlsPage(
     item {
       SecondaryButton(
         label = stringResource(R.string.refresh),
-        enabled = !actionBusy,
+        enabled = refreshEnabled,
         onClick = onRefresh,
       )
     }

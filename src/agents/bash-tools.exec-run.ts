@@ -734,7 +734,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
-        bindShellProcess(run.session, receipt);
+        bindShellProcess(run.session, receipt, {
+          recordBackgroundExit: host === "gateway" && !sandbox,
+        });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();

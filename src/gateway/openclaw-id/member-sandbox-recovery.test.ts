@@ -198,7 +198,7 @@ it.each(["isolated", "main"] as const)(
             undefined,
             (peer) => (peer === principal.peerKey ? { ...grant, grantId } : undefined),
           );
-          await expect(fixture.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+          (await fixture.restore()).release();
           const start = () =>
             restoreScheduledAutomationOperator({
               source: { kind: "gateway", snapshot: fixture.snapshot },
@@ -266,6 +266,7 @@ it.each(["isolated", "main"] as const)(
             },
           });
           await expect(start()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+          await expect(fixture.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
         } finally {
           setOpenClawIdTunnelPrincipalLookup(undefined);
           setOpenClawIdMemberAccountLookup(undefined);

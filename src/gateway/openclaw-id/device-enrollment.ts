@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   bytesToBase64url,
@@ -5,6 +6,7 @@ import {
   enrollmentChallengeBytes,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
 import { isEnrollmentApprover } from "./client-recovery.js";
@@ -19,6 +21,13 @@ function publishedAtRevision(trust: ClientTrust) {
     trust.delivery.accepted?.checkpoint.membershipRevision === trust.revision,
   );
 }
+
+type DeviceApproval =
+  | { ok: true }
+  | { ok: false; refused: "no_matching_request" | "device_not_confirmed" | "not_committed" };
+
+/** Owner approval may arrive before the new device confirms; poll on the relay's cadence. */
+const PROOF_POLL_MS = 1_000;
 
 type Enrollment = {
   id: string;
@@ -38,6 +47,7 @@ export function createDeviceEnrollment(inputs: {
   recovery: Pick<OpenClawIdAuthority["clientRecovery"], "prepare" | "complete" | "deny">;
   notify(): void;
 }) {
+  const listeners = new Set<() => void>();
   const open = new Map<string, Enrollment>();
   function current(entry: Enrollment) {
     const trust = inputs.trust();
@@ -77,6 +87,7 @@ export function createDeviceEnrollment(inputs: {
   }
   return {
     pending,
+    subscribe: (listener: () => void) => registerListener(listeners, listener),
     async deny(operationId: string, code: string, guard: () => void, accountId?: string) {
       const candidate = pending(accountId, operationId);
       const entry = candidate && open.get(candidate.accountId);
@@ -105,7 +116,7 @@ export function createDeviceEnrollment(inputs: {
       assertCurrent: () => void,
       signal?: AbortSignal,
       actor: MembershipActor = { kind: "owner" },
-    ) {
+    ): Promise<DeviceApproval> {
       const member = actor.kind === "member" ? actor : undefined;
       const candidate = pending(member?.accountId, operationId);
       const entry = candidate && open.get(candidate.accountId);
@@ -119,20 +130,28 @@ export function createDeviceEnrollment(inputs: {
         !/^[a-zA-Z2-9]{4}-[a-zA-Z2-9]{4}$/.test(code) ||
         candidate.code !== code.toUpperCase()
       ) {
-        return false;
+        return { ok: false, refused: "no_matching_request" };
       }
-      entry.completing = true;
-      try {
-        assertCurrent();
-        const proof = await inputs.relay.readProof(
+      const relay = inputs.relay;
+      const readProof = () =>
+        relay.readProof(
           entry.request.clawId,
           holder,
           entry.id,
           signal ?? AbortSignal.timeout(10000),
           operationId,
         );
+      entry.completing = true;
+      try {
+        assertCurrent();
+        let proof = await readProof();
+        while (proof === null && current(entry)) {
+          await sleep(PROOF_POLL_MS, undefined, signal ? { signal } : undefined);
+          assertCurrent();
+          proof = await readProof();
+        }
         if (proof === null || !current(entry)) {
-          return false;
+          return { ok: false, refused: "device_not_confirmed" };
         }
         entry.result = await inputs.recovery.complete(entry.connection, operationId, proof, {
           request: entry.request,
@@ -146,7 +165,7 @@ export function createDeviceEnrollment(inputs: {
             }
           },
         });
-        return entry.result;
+        return entry.result ? { ok: true } : { ok: false, refused: "not_committed" };
       } finally {
         entry.completing = false;
       }
@@ -253,6 +272,9 @@ export function createDeviceEnrollment(inputs: {
             request.method === "approval" ? await deviceEnrollmentCode(request) : undefined;
           entry = { id, connection, request, code };
           open.set(item.accountId, entry);
+          if (code && current(entry)) {
+            notifyListeners(listeners, undefined);
+          }
         }
         if (!current(entry) || entry.completing) {
           return;

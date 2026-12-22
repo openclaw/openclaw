@@ -46,3 +46,10 @@ export const operatorRecoveryPrincipalSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("node"), ...sourceFields }),
   member.extend({ authority }),
 ]);
+
+const grantAuthority = generationLineageSchema.extend({ grantId: identity });
+export const openClawIdGrantPrincipalSchema = z.discriminatedUnion("kind", [
+  owner.extend({ authority: grantAuthority }),
+  member.extend({ authority: grantAuthority }),
+]);
+export type OpenClawIdGrantPrincipal = z.infer<typeof openClawIdGrantPrincipalSchema>;

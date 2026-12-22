@@ -19,12 +19,16 @@ import { findSubagentSpawnReceipt } from "../src/gateway/server.subagent-stop-se
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
-import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../src/state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../src/state/openclaw-state-db.paths.js";
 import { setUserProfileRole } from "../src/state/user-profile-writes.worker.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
   connectProxiedRestartOperator,
@@ -1514,6 +1518,11 @@ it.skipIf(process.platform === "win32")(
     });
     await runQaGatewayFixture(
       async () => {
+        openOpenClawAgentDatabase({ agentId: "other", env: instance.env });
+        await cleanupSessionStateForTest({
+          stateDir: instance.stateDir,
+          rootPath: instance.state.root,
+        });
         mark("launch");
         await instance.startGateway();
         mark("connect");
