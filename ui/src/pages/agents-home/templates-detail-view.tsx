@@ -19,6 +19,7 @@ import {
 } from "../plugins/overview.tsx";
 import { TemplateArtwork } from "./template-artwork.tsx";
 import { createTemplateAutomationDialog } from "./template-automation-dialog.tsx";
+import { createTemplatePluginDialog } from "./template-plugin-dialog.tsx";
 import { TemplatePluginIcon, TemplatePluginName } from "./template-plugin-icon.tsx";
 import type { TemplateCatalogDetail, TemplateCatalogEntry } from "./templates-catalog-client.ts";
 import "../../styles/sidebar-markdown.css";
@@ -99,17 +100,23 @@ type SoulRead =
   | { state: "ready"; html: string }
   | { state: "error"; message: string };
 
-/** The excerpt previews the soul; Show more reads the whole SOUL.md, formatted. */
 function TemplatePersonality(props: {
   view: TemplatesCatalogViewProps;
   name: string;
   excerpt: string;
+  markdown?: string;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const [read, setRead] = createSignal<SoulRead>();
-  // Only the latest read may settle; a keyed parent remounts this for another release.
   let attempt = 0;
   const load = () => {
+    if (props.markdown !== undefined) {
+      setRead({
+        state: "ready",
+        html: toSanitizedMarkdownHtml(props.markdown, { mode: "document", remoteImages: false }),
+      });
+      return;
+    }
     const reader = props.view.readInstruction;
     if (!reader) {
       return;
@@ -146,7 +153,7 @@ function TemplatePersonality(props: {
   };
   return (
     <PluginReadmeWell
-      alwaysExpandable={Boolean(props.view.readInstruction)}
+      alwaysExpandable={props.markdown !== undefined || Boolean(props.view.readInstruction)}
       onToggle={(open) => {
         setExpanded(open);
         if (open && (!read() || read()?.state === "error")) {
@@ -194,7 +201,7 @@ function TemplatePersonality(props: {
 function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
   const contents = createMemo(() => props.view.readDetail()!.contents);
   const automation = createTemplateAutomationDialog();
-  // SOUL.md reads as the Template's personality; the page lists no other workspace files.
+  const plugin = createTemplatePluginDialog(() => props.view);
   const soul = createMemo(() =>
     contents().instructions.find((file) => file.name === "SOUL.md" && file.excerpt),
   );
@@ -209,7 +216,12 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
               </h2>
               <code class="templates-personality__file">{file.name}</code>
             </div>
-            <TemplatePersonality view={props.view} name={file.name} excerpt={file.excerpt ?? ""} />
+            <TemplatePersonality
+              view={props.view}
+              name={file.name}
+              excerpt={file.excerpt ?? ""}
+              markdown={contents().personalityMarkdown}
+            />
           </section>
         )}
       </Show>
@@ -224,6 +236,21 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
           <Icon name="sparkles" />
         ),
       )}
+      <Show when={contents().scripts?.length}>
+        <section class="plugin-catalog-detail__readme-section">
+          <h2 class="settings-section__heading oc-settings-section-title">
+            {t("templatesCatalog.scriptsSection")}
+          </h2>
+          <p class="muted">{t("templatesCatalog.scriptsHint")}</p>
+          <For each={contents().scripts}>
+            {(path) => (
+              <div>
+                <code>{path}</code>
+              </div>
+            )}
+          </For>
+        </section>
+      </Show>
       {renderPluginCapabilitySection(
         t("templatesCatalog.integrations"),
         contents().integrations.map((item) => ({
@@ -253,12 +280,16 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
                 </span>
               </Show>
             ) : undefined,
-          details: (
-            <p>
-              {item.kind === "plugin" ? t("tabs.plugin") : t("tabs.mcp")}
-              {item.kind === "plugin" && item.source === "clawhub" ? ` · ${item.version}` : ""}
-            </p>
-          ),
+          onOpen:
+            item.kind === "plugin" && item.source === "clawhub"
+              ? () => plugin.open(item)
+              : undefined,
+          details:
+            item.kind === "mcpServer" ? (
+              <p>{t("tabs.mcp")}</p>
+            ) : item.source === "bundled" ? (
+              <p>{t("tabs.plugin")}</p>
+            ) : undefined,
         })),
         () => (
           <Icon name="plug" />
@@ -275,12 +306,12 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
           <Icon name="clock" />
         ),
       )}
+      <plugin.Dialog />
       <automation.Dialog />
     </>
   );
 }
 
-/** The plugin page's rail; the catalog entry fills what it knows until the release arrives. */
 function TemplateMetadata(props: {
   entry: TemplateCatalogEntry;
   detail?: TemplateCatalogDetail | null;
@@ -341,7 +372,6 @@ export function TemplatesDetailView(props: { view: TemplatesCatalogViewProps }) 
                   />
                 }
                 identity={renderPublisherIdentity({
-                  // The handle names the publisher; a display name only when it says more.
                   name: publisher().ownerHandle === "openclaw" ? "OpenClaw" : undefined,
                   handle: `@${publisher().ownerHandle}`,
                   official: publisher().official,

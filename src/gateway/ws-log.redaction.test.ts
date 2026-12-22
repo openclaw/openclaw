@@ -7,7 +7,6 @@ import { logWs } from "./ws-log.js";
 import { setGatewayWsLogStyle } from "./ws-logging.js";
 
 const output = vi.hoisted(() => {
-  // Runtime setup can preload redaction before the compiler spy is installed.
   vi.resetModules();
   return vi.fn<(message: string) => void>();
 });

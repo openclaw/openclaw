@@ -126,7 +126,6 @@ it.each([false, true])(
       },
       applyOptions(fixture),
     );
-    // Early failure must also release a test waiting for the provider rendezvous.
     const completion = settled(command);
     try {
       await Promise.race([state.applying.promise, completion]);

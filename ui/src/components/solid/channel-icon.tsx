@@ -9,7 +9,6 @@ export function ChannelIcon(props: {
   pluginIconUrl?: string;
 }) {
   const source = createMemo(() => props.pluginIconUrl);
-  // A failed image retries only when its source changes.
   const [art, setArt] = createSignal(source);
   let active = true;
   onSettled(() => () => {
@@ -32,7 +31,6 @@ export function ChannelIcon(props: {
             loading="lazy"
             decoding="async"
             onError={() => {
-              // An old image event must not replace a newer source or a removed view.
               if (active && props.pluginIconUrl === url) {
                 setArt(undefined);
               }

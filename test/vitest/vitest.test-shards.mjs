@@ -1,4 +1,3 @@
-// Full-suite Vitest shard definitions used by test-projects and CI planning.
 import { agentVitestProjectConfigs } from "./vitest.agents-paths.mjs";
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
@@ -34,8 +33,10 @@ export const tuiPtyTestFiles = [
   "src/tui/tui-session-identity-pty.e2e.test.ts",
   "src/tui/tui-reset-transition-pty.e2e.test.ts",
   "src/tui/tui-task-suggestions-pty.e2e.test.ts",
+  "src/tui/tui-emoji-pty.e2e.test.ts",
   "src/tui/tui-error-pty.e2e.test.ts",
   "src/tui/tui-hyperlinks-pty.e2e.test.ts",
+  "src/tui/tui-image-ingest-pty.e2e.test.ts",
   "src/tui/tui-picker-cancel-pty.e2e.test.ts",
   "src/tui/tui-text-wrap-pty.e2e.test.ts",
   "src/tui/tui-program-status-pty.e2e.test.ts",

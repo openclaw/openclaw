@@ -1,8 +1,3 @@
-/**
- * Fast embedded-runner E2E mocks.
- *
- * Installs targeted Vitest module mocks for tests that do not need live plugin/runtime boot.
- */
 import { vi } from "vitest";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
@@ -61,7 +56,6 @@ function createEmptyPreparedModelRuntimeSnapshot(
   };
 }
 
-/** Installs baseline mocks for hook runner, context engine, and runtime plugin loading. */
 export function installEmbeddedRunnerBaseE2eMocks(options?: {
   hookRunner?: "minimal" | "full";
   pluginRegistry?: PreparedModelRuntimeSnapshot["pluginRegistry"];
@@ -129,7 +123,6 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
       const snapshot = createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry);
       return {
         snapshot,
-        // Real leases always carry their admitted generation; detached runs bind it.
         pluginGeneration: {
           remoteCatalog: null,
           pluginMetadataSnapshot: snapshot.metadataSnapshot,
@@ -166,7 +159,6 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
   }));
 }
 
-/** Installs mocks that route embedded attempts through a caller-provided fast run function. */
 export function installEmbeddedRunnerFastRunE2eMocks(
   options: EmbeddedRunnerFastRunMockOptions,
 ): void {
@@ -376,7 +368,6 @@ function resolveMockHarnessId(params: {
     : "openclaw";
 }
 
-/** Installs deterministic backoff mocks for retry/timeout E2E tests. */
 export function installEmbeddedRunnerBackoffE2eMocks(
   options: EmbeddedRunnerBackoffMockOptions,
 ): void {

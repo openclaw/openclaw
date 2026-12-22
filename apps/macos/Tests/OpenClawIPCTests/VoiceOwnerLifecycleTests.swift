@@ -97,7 +97,7 @@ struct VoiceOwnerLifecycleTests {
         }
     }
 
-    @Test(arguments: PendingAdmission.allCases)
+    @Test(.testWaitLimit, arguments: PendingAdmission.allCases)
     func `off invalidates pending runtime before joining shutdown`(pending: PendingAdmission) async throws {
         try await withVoiceOwnerFixture { fixture, state, menu in
             state.voicePushToTalkEnabled = true
@@ -108,20 +108,17 @@ struct VoiceOwnerLifecycleTests {
             }
             let on = fixture.requestTalk(true, state: state)
             let request = pending == .permission ? "talk.permission.request" : "bootstrap.request"
-            try await waitForVoiceOwner("runtime admission pending") { [log = fixture.log] in
-                log.count(request) == 1
-            }
+            try await fixture.log.wait(for: request)
+            #expect(fixture.log.count(request) == 1)
             await fixture.shutdown.hold()
             let hidden = fixture.log.count("talk.hidden")
             let off = fixture.requestTalk(false, state: state)
-            try await waitForVoiceOwner("shutdown entered before admission resolves") { [log = fixture.log] in
-                log.count("shutdown.buffered.request") == 1
-            }
+            try await fixture.log.wait(for: "shutdown.buffered.request")
+            #expect(fixture.log.count("shutdown.buffered.request") == 1)
             #expect(await state.voiceRuntime.talkRuntime.isEnabled == false)
             let repeatedOff = fixture.requestTalk(false, state: state)
-            try await waitForVoiceOwner("repeated Off entered its controller") { [log = fixture.log] in
-                log.count("talk.hidden") == hidden + 2
-            }
+            try await fixture.log.wait(for: "talk.hidden", atLeast: hidden + 2)
+            #expect(fixture.log.count("talk.hidden") == hidden + 2)
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040))
             await fixture.talkPermission.releaseAll()
             await fixture.bootstrap.releaseAll()
@@ -132,9 +129,8 @@ struct VoiceOwnerLifecycleTests {
             await repeatedOff.value
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: [])
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: .init(rawValue: 0x80040))
-            try await waitForVoiceOwner("PTT available after joined shutdown") { [log = fixture.log] in
-                log.count("ptt.permission.request") == 1
-            }
+            try await fixture.log.wait(for: "ptt.permission.request")
+            #expect(fixture.log.count("ptt.permission.request") == 1)
             state.voiceRuntime.hotkey._testUpdateModifierState(modifierFlags: [])
             #expect(fixture.log.count("shutdown.buffered.request") == 1)
             #expect(!state.talkEnabled)

@@ -39,7 +39,6 @@ it.each(["subagent", "manual", "owner-mismatch"])(
       await service.remove({ id: record.id, reason: "test" });
       if (scenario === "manual") {
         await service.restore({ id: record.id });
-        // A shell deletion leaves both the live registry row and Git registration behind.
         await fs.rm(record.path, { recursive: true });
       }
       const prepare = () =>

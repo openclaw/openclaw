@@ -5,7 +5,6 @@ import {
   type ToolUsageRankingSnapshot,
 } from "./tool-usage-ranking.js";
 
-/** Authenticated inspection and inactive-parent spawn use the existing history reader. */
 export async function readSessionToolUsageRankingSnapshot(params: {
   agentId: string;
   sessionKey: string;

@@ -8,12 +8,12 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { sweepSessionStateWatchNotices } from "../sessions/session-state-events.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 
 type SubagentRegistryActivation = (resolveGatewayContext: GatewayContextResolver) => Promise<void>;
 
-/** Resume explicit graceful-shutdown markers through ordinary input admission. */
 export async function runGatewayStartupObservers(params: {
   registry: PluginRegistry;
   resolveGatewayContext: GatewayContextResolver;
@@ -53,19 +53,38 @@ export async function runGatewayStartupObservers(params: {
       if (!context || params.signal.aborted || params.isClosing?.()) {
         return;
       }
-      await params.startDurableProcesses?.();
-      const { resumeAgentDeletions } = await import("./server-agent-deletion-recovery.js");
-      await resumeAgentDeletions(context, params.signal);
+      if (params.startDurableProcesses) {
+        await measureStartup(
+          params.startupTrace,
+          "post-attach.durable-processes",
+          params.startDurableProcesses,
+        );
+      }
+      await measureStartup(params.startupTrace, "post-attach.agent-deletions", async () => {
+        const { resumeAgentDeletions } = await import("./server-agent-deletion-recovery.js");
+        await resumeAgentDeletions(context, params.signal);
+      });
       const activateSubagentRegistry = await params.loadSubagentRegistryActivation();
       if (params.signal.aborted || params.isClosing?.()) {
         return;
       }
-      await activateSubagentRegistry(params.resolveGatewayContext);
+      await measureStartup(params.startupTrace, "post-attach.subagent-registry", () =>
+        activateSubagentRegistry(params.resolveGatewayContext),
+      );
       if (params.signal.aborted || params.isClosing?.()) {
         return;
       }
       const { resumeMarkedSessions } = await import("./session-restart-resume.js");
+      // Unlock fires from inside restart recovery; the span ends there, not when recovery ends.
+      const discovered = createDeferredCore();
+      const discovery = measureStartup(
+        params.startupTrace,
+        "post-attach.restart-discovery",
+        () => discovered.promise,
+      ).catch(() => {}); // The recovery call below reports the failure.
       const unlock = async () => {
+        discovered.resolve();
+        await discovery;
         if (!params.signal.aborted && !params.isClosing?.()) {
           await params.unlockStartupMethods?.();
         }
@@ -78,9 +97,13 @@ export async function runGatewayStartupObservers(params: {
           onPrepared: unlock,
         });
       } catch (error) {
+        // No effect once discovery has finished; later recovery failures keep its span.
+        discovered.reject(error);
         params.signal.throwIfAborted();
         params.log.warn(`Restart resume discovery failed: ${String(error)}`);
         await unlock();
+      } finally {
+        discovered.resolve();
       }
     },
     "startup:session-resume",
@@ -136,7 +159,6 @@ export async function runGatewayStartupObservers(params: {
       params.log.warn(`gateway_start hook failed: ${String(err)}`);
     });
   } finally {
-    // Independent observers overlap, but shutdown joins all accepted startup work.
     await sentinelRefresh;
   }
 }

@@ -1,7 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { OptionCard } from "../components/option-card.tsx";
 
-// Deliberately outside the application entry graph: this is a compiler fixture.
 export function SolidSmoke() {
   const [count, setCount] = createSignal(0);
   const summary = createMemo(() => `Count: ${count()}`);

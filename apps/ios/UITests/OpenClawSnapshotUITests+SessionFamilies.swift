@@ -102,23 +102,44 @@ extension OpenClawSnapshotUITests {
             let parent = row("Website refresh")
             let child = row("Landing page audit")
             XCTAssertTrue(parent.waitForExistence(timeout: 8))
-            XCTAssertTrue(child.exists)
-            XCTAssertGreaterThan(child.frame.minX, parent.frame.minX, "The child is indented under its parent")
-            self.attachScreenshot(named: "sidebar-families-\(appearance)")
-
             let disclosure = app.buttons["SessionFamily.Disclosure.\(Self.familyKey("website"))"]
-            disclosure.tap()
-            XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(child.exists)
+            XCTAssertEqual(disclosure.label, "Show Sub-sessions")
             self.attachScreenshot(named: "sidebar-families-collapsed-\(appearance)")
             disclosure.tap()
             XCTAssertTrue(child.waitForExistence(timeout: 5))
+            XCTAssertGreaterThan(child.frame.minX, parent.frame.minX, "The child is indented under its parent")
+            self.attachScreenshot(named: "sidebar-families-\(appearance)")
 
+            if appearance == "light" {
+                app.terminate()
+                app.launch()
+                XCTAssertTrue(child.waitForExistence(timeout: 8))
+                XCTAssertEqual(disclosure.label, "Hide Sub-sessions")
+            }
+            disclosure.tap()
+            XCTAssertTrue(child.waitForNonExistence(timeout: 5))
+            if appearance == "light" {
+                app.terminate()
+                app.launch()
+                XCTAssertTrue(disclosure.waitForExistence(timeout: 8))
+                XCTAssertEqual(disclosure.label, "Show Sub-sessions")
+                XCTAssertFalse(child.exists)
+            }
+
+            let launch = app.buttons["SessionFamily.Disclosure.\(Self.familyKey("launch"))"]
+            self.revealFamilyElement(launch, in: app)
+            launch.tap()
             let more = app.buttons["RootTabs.Sidebar.ShowMore.\(Self.familyKey("launch"))"]
             self.revealFamilyElement(more, in: app)
             XCTAssertFalse(row("Write the release notes").exists)
             more.tap()
             XCTAssertTrue(row("Write the release notes").waitForExistence(timeout: 5))
             self.attachScreenshot(named: "sidebar-families-show-more-\(appearance)")
+            for _ in 0..<4 where !launch.isHittable {
+                app.swipeDown()
+            }
+            launch.tap()
         }
     }
 }

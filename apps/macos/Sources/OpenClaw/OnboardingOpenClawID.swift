@@ -9,10 +9,13 @@ protocol OnboardingOpenClawIDService {
     var accountUnavailableReason: String? { get }
     func start(_ intent: OnboardingOpenClawIDIntent) async throws -> OnboardingOpenClawIDStep
     func perform(_ action: OnboardingOpenClawIDAction) async throws -> OnboardingOpenClawIDStep
+    func withdrawApproval()
     func cancel()
 }
 
 extension OnboardingOpenClawIDService {
+    func withdrawApproval() {}
+
     var accountUnavailableReason: String? {
         self.unavailableReason
     }
@@ -21,14 +24,14 @@ extension OnboardingOpenClawIDService {
 enum OnboardingOpenClawIDIntent { case makeReachable, connect, joinNode }
 
 enum OnboardingOpenClawIDAction {
+    case resumeV2, discardV2
     case signIn, switchAccount, selectClaw(String), saveRecoveryKit, confirmRecoveryKit, requestNode, checkApproval,
          requestChat
-    case pasteNodeInvitation(discoveryOrigin: String)
-    case approveFromDevice, useRecoveryKit, chooseKitFile, retry, back
+    case pasteNodeInvitation(discoveryOrigin: String), cancelNode
+    case approveFromDevice, askOwner, useRecoveryKit, chooseKitFile, retry, back
     /// Member join: open the invite step, read the copied invite link, send the request, or stop
     /// waiting and forget this Mac's request keys.
     case joinWithInvite, pasteInvite, requestJoin, cancelJoin
-    /// The person's own comparison of the six digits on this Mac.
     case confirmCode(matches: Bool)
     /// The typed recovery code. It is passed straight to the enrollment and not kept in view state.
     case submitRecoveryKit(String)
@@ -38,10 +41,14 @@ struct OnboardingClaw: Identifiable, Equatable {
     let id: String
     let name: String
     let relationship: String
-    let online: Bool
+    let online: Bool?
 }
 
 enum OnboardingOpenClawIDStep: Equatable {
+    enum Approver: Equatable {
+        case ownerDevice, memberDevice, clawOwner
+    }
+
     case signIn
     case nodeInvitation
     case nodeConnection(claw: String, connected: Bool)
@@ -55,6 +62,12 @@ enum OnboardingOpenClawIDStep: Equatable {
     case reachable(hostname: String)
     /// The OpenClaw ID sign-in window is open.
     case signingIn
+    case requestV2(claw: String, member: Bool)
+    case compareV2(claw: String, code: String, approver: Approver)
+    case kitV2(claw: String)
+    case outstandingV2(claw: String)
+    case pendingV2(claw: String)
+    case connectedV2(claw: String)
     /// The owner picks how this Mac becomes their device.
     case chooseApproval(claw: String, device: String)
     /// A member adds this Mac to their account from another of their devices.
@@ -71,7 +84,7 @@ enum OnboardingOpenClawIDStep: Equatable {
     /// The pasted invite is for `claw`; nothing is sent until the person asks to join.
     case memberRequest(claw: String, device: String, account: String)
     /// The request is with the claw; the service waits for an owner's approval on its own.
-    case memberPending(claw: String, device: String)
+    case memberPending(claw: String, device: String, code: String? = nil)
     /// `role`: the invite's role; nil when another of the member's devices approved this Mac, which
     /// then has the account's role.
     case memberConnected(claw: String, device: String, role: String?)
@@ -103,7 +116,7 @@ extension OnboardingOpenClawIDStep {
     /// The join finished; completing it (primary connection, dashboard) may need a retry.
     var isJoined: Bool {
         switch self {
-        case .ownerConnected, .memberConnected: true
+        case .ownerConnected, .memberConnected, .connectedV2: true
         default: false
         }
     }
@@ -114,6 +127,11 @@ extension OnboardingOpenClawIDStep {
 final class OnboardingOpenClawIDModel {
     private(set) var step: OnboardingOpenClawIDStep = .signIn
     private(set) var busy = false
+    enum ApprovalProgress {
+        case requesting, waiting, withdrawing
+    }
+
+    private(set) var approvalProgress: ApprovalProgress?
     private(set) var error: String?
     let unavailableReason: String?
     let accountUnavailableReason: String?
@@ -150,12 +168,22 @@ final class OnboardingOpenClawIDModel {
         self.wait = nil
         switch action {
         case .signIn, .switchAccount: self.step = .signingIn
+        case .approveFromDevice, .askOwner:
+            if case .requestV2 = self.step { self.approvalProgress = .requesting }
+        case let .confirmCode(matches):
+            if case .compareV2 = self.step { self.approvalProgress = matches ? .waiting : .withdrawing }
         default: break
         }
         if case .retry = action, self.step.isJoined {
             return self.run { self.step }
         }
         return self.run { try await self.service.perform(action) }
+    }
+
+    func withdrawApproval() {
+        guard self.approvalProgress == .requesting || self.approvalProgress == .waiting else { return }
+        self.approvalProgress = .withdrawing
+        self.service.withdrawApproval()
     }
 
     func cancel() {
@@ -165,6 +193,7 @@ final class OnboardingOpenClawIDModel {
         self.wait = nil
         self.service.cancel()
         self.busy = false
+        self.approvalProgress = nil
         self.error = nil
         self.step = .signIn
     }
@@ -185,6 +214,7 @@ final class OnboardingOpenClawIDModel {
                 self.error = "Setup did not finish. Try again or continue without OpenClaw ID."
             }
             self.busy = false
+            self.approvalProgress = nil
         }
         self.task = task
         return task
@@ -194,6 +224,7 @@ final class OnboardingOpenClawIDModel {
         self.step = step
         switch step {
         case let .nodeConnection(claw, true): self.onNodeConnected(claw)
+        case let .connectedV2(claw): try self.onJoined(claw)
         case let .ownerConnected(claw, _, _), let .memberConnected(claw, _, _): try self.onJoined(claw)
         case .deviceCompareCode, .memberPending: self.awaitApproval()
         default: break

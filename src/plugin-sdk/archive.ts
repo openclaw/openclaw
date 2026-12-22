@@ -1,4 +1,3 @@
-/** Public SDK subpath for bounded archive inspection, extraction, and single-entry reads. */
 export {
   ARCHIVE_LIMIT_ERROR_CODE,
   ArchiveLimitError,

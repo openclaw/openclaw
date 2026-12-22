@@ -1,5 +1,6 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
+  PROVIDER_MODEL_INPUT,
   getApiProvider,
   getEnvApiKey,
   resolveProviderContext,
@@ -13,6 +14,7 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
+  resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -37,8 +39,7 @@ import {
   failTransportStream,
   mergeTransportHeaders,
   notifyProviderHttpResponse,
-  sanitizeTransportPayloadText,
-  stripSystemPromptCacheBoundary,
+  prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import {
@@ -48,6 +49,8 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
+import { readGooglePlanAuthError } from "./plan-errors.js";
+import { GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
@@ -94,7 +97,6 @@ const GOOGLE_VIDEO_MIME_OMISSION = "(video omitted: unsupported Google video MIM
 
 const GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS = 45_000;
 const GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_ENV = "OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS";
-// Compare Google-owned publisher resources without changing outbound request paths.
 const GOOGLE_VERTEX_MODEL_RESOURCE_PREFIX =
   /^(?:projects\/[^/]+\/locations\/[^/]+\/)?publishers\/google\/models\//u;
 
@@ -124,7 +126,7 @@ function normalizeGoogleTransportModelRoute(model: GoogleTransportModel): Google
 function canonicalGoogleModel(model: GoogleTransportModel): Model<GoogleTransportApi> {
   return {
     ...model,
-    input: model.input.filter((type) => type !== "video"),
+    input: model.input.filter((type) => type === "text" || type === "image"),
   } as Model<GoogleTransportApi>;
 }
 
@@ -228,16 +230,7 @@ function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: st
       return configured.replace(/\/+$/u, "");
     }
   }
-  if (location === "global") {
-    return "https://aiplatform.googleapis.com";
-  }
-  // Multi-region locations (eu, us) use the dedicated .rep.googleapis.com host
-  // with the location embedded in the host, matching @google/genai SDK behavior.
-  // A regional prefix (eu-aiplatform.googleapis.com) returns an HTML 404.
-  if (location === "eu" || location === "us") {
-    return `https://aiplatform.${location}.rep.googleapis.com`;
-  }
-  return `https://${location}-aiplatform.googleapis.com`;
+  return resolveGoogleVertexOrigin(location);
 }
 
 export function buildGoogleGenerativeAiParams(
@@ -245,6 +238,7 @@ export function buildGoogleGenerativeAiParams(
   context: Context | ProviderContext,
   options?: GoogleTransportOptions,
   videoSlots?: GoogleVideoSlots,
+  historicalAudio?: WeakSet<object>,
 ): GoogleGenerateContentRequest {
   const generationConfig: Record<string, unknown> = buildGoogleGenerationConfig(
     model,
@@ -267,13 +261,11 @@ export function buildGoogleGenerativeAiParams(
       normalizeGoogleTransportMessageRoutes(context.messages as Context["messages"]),
       canonicalGoogleModel(routeModel),
       (id) => (requiresGoogleToolCallId(model.id) ? normalizeToolCallId(id) : id),
-      // Projection replays only same-route signatures; keep them through route aliases.
       { preserveCrossModelToolCallThoughtSignature: true },
     ) as ProviderContext["messages"],
     tools: context.tools,
     replay: "managed",
-    // Every Gemini API model accepts the skip sentinel; Gemini 3+ requires it. Gating
-    // on the model id breaks when Google serves an id with a newer model.
+    historicalAudio,
     requiresToolCallSignature: true,
     videoPart: (video) =>
       createGoogleVideoPlaceholder(video, videoSlots, { text: GOOGLE_VIDEO_SLOT_OMISSION }),
@@ -288,12 +280,13 @@ export function buildGoogleGenerativeAiParams(
     params.generationConfig = generationConfig;
   }
   if (!cachedContent && context.systemPrompt) {
+    const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
+    const relocation = prompt.relocation;
+    if (relocation) {
+      contents.unshift({ role: "user", parts: [{ text: relocation.relocatable }] });
+    }
     params.systemInstruction = {
-      parts: [
-        {
-          text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
-        },
-      ],
+      parts: [{ text: relocation?.remainingPrompt ?? prompt.instructions }],
     };
   }
   if (!cachedContent && context.tools?.length) {
@@ -320,6 +313,7 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
   const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
     modelId: params.model.id,
     thinkingLevel: "off",
+    thinkingLevelMap: params.model.thinkingLevelMap,
   });
   if (!thinkingLevel) {
     return undefined;
@@ -329,10 +323,6 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
     ...(generationConfig?.thinkingConfig as Record<string, unknown> | undefined),
   };
 
-  // Gemini 3 defaults to dynamic high thinking when the request omits an
-  // explicit level. On a zero-output stall, retry with the smallest supported
-  // native level and suppress thought streaming so the recovery call prioritizes
-  // producing a visible first token.
   delete thinkingConfig.thinkingBudget;
   delete thinkingConfig.includeThoughts;
   thinkingConfig.thinkingLevel = thinkingLevel;
@@ -373,7 +363,11 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       : undefined;
   const signal = attemptSignal?.signal ?? params.parentSignal;
   try {
-    const wireJson = serializeGoogleRequest(params.request, params.videoSlots);
+    const wireJson = serializeGoogleRequest(
+      params.request,
+      params.videoSlots,
+      params.historicalAudio,
+    );
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
       assertGoogleRequestSize(body.byteLength);
@@ -385,8 +379,6 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       body,
       signal,
     });
-    // Response hooks share the first-response deadline. A stalled hook must cancel
-    // the unread body and enter the same Gemini fallback as a stalled fetch or body.
     await notifyProviderHttpResponse({
       options: params.options,
       response,
@@ -408,7 +400,6 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     const chunks = parseGoogleSseChunks(response, signal, params.requireEof);
     const prefetched: GoogleSseChunk[] = [];
     for (;;) {
-      // Opening owns first-frame errors, including when no retry timer is active.
       const first = await chunks.next();
       if (first.done) {
         break;
@@ -426,7 +417,6 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
           yield* prefetched;
           yield* chunks;
         } finally {
-          // A blocked prefetched prompt can end consumption before delegation begins.
           await chunks.return(undefined);
         }
       })(),
@@ -464,11 +454,22 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           new URL(clawRouterRequestUrl).pathname.includes("/v1/native/google-gemini/");
         let continuation: ReturnType<typeof prepareGoogleContinuation> | undefined;
         let continuationHeaders: Record<string, string> | undefined;
-        const providerContext = supportsGoogleNativeVideo(model)
-          ? await resolveProviderContext(context, options)
-          : context;
+        const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
+        const requestModel = input === model.input ? model : { ...model, input };
+        const providerContext =
+          supportsGoogleNativeVideo(requestModel) ||
+          (kind === "google-generative-ai" && input.includes("audio"))
+            ? await resolveProviderContext(context, options)
+            : context;
         const videoSlots: GoogleVideoSlots = new Map();
-        let params = buildGoogleGenerativeAiParams(model, providerContext, options, videoSlots);
+        const historicalAudio = input.includes("audio") ? new WeakSet<object>() : undefined;
+        let params = buildGoogleGenerativeAiParams(
+          requestModel,
+          providerContext,
+          options,
+          videoSlots,
+          historicalAudio,
+        );
         const finalJson = prepareFinalModelRequestJson(
           options,
           routedContinuation
@@ -509,8 +510,6 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         if (kind === "google-vertex") {
           const project = encodeURIComponent(resolveGoogleVertexProject(options));
           const location = encodeURIComponent(resolveGoogleVertexLocation(model, options));
-          // Mirror resolveGoogleModelPath: strip the google/ provider prefix so a
-          // provider-qualified id does not become an invalid models/google%2F... path.
           const modelId = encodeURIComponent(stripGoogleProviderPrefix(model.id));
           const origin = resolveGoogleVertexBaseOrigin(model, decodeURIComponent(location));
           requestUrl = `${origin}/${GOOGLE_VERTEX_DEFAULT_API_VERSION}/projects/${project}/locations/${location}/publishers/google/models/${modelId}:streamGenerateContent?alt=sse`;
@@ -520,7 +519,6 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             `${normalizeGoogleApiBaseUrl(model.baseUrl)}/${resolveGoogleModelPath(model.id)}:streamGenerateContent?alt=sse`;
         }
         const fetchImpl = (options as { fetch?: typeof fetch } | undefined)?.fetch;
-        // Continuation receipts require every terminal error to survive through HTTP EOF.
         const guardedFetch = routedContinuation
           ? buildGuardedModelFetch(canonicalModel, undefined, { sanitizeSse: false })
           : buildGuardedModelFetch(canonicalModel);
@@ -587,6 +585,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             headers,
             request,
             videoSlots: trustedVideoSlots,
+            historicalAudio,
             finalJson,
             requireEof: routedContinuation,
           };
@@ -610,8 +609,6 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             return firstAttempt;
           }
 
-          // The first serialization owns video shedding. Clone only after it times out
-          // so the retry inherits those exact omissions instead of restoring stale bytes.
           const retryRequest = buildGoogleGemini3FirstResponseRetryParams({ model, request })!;
           const retryAttempt = await openGoogleSseAttempt({
             ...requestContext,
@@ -646,7 +643,6 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           stream,
           signal: options?.signal,
           nextToolCallId: (name) => `${name || "tool"}_${Date.now()}_${++toolCallCounter}`,
-          // Managed SSE has always accumulated text deltas; the SDK preserves signed Parts.
           profile: "managed",
           normalizeModelId: (id) =>
             resolveGoogleModelPath(id.replace(GOOGLE_VERTEX_MODEL_RESOURCE_PREFIX, "")),
@@ -686,19 +682,23 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
         }
         const apiKey = options?.apiKey ?? getEnvApiKey(model.provider);
         const openStream = async (requestApiKey: string | undefined) => {
-          // Google plan tokens use the per-user-quota endpoint; other providers retain
-          // their existing bearer-header translation.
           const bearer = requestApiKey
             ? parseGeminiAuth(requestApiKey).headers.Authorization
             : undefined;
+          const perUserQuota = model.provider === "google" && bearer !== undefined;
           const source = provider.streamSimple(model, context, {
             ...options,
             apiKey:
               model.provider === "google" && bearer
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
-            ...(model.provider === "google" && bearer
-              ? { perUserQuota: true }
+            ...(perUserQuota
+              ? {
+                  perUserQuota,
+                  streamFunctionCallArguments: GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(
+                    model.id,
+                  ),
+                }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
@@ -706,10 +706,17 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 : {}),
           });
           const iterator = source[Symbol.asyncIterator]();
-          // The adapter emits start only after the guarded HTTP request succeeds.
-          // Retry opening failures, never an error after streaming has started.
           const first = await iterator.next();
-          if (!first.done && first.value.type === "error") {
+          if (!first.done && first.value.type === "error" && perUserQuota) {
+            const planAuthError = readGooglePlanAuthError(first.value.error.errorMessage ?? "");
+            if (planAuthError) {
+              first.value.error.errorCode =
+                planAuthError === "scope-missing"
+                  ? "google_plan_scope_missing"
+                  : "google_plan_client_disabled";
+            }
+          }
+          if (!first.done && first.value.type === "error" && !perUserQuota) {
             await iterator.return?.();
             throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
           }

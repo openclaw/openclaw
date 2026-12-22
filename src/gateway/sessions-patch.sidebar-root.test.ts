@@ -31,6 +31,20 @@ function child(extra: Partial<SessionEntry> = {}, storeKey = key) {
 }
 
 describe("persistent sidebar roots", () => {
+  test("dragging in and out preserves origin, execution owner and transcript identity", async () => {
+    const { patch } = child({ sidebarRoot: true });
+    const sidebarParentKey = "agent:main:dashboard:second";
+    const moved = expectPatchOk(await patch({ sidebarParentKey }));
+    expect(moved).toMatchObject({
+      ...lineage,
+      sessionId: "child",
+      $sidebarParentKey: sidebarParentKey,
+    });
+    expect(moved.sidebarRoot).not.toBe(true);
+    const promoted = expectPatchOk(await patch({ sidebarRoot: true }));
+    expect(promoted).toMatchObject({ ...lineage, sessionId: "child", sidebarRoot: true });
+    expect(promoted.$sidebarParentKey).toBeUndefined();
+  });
   test("promotes and pins atomically without changing lineage or execution authority", async () => {
     const { patch } = child();
     const promoted = expectPatchOk(await patch({ sidebarRoot: true, pinned: true }));

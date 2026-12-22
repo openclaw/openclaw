@@ -4,7 +4,6 @@ export type UpdateRunReportHealth =
   | { kind: "unavailable" }
   | { kind: "responding"; version: string; buildId?: string };
 
-/** A read-only observation of the recorded endpoint, never a new update verdict. */
 export async function readUpdateRunReportHealth(
   verification: UpdateRunRecord["verification"],
   options: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},

@@ -1,5 +1,3 @@
-// Mock-free store/config/workspace helpers and provider-failure fixtures for the embedded-runner
-// model-fallback e2e suite.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +8,9 @@ import {
 } from "../config/runtime-snapshot.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
+import type { RunEntryCandidateOptions } from "./embedded-agent-runner/run-entry.types.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
+import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelFallbackStepFields } from "./model-fallback-observation.js";
 import type { ModelFallbackAvailability } from "./model-fallback.types.js";
@@ -39,21 +39,20 @@ function embeddedParams(
   };
 }
 
-/** Bind the real entry/admission owners after the suite installs its transport mocks. */
-export function createEmbeddedFallbackEntryRunner({
-  runEmbeddedAgent,
-  runEmbeddedAgentEntry,
-  createModelRoutingTestAdmission,
-}: {
-  runEmbeddedAgent: typeof import("./embedded-agent-runner/run.js").runEmbeddedAgent;
-  runEmbeddedAgentEntry: typeof import("./embedded-agent-runner/run-entry.js").runEmbeddedAgentEntry;
-  createModelRoutingTestAdmission: typeof import("./test-helpers/model-routing-decision-e2e-fixtures.js").createModelRoutingTestAdmission;
-}) {
+export async function createEmbeddedFallbackEntryRunner() {
+  const { runEmbeddedAgent } = await import("./embedded-agent-runner/run.js");
+  const { runEmbeddedAgentEntry } = await import("./embedded-agent-runner/run-entry.js");
+  const { createModelRoutingTestAdmission } =
+    await import("./test-helpers/model-routing-decision-e2e-fixtures.js");
   return async function runEmbeddedEntryFallback(
     workspace: Workspace,
     name: string,
     options: {
+      primaryProvider?: string;
+      runPrimary?: (options: RunEntryCandidateOptions) => Promise<EmbeddedAgentRunResult>;
       runId?: string;
+      sessionId?: string;
+      timeoutMs?: number;
       config?: OpenClawConfig;
       fallbacksOverride?: string[];
       modelFallbackAvailability?: ModelFallbackAvailability;
@@ -63,11 +62,12 @@ export function createEmbeddedFallbackEntryRunner({
   ) {
     const { agentDir, workspaceDir } = workspace;
     const { fallbacksOverride, modelFallbackAvailability, onFallbackStep } = options;
+    const primaryProvider = options.primaryProvider ?? "openai";
     const runId = options.runId ?? `run:${name}`;
     const sessionKey = `agent:test:${name}`;
     const cfg = options.config ?? makeModelFallbackConfig();
     setRuntimeConfigSnapshot(cfg, cfg);
-    const sessionId = `session:${runId}`;
+    const sessionId = options.sessionId ?? `session:${runId}`;
     const preparedRunAdmission = createModelRoutingTestAdmission({
       cfg: { ...cfg, logging: { audit: { executionIdentity: true } } },
       runId,
@@ -77,7 +77,7 @@ export function createEmbeddedFallbackEntryRunner({
       return await runEmbeddedAgentEntry({
         selection: {
           cfg,
-          provider: "openai",
+          provider: primaryProvider,
           model: "mock-1",
           agentDir,
           manifestPlugins: [],
@@ -89,24 +89,24 @@ export function createEmbeddedFallbackEntryRunner({
           sessionKey,
           preparation: { kind: "direct" },
           resolveRuntimeOverride: () => undefined,
-          resolveContextEngineHost: (provider, model) => ({
-            id: `embedded-e2e:${provider}/${model}`,
-            label: "embedded runner e2e",
-            capabilities: [],
-          }),
         },
         behavior: options.behavior ?? { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },
         onFallbackStep,
         runCandidate: (provider, model, attemptOptions) => {
+          if (provider === primaryProvider && options.runPrimary) {
+            return options.runPrimary(attemptOptions);
+          }
           return runEmbeddedAgent({
             ...embeddedParams({ ...workspace, runId, sessionKey }, cfg, sessionId),
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             preparedRunAdmission,
             ...(modelFallbackAvailability ? { modelFallbackAvailability } : {}),
             provider,
             model,
             modelRoutingProvenance: attemptOptions.modelRoutingProvenance,
             isFinalFallbackAttempt: attemptOptions.isFinalFallbackAttempt,
+            modelWorkState: attemptOptions.modelWorkState,
             contextEngineLogicalTurnLease: attemptOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: attemptOptions.onContextEngineTurnCandidate,
           });
@@ -150,8 +150,6 @@ export function makeModelFallbackConfig(primaryProvider = "openai"): OpenClawCon
 export async function withModelFallbackWorkspace<T>(
   fn: (ctx: { agentDir: string; workspaceDir: string }) => Promise<T>,
 ): Promise<T> {
-  // Each e2e case gets isolated agent/workspace dirs because usage stats and
-  // transcripts are part of the fallback behavior under test.
   const root = await fs.realpath(
     // openclaw-temp-dir: allow callback-owned roots must match canonical agent database paths
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-model-fallback-")),

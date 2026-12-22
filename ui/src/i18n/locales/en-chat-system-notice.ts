@@ -14,7 +14,15 @@ const reason = {
 
 const catalog = {
   chat: {
+    recovery: {
+      tryAt: "Try at {time}",
+      tryingAt: "Trying again at {time}",
+      limitResetsAt: "limit resets at {time}",
+    },
     pendingInputs: {
+      stuck: "The last reply is stuck. Start a new session.",
+      steerUnconfirmed:
+        "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       reason,
       endCause: {
         ...reason,

@@ -1,4 +1,3 @@
-// Keep the plugin protocol family's explicit public export set in one place.
 export {
   CapabilityConsentErrorDetailsSchema,
   PluginCatalogEntrySchema,
@@ -23,6 +22,8 @@ export {
   PluginsListNamesResultSchema,
   PluginsListParamsSchema,
   PluginsListResultSchema,
+  PluginsRecipesParamsSchema,
+  PluginsRecipesResultSchema,
   PluginsRefreshParamsSchema,
   PluginsRefreshResultSchema,
   PluginsReloadParamsSchema,

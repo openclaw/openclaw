@@ -14,7 +14,6 @@ function createTwitchSendReceipt(messageId?: string, channel?: string): MessageR
   });
 }
 
-// Callers retain their account and manager lifecycle; strip Markdown once before chunking.
 export async function sendMessageTwitchInternal(params: {
   channel: string;
   text: string;
@@ -50,7 +49,6 @@ export async function sendMessageTwitchInternal(params: {
     params.accountId,
   );
   if (!result.ok) {
-    // The public boundary keeps the formatted message and omits the raw SDK cause.
     throw new Error(result.error);
   }
   const { messageId } = result;

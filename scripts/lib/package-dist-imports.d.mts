@@ -2,11 +2,9 @@ export type PackageDistImport = { importerPath: string; importedPath: string; ki
 export type PackageDistImportOccurrence = {
   importerPath: string;
   kind: "static-import" | "static-export" | "dynamic-import" | "require" | "import-meta-url";
-  /** UTF-16 offsets in preparePackageDistJavaScript's output, not byte offsets or source TS. */
   start: number;
   end: number;
   specifier?: string;
-  /** Present only for an edge admitted by the existing packaging collector. */
   importedPath?: string;
 };
 
@@ -39,4 +37,6 @@ export function collectPackageDistImports(params: {
   onStaticImport?: (specifier: string) => void;
   onLiteralCall?: (specifier: string) => void;
   onImportOccurrence?: (occurrence: PackageDistImportOccurrence) => void;
+  /** Once per successful file parse, with unique import and relative call hints. */
+  onDependencyHints?: (hints: ReadonlySet<string>) => void;
 }): PackageDistImport[];

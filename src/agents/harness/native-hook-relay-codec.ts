@@ -1,7 +1,10 @@
 import { stableStringify } from "@openclaw/normalization-core";
 import { isPluginJsonValue } from "../../plugins/host-hook-json.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD } from "./native-hook-relay-constants.js";
+import {
+  NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD,
+  NATIVE_HOOK_INEXACT_NUMBER_SOURCES_FIELD,
+} from "./native-hook-relay-constants.js";
 import type { NativeHookRelayRegistration } from "./native-hook-relay-contexts.js";
 import type {
   JsonValue,
@@ -15,7 +18,6 @@ import {
   shellQuoteArgs,
 } from "./native-hook-relay-utils.js";
 
-// Exact hook-facing names, not policy aliases: Codex reads only `command` here.
 const CODEX_COMMAND_INPUT_HOOK_TOOLS = new Set(["Bash", "apply_patch"]);
 
 export function normalizeNativeHookInvocation(params: {
@@ -117,13 +119,6 @@ export function nativeHookRelayParamsWereRewritten(
   return stableStringify(candidate) !== originalFingerprint;
 }
 
-/**
- * Inverts a policy rewrite into the `updatedInput` the pinned Codex handler reads.
- * Returns undefined when Codex would drop or misread it, so callers fail closed:
- * Bash and apply_patch keep only `command` (other hook-visible fields must match),
- * MCP replaces its whole argument object, so the rewrite must not carry a number
- * the CLI found altered by parsing, and other tools have no reviewed inverse.
- */
 export function resolveCodexUpdatedToolInput(params: {
   rawPayload: JsonValue;
   originalToolInputFingerprint: string;
@@ -151,7 +146,6 @@ export function resolveCodexUpdatedToolInput(params: {
     return undefined;
   }
   const { command } = params.candidate;
-  // Hooks may mutate the raw input in place; only the fingerprint is the original.
   const original: unknown = JSON.parse(params.originalToolInputFingerprint);
   return typeof command === "string" &&
     command.trim() &&
@@ -163,10 +157,6 @@ export function resolveCodexUpdatedToolInput(params: {
     : undefined;
 }
 
-/**
- * Checks and sends the serialized form, so a plugin object's non-enumerable slots,
- * getters, or toJSON cannot make the checked value differ from the sent one.
- */
 function snapshotJsonObject(value: unknown): Record<string, JsonValue> | undefined {
   try {
     const serialized = JSON.stringify(value);
@@ -177,11 +167,6 @@ function snapshotJsonObject(value: unknown): Record<string, JsonValue> | undefin
   }
 }
 
-/**
- * Matches by value, not path: a hook only ever holds the altered number, so a kept
- * copy equals it wherever an array or object edit moved it. An unrelated number
- * with the same value also denies; a copy the hook reformats is not detectable.
- */
 function keepsOnlyExactNumbers(params: {
   inexactNumberPaths: unknown;
   originalToolInputFingerprint: string;
@@ -232,6 +217,35 @@ function readJsonPath(root: unknown, path: readonly string[]): unknown {
   return current;
 }
 
+const JSON_NUMBER_SOURCE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/** Exact source digits of tool-input numbers that JSON.parse rounded, keyed by path. */
+export function readCodexInexactNumberSources(
+  rawPayload: JsonValue,
+): Array<[path: string[], source: string]> {
+  const payload = isJsonObject(rawPayload) ? rawPayload : {};
+  const serialized = payload[NATIVE_HOOK_INEXACT_NUMBER_SOURCES_FIELD];
+  if (typeof serialized !== "string") {
+    return [];
+  }
+  let entries: unknown;
+  try {
+    entries = JSON.parse(serialized);
+  } catch {
+    return [];
+  }
+  return Array.isArray(entries)
+    ? entries.filter(
+        (entry: unknown): entry is [string[], string] =>
+          Array.isArray(entry) &&
+          isJsonKeyPathList([entry[0]]) &&
+          entry[0].length > 0 &&
+          typeof entry[1] === "string" &&
+          JSON_NUMBER_SOURCE.test(entry[1]),
+      )
+    : [];
+}
+
 export function readCodexToolResponse(rawPayload: JsonValue): unknown {
   const payload = isJsonObject(rawPayload) ? rawPayload : {};
   return payload.tool_response;
@@ -242,7 +256,6 @@ export function readNativeHookRelayApprovalMode(rawPayload: JsonValue): "report"
   return payload.openclaw_approval_mode === "report" ? "report" : undefined;
 }
 
-/** Maps a native hook tool name through the runtime owner's table; others keep their policy name. */
 export function resolveNativeHookToolName(
   nativeToolNames: ReadonlyMap<string, string> | undefined,
   toolName: string | undefined,

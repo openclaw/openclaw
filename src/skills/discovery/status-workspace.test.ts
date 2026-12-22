@@ -59,8 +59,6 @@ describe("buildWorkspaceSkillStatus", () => {
       description: "Lifecycle probe",
     });
 
-    // Regression: skills.status passes eligibility (node-skill merge); the
-    // loader must stay unfiltered so disabled skills still report with flags.
     const report = buildWorkspaceSkillStatus(workspaceDir, {
       config: { skills: { entries: { "hot-reload-probe": { enabled: false } } } },
       eligibility: { nodeSkills: { canExec: false } },
@@ -71,12 +69,13 @@ describe("buildWorkspaceSkillStatus", () => {
   it("flags a skill whose file mentions a file that is not there", async () => {
     const workspaceDir = createTempWorkspaceDir();
     const body = "Run [the renderer](./scripts/render.py).\n";
+    const filled = `${body}Fill in [the brief](./${"x".repeat(300)}.md).\n`;
     for (const name of ["broken", "complete"]) {
       await writeSkill({
         dir: path.join(workspaceDir, "skills", name),
         name,
         description: name,
-        body: name === "broken" ? `${body}Fill in [the brief](./templates/brief.md).\n` : body,
+        body: name === "broken" ? filled : body,
       });
     }
     await fs.mkdir(path.join(workspaceDir, "skills", "complete", "scripts"));

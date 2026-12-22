@@ -46,7 +46,6 @@ it(
     const children: CapturedChild[] = [];
     const canvasClients: GatewayClient[] = [];
     const probe = path.join(root, "probe.mjs");
-    // Login-shell profiles can reset HOME; keep effects in the node fixture's owned home.
     await fs.writeFile(
       probe,
       [
@@ -112,7 +111,6 @@ it(
             executablePath: process.execPath,
             argsPrefix: ["dist/index.js"],
             cwd: repoRoot,
-            // Node routing needs no packaged-install repair.
             usePackagedPlugins: false,
           },
           transportBaseUrl: "http://127.0.0.1",

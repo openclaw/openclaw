@@ -408,8 +408,8 @@ windows), because a context window is not an output limit. Set
 explicit request output cap still wins.
 
 OpenClaw's built-in agent loop checks long text and reasoning blocks it receives
-for repetition. Model size does not turn this check on or off. There is no
-separate setting.
+for repetition. Model size does not turn this check on or off. The default
+`standard` mode preserves the existing detector.
 
 The first check starts around 16,000 characters, with increasing intervals and a
 bounded recent tail. A single repeated line, repeated windows, or a repeated period
@@ -418,6 +418,46 @@ boilerplate lines in distinct multi-line records are not added together to trigg
 the line check. This heuristic can miss loops and can stop legitimate output with
 sufficiently dominant repetition. Output limits still bound requests that the
 detector misses.
+
+A block that keeps growing only whitespace (newlines, spaces or tabs) stops
+sooner: when its trailing whitespace run reaches 4,096 characters, it is stopped
+the same way.
+
+To stop irregular mixtures of repeated lines earlier, opt in for the affected
+model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "local/my-local-model": {
+          params: { repetitionGuard: "aggressive" },
+        },
+      },
+    },
+  },
+}
+```
+
+Replace `local/my-local-model` with the exact provider/model ref. The setting
+follows the usual [model parameter precedence](/gateway/config-agents/models):
+an agent-specific model entry or agent-wide params can override it. Set
+`repetitionGuard: "standard"` to restore the default. Invalid values are ignored
+with a warning and use the standard detector.
+
+Aggressive mode also adds up complete lines repeated at least five times.
+It stops when these lines cover at least 85% of the recent tail's characters
+and 95% of its distinct complete lines. Checkpoint fragments and whitespace
+padding do not add to repeated coverage. It uses the same bounded tail and
+check intervals as standard mode.
+
+**Tradeoff:** intentional repeated records, categorical CSV, or repeated prose
+can also trigger aggressive mode and lose the affected unfinished block.
+Enable it only when stopping runaway output matters more than preserving such
+output. It remains a heuristic, not a guarantee that every loop will be caught.
+This setting applies only to OpenClaw's built-in agent loop; native Codex, Claude,
+and other external harnesses keep their own output handling.
 
 When it triggers, OpenClaw stops the model request and reports a repetition
 failure. The affected unfinished block is replaced with
@@ -441,6 +481,31 @@ start a new turn.
 - **Memory flush or compaction times out during slow prompt processing?** Raise [`agents.defaults.compaction.timeoutSeconds`](/gateway/config-agents/heartbeat-compaction-and-streaming#agents-defaults-compaction) above the time to first output (default: 180 seconds). The provider timeout is separate.
 - **Safety**: local models skip provider-side filters. Keep agents narrow and compaction on to limit the damage from prompt injection.
 
+### Small model profile
+
+For embedded chat, `openclaw/small` shortens the execution guidance in the
+system prompt and defers optional tool schemas to Tool Search. The model
+can still find and call permitted tools, including scheduling. Search returns
+five results by default and at most ten. Explicit `tools.toolSearch` settings
+take precedence. Code Mode keeps its own activation rules and limits.
+
+The profile uses up to 11,500 characters across four files at the agent
+workspace root. It budgets up to 7,500 for `AGENTS.md`, 2,000 for
+`SOUL.md`, 1,024 for `IDENTITY.md` and 2,000 for `USER.md` in injection
+order. Truncation markers count toward the budget. Shared and personal
+user files, separate project instructions and memory keep their usual
+limits. OpenClaw leaves the files on disk unchanged. Setting either
+`bootstrapMaxChars` or `bootstrapTotalMaxChars` explicitly replaces this
+profile budget with the normal configured limits.
+
+Check `/context detail` after a turn to see the selected profile and
+injected character counts. With [automatic selection](/gateway/config-agents/models#agents-defaults-modelprofile),
+a trusted parameter total up to 20 billion can select this profile when
+no stronger match applies. To try the compact presentation without size
+metadata, set `agents.defaults.modelProfile` to `"openclaw/small"`. Use
+`"openclaw/base"` for the shared base defaults. Neither choice changes
+tool permissions or enables Lean.
+
 ### Local model lean mode
 
 Configure lean mode in **Settings → Agent Defaults → Agents** with advanced settings shown, or use the config examples below. The retained `experimental.localModelLean` key remains supported.
@@ -453,7 +518,7 @@ Setup no longer writes this flag. For older installations, `openclaw doctor --fi
 
 If you already tune Tool Search globally, OpenClaw leaves that config alone. Set `tools.toolSearch: false` to opt out of the lean-mode Tool Search default.
 
-Lean mode keeps the ordinary system instructions, skills, and workspace context.
+Lean mode itself leaves system instructions, skills and workspace context to the selected profile and your configuration.
 
 In structured `tools` mode, lean runs keep `exec` directly visible beside the Tool Search controls so coding-tuned local models can still choose their familiar shell path. This changes schema visibility only: normal tool policy, sandboxing, and exec approvals still apply. Explicit `code` and `directory` modes keep their normal compaction behavior.
 

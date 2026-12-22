@@ -313,7 +313,6 @@ it("follows a replacement session generation at the same dashboard target", asyn
     },
   });
   await vi.waitFor(() => expect(runtime()).toContain(t("sessionProgressCard.runtime.working")));
-  // The retained plan predates this run, so only the runtime line becomes active.
   expect(element.querySelector(".session-run-spinner")).toBeNull();
   expect(owner.subscriptions()).toEqual([1, 2]);
   element.remove();

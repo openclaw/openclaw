@@ -9,7 +9,6 @@ import {
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), note: vi.fn() }));
 
-// The terminal prompt and note are the operator boundary; the gating and config change stay real.
 vi.mock("@clack/prompts", async (importActual) => ({
   ...(await importActual<typeof import("@clack/prompts")>()),
   confirm: mocks.confirm,
@@ -65,7 +64,6 @@ describe("doctor model allowlist wildcard offer", () => {
       "clawrouter/anthropic/*",
     ]);
     expect(Object.keys(next.agents?.defaults?.models ?? {})).toEqual(copied);
-    // The writer announces the change after it commits, so the offer prints no change panel.
     expect(changes).toEqual([
       "- agents.defaults.modelPolicy.allow: openai/*, clawrouter/anthropic/*",
     ]);

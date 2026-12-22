@@ -1,8 +1,6 @@
 import { Buffer } from "node:buffer";
 import { EventEmitter } from "node:events";
 import type { ProxylineOptions } from "@openclaw/proxyline";
-// Gateway client tests cover WebSocket protocol negotiation, auth persistence,
-// proxy bypass setup, command dispatch, reconnect, and error handling.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -18,6 +16,7 @@ import {
 import { signDevicePayload as signDevicePayloadWithKey } from "../infra/device-identity.js";
 import { stopMockedProxylineHandles } from "../infra/net/proxy/proxyline.test-support.js";
 import { captureEnv } from "../test-utils/env.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import type { GatewayClientOptions } from "./client.js";
 import {
   createAuthFailureMessage,
@@ -250,7 +249,8 @@ function expectSecurityConnectError(
   expect(error.message).toContain("SECURITY ERROR");
   expect(error.message).toContain("openclaw doctor --fix");
   if (params?.expectTailscaleHint) {
-    expect(error.message).toContain("Tailscale Serve/Funnel");
+    expect(error.message).toContain("Tailscale Serve.");
+    expect(error.message).not.toContain("Funnel");
   }
 }
 
@@ -262,10 +262,7 @@ beforeEach(() => {
   logErrorMock.mockClear();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("GatewayClient security checks", () => {
   const envSnapshot = captureEnv([
@@ -862,36 +859,32 @@ describe("GatewayClient connect auth payload", () => {
     },
   );
 
-  it.each([{ name: "default operator clients", options: {} }])(
-    "pauses $name after a permanent protocol mismatch",
-    async ({ options }) => {
-      const onReconnectPaused = vi.fn();
-      const client = createClient({
-        url: "ws://127.0.0.1:18789",
-        deviceIdentity: null,
-        onReconnectPaused,
-        ...options,
-      });
+  it("pauses default operator clients after a permanent protocol mismatch", async () => {
+    const onReconnectPaused = vi.fn();
+    const client = createClient({
+      url: "ws://127.0.0.1:18789",
+      deviceIdentity: null,
+      onReconnectPaused,
+    });
 
-      const { ws, connect } = await startClientAndConnect({ client });
-      await expectNoReconnectAfterConnectFailure({
-        client,
-        firstWs: ws,
-        connectId: connect.id,
-        failureDetails: {
-          code: "PROTOCOL_MISMATCH",
-          expectedProtocol: PROTOCOL_VERSION + 1,
-        },
-        failureMessage: "incompatible gateway version",
-      });
+    const { ws, connect } = await startClientAndConnect({ client });
+    await expectNoReconnectAfterConnectFailure({
+      client,
+      firstWs: ws,
+      connectId: connect.id,
+      failureDetails: {
+        code: "PROTOCOL_MISMATCH",
+        expectedProtocol: PROTOCOL_VERSION + 1,
+      },
+      failureMessage: "incompatible gateway version",
+    });
 
-      expect(onReconnectPaused).toHaveBeenCalledWith({
-        code: 1008,
-        reason: "connect failed",
-        detailCode: "PROTOCOL_MISMATCH",
-      });
-    },
-  );
+    expect(onReconnectPaused).toHaveBeenCalledWith({
+      code: 1008,
+      reason: "connect failed",
+      detailCode: "PROTOCOL_MISMATCH",
+    });
+  });
 
   async function retryAfterComputerUseRejection(ws: MockWebSocket) {
     emitConnectFailure(
@@ -2305,7 +2298,6 @@ describe("GatewayClient connect auth payload", () => {
         "clear device token params",
       );
       expect(params.deviceId).toBeTypeOf("string");
-      expect(params).toHaveProperty("deviceId");
       expect(onReconnectPaused).toHaveBeenCalledWith({
         code: 1008,
         reason: "connect failed",

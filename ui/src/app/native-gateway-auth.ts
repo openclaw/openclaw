@@ -17,7 +17,6 @@ type NativeAuthHost = Window & {
   };
 };
 
-/** Adapts native challenge signing; the app remains the sole credential and grant owner. */
 export function createNativeGatewayConnectAuth(
   gatewayUrl: string,
   options: { messagePort?: boolean } = {},
@@ -48,15 +47,12 @@ export function createNativeGatewayConnectAuth(
     }
   };
   if (bridge) {
-    // AndroidX WebMessageListener exposes a JavaScriptReplyProxy, not an EventTarget.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     bridge.onmessage = (event) => accept(event.data);
   }
   if (options.messagePort && host.top === host) {
     const receivePort = (event: MessageEvent) => {
       const incomingPort = event.ports[0];
-      // Android postWebMessage has no source window or source origin. Ordinary
-      // page/iframe postMessage cannot impersonate that native transfer.
       if (
         retired ||
         port ||
@@ -87,7 +83,6 @@ export function createNativeGatewayConnectAuth(
       stopPortHandshake();
       for (const [id, message] of waitingForPort) {
         try {
-          // MessagePort has a fixed peer, not a Window target origin.
           port.postMessage(message);
         } catch (error) {
           void formatConnectionError(error).then((detail) => accept({ id, error: detail }));
@@ -125,7 +120,6 @@ export function createNativeGatewayConnectAuth(
       return true;
     },
     send(request: ChallengeMessage) {
-      // Native app bridges are not Window.postMessage; their host owns origin checks.
       if (bridge) {
         // oxlint-disable-next-line unicorn/require-post-message-target-origin
         return bridge.postMessage(JSON.stringify(request));

@@ -42,8 +42,6 @@ export const skillsFilesHandlers: GatewayRequestHandlers = {
         { config: resolved.cfg, agentId: resolved.agentId, agentSkillFilter: "ignore" },
         assertCurrent,
       );
-      // Discovery is the allowlist. Workspace-host and node paths must never
-      // authorize reads from an identically named path on the Gateway host.
       const requestedRealPath = await fs.realpath(requestedPath);
       const entry = entries.find(
         ({ skill }) =>

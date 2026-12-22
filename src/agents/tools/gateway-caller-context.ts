@@ -30,9 +30,9 @@ import {
 import { assertParticipationToolUser } from "../../security/dangerous-tools.js";
 import type { ReplyTurnParticipants } from "../../sessions/session-controller.contracts.js";
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
-// Ambient trusted caller context for model-mediated Gateway tool calls.
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
@@ -55,11 +55,12 @@ import {
   type RequesterOrigin,
 } from "../requester-origin.js";
 import { readToolStringParam, type AnyAgentTool } from "./common.js";
+import { createGatewayToolCallerStorage } from "./gateway-caller-context-state.js";
 import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js";
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
 type GatewayToolCallerIdentity = {
-  /** Exact direct-turn owner captured before private harness state is projected away. */
+  readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   personalToolParticipants?: ReplyTurnParticipants;
@@ -69,79 +70,51 @@ type GatewayToolCallerIdentity = {
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  /** Native callers have a committed ID; the built-in runner commits after tool preparation. */
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
-  /** Restrict-only executable surface captured for internal follow-ups. */
-  sessionEventToolsAllow?: readonly string[];
-  /** The surface restates this caller session's own policy; follow-ups to that session skip it. */
+  sessionEventToolsAllow?: ToolGrant<readonly string[]>;
   sessionEventToolsAllowSessionScoped?: true;
-  /** The surface is a host-prepared capture, so it travels the producer-policy trust rule. */
   sessionEventToolsAllowHostPrepared?: true;
-  /** An object with no mode retains the producer's default permission posture. */
+  sessionEventSteerEligible?: true | (() => boolean);
+  sessionEventSteerNarrowed?: true | (() => boolean);
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
-  /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
-  /** The producing turn's model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
+  sessionEventCwd?: string;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
-  /** Host-recorded session mode consent, never inferred from executable access. */
   sessionFullAccessConsent?: boolean;
-  /** Exact session selected by a verified direct permission command, never model input. */
   permissionSelectionSessionId?: string;
-  /** Host-held current delegation grant. A posture boolean alone never authorizes a write. */
   assertAutoApproveChangesCurrent?: () => void | Promise<void>;
   operationalRunInstance?: OperationalRunInstanceRef;
   embeddedRunToolAuthorityBinding?: EmbeddedRunToolAuthorityBinding;
-  /** Exact run authority used to fence delegated system-agent approvals. */
   approvalAuthority?: AgentRunDelegatedAuthority;
-  /** Original operator restriction, separate from this tool/turn's execution lifetime. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Exact host-resolved owner of this individual approval request. */
   approvalOwnerPluginId?: string;
-  /** Host-owned tool/turn lifetimes; every same-run wrapper preserves earlier fences. */
   approvalSignals?: readonly AbortSignal[];
-  /** Opaque already-signed identity used only by isolated worker transports. */
   signedAgentRuntimeIdentityToken?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
-  /** Synchronous host-owned fence for tool effects and decision receipts. */
   receiptAuthority?: SessionSourceAssertion;
   receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
-  /** Captured conversation policy for tools delegated through another tool's transport. */
   assertToolAllowed?: (toolName: string) => void;
-  /** Exact Gateway-owned worker claim; never sourced from model or RPC arguments. */
   workerTurnClaim?: WorkerSessionTurnClaim;
-  /** Prepared caller sandbox for the explicit current-workspace base refresh; never RPC data. */
   workspaceBaseRefreshSandbox?: import("../sandbox/types.js").SandboxContext;
-  /** Host handoff selects the exact settled conversation; never accepted from RPC input. */
   workspacePrAdoptionSessionId?: string;
-  /** Reporting attribution only; never restores the yielding turn's execution authority. */
   workspacePublicationRunId?: string;
-  /** Effective requesting surface captured by local publication before yielding. */
   workspacePublicationPolicy?: {
     allow: string[];
     deny: string[];
     permissionMode?: SessionEntry["permissionMode"];
   };
-  /** Current tool's filesystem owner for inspected PR evidence; never serialized in RPC data. */
   workspaceEvidenceSandbox?: import("../sandbox/types.js").SandboxContext;
-  /** Closure-bound Gateway capability; revalidates both owners at child admission. */
   workerTurnExecutionIdentityCapability?: WorkerTurnExecutionIdentityCapability;
-  /** Instance-bound routing only; delegated authority is revalidated separately. */
   gatewayContextResolver?: GatewayContextResolver;
-  /** Host-signed capability for the scheduled run's existing self-management surface. */
   cronSelfManagementJobId?: string;
   cronToolsAllowCapture?: "final-executable-surface";
-  /** Restrict-only policy enforced by exec on the captured creator surface. */
   cronExecToolTarget?: { host: "gateway"; ask?: "always" };
-  /** One-shot Gateway-owned proof for a freshly resolved configured-MCP cap. */
   cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
-  /** Host-only native issuer retained by the current MCP grant; never serialized. */
   mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
   cronManagementGrant?: CronCreatorAuthorityGrant;
-  // Trusted run context, carried separately from model-authored tool arguments.
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -149,9 +122,7 @@ type GatewayToolCallerIdentity = {
   turnSourceThreadId?: string | number;
 };
 
-const gatewayToolCallerStorage = new AsyncContext<GatewayToolCallerIdentity>(
-  Symbol("gatewayToolCaller"),
-);
+const gatewayToolCallerStorage = createGatewayToolCallerStorage<GatewayToolCallerIdentity>();
 
 const receiptAdmissionStorage = new AsyncContext<
   ReadonlyMap<GatewayToolCallerReceiptAdmission, () => boolean>
@@ -165,7 +136,6 @@ export function evaluateGatewayToolCallerReceiptAdmission(
 }
 
 export type GatewayToolOperatorSelection = Readonly<{
-  /** Raw host-issued source; custody transfers must not retain the turn-bound assertion. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
   assertCurrent: () => void;
@@ -179,7 +149,6 @@ type AdmittedGatewayToolCallerParams = {
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
-  /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
   sessionKey?: string;
   userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
@@ -204,7 +173,6 @@ function composeReceiptAuthority(...sources: Array<SessionSourceAssertion | unde
     : undefined;
 }
 
-/** Builds host-owned Gateway authority from the exact admitted execution. */
 export function createAdmittedGatewayToolCallerIdentity(
   params: AdmittedGatewayToolCallerParams,
 ): GatewayToolCallerIdentity | undefined {
@@ -249,6 +217,20 @@ export function createAdmittedGatewayToolCallerIdentity(
   };
 }
 
+export function resolveGatewayToolCallerSteerEligible(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerEligible">,
+): true | undefined {
+  const eligible = caller?.sessionEventSteerEligible;
+  return (typeof eligible === "function" ? eligible() : eligible) ? true : undefined;
+}
+
+export function resolveGatewayToolCallerSteerNarrowed(
+  caller?: Pick<GatewayToolCallerIdentity, "sessionEventSteerNarrowed">,
+): true | undefined {
+  const narrowed = caller?.sessionEventSteerNarrowed;
+  return (typeof narrowed === "function" ? narrowed() : narrowed) ? true : undefined;
+}
+
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
   return gatewayToolCallerStorage.getStore();
 }
@@ -269,7 +251,6 @@ export function captureGatewayForkRequester(sessionKey: string, agentId: string)
   };
 }
 
-/** The requester a retained continuation re-entered, for its next agent admission. */
 export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | undefined {
   const caller = getGatewayToolCallerIdentity();
   const selection = caller?.personalToolIdentityScoped ? caller.personalToolSelection : undefined;
@@ -284,7 +265,6 @@ export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | unde
     : undefined;
 }
 
-/** Selection is model input; only the turn's host-owned participants grant a target. */
 export async function withGatewayPersonalToolUser<T>(
   user: string | undefined,
   run: () => Promise<T> | T,
@@ -308,7 +288,6 @@ export async function withGatewayPersonalToolUser<T>(
   );
 }
 
-/** One prepared identity per tool call; execution, approvals and receipts stay turn-owned. */
 export function resolveGatewayToolOperatorSelection(options?: {
   requireRequesterOrigin?: boolean;
 }): GatewayToolOperatorSelection {
@@ -350,7 +329,6 @@ export function resolveGatewayToolOperatorSelection(options?: {
   return selection;
 }
 
-/** The accepting collector already holds this source independently of the spawning turn. */
 export function withGatewayToolOperatorContinuation<T>(
   selection: Pick<GatewayToolOperatorSelection, "operatorAuthority" | "requesterOrigin">,
   run: () => T,
@@ -368,7 +346,6 @@ export function withGatewayToolOperatorContinuation<T>(
       webchatMcpRequester: undefined,
       personalToolUser: undefined,
       personalToolIdentityScoped: true,
-      // The accepting collector holds this source; no participant is selected here.
       personalToolSelection: Object.freeze({
         operatorAuthority,
         requesterOrigin,
@@ -411,7 +388,6 @@ export function resolveGatewayPersonalToolParticipant(
   return undefined;
 }
 
-/** Watch admission preserves opaque lifecycle assertions while moving registered row predicates. */
 export async function prepareGatewayToolCallerAssertion(): Promise<{
   assertCurrent?: () => void;
   sessionEntriesCurrent?: SessionEntriesCurrentCheck;
@@ -460,7 +436,6 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
   };
 }
 
-/** Process-owned work must not retain the turn that authorized its launch. */
 export function withoutGatewayToolCallerIdentity<T>(run: () => T): T {
   return gatewayToolCallerStorage.exit(() => runOutsideSessionMcpToolCallAuthority(run));
 }
@@ -475,8 +450,6 @@ export async function withGatewayToolCallerIdentity<T>(
   const inherited = gatewayToolCallerStorage.getStore();
   const suppliedRun = identity.operationalRunInstance;
   const inheritedRun = inherited?.operationalRunInstance;
-  // Wrappers without a run inherit the admitted owner. A distinct admitted run
-  // starts a new root; retaining the outer run would let child work outlive its owner.
   const inheritedOwner = !suppliedRun || inheritedRun === suppliedRun ? inherited : undefined;
   const inheritedValue = <K extends keyof GatewayToolCallerIdentity>(key: K) =>
     inheritedOwner?.[key] ?? identity[key];
@@ -508,20 +481,17 @@ export async function withGatewayToolCallerIdentity<T>(
       ...(identity.receiptAdmissions ?? []),
     ]),
   ];
-  const toolPolicyAssertions = [
-    ...new Set(
-      [inheritedOwner?.assertToolAllowed, identity.assertToolAllowed].filter(
-        (assertion): assertion is (toolName: string) => void => assertion !== undefined,
-      ),
-    ),
-  ];
-  const assertToolAllowed = toolPolicyAssertions.length
-    ? (toolName: string) => {
-        for (const assertion of toolPolicyAssertions) {
-          assertion(toolName);
+  const inheritedToolAssertion = inheritedOwner?.assertToolAllowed;
+  const suppliedToolAssertion = identity.assertToolAllowed;
+  const assertToolAllowed =
+    inheritedToolAssertion &&
+    suppliedToolAssertion &&
+    inheritedToolAssertion !== suppliedToolAssertion
+      ? (toolName: string) => {
+          inheritedToolAssertion(toolName);
+          suppliedToolAssertion(toolName);
         }
-      }
-    : undefined;
+      : (inheritedToolAssertion ?? suppliedToolAssertion);
   const approvalSignals = [
     ...new Set([...(inheritedOwner?.approvalSignals ?? []), ...(identity.approvalSignals ?? [])]),
   ];
@@ -545,8 +515,19 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      readOnly: inheritedOwner?.readOnly === true || identity.readOnly === true ? true : undefined,
       sessionEventModel: inheritedValue("sessionEventModel"),
-      ...inheritSessionEventToolPolicy(identity, inheritedOwner),
+      sessionEventCwd: inheritedValue("sessionEventCwd"),
+      ...inheritSessionEventToolPolicy(
+        { ...identity, sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(identity) },
+        inheritedOwner && {
+          ...inheritedOwner,
+          sessionEventSteerEligible: resolveGatewayToolCallerSteerEligible(inheritedOwner),
+        },
+      ),
+      sessionEventSteerNarrowed:
+        resolveGatewayToolCallerSteerNarrowed(identity) ??
+        resolveGatewayToolCallerSteerNarrowed(inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
       workspacePublicationRunId: inheritedValue("workspacePublicationRunId"),
@@ -559,7 +540,6 @@ export async function withGatewayToolCallerIdentity<T>(
       personalToolUser: inheritedValue("personalToolUser"),
       personalToolIdentityScoped: inheritedValue("personalToolIdentityScoped"),
       personalToolSelection: inheritedValue("personalToolSelection"),
-      // Same-run wrappers can narrow a prepared posture, never erase a restriction.
       fullPermission:
         inheritedOwner?.fullPermission === false || identity.fullPermission === false
           ? false
@@ -630,7 +610,6 @@ export async function withGatewayToolCallerIdentity<T>(
   );
 }
 
-/** Narrows one host-owned approval call to the exact registered policy/harness owner. */
 export async function withGatewayToolApprovalOwner<T>(
   pluginId: string | undefined,
   run: () => Promise<T> | T,
@@ -667,6 +646,7 @@ export function createGatewayToolCallerWrapper(
       ? {
           agentId,
           sessionKey: source.agentSessionKey.trim(),
+          readOnly: source.fsPolicy?.readOnly,
           gatewayUiCommandTarget: source.gatewayUiCommandTarget,
           turnSourceChannel: source.agentChannel,
           turnSourceTo: source.currentMessagingTarget ?? source.currentChannelId ?? source.agentTo,
@@ -677,7 +657,6 @@ export function createGatewayToolCallerWrapper(
   return (tool) => wrapToolWithGatewayCallerIdentity(tool, identity);
 }
 
-/** Opt an identity-scoped tool into participant selection, including unnamed calls. */
 export function wrapGatewayPersonalToolExecution(
   execute: AnyAgentTool["execute"],
 ): AnyAgentTool["execute"] {
@@ -689,7 +668,6 @@ export function wrapGatewayPersonalToolExecution(
         const selection = resolveGatewayToolOperatorSelection();
         selection.assertCurrent();
         const result = await execute(...args);
-        // Existing no-registry tools own their handled failure and cleanup receipts.
         if (caller?.personalToolParticipants) {
           selection.assertCurrent();
         }

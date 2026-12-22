@@ -4,8 +4,9 @@ import type {
   SpawnSyncReturns,
 } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { GatewayServiceState } from "../daemon/service-types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -231,7 +232,6 @@ it.each(["systemd", "launchd"] as const)(
     if (supervisor === "launchd") {
       expect(io.systemdSupported).not.toHaveBeenCalled();
     }
-    // The history reader must run before the first broken-runtime classification.
     await Promise.resolve();
     expect(io.history).toHaveBeenCalledOnce();
     diagnose();
@@ -253,6 +253,7 @@ it.each(["systemd", "launchd"] as const)(
       env: supervisor === "systemd" ? serviceEnv : expect.objectContaining(serviceEnv),
       timeout: 1_000,
       maxBuffer: 8_192,
+      windowsHide: true,
     });
     expect(io.restart).toHaveBeenCalledExactlyOnceWith("gateway.runtime-unavailable");
     expectUnavailable();
@@ -289,6 +290,7 @@ it("keeps a recently restarted successor up instead of repeating runtime recover
     completedAtMs: Date.now() - 60_000,
   });
   await recover();
+  expect(io.history).toHaveBeenCalledWith(undefined, { plannedRestartOnly: true });
   expectReported(/last five minutes/, io.service);
 });
 
@@ -319,7 +321,7 @@ it("does not request restart after its lifecycle retires during preflight", asyn
 it("does not request restart after its lifecycle retires during the runtime probe", async ({
   signal,
 }) => {
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const probe = createDeferredCore<ProbeResult>();
   let current = true;
   io.probe.mockImplementationOnce(() => {
@@ -328,14 +330,7 @@ it("does not request restart after its lifecycle retires during the runtime prob
   });
   const pending = recover(systemd, true, () => current);
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Recovery skipped the native runtime probe",
-      ),
-      signal,
-    );
+    await entered.waitBefore(pending, "Recovery skipped the native runtime probe", signal);
     expect(io.restart).not.toHaveBeenCalled();
     current = false;
     probe.resolve(probeResult("v24.20.0\n"));
@@ -402,7 +397,6 @@ it("does not restart for a native worker that settles during service verificatio
     requestNative(() => unsettled),
   );
   expect(io.restart).not.toHaveBeenCalled();
-  // A later distinct worker can still request recovery in this lifecycle.
   await expectNativeRestart();
 });
 

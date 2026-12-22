@@ -38,7 +38,6 @@ it.for([
   ["targeted next-heartbeat", "isolated", target, "next-heartbeat", true, false],
   ["default owner", "isolated", undefined, "now", false, false],
   ["deferred default owner", "isolated", undefined, "next-heartbeat", false, false],
-  // Owner alerts resolve like the job's own delivery; their fallback never borrows the last route.
   ["owner-targeted session", "isolated", target, "now", true, true],
 ] as const)(
   "routes a rejected failure alert to %s with scheduling disabled",

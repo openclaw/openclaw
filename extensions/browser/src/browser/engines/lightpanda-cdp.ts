@@ -15,7 +15,6 @@ const NAVIGATION_EVENT_DOMAINS = new Map([
   ["Network.loadingFailed", "Network"],
 ]);
 
-/** Normalize Lightpanda target replies and primary-only navigation events. */
 export function createLightpandaCdpNormalizer() {
   const pendingSessions = new Map<number, string>();
   const targetBySession = new Map<string, { targetId: string; domains: Set<string> }>();
@@ -44,8 +43,6 @@ export function createLightpandaCdpNormalizer() {
       }
       const params = asOptionalRecord(command.params);
       const targetId = attached?.targetId;
-      // Lightpanda treats an omitted targetId as the startup browser target,
-      // even when the command is sent on an attached page session.
       if (method === "Target.getTargetInfo" && !readStringField(params, "targetId") && targetId) {
         return { ...command, params: { ...params, targetId } };
       }
@@ -57,9 +54,6 @@ export function createLightpandaCdpNormalizer() {
       if (message.method === "Target.attachedToTarget" && sessionId) {
         const target = asOptionalRecord(params?.targetInfo);
         const targetId = readStringField(target, "targetId");
-        // Lightpanda emits this non-existent page to unblock clients that wait
-        // for an initial target. Playwright connects without it; exposing it
-        // creates a tab whose CDP session and document cannot be accessed.
         if (
           sessionId === "STARTUP" &&
           targetId === "TID-STARTUP" &&
@@ -79,8 +73,6 @@ export function createLightpandaCdpNormalizer() {
       if (typeof message.id === "number") {
         const expectedSessionId = pendingSessions.get(message.id);
         pendingSessions.delete(message.id);
-        // Never replace an engine-provided session or infer routing for an
-        // unsolicited response. Responses retire the request even on errors.
         if (expectedSessionId && !readStringField(message, "sessionId")) {
           return [{ ...message, sessionId: expectedSessionId }];
         }
@@ -90,10 +82,6 @@ export function createLightpandaCdpNormalizer() {
       const sourceSession = readStringField(message, "sessionId");
       const source = sourceSession ? targetBySession.get(sourceSession) : undefined;
       if (domain && source) {
-        // Lightpanda 1.0.x sends Page/Network events only to the first attached
-        // session, but Fetch events to the auxiliary session that enabled it.
-        // Deliver actual completion events to that target's domain subscribers;
-        // never fabricate settlement or mirror session-owned Fetch/Runtime events.
         for (const [recipient, target] of targetBySession) {
           if (target.targetId !== source.targetId) {
             continue;

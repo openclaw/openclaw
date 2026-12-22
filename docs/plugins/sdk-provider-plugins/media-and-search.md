@@ -144,8 +144,14 @@ merging a nested value such as voice settings.
     reuse it in `create`, which may receive an already-normalized model or be
     called outside memory. Return an empty string only when the
     model remains unknown until discovery; do not turn an invalid explicit
-    model into an omitted selection. For an exact pre-initialization identity,
-    `resolveIndexIdentity(options)` additionally supplies the required
+    model into an omitted selection.
+
+    Use `resolveIndexModel(model, provider)` when the wire ID needs a one-time
+    transformation, such as stripping the first `box/` from `box/box/embed`.
+    Memory calls it synchronously for a cold index check only. Reuse the same
+    transformation in `create`. Keep network access and authentication in
+    `create`. If you can compute the complete identity from configuration,
+    `resolveIndexIdentity(options)` takes precedence and supplies the model,
     `cacheKeyData` and any equivalent persisted aliases.
 
   </Tab>
@@ -193,6 +199,11 @@ merging a nested value such as voice settings.
     provides selection alone for an already-normalized duration and a nonempty list.
     Keep provider-specific bounds in the provider.
 
+    Set a video mode's `supportsDuration: false` when it cannot honor a duration
+    override. The shared runtime omits `durationSeconds` from the provider request
+    and reports it in `ignoredOverrides`. Leaving the capability unset preserves
+    duration forwarding for existing providers.
+
     ```typescript
     api.registerImageGenerationProvider({
       id: "acme-ai",
@@ -223,6 +234,7 @@ merging a nested value such as voice settings.
           enabled: true,
           maxVideos: 1,
           maxInputImages: 1,
+          supportedImageRoles: ["first_frame"],
           maxInputImagesByModel: { "acme/reference-to-video": 9 },
           maxDurationSeconds: 5,
         },
@@ -237,6 +249,7 @@ merging a nested value such as voice settings.
               enabled: true,
               maxVideos: 1,
               maxInputImages: 1,
+              supportedImageRoles: ["first_frame"],
               resolutions: ["480P", "720P", "1080P"],
               supportsResolution: true,
             },
@@ -254,6 +267,13 @@ merging a nested value such as voice settings.
       }),
     });
     ```
+
+    Video modes should declare `supportedImageRoles` so the shared runtime can
+    skip unsupported roles before calling the provider. Declare only roles the
+    request serializer preserves, and use `resolveModelCapabilities` when support
+    varies by model. An empty list removes inherited support; a missing declaration
+    preserves legacy role pass-through for third-party providers. Providers still
+    validate role combinations and implicit frame assignments.
 
     The illustrative helpers stand in for provider calls: the image helper
     returns non-empty encoded bytes, while the video helper returns a hosted
@@ -285,8 +305,11 @@ merging a nested value such as voice settings.
     For asynchronous provider jobs, `pollProviderOperation` from
     `openclaw/plugin-sdk/provider-http` shares the bounded polling loop while
     the plugin supplies its request, completion/failure checks, and wait function.
-    `pollProviderOperationJson` adds the standard HTTP JSON transport.
-    Keep vendor authentication and deadline scope in the provider adapter.
+    Pass the operation `deadline` to keep polling until it expires; `maxAttempts`
+    is the fallback when there is no finite deadline.
+    `pollProviderOperationJson` adds the standard HTTP JSON transport and forwards
+    its deadline automatically. Keep vendor authentication and deadline scope
+    in the provider adapter.
 
     Reuse `createProviderOperationTimeoutError(deadline)` when a custom body
     reader exhausts that same deadline. It preserves the operation label and

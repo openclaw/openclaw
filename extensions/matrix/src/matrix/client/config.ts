@@ -77,7 +77,6 @@ function readMatrixEnvSecretRef(params: {
   env: NodeJS.ProcessEnv;
 }): string | undefined {
   const provider = params.cfg.secrets?.providers?.[params.ref.provider];
-  // Canonical source-specific aliases keep sync and async secret resolution aligned.
   if (provider?.source === "env") {
     if (provider.allowlist && !provider.allowlist.includes(params.ref.id)) {
       throw new Error(
@@ -429,8 +428,6 @@ export async function resolveMatrixAuth(params?: {
       : resolved.deviceId;
 
     if (!userId) {
-      // Only block startup on whoami when token auth still needs the user ID.
-      // A missing device ID alone is optional and should not force a network round-trip.
       const whoami = await fetchMatrixWhoamiIdentity({
         homeserver,
         accessToken,

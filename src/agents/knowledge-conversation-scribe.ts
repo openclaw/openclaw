@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Run-local evidence only: the session tools still own every read, and Knowledge owns publication. */
 export class ConversationScribeWork {
   private readonly listed = new Map<string, number | undefined>();
   private readonly covered = new Map<string, number>();
@@ -10,7 +9,12 @@ export class ConversationScribeWork {
   private readonly published = new Map<string, number>();
   private readonly completeHistory = new Set<string>();
   private readonly incompleteHistory = new Set<string>();
-  private readonly previousCursors = new Map<string, number>();
+  private readonly emptyHistory = new Set<string>();
+  private readonly historyMessages = new Set<string>();
+  private readonly previousCursors = new Map<
+    string,
+    { through: number; recoverBoundary: boolean }
+  >();
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
   private more = true;
@@ -109,7 +113,10 @@ export class ConversationScribeWork {
           typeof cursor.through === "number" &&
           Number.isSafeInteger(cursor.through)
         ) {
-          this.previousCursors.set(cursor.sessionKey, cursor.through);
+          this.previousCursors.set(cursor.sessionKey, {
+            through: cursor.through,
+            recoverBoundary: cursor.recoverBoundary === true,
+          });
         }
       }
       for (const value of data.covered) {
@@ -136,7 +143,6 @@ export class ConversationScribeWork {
         }
       } else if (
         !error &&
-        // Activity-only recall did not read the conversation, even on its terminal page.
         data.view === undefined &&
         typeof data.sessionKey === "string" &&
         this.listed.has(data.sessionKey) &&
@@ -147,12 +153,12 @@ export class ConversationScribeWork {
           this.completeHistory.delete(key);
           this.readThrough.delete(key);
           this.nextHistoryOffset.delete(key);
+          this.emptyHistory.delete(key);
+          this.historyMessages.delete(key);
         }
         if (data.offset !== (this.nextHistoryOffset.get(key) ?? 0) || data.windowReset === true) {
           return;
         }
-        // A smaller complete page can report droppedMessages/truncated while its
-        // omitted rows remain behind nextOffset. Clipped content is not pagination.
         if (
           data.contentTruncated === true ||
           (data.truncated === true && data.contentTruncated !== false)
@@ -172,8 +178,11 @@ export class ConversationScribeWork {
         } else {
           return;
         }
-        if (data.messages.length === 0 && !data.hasMore && !this.readThrough.has(data.sessionKey)) {
-          this.readThrough.set(data.sessionKey, this.previousCursors.get(key) ?? 0);
+        if (data.messages.length > 0) {
+          this.historyMessages.add(key);
+          this.emptyHistory.delete(key);
+        } else if (!data.hasMore && !this.historyMessages.has(key)) {
+          this.emptyHistory.add(key);
         }
         for (const message of data.messages) {
           const stamp = asOptionalRecord(message)?.timestamp;
@@ -201,7 +210,18 @@ export class ConversationScribeWork {
   }
 
   historyAfter(key: string): number | undefined {
-    return this.previousCursors.get(key);
+    return this.previousCursors.get(key)?.through;
+  }
+
+  recoverBoundary(key: string, offset: number): boolean {
+    // A clipped page leaves its offset pending for the same-offset replacement read.
+    return (
+      this.previousCursors.get(key)?.recoverBoundary === true &&
+      (offset === 0 ||
+        (this.nextHistoryOffset.get(key) === offset &&
+          !this.historyMessages.has(key) &&
+          !this.completeHistory.has(key)))
+    );
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -218,6 +238,7 @@ export class ConversationScribeWork {
     if (
       !this.pending.has(key) ||
       this.missing.has(key) ||
+      this.emptyHistory.has(key) ||
       !this.completeHistory.has(key) ||
       this.readThrough.get(key) !== through
     ) {
@@ -229,7 +250,6 @@ export class ConversationScribeWork {
   }
 
   check(allowIncomplete = false): string | undefined {
-    // Other attention states (for example, unavailable access) still end the run.
     if (allowIncomplete && !this.incompleteHistory.size) {
       return undefined;
     }
@@ -249,7 +269,7 @@ export class ConversationScribeWork {
             "The plan has not accounted for every scoped list row. Compare the original settings and checkpoint; submit the unplanned eligible rows with knowledge_plan_conversations. Never read outside the selected scope.";
           break;
         }
-        if (this.incompleteHistory.has(key)) {
+        if (this.incompleteHistory.has(key) || this.emptyHistory.has(key)) {
           continue;
         }
         const through = this.readThrough.get(key);
@@ -286,4 +306,18 @@ export class ConversationScribeWork {
     }
     return hint;
   }
+}
+
+export function createConversationScribeToolBindings(
+  getWork: () => ConversationScribeWork | undefined,
+) {
+  return {
+    knowledge_conversation_recover_boundary: (key: string, offset: number) =>
+      getWork()?.recoverBoundary(key, offset),
+    knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
+    knowledge_plan_conversations: (key: string, updatedAt: number) =>
+      getWork()?.isListedAt(key, updatedAt) ?? true,
+    knowledge_finish_conversation: (key: string, through: number) =>
+      getWork()?.publicationWindow(key, through),
+  };
 }
