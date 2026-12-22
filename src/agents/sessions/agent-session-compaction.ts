@@ -2,7 +2,7 @@ import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { InvalidSummaryOutputError } from "../../../packages/agent-core/src/harness/types.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
-import type { AssistantMessage, ModelRequestHeaders } from "../../llm/types.js";
+import type { AssistantMessage, Model, ModelRequestHeaders } from "../../llm/types.js";
 import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../agent-compaction-constants.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { setCompactionSafeguardCancellation } from "../agent-hooks/compaction-safeguard-runtime.js";
@@ -13,7 +13,9 @@ import {
   settleCompactionSummary,
   withCompactionSummaryRoute,
 } from "../compaction-summary-refusal.js";
+import { minPositiveContextTokens } from "../context-cache.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
+import { readModelServingContextWindow } from "../model-serving-context.js";
 import {
   calculateContextTokens,
   compact,
@@ -46,6 +48,18 @@ import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { getLatestCompactionEntry } from "./session-manager.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
+
+function checkpointContextWindow(
+  model: Model & { contextTokens?: number },
+  requestWindow?: number,
+) {
+  return minPositiveContextTokens(
+    requestWindow,
+    model.contextWindow,
+    model.contextTokens,
+    readModelServingContextWindow(model),
+  );
+}
 
 type CompactionReason = "manual" | "threshold" | "overflow";
 // onSummaryReady marks the end of summary generation; later waits are persistence, not summary.
@@ -302,9 +316,14 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
 
     const pathEntries = this.sessionManager.getBranch();
+    const contextWindow = checkpointContextWindow(model, options.requestBudget?.contextWindow);
     const prepared = prepareAgentCompactionWork(pathEntries, {
       ...options,
-      contextWindow: model.contextWindow,
+      contextWindow,
+      requestBudget:
+        options.requestBudget && contextWindow
+          ? { ...options.requestBudget, contextWindow }
+          : options.requestBudget,
       systemPrompt: this.agent.state.systemPrompt,
       tools: this.agent.state.tools,
     });
@@ -608,7 +627,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     requestBudget?: CompactionRequestBudget,
   ): Promise<boolean> {
     const settings = this.settingsManager.getCompactionSettings();
-    const contextWindow = this.model?.contextWindow;
+    const contextWindow = this.model && checkpointContextWindow(this.model);
 
     const itemId = generateSessionEntryId();
     this.emit({ type: "compaction_start", reason, itemId });

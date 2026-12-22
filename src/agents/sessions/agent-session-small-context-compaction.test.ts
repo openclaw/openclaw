@@ -251,46 +251,58 @@ describe("AgentSession small-context compaction", () => {
     }
   });
 
-  it("leaves history intact when a complete tool-call/result tail cannot fit", async () => {
-    const model = { ...testModel, contextWindow: 4_096, maxTokens: 1_024 };
-    const settingsManager = smallSettings();
-    const sessionManager = SessionManager.inMemory();
-    sessionManager.appendMessage(makeUserMessage("Read the large archive.", 1));
-    sessionManager.appendMessage(
-      createAssistant(
-        model,
-        [
-          {
-            type: "toolCall",
-            id: "large-read",
-            name: "read",
-            arguments: { path: "/workspace/large.txt" },
-          },
-        ],
-        "toolUse",
-      ),
-    );
-    sessionManager.appendMessage(
-      makeTextToolResult("large-read", "read", "Large archive output. ".repeat(1_000), false, 3),
-    );
-    const { session } = await createTestSession({ model, settingsManager, sessionManager });
-    const before = structuredClone(sessionManager.getBranch());
-    const budget = createCompactionRequestBudget({
-      contextWindow: model.contextWindow,
-      reserveTokens: 1_024,
-      systemPrompt: session.systemPrompt,
-      tools: session.state.tools,
-    });
+  it.each(["model", "request", "tokens", "endpoint"])(
+    "leaves history intact when a tool tail cannot fit the %s window",
+    async (source) => {
+      const model = {
+        ...testModel,
+        contextWindow: source === "model" ? 4_096 : 128_000,
+        maxTokens: 1_024,
+        contextTokens: source === "tokens" ? 4_096 : undefined,
+        servingContextLimit:
+          source === "endpoint"
+            ? { id: testModel.id, api: testModel.api, baseUrl: testModel.baseUrl, tokens: 4_096 }
+            : undefined,
+      };
+      const settingsManager = smallSettings();
+      const sessionManager = SessionManager.inMemory();
+      sessionManager.appendMessage(makeUserMessage("Read the large archive.", 1));
+      sessionManager.appendMessage(
+        createAssistant(
+          model,
+          [
+            {
+              type: "toolCall",
+              id: "large-read",
+              name: "read",
+              arguments: { path: "/workspace/large.txt" },
+            },
+          ],
+          "toolUse",
+        ),
+      );
+      sessionManager.appendMessage(
+        makeTextToolResult("large-read", "read", "Large archive output. ".repeat(1_000), false, 3),
+      );
+      const { session } = await createTestSession({ model, settingsManager, sessionManager });
+      const before = structuredClone(sessionManager.getBranch());
+      const budget = createCompactionRequestBudget({
+        contextWindow: source === "request" ? 4_096 : 128_000,
+        reserveTokens: 1_024,
+        systemPrompt: session.systemPrompt,
+        tools: session.state.tools,
+      });
 
-    await expect(
-      session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
-        requestBudget: budget,
-      }),
-    ).rejects.toThrow("No complete recent message fits");
+      await expect(
+        session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
+          requestBudget: budget,
+        }),
+      ).rejects.toThrow("No complete recent message fits");
 
-    expect(sessionManager.getBranch()).toEqual(before);
-    expect(streamMocks.streamSimple).not.toHaveBeenCalled();
-  });
+      expect(sessionManager.getBranch()).toEqual(before);
+      expect(streamMocks.streamSimple).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["retain", "drop", "missing"] as const)(
     "enforces admitted input preservation without a prepared budget (%s)",
