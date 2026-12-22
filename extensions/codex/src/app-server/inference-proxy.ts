@@ -27,6 +27,7 @@ import {
   type CodexInferenceModelExecution,
   type CodexInferenceModelRequest,
 } from "./inference-dispatch.js";
+import { bindFrameLifetime } from "./inference-frame-lifetime.js";
 import {
   OVERLOAD_BODY,
   OVERLOAD_HEADERS,
@@ -636,18 +637,7 @@ export async function createCodexInferenceProxy(
                     );
                     prepared.assertCurrent();
                     const frame = prepared;
-                    const onAbort = () => close();
-                    frame.signal.addEventListener("abort", onAbort, { once: true });
-                    frame.contextSignal?.addEventListener("abort", onAbort, { once: true });
-                    const releaseModel = () => {
-                      frame.signal.removeEventListener("abort", onAbort);
-                      frame.release();
-                    };
-                    settleFrame = releaseModel;
-                    releaseFrame = () => {
-                      frame.contextSignal?.removeEventListener("abort", onAbort);
-                      releaseModel();
-                    };
+                    ({ settleFrame, releaseFrame } = bindFrameLifetime(frame, close));
                     frame.signal.throwIfAborted();
                     await forward(frame);
                   } catch (error) {
