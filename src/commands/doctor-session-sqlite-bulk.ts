@@ -44,7 +44,10 @@ export async function backupBulkSessionSources(
     authority.assertCurrent();
     const backup = path.join(directory, "before-import");
     assertSafeSessionSqliteMigrationDirectory(directory);
-    const bytes = sources.reduce((sum, source) => sum + fs.lstatSync(source).size, 0);
+    const missing = sources.filter(
+      (source) => !fs.existsSync(path.join(backup, path.basename(source))),
+    );
+    const bytes = missing.reduce((sum, source) => sum + fs.lstatSync(source).size, 0);
     const space = tryReadDiskSpace(directory);
     if (space && space.availableBytes < bytes) {
       throw new Error(

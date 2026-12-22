@@ -15,6 +15,7 @@ import {
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { isPathInside } from "../infra/path-guards.js";
 import {
   canonicalMigrationFilePath,
@@ -105,7 +106,11 @@ export async function prepareDoctorSessionSqliteTargets(
   };
   let bulkImport = false;
   if (params.mode === "import" && params.invocationPurpose !== "startup") {
-    if (params.allAgents && params.authority && !params.env.OPENCLAW_UPDATE_IN_PROGRESS) {
+    if (
+      params.allAgents &&
+      params.authority &&
+      !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)
+    ) {
       const sources = bulkSessionSources(resolved.targets);
       if (sources) {
         await backupBulkSessionSources(sources, params.authority);

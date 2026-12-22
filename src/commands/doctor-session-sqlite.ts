@@ -958,7 +958,7 @@ async function inspectOrMigrateTarget(params: {
       params.target,
       records,
       report,
-      params.bulkImport ? "validate" : "before-archive",
+      params.bulkImport ? "verify-import" : "before-archive",
       params.env,
     );
     updateManifest(validationPassed ? "passed" : "failed");

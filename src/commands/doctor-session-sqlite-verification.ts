@@ -301,11 +301,13 @@ export function verifyHistoricalMigrationArtifact(params: {
   };
 }
 
+type ValidationPurpose = "validate" | "before-archive" | "verify-import";
+
 export function validateLegacySessionRecords(
   target: SessionStoreTarget,
   records: readonly LegacySessionRecord[],
   report: DoctorSessionSqliteTargetReport,
-  purpose: "validate" | "before-archive",
+  purpose: ValidationPurpose,
   env: NodeJS.ProcessEnv,
 ): boolean {
   if (report.issues.some((issue) => issue.code === "legacy_import_deferred" && !issue.sessionKey)) {
@@ -333,7 +335,7 @@ function validateLegacySessionRecord(
   record: LegacySessionRecord,
   report: DoctorSessionSqliteTargetReport,
   snapshot: ReadOnlySqliteValidationSnapshot,
-  purpose: "validate" | "before-archive",
+  purpose: ValidationPurpose,
   env: NodeJS.ProcessEnv,
 ): void {
   const beforeArchive = purpose === "before-archive";
@@ -341,9 +343,8 @@ function validateLegacySessionRecord(
     report.issues.some((issue) => issue.code === code && issue.sessionKey === record.sessionKey);
   const recordIssue = (code: string, message: string) =>
     report.issues.push({ code, message, sessionKey: record.sessionKey });
-  const normalizedKey = beforeArchive
-    ? record.sessionKey
-    : normalizeStoreSessionKey(record.sessionKey);
+  const normalizedKey =
+    purpose === "validate" ? normalizeStoreSessionKey(record.sessionKey) : record.sessionKey;
   const sqliteSessionId =
     record.historical || record.preserveCurrentSession
       ? snapshot.sessionKeysBySessionId.get(record.entry.sessionId) === normalizedKey

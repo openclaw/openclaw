@@ -1,16 +1,22 @@
 import fs from "node:fs";
-import { expect, it } from "vitest";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
 import { importSqliteSessionRows } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { assertSessionStoreMigrationComplete } from "../config/sessions/startup-migration.js";
+import * as disk from "../infra/disk-space.js";
 import { createTranscriptEventReader } from "../infra/session-sqlite-migration-readers.js";
+import * as bulk from "./doctor-session-sqlite-bulk.js";
 import { formatSessionSqliteMigrationWarnings } from "./doctor-session-sqlite-warnings.js";
 import { jsonl, sessionScope } from "./doctor-session-sqlite.fixtures.test-support.js";
+import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 import {
+  RECOVERY_TRANSCRIPT_LINES,
   readMigrationManifest,
   runPublicSessionSqlite,
   useDoctorSessionSqliteTestFixture,
 } from "./doctor-session-sqlite.test-support.js";
+import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
 const { createLegacyStore } = useDoctorSessionSqliteTestFixture();
 const textBlocks = (value: string) => [{ type: "text", text: value }];
@@ -125,3 +131,43 @@ it.each([
     }
   },
 );
+
+it("checks existing chat backups and needs space only for the missing copy on retry", async ({
+  onTestFinished,
+}) => {
+  const { env, sessionDir, storePath, transcriptPath, unreferencedJsonlPath } = createLegacyStore({
+    transcriptLines: RECOVERY_TRANSCRIPT_LINES,
+  });
+  fs.unlinkSync(unreferencedJsonlPath);
+  const backup = path.join(sessionDir, "before-import");
+  const copy = path.join(backup, path.basename(transcriptPath));
+  fs.mkdirSync(backup);
+  fs.writeFileSync(copy, "different");
+  const index = fs.readFileSync(storePath);
+  const sources = vi
+    .spyOn(bulk, "bulkSessionSources")
+    .mockReturnValue(new Map([[sessionDir, [transcriptPath, storePath]]]));
+  const space = vi.spyOn(disk, "tryReadDiskSpace").mockReturnValue({
+    availableBytes: index.length,
+    totalBytes: null,
+    targetPath: sessionDir,
+    checkedPath: sessionDir,
+  });
+  onTestFinished(() => {
+    sources.mockRestore();
+    space.mockRestore();
+  });
+  env.OPENCLAW_UPDATE_IN_PROGRESS = "off";
+  const retry = () =>
+    withDoctorSqliteMaintenanceLock({
+      env,
+      operation: "session SQLite import",
+      run: (authority) =>
+        runDoctorSessionSqlite({ mode: "import", env, allAgents: true }, authority),
+    });
+  await expect(retry()).rejects.toThrow("differs from the original");
+  fs.copyFileSync(transcriptPath, copy);
+  const result = await retry();
+  expect(result.totals.validatedTranscriptEvents).toBe(2);
+  expect(fs.readFileSync(path.join(backup, "sessions.json"))).toEqual(index);
+});
