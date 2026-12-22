@@ -9,6 +9,7 @@ import {
 
 // `prepareNativePackageStage` creates `.<package>-update-native-XXXXXX` beside the live project.
 const UPDATE_STAGE_DIRECTORY = /^\.[^/\\]+-update-native-[A-Za-z0-9]{6}$/u;
+const MAX_LAUNCHER_SCRIPT_BYTES = 1024 * 1024;
 const CMD_SHIM_TARGET = /^# cmd-shim-target=(.+)$/mu;
 
 export type StagedLauncherRepair =
@@ -41,7 +42,7 @@ async function repairStagedRuntimeLauncher(
 ): Promise<StagedLauncherRepair> {
   // pnpm writes regular files; reading a FIFO or device on PATH would block Doctor.
   const stat = await fs.lstat(file).catch(() => undefined);
-  if (!stat?.isFile()) {
+  if (!stat?.isFile() || stat.size > MAX_LAUNCHER_SCRIPT_BYTES) {
     return { outcome: "not-ours" };
   }
   const content = await fs.readFile(file, "utf8").catch(() => undefined);
