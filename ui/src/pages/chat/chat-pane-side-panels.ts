@@ -560,7 +560,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           return false;
         }
         if (areUiSessionKeysEquivalent(created.key, pendingPane.key)) {
-          pendingPane.open(rejected ? question : draft, current());
+          pendingPane.open(rejected ? question : draft);
           if (rejected) {
             showToast({ severity: "error", message: rejected.error });
           }
@@ -615,11 +615,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     const settled = pane;
     return {
       key,
-      open: (draft: string, focus: boolean) => {
+      open: (draft: string) => {
         creation.admitted = true;
-        if (focus) {
-          settled.open(draft);
-        }
+        settled.open(draft);
         handle.clear();
       },
       fail: () => {

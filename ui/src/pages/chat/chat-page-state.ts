@@ -401,7 +401,14 @@ export function createChatPageState(
     }
   }
 
+  function paneCreating(pane: ChatSplitPane): boolean {
+    return context().chatSubmissions.creationFor(pane.sessionKey)?.admitted === false;
+  }
+
   function updateRouteToPane(pane: ChatSplitPane): void {
+    if (paneCreating(pane)) {
+      return;
+    }
     if (retainedSessions.unboundPaneIds.has(pane.id)) {
       retainedSessions.capturePendingNavigation();
       unboundRoute = paneData();
@@ -442,7 +449,7 @@ export function createChatPageState(
       return;
     }
     const pane = findPane(layout, paneId)?.pane;
-    if (!pane) {
+    if (!pane || paneCreating(pane)) {
       return;
     }
     persistLayout(setActivePane(layout, paneId));
@@ -487,13 +494,22 @@ export function createChatPageState(
             if (!layout) {
               return;
             }
+            const source = findPane(layout, paneId)?.pane;
+            const foreground =
+              props.presented &&
+              (layout.activePaneId === newPaneId ||
+                (layout.activePaneId === paneId &&
+                  source !== undefined &&
+                  areUiSessionKeysEquivalent(source.sessionKey, sourceSessionKey)));
             preparePaneSessionHandoff(context(), newPaneId, trimmed, {
               draft,
-              focus: true,
+              focus: foreground,
               attachments: [],
             });
-            persistLayout(setActivePane(layout, newPaneId));
-            updateRoute(trimmed, true);
+            if (foreground) {
+              persistLayout(setActivePane(layout, newPaneId));
+              updateRoute(trimmed, true);
+            }
           },
           close: () => {
             const layout = ownsPane();

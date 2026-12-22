@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatInputs, visibleChats } from "./chat-side-fork.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { sessionsListResponse } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Side chat pending pane" });
 const pendingPane = "openclaw-pending-session-create";
@@ -68,6 +70,71 @@ suite.define(() => {
       await expect.poll(() => pending.count()).toBe(0);
       await expect.poll(() => chatInputs(page).count()).toBe(1);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("keeps the pending pane out of routing when clicked", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parent = chatInputs(page).first();
+      await gateway.deferNext("sessions.create");
+      await parent.fill("/btw What changed?");
+      await page.locator(".chat-send-btn--send:enabled").waitFor();
+      await parent.press("Enter");
+      const key = String((await gateway.waitForRequest("sessions.create")).params.key);
+      const pending = page.locator(pendingPane);
+      await pending.locator(".chat-working-indicator").click();
+      const location = page.url();
+      expect(location).not.toContain(key.split(":").at(-1)!);
+      expect(
+        (await gateway.getRequests("sessions.resolve")).filter((request) =>
+          JSON.stringify(request.params).includes(key),
+        ),
+      ).toHaveLength(0);
+      expect(await visibleChats(page).count()).toBe(1);
+
+      await gateway.resolveDeferred("sessions.create");
+      await expect.poll(() => pending.count()).toBe(0);
+      await expect.poll(() => chatInputs(page).count()).toBe(2);
+      await expect.poll(() => page.url()).toContain(key.split(":").at(-1)!);
+    });
+  });
+
+  it("does not take focus after the user switched the parent pane to another session", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const parentKey = "agent:main:side-pending-parent";
+      const otherKey = "agent:main:side-pending-other";
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        methodResponses: {
+          "sessions.list": sessionsListResponse([
+            sessionRow(parentKey, "Release planning", Date.parse("2026-08-15T06:05:00Z")),
+            sessionRow(otherKey, "Customer notes", Date.parse("2026-08-15T06:00:00Z"), {
+              sessionId: "55555555-5555-5555-5555-555555555555",
+            }),
+          ]),
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, parentKey));
+      await gateway.deferNext("sessions.create");
+      await openChatSidePanelType(page, "Side chat");
+      const key = String((await gateway.waitForRequest("sessions.create")).params.key);
+      await page.locator(pendingPane).waitFor();
+      await page.locator(`.sidebar-recent-session[data-session-key="${otherKey}"]`).click();
+      await expect.poll(() => page.url()).toContain("side-pending-other");
+      const visibleInputs = chatInputs(page).filter({ visible: true });
+      const parent = visibleInputs.first();
+      await parent.click();
+      await parent.fill("Still typing here");
+
+      await gateway.resolveDeferred("sessions.create");
+      await expect.poll(() => page.locator(pendingPane).count()).toBe(0);
+      await expect.poll(() => visibleInputs.count()).toBe(2);
+      expect(page.url()).toContain("side-pending-other");
+      expect(page.url()).not.toContain(key.split(":").at(-1)!);
+      expect(await parent.evaluate((el) => el === document.activeElement)).toBe(true);
+      expect(await parent.inputValue()).toBe("Still typing here");
     });
   });
 });
