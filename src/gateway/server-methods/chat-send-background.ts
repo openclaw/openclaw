@@ -4,6 +4,7 @@ import {
   isHostNoticePayload,
   isReplyPayloadTerminalContent,
   stripReplyMediaFailureFallback,
+  stripReplyPayloadResponsePrefix,
 } from "../../auto-reply/reply-payload.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
@@ -100,8 +101,10 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
     ) {
       continue;
     }
+    const delivered = stripReplyPayloadResponsePrefix(payload, payload.text ?? "").trimStart();
+    const usage = metadata?.responseUsageLine && `\n${metadata.responseUsageLine}`;
     const textContent = stripReplyMediaFailureFallback(
-      payload.text,
+      usage && delivered.endsWith(usage) ? delivered.slice(0, -usage.length) : delivered,
       metadata?.assistantMediaFailures ?? [],
     );
     if (!textContent) {

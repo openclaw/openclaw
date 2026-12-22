@@ -374,7 +374,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         anchor,
       );
     });
-  } else {
+  } else if (titleInput !== null) {
     scheduleChatDashboardSessionTitle(
       { ...titleScope, admittedSessionId, storePath, request },
       titleTurn.promise,

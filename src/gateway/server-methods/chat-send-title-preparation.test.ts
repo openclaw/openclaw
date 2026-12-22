@@ -109,8 +109,15 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       ];
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata(
-          { text: appendReplyMediaFailures(text, failures), isError },
-          { assistantMediaFailures: failures },
+          {
+            text: `Assistant: ${appendReplyMediaFailures(text, failures)}\nUsage: 10 tokens`,
+            isError,
+          },
+          {
+            assistantMediaFailures: failures,
+            responsePrefix: "Assistant: ",
+            responseUsageLine: "Usage: 10 tokens",
+          },
         ),
       );
       dispatcher.sendFinalReply(
