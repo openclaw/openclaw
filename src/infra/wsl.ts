@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import { release, version } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -17,6 +18,20 @@ export function isWSL2Sync(): boolean {
     return kernel.includes("wsl2") || kernel.includes("microsoft-standard");
   } catch {
     return false;
+  }
+}
+
+// wslpath ships with WSL and knows both the drive mount root and the distro's \\wsl.localhost share.
+export function convertWslPath(direction: "toLinux" | "toWindows", value: string): string | null {
+  try {
+    const converted = execFileSync("wslpath", [direction === "toLinux" ? "-u" : "-w", value], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2_000,
+    }).trim();
+    return converted || null;
+  } catch {
+    return null;
   }
 }
 

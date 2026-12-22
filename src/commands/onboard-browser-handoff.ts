@@ -11,6 +11,7 @@ import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
 import { resolveControlUiBrowser } from "../infra/control-ui-browser.js";
 import type { SystemPresence } from "../infra/system-presence.js";
+import { isWSL } from "../infra/wsl.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { sleep } from "../utils.js";
@@ -237,8 +238,10 @@ export async function runBrowserHatchHandoff(params: {
       env.CODESPACES,
     );
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
+    // A local WSL Gateway is already reachable from the Windows browser on localhost.
+    const localWsl = !remoteSession && process.platform === "linux" && (await isWSL());
     const tunnelHint =
-      !directRemoteDisplay && (!canOpenBrowser || remoteSession)
+      !directRemoteDisplay && !localWsl && (!canOpenBrowser || remoteSession)
         ? (target.sshHint ??
           (remoteBind
             ? formatControlUiSshHint({
@@ -276,24 +279,32 @@ export async function runBrowserHatchHandoff(params: {
 
   const baselineClientKeys = new Set(baseline);
   const deadline = monotonicNow() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
+  // The caller moves on to the terminal; say so instead of leaving the waiting note on screen.
+  const stopWaiting = async () => {
+    await params.prompter.note(
+      t("wizard.guided.browserHandoffTimedOut"),
+      t("wizard.guided.browserHandoffTitle"),
+    );
+    return false;
+  };
   while (true) {
     const beforeProbeMs = deadline - monotonicNow();
     if (beforeProbeMs <= 0) {
-      return false;
+      return await stopWaiting();
     }
     const result = await probeDashboardPresence(
       target,
       Math.min(HANDOFF_PROBE_TIMEOUT_MS, beforeProbeMs),
     );
     if (!result) {
-      return false;
+      return await stopWaiting();
     }
     if (result.some((key) => !baselineClientKeys.has(key))) {
       break;
     }
     const remainingMs = deadline - monotonicNow();
     if (remainingMs <= 0) {
-      return false;
+      return await stopWaiting();
     }
     await sleep(Math.min(HANDOFF_POLL_INTERVAL_MS, remainingMs));
   }

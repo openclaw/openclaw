@@ -4,13 +4,31 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
 import { detectBinary } from "./detect-binary.js";
 import { getWindowsSystem32ExePath } from "./windows-install-roots.js";
-import { isWSL } from "./wsl.js";
+import { convertWslPath, isWSL } from "./wsl.js";
 
 export type BrowserOpenOptions = {
   browserCommand?: readonly string[];
 };
 
-async function resolveBrowserOpenCommand(): Promise<string[] | null> {
+type BrowserOpenCommand = {
+  argv: string[];
+  // A Windows program started through WSL interop: it needs Windows paths for local files.
+  windowsInterop?: true;
+};
+
+const WSL_WINDOWS_RUNDLL32 = "C:\\Windows\\System32\\rundll32.exe";
+
+// Stock WSL distros ship without wslview, but WSL interop can start the opener native Windows uses.
+// The absolute System32 path, not a PATH lookup, keeps a planted rundll32.exe from being picked.
+async function resolveWslWindowsOpener(): Promise<BrowserOpenCommand | null> {
+  const rundll32 = convertWslPath("toLinux", WSL_WINDOWS_RUNDLL32);
+  if (!rundll32 || !(await detectBinary(rundll32))) {
+    return null;
+  }
+  return { argv: [rundll32, "url.dll,FileProtocolHandler"], windowsInterop: true };
+}
+
+async function resolveBrowserOpenCommand(): Promise<BrowserOpenCommand | null> {
   const platform = process.platform;
   const env = process.env;
   const hasDisplay = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
@@ -22,7 +40,7 @@ async function resolveBrowserOpenCommand(): Promise<string[] | null> {
 
   if (platform === "win32") {
     const rundll32 = getWindowsSystem32ExePath("rundll32.exe");
-    return [rundll32, "url.dll,FileProtocolHandler"];
+    return { argv: [rundll32, "url.dll,FileProtocolHandler"] };
   }
 
   if (platform !== "darwin" && platform !== "linux") {
@@ -37,7 +55,11 @@ async function resolveBrowserOpenCommand(): Promise<string[] | null> {
     if (wsl) {
       const hasWslview = await detectBinary("wslview");
       if (hasWslview) {
-        return ["wslview"];
+        return { argv: ["wslview"] };
+      }
+      const windowsOpener = await resolveWslWindowsOpener();
+      if (windowsOpener) {
+        return windowsOpener;
       }
       if (!hasDisplay) {
         return null;
@@ -45,7 +67,7 @@ async function resolveBrowserOpenCommand(): Promise<string[] | null> {
     }
   }
   const command = platform === "darwin" ? "open" : "xdg-open";
-  return (await detectBinary(command)) ? [command] : null;
+  return (await detectBinary(command)) ? { argv: [command] } : null;
 }
 
 export async function detectBrowserOpenSupport(): Promise<{ ok: boolean }> {
@@ -60,8 +82,11 @@ export async function openUrl(url: string): Promise<boolean> {
   if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
     return false;
   }
-  const normalizedUrl = parsed.toString();
-  return await openBrowserPath(normalizedUrl);
+  const opener = await resolveBrowserOpenCommand();
+  if (!opener) {
+    return false;
+  }
+  return await launchBrowser(opener.argv, parsed.toString());
 }
 
 export async function openLocalFile(
@@ -76,21 +101,37 @@ export async function openLocalFile(
   if (!platformPath.isAbsolute(filePath)) {
     return false;
   }
-  const normalizedPath = pathToFileURL(platformPath.resolve(filePath), { windows }).toString();
-  return await openBrowserPath(normalizedPath, options);
-}
-
-async function openBrowserPath(
-  normalizedPath: string,
-  options?: BrowserOpenOptions,
-): Promise<boolean> {
-  const argv = options?.browserCommand ?? (await resolveBrowserOpenCommand());
-  if (!argv) {
+  const resolvedPath = platformPath.resolve(filePath);
+  if (options?.browserCommand) {
+    return await launchBrowser(
+      options.browserCommand,
+      pathToFileURL(resolvedPath, { windows }).toString(),
+      { detached: process.platform !== "darwin" },
+    );
+  }
+  const opener = await resolveBrowserOpenCommand();
+  if (!opener) {
     return false;
   }
-  const command = [...argv, normalizedPath];
+  if (!opener.windowsInterop) {
+    return await launchBrowser(opener.argv, pathToFileURL(resolvedPath, { windows }).toString());
+  }
+  // The Windows browser reads the private file through the distro's \\wsl.localhost share.
+  const windowsPath = convertWslPath("toWindows", resolvedPath);
+  if (!windowsPath) {
+    return false;
+  }
+  return await launchBrowser(opener.argv, pathToFileURL(windowsPath, { windows: true }).toString());
+}
+
+async function launchBrowser(
+  argv: readonly string[],
+  target: string,
+  options?: { detached?: boolean },
+): Promise<boolean> {
+  const command = [...argv, target];
   try {
-    if (options?.browserCommand && process.platform !== "darwin") {
+    if (options?.detached) {
       const child = await spawnAndWait({
         argv: command,
         options: { detached: true, stdio: "ignore", windowsHide: false },

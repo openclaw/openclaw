@@ -349,6 +349,8 @@ export const zh_CN = {
       browserHandoffCopy: "请在浏览器中打开此 URL：\n\n{url}\n\n正在等待仪表盘连接…",
       browserHandoffOpening: "正在打开 Control UI 仪表盘并等待连接…",
       browserHandoffReady: "浏览器已准备好 — 之后可以在设置中找到我。",
+      browserHandoffTimedOut:
+        "仪表盘没有连接，设置将在终端中继续。之后可运行 `openclaw dashboard` 打开它。",
       browserHandoffTitle: "在浏览器中继续",
       codingAgentQuip:
         "我看到这台机器上有 {labels} — 品味不错。等 AI 就绪后，我还能把它们的记忆一并带过来。",

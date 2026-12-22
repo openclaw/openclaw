@@ -165,7 +165,7 @@ describe("browser support and launch", () => {
     await expect(detectSupport()).resolves.toEqual({ ok: false });
   });
 
-  it("reports display-less WSL support only when wslview is installed", async () => {
+  it("prefers wslview on WSL and reports no support without wslview or Windows interop", async () => {
     detect.mockImplementation(async (binary) => binary === "wslview");
     mockProcessPlatform("linux");
     vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
@@ -177,6 +177,60 @@ describe("browser support and launch", () => {
 
     detect.mockResolvedValue(false);
     await expect(detectSupport()).resolves.toEqual({ ok: false });
+  });
+
+  describe("WSL without wslview", () => {
+    const rundll32 = "/mnt/c/Windows/System32/rundll32.exe";
+    const handoffFile = "/tmp/openclaw-browser-handoff-X/handoff.html";
+
+    beforeEach(() => {
+      mockProcessPlatform("linux");
+      vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
+      // WSLg sets a display on stock Windows 11 distros, which ship without wslview and xdg-open.
+      vi.stubEnv("DISPLAY", ":0");
+      detect.mockImplementation(async (binary) => binary === rundll32);
+      execFile.mockImplementation((file: string, args: readonly string[]) => {
+        if (file !== "wslpath") {
+          return "";
+        }
+        if (args[0] === "-u" && args[1] === "C:\\Windows\\System32\\rundll32.exe") {
+          return `${rundll32}\n`;
+        }
+        if (args[0] === "-w" && args[1] === handoffFile) {
+          return "\\\\wsl.localhost\\Ubuntu\\tmp\\openclaw-browser-handoff-X\\handoff.html\n";
+        }
+        throw new Error("wslpath: unexpected path");
+      });
+    });
+
+    it("opens URLs in the Windows browser through WSL interop", async () => {
+      await expect(detectSupport()).resolves.toEqual({ ok: true });
+      await expect(openUrl(url)).resolves.toBe(true);
+
+      openedWith(rundll32, "url.dll,FileProtocolHandler", url);
+      // A rundll32.exe found on PATH could be planted; only the System32 copy is used.
+      expect(detect).not.toHaveBeenCalledWith("rundll32.exe");
+    });
+
+    it("hands the Windows browser the private handoff file through the distro share", async () => {
+      await expect(openLocalFile(handoffFile)).resolves.toBe(true);
+
+      openedWith(
+        rundll32,
+        "url.dll,FileProtocolHandler",
+        "file://wsl.localhost/Ubuntu/tmp/openclaw-browser-handoff-X/handoff.html",
+      );
+    });
+
+    it("does not launch when wslpath cannot map the handoff file", async () => {
+      await expect(openLocalFile("/tmp/other/handoff.html")).resolves.toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it("reports no support when Windows System32 is not mounted", async () => {
+      detect.mockResolvedValue(false);
+      await expect(detectSupport()).resolves.toEqual({ ok: false });
+    });
   });
 
   it("prefers the registry-backed Windows system root over process env", async () => {

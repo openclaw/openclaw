@@ -11,7 +11,9 @@ import { createPresenceRecipientProjection } from "../gateway/presence-projectio
 import * as browserHandoff from "../infra/browser-handoff.js";
 import * as browserOpen from "../infra/browser-open.js";
 import * as browserChoice from "../infra/control-ui-browser.js";
+import * as wsl from "../infra/wsl.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as handoff from "./control-ui-handoff.js";
 import { runBrowserHatchHandoff } from "./onboard-browser-handoff.js";
 
@@ -25,6 +27,7 @@ function createMocks() {
     openUrlPrivately: vi.spyOn(browserHandoff, "openUrlPrivately"),
     resolveControlUiBrowser: vi.spyOn(browserChoice, "resolveControlUiBrowser"),
     resolveAdvertisedControlUiLinks: vi.spyOn(uiLinks, "resolveAdvertisedControlUiLinks"),
+    isWSL: vi.spyOn(wsl, "isWSL"),
   };
 }
 let sharedMocks: ReturnType<typeof createMocks>;
@@ -69,6 +72,7 @@ beforeEach(async () => {
   sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: false });
   sharedMocks.openUrlPrivately.mockResolvedValue(true);
   sharedMocks.resolveControlUiBrowser.mockResolvedValue({ canOpen: true });
+  sharedMocks.isWSL.mockResolvedValue(false);
 });
 
 afterEach(() => {
@@ -203,6 +207,30 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
   expect(displayedNotes()).toContain("#bootstrapToken=one-time-bootstrap");
+  expect(prompter.note).toHaveBeenLastCalledWith(
+    "The dashboard didn't connect, so setup continues here in the terminal. Open it later with `openclaw dashboard`.",
+    "Continue in your browser",
+  );
+});
+
+it("gives a local WSL session the localhost URL without SSH tunnel advice", async () => {
+  mockProcessPlatform("linux");
+  sharedMocks.isWSL.mockResolvedValue(true);
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  expect(await runHandoff({}, 300_000)).toBe(false);
+  const displayed = displayedNotes();
+  expect(displayed).toContain("http://127.0.0.1:18789/#bootstrapToken=one-time-bootstrap");
+  expect(displayed).not.toContain("ssh -N -L");
+  expect(displayed).not.toContain("No GUI detected");
+  expect(displayed).toContain("setup continues here in the terminal");
+});
+
+it("keeps SSH tunnel advice for a WSL Gateway reached over SSH", async () => {
+  mockProcessPlatform("linux");
+  sharedMocks.isWSL.mockResolvedValue(true);
+  vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
+  await runHandoff({});
+  expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
 });
 
 it.each([false, true])("uses secure headless custom-bind links (TLS=%s)", async (tls) => {

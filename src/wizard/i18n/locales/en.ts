@@ -364,6 +364,8 @@ export const en = {
         "Open this URL in your browser:\n\n{url}\n\nWaiting for the dashboard to connect…",
       browserHandoffOpening: "Opening the Control UI dashboard and waiting for it to connect…",
       browserHandoffReady: "Your browser is ready — I'll be in Settings.",
+      browserHandoffTimedOut:
+        "The dashboard didn't connect, so setup continues here in the terminal. Open it later with `openclaw dashboard`.",
       browserHandoffTitle: "Continue in your browser",
       codingAgentQuip:
         "I can see {labels} on this machine — good taste. Once your AI works I can bring their memories along too.",
