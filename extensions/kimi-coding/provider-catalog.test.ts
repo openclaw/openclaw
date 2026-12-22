@@ -50,11 +50,13 @@ it("builds the bundled Kimi coding defaults", () => {
     ["k3-256k", "Kimi K3 (256k)", 262_144, 131_072],
     ["k3.1-pro", "Kimi K3.1 Pro", 1_048_576, 131_072],
     ["k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed", 1_048_576, 131_072],
+    ["k3.2-flash", "Kimi K3.2 Flash", 1_048_576, 131_072],
     ["kimi-for-coding", "Kimi Code", 262_144, 32_768],
     ["kimi-for-coding-highspeed", "Kimi K2.7 Code HighSpeed", 262_144, 32_768],
   ]);
   expect(provider.models.every((m) => m.reasoning)).toBe(true);
   expect(provider.models.slice(2).map((model) => model.compat?.codeMode)).toEqual([
+    undefined,
     undefined,
     undefined,
     undefined,

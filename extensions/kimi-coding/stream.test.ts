@@ -213,6 +213,10 @@ describe("kimi tool-call markup wrapper", () => {
     ["k3-256k", "max", "off", undefined],
     ["k3.1-pro", "off", undefined, "high"],
     ["k3.1-pro-highspeed", "off", undefined, "high"],
+    ["k3.2-flash", "off", undefined, "high"],
+    ["k3.1-pro", "low", "off", "low"],
+    ["k3.2-flash", "off", "off", "high"],
+    ["k3.2-flash", "max", "off", "max"],
     ["k3", "off", "enabled", "high"],
   ] as const)(
     "maps %s session %s / explicit %s to effort %s",

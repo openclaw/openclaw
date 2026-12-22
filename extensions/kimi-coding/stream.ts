@@ -222,15 +222,17 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     const k3 = anthropic && isKimiK3ModelId(model.id);
     const openaiK3 = api === "openai-completions" && isKimiK3ModelId(model.id);
     const requestedLevel = options?.reasoning ?? ctx.thinkingLevel ?? (k3 ? "high" : undefined);
+    const enabledOnly = anthropic && isKimiCodeEnabledOnlyModelId(model.id);
     const thinkingLevel =
-      anthropic &&
-      isKimiCodeEnabledOnlyModelId(model.id) &&
-      (!requestedLevel || requestedLevel === "off")
+      enabledOnly && (!requestedLevel || requestedLevel === "off")
         ? k3
           ? "high"
           : "low"
         : requestedLevel;
-    const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
+    const thinkingConfig = resolveKimiThinkingConfig(
+      k3 && enabledOnly && configured?.type === "disabled" ? undefined : configured,
+      thinkingLevel,
+    );
     const enabledLevel =
       thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 || openaiK3 ? "high" : "low";
     // Replay needs scalar effort; legacy adaptive keeps its resolved thinking budget.

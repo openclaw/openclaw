@@ -194,7 +194,7 @@ describe("kimi provider plugin", () => {
     },
   );
 
-  it.each(["k3.1-pro", "k3.1-pro-highspeed"])(
+  it.each(["k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash"])(
     "exposes K3 thinking levels without off for %s",
     async (modelId) => {
       const provider = await registerSingleProviderPlugin(plugin);
