@@ -95,10 +95,10 @@ services and processes its commands left running. A sub-agent waiting in
 session to keep it after the sub-agent ends.
 Visible spawned sessions keep their processes until reset, delete or archive.
 
-Archiving a session also archives its supervised sub-agents and their descendants,
-including children in another agent's session store. Independent sessions opened
-with `sessions_create` do not cascade, even if they show the archived session as
-their parent. Restoring a session restores only that session, not its descendants.
+Archiving a session also archives its hidden sub-agents, including those in
+another agent's session store. Visible child sessions stay active, including
+those in other sidebar groups. Choose **Archive all** to include nested sessions.
+Restoring a session restores only that session, not its descendants.
 
 Automatic archiving leaves running or otherwise protected sub-agents alone. The
 Gateway periodically revisits them and repairs previously missed cascades in
