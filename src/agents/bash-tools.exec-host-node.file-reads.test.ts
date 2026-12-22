@@ -12,8 +12,12 @@ const gateway = vi.hoisted(() => ({
   call: vi.fn<(method: string, options: unknown, params?: GatewayCallParams) => Promise<unknown>>(),
 }));
 
-vi.mock("./tools/gateway.js", () => ({ callGatewayTool: gateway.call }));
-vi.mock("./tools/nodes-utils.js", () => ({
+vi.mock("./tools/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tools/gateway.js")>()),
+  callGatewayTool: gateway.call,
+}));
+vi.mock("./tools/nodes-utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tools/nodes-utils.js")>()),
   listNodes: async () => [
     {
       nodeId: "node-1",
