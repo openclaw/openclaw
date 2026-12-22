@@ -7,6 +7,7 @@ import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-fil
 import { closeSkillsWatchers, prepareLocalSkillSources } from "../runtime/refresh.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import { resolveSkillDiscoveryLimits } from "./skill-root-discovery.js";
+import { runSkillsSyncFilesystem, SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -114,4 +115,53 @@ it("discovers a workspace batched behind another workspace's stalled scan", asyn
     await Promise.allSettled([stalled, batched]);
   }
   expect(await stalled).toEqual(["alpha"]);
+});
+
+it("leaves shared file I/O threads free while a batch waits on its source", async () => {
+  const defaultIoThreads = 4;
+  const names = Array.from({ length: SKILLS_SYNC_BATCH_SIZE }, (_, index) => `skill-${index}`);
+  const source = tempDirs.make("skill-batch-source-");
+  const directory = path.join(tempDirs.make("skill-batch-target-"), "skills");
+  for (const name of names) {
+    await writeSkill({ dir: path.join(source, name), name, description: name });
+  }
+  const { target } = await runSkillsSyncFilesystem(
+    { operation: "prepare", directory },
+    () => {},
+    () => {},
+  );
+  const lstat = fs.lstat;
+  const released = Promise.withResolvers<void>();
+  const waiting = new Set<string>();
+  const spy = vi.spyOn(fs, "lstat").mockImplementation(async (file, options) => {
+    if (path.dirname(String(file)) === source) {
+      waiting.add(String(file));
+      await released.promise;
+    }
+    return await lstat(file, options);
+  });
+  const batch = runSkillsSyncFilesystem(
+    {
+      operation: "copy-batch",
+      target,
+      entries: names.map((name) => ({
+        source: path.join(source, name),
+        destination: path.join(directory, name),
+        reconcile: false,
+      })),
+    },
+    () => {},
+    () => {},
+  );
+  try {
+    await vi.waitFor(() => expect(waiting.size).toBeGreaterThan(0));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(waiting.size).toBeLessThan(defaultIoThreads);
+  } finally {
+    released.resolve();
+    await Promise.allSettled([batch]);
+    spy.mockRestore();
+  }
+  expect(await batch).toEqual({ failed: [] });
+  expect(await fs.readdir(directory)).toEqual(expect.arrayContaining(names));
 });
