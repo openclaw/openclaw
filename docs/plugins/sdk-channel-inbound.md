@@ -252,6 +252,15 @@ Your delivery result can contain:
 Set the adapter's `observeMessageSent` option to `true` when OpenClaw should emit `message_sent`
 events for its non-durable sends, and do not emit them yourself. Durable sends always emit them.
 
+For those non-durable channel replies, `message_sent` and internal `message:sent` include
+`isFinalReply`. It is `true` only for a final-dispatch payload classified as terminal reply
+content by the host. Tool results, intermediate blocks, reasoning, commentary, status notices, and
+supplemental audio report `isFinalReply: false`, even in the final dispatch lane. Host-marked
+command results and terminal errors retain the host's terminal-content rules. Other send paths can
+omit `isFinalReply`; omission means unclassified, not final. Final-reply observers must check both
+`success === true` and `isFinalReply === true`. This best-effort observation is not run completion,
+authorization, or a durable notification queue; a run can deliver more than one logical final reply.
+
 Return one result per payload. `finalization` is not a second send and must not rerun
 `reply_payload_sending` or `message_sending`. `onDelivered` receives the settled result,
 including suppressed results with `visibleReplySent: false`.
