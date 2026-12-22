@@ -8,7 +8,7 @@ read_when:
 
 # Copy-on-write session forks
 
-**Draft, 2026-12-21.** Proposal only. No schema, retention change, or rollout is approved. Update the evidence and decision log when a result changes the design.
+**Draft, 2026-12-22.** Proposal only. No schema, retention change, or rollout is approved. Update the evidence and decision log when a result changes the design.
 
 ## What a fork promises
 
@@ -115,26 +115,44 @@ This favorable single-gap case excludes payload I/O, index updates, deletes and 
 
 **Cold data and backups.** Prefer self-contained cold exports per logical window first. Verify content and publish its durable replacement before releasing hot spans. Cold conversion may duplicate bytes. Avoid sharing a cold file until independently deletable ranges, backup consistency and restore verification work. Inventory spill files, media, delivery artifacts, native provider bindings and plugin-owned data separately. A transcript span cannot grant access to a source-only file. Missing shared data must fail explicitly for affected readers; never substitute another branch or silently use a shorter prompt.
 
-## Migration and rollout proposal
+### V1 consumer inventory
 
-The logical model can promote an ordinary transcript lazily. The physical schema cannot safely promise zero conversion cost for legacy rows.
+At `faaa73590928`, a direct `transcript_events` search finds 105 TypeScript files, 36 outside `src/config/sessions`. This is a review surface, not 105 independent runtime readers. It includes declarations and excludes generated, test and fixture paths. Repeat with `git grep -lw transcript_events faaa73590928 -- 'src/*.ts' 'extensions/*.ts' ':!*test*' ':!*fixture*' ':!*generated*'`. Also inspect dependent tables and consumers that use storage helpers rather than naming the table.
 
-- **Preferred experiment:** give new writes independent block ownership from creation, with one exclusive extent for ordinary sessions. Upgrade old data through a reviewed migration or convert an eligible legacy window once under maintenance custody. Until converted, use independent forks. Keep one logical reader contract. Measure the cost on sessions that never fork.
-- **Alternative:** rebuild the event table and dependent foreign keys during upgrade. This avoids mixed ownership after activation but can rewrite the entire store, grow the WAL and require temporary space proportional to history. Measure downtime and disk headroom before choosing it.
-- **Reject binding lifetime to a hidden parent.** Copying surviving fragments only at parent deletion moves the expensive operation into purge, which may then require free space precisely when the disk is full.
+- **Two cuts.** `session-parent-fork.worker.ts` and `session-accessor.sqlite-parent-fork.ts` select the current or last completed path. `session-message-cut-plan.ts` and `session-accessor.sqlite-message-cut.ts` stop before a chosen user message and normalize ancestry. Compare the selected path, not just the number of events. Neither cut necessarily selects a contiguous physical prefix.
+- **Ordering and identity.** The agent schema keys events by session and sequence. Active rows and identities point to physical events. Append, suffix replacement, exact rewrite, generation copy and repair must preserve logical positions, local idempotency, header identity and rewrite watermarks. History pages, raw deltas, model context and export must agree after a branch switch.
+- **Search and recovery.** `session-transcript-index.ts` subtracts physical event owners from index owners to find orphans. A shared-only child with no private events could lose its index under that rule. Exercise reconciliation before its first append and again after parent purge. Include active facts, full-text search, projection rebuild and both database adapters in review.
+- **Lifecycle.** Archive, cold navigation, eviction, restore and window repair can remove or replace physical rows. Verify surviving owners before and after a cold restore and a backup round trip. Check `src/snapshot/git-backup-codec.ts` for omitted projections that need rebuilding.
+- **Outside the session store.** Check `src/infra/session-cost-usage-*` for inherited usage, `src/gateway/session-row-transcript-backfill.worker.ts` and deferred plugin reads for physical tails, Doctor for direct header and label repairs, and `src/infra/database-engine/agent-port-projections.ts` for database transfers. A child must not accrue the parent's usage or need its access grant to read its own history.
 
-Follow the [storage review checkpoint](../reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes). Test upgrades from supported stores, repeat migration, interrupt it, and restore a verified backup into a different path. Set the [reader floor](../../docs/reference/database-schemas/versioning.md) before an older reader could mistake a private tail for the full history. Disabling new sharing does not undo shared writes. Keep the capable reader or materialize and verify every head in an approved conversion. Restoring a pre-upgrade backup alone loses subsequent writes.
+## Creation policy and mixed stores
+
+**No transcript migration in this project.** V1 is the current layout. V2 owns payload blocks independently from the first append. Only V2 can freeze and share a prefix in place. No upgrade scan, backfill, conversion command or first-use conversion. Additive schema work still requires [storage review](../reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes).
+
+One configuration value selects the format of **new durable transcripts**, including new fork targets. Proposed values: `v1` (default when absent) and `v2` (explicit opt-in). Validate unknown values rather than guessing. The key and scope need review. This is not a shipped setting.
+
+- Resolve the destination policy at creation and commit the format with the new history. Retries recover the committed choice. Read and mutate each existing transcript by its durable format, never by the current config. An existing V1 window stays V1 on append, compaction, reset in place and fork. Restoring a backup preserves formats. Reject unknown formats or missing V2 data rather than returning a partial transcript.
+- With V1 selected, a new fork is an independent V1 copy, even from a V2 parent. With V2 selected, a V1 parent supplies a logical copy to a new V2 child. The source stays untouched and this fork still pays the copy cost. Eligible same-store V2 forks share spans. Cross-store and unsupported cuts materialize independent snapshots in the destination format. Never reference V1 rows from V2.
+- Switching back to V1 stops new V2 creation. It does not disable V2 reads, writes, repair, deletion or restore. Keep a capable reader and set the [reader floor](../../docs/reference/database-schemas/versioning.md) before an older binary could mistake a private tail for the whole transcript. A config change is not a binary downgrade.
+
+Test a supported V1 upgrade without rewriting historical events. Toggle V1 → V2 → V1 → V2 with restarts, appends and forks in both directions. Replay creation after a config change. Verify history and permissions after purging either side and restoring a mixed backup into a different path. Check that the disabled default adds no V2 work to V1 appends.
+
+### Keep future migration possible
+
+Design the storage boundary so a later, separately approved converter could read a consistent logical snapshot and build an equivalent independently owned history. Keep session, generation, message and branch identities separate from block addresses. Preserve inactive branches, opaque records, parent links, compaction and reset boundaries, media references, access, idempotency and accounting. A fork changes identity and may trim context; it is **not** a converter.
+
+For the prototype, write the same synthetic histories independently to both layouts and compare logical snapshots, including after reopen. Document any fact that cannot be represented losslessly. A future conversion would need to verify equivalence, recheck the source revision, publish atomically and recover after interruption before retiring old data. Do not implement that workflow now.
 
 ## Experiments and open decisions
 
 1. Build a disposable same-store prototype before proposing DDL. Compare direct spans to independent copies for linear cuts, fragmented paths, deep forks and repeated rewrites. Verify no inherited payload writes for an eligible linear fork and no extra per-event ownership records for an ordinary append.
 2. Run a differential oracle over randomized fork, switch, trim, reset, compact, restore and delete sequences. Compare ordered events, visible pages, provider requests, search results, export and usage after each operation. Include sibling revocation, page-boundary cursors, recycled keys and a fork racing the last release. Crash before and after archive publication and cleanup. Check missing, overlapping and orphaned spans explicitly.
 3. Measure cold and warm p50/p95 RPC, writer hold, unrelated writer latency, first prompt, backscroll, search, peak memory, WAL growth, backup size and purge time. Use the incident shape plus empty, deep, wide and 512 MiB cases. The [large-worker test](../../src/config/sessions/session-accessor.parent-fork-worker.test.ts) asserts physical copies; retain that proof for the copy path and add equivalent logical reads and allocation checks for sharing. Set numerical budgets from these comparisons before rollout.
-4. Resolve the release blockers: permitted purge completion semantics, ownership of external artifacts, migration space and downgrade policy, projection strategy, and acceptable ordinary-session overhead. Validate automatic overflow compaction and external engine summary recovery separately. Do not infer those guarantees from manual compaction or a short plugin transcript.
+4. Resolve the release blockers: permitted purge completion semantics, ownership of external artifacts, mixed-store backup and downgrade policy, projection strategy, and acceptable ordinary-session overhead. Validate automatic overflow compaction and external engine summary recovery separately. Do not infer those guarantees from manual compaction or a short plugin transcript.
 
 ## Verification record
 
-Local commits `1af0392b3e83`, `681c75d8d3c8` and `204711c535a2` test independent copies. Repeat with synthetic data on both storage layouts.
+The following suites test independent copies. Repeat with synthetic data on both storage layouts.
 
 - [Gateway lifecycle](../../test/e2e/qa-lab/runtime/session-fork-lifecycle.e2e.test.ts): concurrent forks, message cuts, backscroll, rewind, branch switch, archive, reset, purge, search, export snapshot, generated compaction, provider requests and restart. Eight generations and 16 surviving branches retained their histories after the ancestors were purged.
 - [First model request](../../test/e2e/qa-lab/runtime/session-fork-first-request.e2e.test.ts): an oversized fork retains recent decisions within budget. The lifecycle suite also checks a test context engine. Set `OPENCLAW_E2E_LOSSLESS_CLAW_DIR` to a trusted, built plugin directory for the optional Lossless Claw case. Version 1.2.0 passed with isolated storage and post-restart prompts. This does not exercise every plugin recovery or summarization path.
@@ -148,3 +166,4 @@ Local commits `1af0392b3e83`, `681c75d8d3c8` and `204711c535a2` test independent
 - **2026-12-21, agreed:** keep the external engine test opt-in. Keep the compaction-boundary repair independent of storage work.
 - **2026-12-21, proposed:** promote only history that a fork needs. Preserve a direct path for ordinary sessions. Decide the physical layout after testing deletion and reader costs.
 - **2026-12-21, research:** a parent-window pointer fails the cascade probe. Prototype independent blocks and direct range ownership first. No change to purge semantics is authorized.
+- **2026-12-22, agreed:** configuration opts new transcripts into V2. Leave existing transcripts in their original format. Preserve the option of a later migration without building one now. Establish the V1 differential baseline before prototyping V2; review evidence before production work.
