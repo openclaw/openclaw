@@ -8,28 +8,28 @@ read_when:
 
 ## Prove behavior at the owning boundary
 
-Prove a caller-visible contract through its production owner with fixed external
-I/O fixtures and independent expected values. Prefer focused integration tests
-and independent unit contracts over mocked internal decisions or whole-product
-boots. Name the credible regression and what the test cannot prove.
+Exercise the public interface with fixed external I/O and independent expected
+values. Prefer focused integration tests through the production owner. Test a
+unit in isolation when it has an independent contract. If the caller can still
+fail while the helper passes, exercise the caller.
 
-Work in vertical slices: failing behavior, coherent repair, passing proof.
-Regressions must fail on the original defect, not fixture setup; report unavailable
-baseline proof. Refactor under green tests and preserve distinct contracts when
-consolidating coverage. Use synthetic content and keep credentials out of captures.
+If setup needs many internal mocks, try the next public interface or simplify
+the design. Avoid test-only exports, flags, wrappers and injection hooks.
+Refactor under passing tests. Preserve distinct contracts when consolidating
+coverage. Use synthetic content and keep credentials out of captures.
 
-Apply the [test value gate](https://github.com/openclaw/openclaw/blob/main/.agents/skills/test-audit/SKILL.md)
-and [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
 For requests, paid calls, recovery, defaults, or performance claims, read the
 [scenario contracts](boundary-scenarios.md#scenario-contracts) before
-changing code or proof. Too many private controls suggest fragmented ownership,
-not a need for test-only exports.
+changing code or proof.
 
 ## Cost budget
 
-Measure every new or changed test file with
-`pnpm test <file> --maxWorkers=1`; report wall time and CI seconds once available;
-PRs state both.
+Prefer the simplest setup that still detects the failure. Account for the cost
+of maintaining fixtures and mocks, even when a test runs quickly.
+
+Reuse timings from relevant checks. Distinguish test duration from wall time
+and CI job time. Measure separately for a performance claim, a suspected
+slowdown or expensive new setup, not just because a file changed.
 
 - Seconds-long tests must prove a contract no cheaper layer can. Long end-to-end
   compositions belong in the release-only tier.

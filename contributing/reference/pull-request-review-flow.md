@@ -204,7 +204,7 @@ before asking for another review.
 
 Useful evidence includes focused test output, CI results, screenshots,
 recordings, terminal output, live observations, redacted logs, or artifact
-links. For visual changes, include before and after screenshots when practical.
+links. For visual changes, follow the [screenshot completion gate](../../.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate).
 For proof files, prefer linking CI artifacts, GitHub-uploaded screenshots or
 recordings, or a short redacted log excerpt. Do not commit generated proof files
 unless they are part of the actual docs, tests, or product change.

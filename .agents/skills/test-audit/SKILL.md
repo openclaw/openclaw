@@ -1,6 +1,6 @@
 ---
 name: test-audit
-description: "Writing/changing/reviewing/sweeping tests: reject duplicate or implementation-coupled proof; remove test-only production seams."
+description: Review OpenClaw tests for gaps, duplication and implementation coupling before consolidating or removing coverage.
 ---
 
 # Test Audit
@@ -10,14 +10,7 @@ description: "Writing/changing/reviewing/sweeping tests: reject duplicate or imp
 
 ## Authoring gate
 
-A new function alone needs no new test. Name a credible failure existing coverage misses. Extend an existing test first. Skip runtime assertions that only repeat a type guarantee.
-
-If a helper passes with a broken caller, test the caller. If a test needs many internal mocks, try the next public interface or reconsider the design before adding scaffolding. Avoid test-only exports, flags, wrappers and injection hooks.
-
-- Use [boundary and cost guide](../../../contributing/help/testing/writing-tests.md).
-- Regressions must fail pre-fix for intended reason, pass after repair; report
-  unavailable baseline proof.
-- If a refactor breaks a test, check for a real behavior change first. If the contract still holds, fix the test rather than preserving the old implementation.
+For new or replacement coverage, use [what to keep](../openclaw-testing/SKILL.md#what-to-keep). If a refactor breaks a test, check for changed behavior first. If the contract still holds, fix the test rather than preserving the old implementation.
 
 ## Junk patterns
 

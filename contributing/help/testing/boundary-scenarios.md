@@ -8,19 +8,15 @@ read_when:
 
 ## Scenario contracts
 
-Use focused integration tests through production owners with fixed external I/O
-fixtures. Keep independent unit contracts. Apply the
-[test value gate](https://github.com/openclaw/openclaw/blob/main/.agents/skills/test-audit/SKILL.md)
-and [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
+Choose cases by the wrong result a caller could observe. Test equivalent inputs
+at the narrowest boundary that can detect the error. Combine dimensions when
+their interaction changes the outcome. For example, check spelling variants
+at the resolver and exercise delivery when the account or thread affects the
+destination.
 
-- Name the caller-visible contract, credible regression, and proof limits. Use
-  independent expected values and the caller's interface. Exact bytes, storage,
-  call counts, and ordering belong when they protect storage, billing, delivery,
-  or protocol contracts.
-- Work in vertical slices: failing behavior, coherent repair, passing proof.
-  A regression must fail on the original defect, not fixture setup; report
-  unavailable baseline proof. Refactor under green tests; check distinct
-  contracts before replacing redundant tests.
+Keep independent expected values. Check exact bytes, counts and ordering when
+they protect storage, billing, delivery or protocol contracts.
+
 - Capture final serialized requests and resolved routing after real assembly:
   instructions, tools/order, input prefix, parameters, cache identity, endpoint,
   and auth mode. Warm-prefix reuse shares one preparation owner; document
@@ -36,17 +32,15 @@ and [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills
   structured outcome. Persist replay decisions, reconstruct, and exercise the
   next request. Cover relevant compaction, switching, and concurrent edits;
   transient errors must not become permanent bans.
-- Exercise defaults across affected routes, auth modes, capabilities, and stored
-  states through execution's eligibility owner. Cover supported and unsupported
-  cases, not copied capability tables or precomputed flags.
+- Exercise defaults through the code that decides eligibility. Choose routes,
+  auth modes, capabilities and stored states that change the decision. Cover
+  supported and unsupported cases, not copied tables or precomputed flags.
 - Support cost/performance claims with comparable request counts, input/cached/
   output tokens, and latency; name model, route, and conditions. Live cache or
   billing claims need live evidence; label estimates. Unrelated edits do not
   require paid benchmarks.
 
-Use synthetic content; keep credentials out of captures. Select failure cases
-from the changed contract. Many private controls suggest fragmented ownership,
-not a need for more test-only exports.
+Use synthetic content and keep credentials out of captures.
 
 ## SecretRef registry regression contract
 

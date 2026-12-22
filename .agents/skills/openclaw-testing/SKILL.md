@@ -1,9 +1,20 @@
 ---
 name: openclaw-testing
-description: Choose proportional OpenClaw tests/checks, diagnose failures, route environment-sensitive or release proof to its owner.
+description: Choose what to verify, which OpenClaw tests to keep or add, and how to run checks or diagnose failures.
 ---
 
 # OpenClaw Testing
+
+## What to keep
+
+Verify user-visible changes in the actual product. Repeat the affected flow and recovery with the same inputs, using the real Gateway, channel or [Control UI](../control-ui-e2e/SKILL.md) when that boundary matters. Report what happened in the PR. A demonstration need not become a permanent suite.
+
+For a fix, show a regression that fails on the original defect, not on setup, and passes after the repair. Cite an existing test if it does both. Otherwise commit the cheapest regression that does. Report any gap in baseline evidence.
+
+Before adding a test, name the failure existing coverage misses. Extend an existing case or fixture first. A new function or a type guarantee alone needs no runtime test. Add another layer only for a distinct failure, such as a caller passing the wrong input to a working helper.
+
+- Writing tests: [boundaries, fixtures and cost](../../../contributing/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary).
+- Auditing or removing existing coverage: [test audit](../test-audit/SKILL.md).
 
 ## Proof policy
 
@@ -25,9 +36,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Never rerun or re-push just for green. Use [CI failures](#ci-failures) before attribution.
 - Reuse valid proof; complete required gates within user/host limits. Broaden
   or repeat for changed inputs, failures or named risks. Report gaps.
-- Follow scoped `AGENTS.md`; authoring/reviewing tests: use
-  [boundary guide](../../../contributing/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary)
-  and [test-audit](../test-audit/SKILL.md).
+- Follow scoped `AGENTS.md`.
 
 ## Select the proof
 
@@ -100,7 +109,7 @@ Verify the updated baseline with a guard run without `--prune`.
 
 - Failures = defects. Bounded reproduction attempt (same shard order first);
   identify owner; fix product, fixture, shared-state, ordering bugs.
-- Proven repair: add regression; cite another owner's fix when applicable.
+- Proven repair: follow [what to keep](#what-to-keep). Cite another owner's fix when applicable.
 - Safe fix cannot be established/completed: record original failure, attempts,
   evidence and uncertainty in the task or PR. Passing replay ≠ proven fix.
 - Optional gaps do not block landing. Required gates still apply: repair PR-caused failures and treat unknowns as PR-caused until [attributed](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).

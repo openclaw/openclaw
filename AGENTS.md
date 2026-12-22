@@ -30,16 +30,16 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 
 ## Proof and delivery
 
-- Verify user-visible changes through the actual product. Repeat the affected flow and recovery with the same inputs. Use the real Gateway, channel or [Control UI](.agents/skills/control-ui-e2e/SKILL.md) when that boundary matters. Report results in the PR. A setup failure proves nothing.
-- Test behavior callers rely on. Prefer focused integration tests through public interfaces. Test a unit in isolation when it has an independent contract. For a fix, commit the cheapest regression that fails on the original defect and passes after. Never mask failures. See [behavioral tests, providers and recovery](contributing/help/testing/writing-tests.md) and [proof, gaps and baseline exceptions](.agents/skills/openclaw-testing/SKILL.md).
-- Run touched tests and targeted types, lint and format checks. PR CI covers broad suites. Docs only: docs sanity and `git diff --check`. For visual changes, inspect sanitized before/after screenshots, share in chat and embed in the PR before completion or merge ([media](.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate)).
+- Testing: use [OpenClaw testing](.agents/skills/openclaw-testing/SKILL.md) to decide what to verify, keep and run. Report results and gaps in the PR. Never mask failures.
+- Docs only: docs sanity and `git diff --check`.
+- For visual changes, inspect sanitized before/after screenshots, share in chat and embed in the PR before completion or merge ([media](.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate)).
 - [Simplify](contributing/reference/pull-request-review-flow.md#simplification-before-publication) before a PR or large repair push. Follow [CONTRIBUTING](CONTRIBUTING.md), the PR template and [one review route](contributing/reference/pull-request-review-flow.md). Stage only intended files. Use Conventional Commits and verified human credit, no agent trailers. Team credit requires consent and a backlink. Check mergeability before integrating main; rerun affected checks after changes.
 - Lead with the result. Separate evidence, estimates and gaps. For audits, rank problems by impact, compare alternatives against the baseline and recommend one. Name decisions still needed.
 
 ## Cross-directory rules
 
 - Agent runtimes and CLI backends: Keep shared behavior consistent wherever supported. Update and test affected implementations. Explain intentional differences in the PR.
-- CLI: `pnpm openclaw ...` or `pnpm dev`. Use latest stable Bun or the pinned fork. [Tooling and scripts](scripts/AGENTS.md).
+- CLI: `pnpm openclaw ...` or `pnpm dev`. Follow [local runtime selection](contributing/reference/test/local.md#openclaw-bun-fork). [Tooling and scripts](scripts/AGENTS.md).
 - Keep optional capabilities in plugins. Use the [SDK ladder](src/plugin-sdk/AGENTS.md#choose-the-capability-surface), [plugin boundaries](extensions/AGENTS.md) and [loader](src/plugins/AGENTS.md). Before provider, picker, model or pricing edits read [listing](src/plugins/AGENTS.md#model-listing), [catalogs](docs/plugins/sdk-provider-plugins/model-catalogs.md) and [usage](src/gateway/AGENTS.md#usage-and-cost).
 - Dispatch: [channels](src/channels/AGENTS.md), [plugin responsibilities](docs/plugins/sdk-channel-plugins.md). Tools, prompts and lifecycle: [agents](src/agents/AGENTS.md), [Gateway](src/gateway/AGENTS.md). Keep the [prompt prefix](docs/reference/prompt-caching.md#stable-tools-between-turns) stable and `src/agents/agent-tools.prefix-stability.test.ts` green. Defer stable prompt changes to the next session unless explicitly invalidated. Side requests sharing history reuse turn preparation or carry no cache identity. Only compaction rewrites history.
 - [Performance](.agents/skills/openclaw-performance/SKILL.md): remove work before caching. Key sharing by caller scope and all request inputs that affect results. Test interleaved callers and work counts.
