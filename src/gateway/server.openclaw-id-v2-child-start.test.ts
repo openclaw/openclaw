@@ -136,7 +136,7 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
   }
 });
 
-it("keeps a v2 member's automation from opening later turns in a session it creates", async ({
+it("saves a v2 member's automation source without scopes in a session it creates", async ({
   signal,
 }) => {
   const browser = createV2Browser(https.Server.prototype, {
@@ -208,7 +208,6 @@ it("keeps a v2 member's automation from opening later turns in a session it crea
           await withinTest(childStarted.promise, signal);
           const entry = await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey });
           expect(entry?.owner?.actor).toMatchObject({ type: "human", id: profileId });
-          // Without this source, later turns would be admitted through the member's role.
           expect(entry?.operatorSources?.[profileId]).toMatchObject({
             scopes: [],
             openclawIdPrincipal: { kind: "member", accountId: "acct_member" },
@@ -219,6 +218,103 @@ it("keeps a v2 member's automation from opening later turns in a session it crea
         }
       },
       { cronEnabled: true, tools: { profile: "minimal", alsoAllow: ["sessions_create"] } },
+    );
+  } finally {
+    browser.restore();
+  }
+});
+
+it("saves a v2 member's own source in sessions they create and message", async ({ signal }) => {
+  const browser = createV2Browser(https.Server.prototype, {
+    accountId: "acct_member",
+    memberRole: "administrator",
+  });
+  try {
+    await withInvitedGuestGateway(
+      signal,
+      async ({ gateway, state, providerReplies, sender, origin, tlsFingerprint }) => {
+        browser.publishGrants();
+        await browser.open();
+        const client = await connectGatewayClient({
+          signal,
+          url: `wss://127.0.0.1:${gateway.port}`,
+          tlsFingerprint,
+          origin,
+          edgeAuthHeaders: browser.headers,
+          clientName: "openclaw-control-ui",
+          mode: "webchat",
+          scopes: ["operator.admin"],
+          deviceIdentity: loadOrCreateDeviceIdentity({
+            path: state.path("v2-sender", "client", "credentials.sqlite"),
+          }),
+        });
+        const create = async (owner: typeof client, label: string) =>
+          (
+            await owner.request<{ key: string }>(
+              "sessions.create",
+              { agentId: "main", label },
+              { signal },
+            )
+          ).key;
+        const readSources = async (sessionKey: string) =>
+          (await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }))
+            ?.operatorSources ?? {};
+        try {
+          const { profile } = await client.request<UsersSelfResult>("users.self", {}, { signal });
+          const profileId = expectDefined(profile, "member profile").id;
+          const memberSource = {
+            scopes: ["operator.admin"],
+            openclawIdPrincipal: { kind: "member", accountId: "acct_member" },
+          };
+          const parent = await create(client, "Member's session");
+          expect((await readSources(parent))[profileId]).toMatchObject(memberSource);
+
+          const target = await create(sender, "Another person's session");
+          const before = await readSources(target);
+          expect(Object.keys(before)).toHaveLength(1);
+          const prompt = "Message the other session.";
+          const message = "Review the member's finding.";
+          const delivered = createDeferred();
+          providerReplies.reply = (body, response) => {
+            const { tools } = JSON.parse(body) as { tools?: unknown[] };
+            if (tools?.length && body.includes(prompt) && !body.includes("function_call_output")) {
+              writeToolCall(response, "sessions_send", {
+                sessionKey: target,
+                message,
+                timeoutSeconds: 0,
+              });
+              return;
+            }
+            if (!body.includes(prompt) && body.includes(message)) {
+              delivered.resolve();
+            }
+            writeOpenAiResponsesText(response, {
+              text: "NO_REPLY",
+              messageId: "msg-sender",
+              responseId: "resp-sender",
+            });
+          };
+          await client.request(
+            "chat.send",
+            { agentId: "main", sessionKey: parent, message: prompt, idempotencyKey: "v2-send" },
+            { signal },
+          );
+          await withinTest(delivered.promise, signal);
+          const after = await readSources(target);
+          expect(after[profileId]).toMatchObject(memberSource);
+          expect(after).toMatchObject(before);
+        } finally {
+          await disconnectGatewayClient(client);
+          await browser.close();
+        }
+      },
+      {
+        tools: {
+          profile: "minimal",
+          alsoAllow: ["sessions_send"],
+          sessions: { visibility: "all" },
+        },
+      },
     );
   } finally {
     browser.restore();

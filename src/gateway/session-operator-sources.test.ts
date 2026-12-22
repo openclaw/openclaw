@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { emitResetCommandHooks } from "../auto-reply/reply/commands-reset-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { assignSessionOwner } from "../config/sessions/session-accessor.sqlite-owner.js";
 import { installSessionActorMemoryEntry } from "../config/sessions/session-actor-memory-entry-install.js";
 import { createSessionActorMemoryState } from "../config/sessions/session-actor-memory-state.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -156,6 +157,50 @@ it("keeps recorded sources across transcript rotation and defers to configured r
     ).rejects.toThrow("no current run authority");
   }));
 
+it("fills in a sender's own source without replacing anyone's saved source", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { profile, fixture } = await recordedFixture(stateDir, ["operator.write"]);
+    const read = async () =>
+      (await readSessionEntryReadOnlyInWorker(fixture.target))?.operatorSources ?? {};
+    const seed = (sources: InternalSessionEntry["operatorSources"]) =>
+      patchSessionEntryCore(fixture.target, () => ({ operatorSources: sources }), {
+        skipMaintenance: true,
+      });
+    const owner = { type: "human", id: "owner" } as const;
+    assignSessionOwner(fixture.target, { owner, assignedBy: owner });
+    const send = () =>
+      recordSessionOperatorSource({
+        ...fixture.target,
+        authority: fixture.sourceAuthority,
+        keepExisting: true,
+        log,
+      });
+    const saved = (profileId: string) => ({ ...fixture.snapshot, profileId });
+    // The owner's source is the oldest of a full set.
+    const others = Object.fromEntries(
+      ["owner", ...Array.from({ length: 7 }, (_, index) => `person-${index}`)].map((id) => [
+        id,
+        saved(id),
+      ]),
+    );
+    await seed(others);
+    await send();
+    const filled = await read();
+    expect(filled[profile.id]?.scopes).toEqual(["operator.write"]);
+    expect(filled.owner).toEqual(others.owner);
+    expect(filled["person-0"]).toBeUndefined();
+    expect(filled["person-6"]).toEqual(others["person-6"]);
+
+    const own = { ...saved(profile.id), scopes: ["operator.read"] };
+    await seed({ [profile.id]: own });
+    await send();
+    expect((await read())[profile.id]).toEqual(own);
+
+    await seed({ [profile.id]: { ...own, scopes: [] } });
+    await send();
+    expect((await read())[profile.id]?.scopes).toEqual(["operator.write"]);
+  }));
+
 it("keeps an incognito session's recorded sources through reset but not into a new node", () => {
   const target = {
     database: { kind: "memory", handle: "incognito-sources", incarnation: "1" },
@@ -307,7 +352,7 @@ it.each([
     }),
 );
 
-it("does not let a v2 member's automation open later session turns through their role", () =>
+it("saves a v2 member's automation source without scopes and keeps their own", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const profile = ensureProfileForEmail("v2-member@example.test");
     const config: OpenClawConfig = {

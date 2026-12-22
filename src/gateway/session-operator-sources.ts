@@ -28,7 +28,7 @@ function readRecordableSource(
   }
   const source = {
     ...snapshot,
-    // An empty grant keeps later session turns refused; a missing source would use the profile's role.
+    // Saved automation authority starts nothing outside scheduled admission.
     scopes: isScheduledOnlyOperatorAuthority(authority)
       ? []
       : intersectOperatorScopes(snapshot.scopes, authority.scopes),
@@ -39,14 +39,20 @@ function readRecordableSource(
 }
 
 function nextOperatorSources(
-  current: InternalSessionEntry["operatorSources"],
+  entry: InternalSessionEntry,
   source: OperatorRunRecoverySnapshot,
 ): InternalSessionEntry["operatorSources"] {
   const next = Object.fromEntries(
-    Object.entries(current ?? {}).filter(([profileId]) => profileId !== source.profileId),
+    Object.entries(entry.operatorSources ?? {}).filter(
+      ([profileId]) => profileId !== source.profileId,
+    ),
   );
   next[source.profileId] = source;
-  const keys = Object.keys(next);
+  // Session turns run as the owner, so other people's messages never push that source out.
+  const ownerId = entry.owner?.actor.id ?? entry.createdActor?.id;
+  const keys = Object.keys(next).toSorted(
+    (left, right) => Number(left === ownerId) - Number(right === ownerId),
+  );
   for (const profileId of keys.slice(0, Math.max(0, keys.length - MAX_SESSION_OPERATOR_SOURCES))) {
     delete next[profileId];
   }
@@ -57,6 +63,8 @@ export async function recordSessionOperatorSource(
   params: SessionTarget & {
     storePath: string;
     authority: AdmittedRunOperatorAuthority | undefined;
+    /** Work started on someone's behalf fills in their source; only their own message replaces it. */
+    keepExisting?: true;
     log: { warn: (message: string) => void };
   },
 ): Promise<void> {
@@ -64,14 +72,19 @@ export async function recordSessionOperatorSource(
   if (!source) {
     return;
   }
+  const scheduledOnly = isScheduledOnlyOperatorAuthority(params.authority);
+  const isSettled = (entry: InternalSessionEntry) => {
+    const stored = entry.operatorSources?.[source.profileId];
+    return (
+      stored !== undefined &&
+      (scheduledOnly ||
+        (params.keepExisting === true && stored.scopes.length > 0) ||
+        JSON.stringify(stored) === JSON.stringify(source))
+    );
+  };
   try {
     const existing = await readSessionEntryReadOnlyInWorker(params);
-    const stored = existing?.operatorSources?.[source.profileId];
-    if (
-      !existing ||
-      (stored && isScheduledOnlyOperatorAuthority(params.authority)) ||
-      JSON.stringify(stored) === JSON.stringify(source)
-    ) {
+    if (!existing || isSettled(existing)) {
       return;
     }
     await applySessionEntryReplacements({
@@ -80,7 +93,7 @@ export async function recordSessionOperatorSource(
       sessionKeys: [params.sessionKey],
       update: (entries) => {
         const entry = entries.find((row) => row.sessionKey === params.sessionKey)?.entry;
-        if (!entry) {
+        if (!entry || isSettled(entry)) {
           return { result: undefined };
         }
         return {
@@ -90,7 +103,7 @@ export async function recordSessionOperatorSource(
               sessionKey: params.sessionKey,
               entry: {
                 ...entry,
-                operatorSources: nextOperatorSources(entry.operatorSources, source),
+                operatorSources: nextOperatorSources(entry, source),
               },
             },
           ],
