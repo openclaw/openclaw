@@ -428,6 +428,29 @@ const threeGroupPlan = {
   })),
 };
 
+describe("extension batch inherited worker disposal", () => {
+  it.each([0, 1, 7, 143])("classifies cleanup failure after batch exit %s", async (code) => {
+    const descriptors = await import("../../scripts/lib/vitest-worker-descriptor.mts");
+    vi.spyOn(descriptors, "getVitestWorkerDescriptor").mockReturnValue({
+      directory: "/fixture/workers",
+    });
+    const failure = new Error("owned inherited worker cleanup failure");
+    lifecycle.dispose.mockRejectedValue(failure);
+    const listeners = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    const { runExtensionBatchPlan } = await import("../../scripts/test-extension-batch-run.mts");
+    await runVitestCli("test", async () => {
+      process.exitCode = await runExtensionBatchPlan(threeGroupPlan, {
+        env: environment,
+        runGroup: async () => code,
+      });
+    });
+    expect(process.exitCode).toBe(code <= 1 ? 2 : code);
+    expect(lifecycle.dispose).toHaveBeenCalledExactlyOnceWith({ interrupted: false });
+    expect(console.error).toHaveBeenCalledWith(failure);
+    expect([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")]).toEqual(listeners);
+  });
+});
+
 describe.each(["delegated", "batch"])("%s scheduler exception outcomes", (entry) => {
   it.each([7, 143].flatMap((code) => [true, false].map((nativeFirst) => ({ code, nativeFirst }))))(
     "retains native $code across peer rejection (native first=$nativeFirst)",
