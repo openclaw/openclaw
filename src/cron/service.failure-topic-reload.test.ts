@@ -437,7 +437,14 @@ it.each([
     undefined,
   ],
   [
-    "the same last chat",
+    "a different recipient on the last channel",
+    { delivery: { ...primary, channel: "last" }, failureAlert: topic },
+    moved,
+    {},
+    77,
+  ],
+  [
+    "the same recipient with an unresolved previous channel",
     { delivery: { ...moved, channel: "last" }, failureAlert: topic },
     moved,
     {},
@@ -454,12 +461,13 @@ it.each([
     const runIsolatedAgentJob = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(
       async () => ({ status: "error", error: "timeout" }),
     );
+    const resolveOriginDeliveryContext = vi.fn(() => move.delivery);
     const service = () =>
       new CronService(
         cronTestDeps({
           storePath,
           cronConfig: { failureAlert: { enabled: true, after: 1, ...defaults } },
-          resolveOriginDeliveryContext: () => move.delivery,
+          resolveOriginDeliveryContext,
           runIsolatedAgentJob,
           sendCronFailureAlert: send,
           runCronFailureRepair: repair,
@@ -482,6 +490,7 @@ it.each([
       });
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
+      expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
       const expectDirectAlert = async () => {
         await cron.run(job.id, "force");
         expect(repair).not.toHaveBeenCalled();
@@ -547,11 +556,11 @@ it.each([
     expected: ["telegram", b, undefined],
   },
   {
-    name: "keeps a direct alert when an owned system event removes its webhook",
+    name: "keeps the owned alert policy unpinned when a system event removes its webhook",
     initial: { ...owned, delivery: slackWebhook },
     replacement: {},
     defaults: { channel: "telegram", to: b },
-    expected: ["telegram", b, undefined],
+    expected: ["telegram", b, account.accountId],
   },
 ] as const)("re-declaration $name", async ({ initial, replacement, defaults, expected }) => {
   const { storePath } = await makeStorePath();
@@ -584,6 +593,7 @@ it.each([
     await cron.start();
     const reloaded = expectDefined(await cron.readJob(job.id), "reloaded event");
     expect.soft(reloaded.delivery?.failureDestination).toBeUndefined();
+    expect.soft(reloaded.failureAlert).not.toHaveProperty("channel");
     await cron.run(job.id, "force");
     expect(send).toHaveBeenCalledTimes(1);
     const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");

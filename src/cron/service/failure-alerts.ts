@@ -390,6 +390,14 @@ export function prepareDeclaredFailureAlert(
   if (!original) {
     return undefined;
   }
+  const sameTarget = delivery?.to && delivery.to === previous.delivery?.to;
+  if (
+    sameTarget &&
+    original.threadId !== undefined &&
+    resolveFailureAlert(state, asAnnouncement(previous))?.channel === "last"
+  ) {
+    return undefined;
+  }
   const candidate = { ...next, failureAlert: { ...original } };
   retargetFailureDelivery(state, previous, candidate, { delivery });
   const { failureAlert } = candidate;
@@ -397,13 +405,7 @@ export function prepareDeclaredFailureAlert(
   const unpinned = !hasJobFailureDestination({ ...next, failureAlert }, "announce");
   const mainEvent = next.sessionTarget === "main" && next.payload.kind !== "agentTurn";
   if (!delivery || (mainEvent && delivery.mode !== "webhook")) {
-    if (unpinned && hasFailureRepairOwner(next) && original.accountId) {
-      const channel = resolveFailureAlert(state, next)?.channel;
-      return channel && channel !== "last"
-        ? { failureAlert: { ...failureAlert, channel } }
-        : undefined;
-    }
-    return { failureAlert };
+    return unpinned && hasFailureRepairOwner(next) ? undefined : { failureAlert };
   }
   const bare =
     prior && !prior.channel && !prior.to && !prior.accountId && prior.threadId === undefined;
