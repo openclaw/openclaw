@@ -26,20 +26,27 @@ import {
 import {
   resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
+  type SessionStoreTarget,
 } from "./targets.js";
 
 export function assertSessionStoreMigrationComplete(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   targets?: readonly { agentId?: string; storePath: string }[];
+  legacyOnlyTargets?: readonly SessionStoreTarget[];
   registeredDatabases?: SessionStoreRegistryRead;
   operation?: "doctor";
 }): void {
   const env = params.env ?? process.env;
   const readOptions = { env, registeredDatabases: params.registeredDatabases };
-  const targets = (
-    params.targets ?? resolveAllAgentSessionStoreTargetsSync(params.cfg, readOptions)
-  ).filter(
+  const legacyOnly: SessionStoreTarget[] = [...(params.legacyOnlyTargets ?? [])];
+  const selected =
+    params.targets ??
+    resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+      ...readOptions,
+      onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    });
+  const targets = [...selected, ...legacyOnly].filter(
     (target) => !target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
   );
   const sourcesByPath = new Map<string, typeof targets>();
@@ -130,6 +137,16 @@ export function assertSessionStoreMigrationComplete(params: {
     const source = readLegacySessionStoreEntries({ storePath }, issues);
     if (issues.some((issue) => issue.code !== "entry_invalid") || !source.bytes) {
       return [...owners.values()].some(({ imported, retained }) => !imported && !retained);
+    }
+    // An exclusively foreign native database is not an import destination for this
+    // legacy directory. Never infer an empty history from the index alone.
+    if (
+      source.entries.length === 0 &&
+      issues.length === 0 &&
+      candidates.every((target) => legacyOnly.some((legacy) => legacy === target)) &&
+      listLegacySessionTranscriptFiles(path.dirname(storePath)).length === 0
+    ) {
+      return false;
     }
     // Empty indexes may have unindexed history: retain the existing requirement
     // for every named owner's verified receipt rather than infer ownership here.

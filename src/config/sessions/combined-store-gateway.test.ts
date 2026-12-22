@@ -244,6 +244,30 @@ it.runIf(process.platform !== "win32").for([
   },
 );
 
+it("lists main sessions without opening a nested native database as its directory owner", async ({
+  state,
+}) => {
+  const agentDir = state.statePath("agents", "archive", "agent");
+  const cfg = { agents: { entries: { main: { agentDir } } } };
+  const legacy = state.statePath("agents", "archive", "sessions", "sessions.json");
+  await fs.mkdir(path.dirname(legacy), { recursive: true });
+  await fs.writeFile(legacy, "{}");
+  seed({ agentId: "main", sessionKey: mainSession }, "retained-session");
+  const { path: pathname } = openOpenClawAgentDatabase({
+    agentId: "main",
+    path: path.join(agentDir, "openclaw-agent.sqlite"),
+  });
+  await closeOpenClawAgentDatabasesAsync(state.root);
+  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  await withAgentDatabaseStartupAdmission(async () => {
+    await withResidentRows(cfg, async (_projection, list) => {
+      expect((await list()).sessions).toContainEqual(
+        expect.objectContaining({ key: mainSession, sessionId: "retained-session" }),
+      );
+    });
+  });
+});
+
 it("lists admitted sessions across cached targets while preserving a refused database", async ({
   state,
 }) => {

@@ -27,6 +27,7 @@ import { assertSessionStoreMigrationComplete } from "./startup-migration.js";
 import {
   isConfiguredAgentDatabaseTarget,
   resolveAllAgentSessionStoreTargetsSync,
+  type SessionStoreTarget,
   resolveConfiguredAgentDatabaseCandidatePaths,
 } from "./targets.js";
 
@@ -50,8 +51,10 @@ export async function runSessionStartupMigration(params: {
   params.assertCurrent?.();
   const discovery = gatewayDiscoveryReadOptions(params.cfg, { env, snapshot });
   const registeredDatabaseRows = discovery.registeredDatabases ?? [];
+  const legacyOnly: SessionStoreTarget[] = [];
   const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
     ...discovery,
+    onLegacyOnlyTarget: (target) => legacyOnly.push(target),
     agentIds: params.agentIds,
     excludeTarget: (target) => {
       if (discovery.excludeTarget(target)) {
@@ -70,6 +73,7 @@ export async function runSessionStartupMigration(params: {
       cfg: params.cfg,
       env,
       targets,
+      legacyOnlyTargets: legacyOnly,
       registeredDatabases: registeredDatabaseRows,
     }),
   );
