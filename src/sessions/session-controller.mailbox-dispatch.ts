@@ -98,6 +98,31 @@ function readSelectionRefusal(
   return first.source ? undefined : "no-source";
 }
 
+/** People run before waiting results; after five in a row, the oldest other input gets a turn. */
+function selectNextInTurnOrder(
+  mailbox: SessionControllerMailbox,
+  eligible: readonly SessionControllerInput[],
+): SessionControllerInput | undefined {
+  const head = eligible[0];
+  const other = eligible.find((input) => !input.fromPerson);
+  let index = eligible.findIndex((input) => input.fromPerson);
+  const person = eligible[index];
+  const mayPass = !mailbox.claim && head?.phase === "waiting" && person?.phase === "waiting";
+  if (!mayPass || !other || person.injection) {
+    return head;
+  }
+  if (mailbox.personStreak >= 5 && other.phase === "waiting") {
+    return other;
+  }
+  // A collected turn still starts with the messages queued directly before this one.
+  const collects = (input?: SessionControllerInput) =>
+    input?.source && input.policy.mode === "collect";
+  while (collects(person) && collects(eligible[index - 1])) {
+    index--;
+  }
+  return eligible[index];
+}
+
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
@@ -119,7 +144,9 @@ function selectSessionControllerMailbox(
     }
   }
   const first =
-    eligible.find((input) => isMutationOwnedTurn(owner, input)) ?? priority ?? eligible[0];
+    eligible.find((input) => isMutationOwnedTurn(owner, input)) ??
+    priority ??
+    selectNextInTurnOrder(mailbox, eligible);
   mailbox.selectionRefusal = undefined;
   if (!first) {
     return undefined;
@@ -315,6 +342,11 @@ function claimSessionControllerMailboxSelection(
   };
   bindGatewayContextResolver(claim, getGatewayContextResolver(first));
   mailbox.claim = claim;
+  const otherWaits = mailbox.entries.some(
+    (input) => !input.fromPerson && input.phase === "waiting" && !inputs.includes(input),
+  );
+  const people = inputs.filter((input) => input.fromPerson).length;
+  mailbox.personStreak = people && otherWaits ? mailbox.personStreak + people : 0;
   if (mailbox.priority === first) {
     mailbox.priority = undefined;
   }

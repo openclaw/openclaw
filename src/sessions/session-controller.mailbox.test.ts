@@ -268,6 +268,77 @@ describe("controller mailbox scheduling", () => {
     });
   });
 
+  describe("people before waiting results", () => {
+    /** Queues one task per name behind a running turn and returns the order they ran in. */
+    async function runOrder(names: string[], onRun?: (name: string, add: Add) => void) {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const pending: Promise<void>[] = [];
+      const add: Add = (name) => {
+        const input = reserveSource();
+        input.fromPerson = name.startsWith("person");
+        pending.push(
+          claimSessionControllerTask(input, () => {
+            order.push(name);
+            onRun?.(name, add);
+          }).then(async (claim) => {
+            retireSessionControllerInput(input);
+            await releaseClaim(claim);
+          }),
+        );
+      };
+      names.forEach(add);
+      expect(order).toEqual([]);
+      active.complete();
+      for (let settled = 0; settled < pending.length; settled++) {
+        await pending[settled];
+      }
+      return order;
+    }
+    type Add = (name: string) => void;
+
+    it("runs people's messages next, in the order they were sent", async () => {
+      expect(await runOrder(["result 1", "result 2", "person 1", "result 3", "person 2"])).toEqual([
+        "person 1",
+        "person 2",
+        "result 1",
+        "result 2",
+        "result 3",
+      ]);
+    });
+
+    it("lets the oldest result run after five people's messages in a row", async () => {
+      let sent = 1;
+      const order = await runOrder(["result 1", "result 2", "person 1"], (name, add) => {
+        // Someone keeps writing: another message is always waiting.
+        if (name.startsWith("person") && sent < 12) {
+          add(`person ${++sent}`);
+        }
+      });
+      const people = (from: number, to: number) =>
+        Array.from({ length: to - from + 1 }, (_, index) => `person ${from + index}`);
+      expect(order).toEqual([
+        ...people(1, 5),
+        "result 1",
+        ...people(6, 10),
+        "result 2",
+        ...people(11, 12),
+      ]);
+    });
+
+    it("counts only the messages that something else waited behind", async () => {
+      const order = await runOrder(
+        ["person 1", "person 2", "person 3", "person 4", "person 5", "person 6"],
+        (name, add) => {
+          if (name === "person 4") {
+            add("result 1");
+          }
+        },
+      );
+      expect(order.at(-1)).toBe("result 1");
+    });
+  });
+
   it("keeps participating inputs separate from owner collect batches and steering", async () => {
     const active = activeOperation("participation-predecessor");
     const runs = [

@@ -488,6 +488,16 @@ describe("followup queue collect routing", () => {
     }
   });
 
+  it("collects a person's message with the results queued around it, in order", async () => {
+    const q = createQueueCase();
+    q.enqueueMany({ prompt: "result one" }, { prompt: "from a person" }, { prompt: "result two" });
+    getExistingFollowupQueue(q.key)!.entries[1]!.fromPerson = true;
+
+    await q.drain();
+    expect(q.calls).toHaveLength(1);
+    expect(q.calls[0]?.prompt).toMatch(/result one[^]*from a person[^]*result two/);
+  });
+
   it("collects when channel+destination match", async () => {
     const q = createQueueCase();
     const { calls } = q;

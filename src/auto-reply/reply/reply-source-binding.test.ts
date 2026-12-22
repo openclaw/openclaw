@@ -84,6 +84,21 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
   );
 });
 
+it("marks who wrote an input, whether or not its place was reserved first", async () => {
+  const person = { SessionKey: key, Provider: "telegram", SenderId: "42" };
+  const fresh = await prepare(person);
+  const reserved = reserve();
+  const adopted = await prepare(person, bindReplySourceInput({}, reserved));
+  const relayed = await prepare({
+    ...person,
+    InputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+  });
+  expect(fresh.input?.fromPerson).toBe(true);
+  expect(adopted.input).toBe(reserved);
+  expect(reserved.fromPerson).toBe(true);
+  expect(relayed.input?.fromPerson).toBe(false);
+});
+
 it("carries the Gateway source through lifecycle/options spreads to the actual followup", async () => {
   const input = reserve();
   const lifecycle: TurnAdoptionLifecycle = bindReplySourceInput({ onAdopted() {} }, input);
