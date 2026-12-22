@@ -210,7 +210,7 @@ it("continues the selected import after a failed read and model reply, then retr
   const notes = [
     "The lab closes on Mondays. Visitors must be escorted.",
     "The label is Rowan.",
-    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.",
+    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3, 2026.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -247,6 +247,19 @@ it("continues the selected import after a failed read and model reply, then retr
                 text: "Bob moved to Zurich.",
                 occurred_at: "2026-03-03",
                 excerpt: "Bob moved to Zurich.",
+              },
+              {
+                kind: "event",
+                excerpt: "May shipped parcel #204812 today.",
+                occurred_at: "2026-03-03",
+                sourceRelativeDates: {
+                  occurred_at: { quote: "May shipped parcel #204812 today.", expression: "today" },
+                },
+              },
+              {
+                kind: "event",
+                excerpt: "Iris left on March 3, 2026.",
+                occurred_at: "2026-03-03",
               },
             ];
       return {
@@ -299,6 +312,8 @@ it("continues the selected import after a failed read and model reply, then retr
   for (const [query, day] of [
     ["Alice", "2026-03-03"],
     ["Bob", undefined],
+    ["parcel", "2026-03-03"],
+    ["Iris", "2026-03-03"],
   ] as const) {
     const { hits } = await f.ui("grep", { query, kind: "claim" });
     expect(hits).toHaveLength(1);
@@ -349,6 +364,7 @@ it.each([false, true])(
           due_at: null,
           valid_from: null,
           expires_at: null,
+          sourceRelativeDates: null,
         }));
         const response = { items, noDurableFacts: null };
         expect(Check(expectDefined(outputSchema, "extraction schema"), response)).toBe(true);
