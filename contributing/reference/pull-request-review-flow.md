@@ -27,9 +27,9 @@ diff against the target merge base. Read the request and existing evidence.
 2. Check the remaining design. Keep policy in one place, preserve distinct
    transport behavior and migrations, and remove unrelated changes. Keep a
    shared change together with the callers it migrates.
-3. Keep tests for distinct observable failures and independent contracts.
-   Remove duplicate cases and obsolete scaffolding. Investigate failing
-   assertions before dropping any coverage.
+3. Keep distinct failures and independent contracts. Check what a fixture
+   actually does, including helpers called indirectly. Simplify setup before
+   cutting a useful assertion. Investigate failures before dropping coverage.
 4. Repeat the reproduction and affected checks after edits. Verify that retired
    paths are unreachable and remaining callers still work. Reuse evidence for
    unchanged inputs.

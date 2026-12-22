@@ -1,7 +1,6 @@
 # Audit workflow
 
-- Use after [authoring gate](../SKILL.md#authoring-gate).
-- Whole-subsystem campaigns: also require [CAMPAIGN.md](../CAMPAIGN.md).
+For new or replacement tests, use [regression selection](../../openclaw-testing/SKILL.md#what-to-keep).
 
 ## Junk patterns
 
@@ -23,7 +22,7 @@ contract. Audit existing matches:
 
 ## Retention bar
 
-Apply the [retention bar](../SKILL.md#retention-bar). Keep source checks only as the cheapest independent guard of user-facing keys, bytes or paths. Reproduce baseline failures and repair the owner rather than deleting the test.
+Keep source checks only as the cheapest independent guard of user-facing keys, bytes or paths. Reproduce baseline failures and repair the owner rather than deleting the test.
 
 ## Candidate evidence
 

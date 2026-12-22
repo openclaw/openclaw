@@ -11,46 +11,31 @@ read_when:
 For a fix, see [which regression to keep](../../../.agents/skills/openclaw-testing/SKILL.md#what-to-keep)
 before adding a test.
 
-Exercise the public interface with fixed external I/O and independent expected
-values. Prefer focused integration tests through the production owner. Test a
-unit in isolation when it has an independent contract. If the caller can still
-fail while the helper passes, exercise the caller.
+Use fixed external inputs and independent expectations at the public interface.
+Prefer a focused integration test. Test a unit alone for its own contract.
+If many internal mocks seem necessary, try the next public interface before
+adding scaffolding. Avoid test-only exports, flags, wrappers and injection hooks.
+Refactor under passing tests. Preserve distinct behaviors and negative controls.
+Use synthetic data and keep credentials out of captures.
 
-If setup needs many internal mocks, try the next public interface or simplify
-the design. Avoid test-only exports, flags, wrappers and injection hooks.
-Refactor under passing tests. Preserve distinct contracts when consolidating
-coverage. Use synthetic content and keep credentials out of captures.
-
-For requests, paid calls, recovery, defaults, or performance claims, read the
-[scenario contracts](boundary-scenarios.md#scenario-contracts) before
-changing code or proof.
+For requests, paid calls, recovery, defaults and performance, see
+[scenario contracts](boundary-scenarios.md#scenario-contracts).
 
 ## Cost budget
 
-Prefer the simplest setup that still detects the failure. Account for the cost
-of maintaining fixtures and mocks, even when a test runs quickly.
+Use the [runtime budget](../../../.agents/skills/openclaw-testing/SKILL.md#cost-budget).
+Prefer a shared fixture over another boot. Fast mocks can still cost more to
+maintain than a real in-memory owner.
 
-Reuse timings from relevant checks. Distinguish test duration from wall time
-and CI job time. Measure separately for a performance claim, a suspected
-slowdown or expensive new setup, not just because a file changed.
-
-- Seconds-long tests must prove a contract no cheaper layer can. Long end-to-end
-  compositions belong in the release-only tier.
-- Target under 5 seconds of test time per file. Above 30 seconds, explain the
-  contract and why no cheaper layer proves it.
-- Split files exceeding planner job budgets by owner, or consider `RELEASE_ONLY_*`
-  in `scripts/lib/ci-node-test-plan.mts`. Weigh PR risk against release detection;
-  keep coverage without duplicate release tests. Preserve assigned configs and
-  process/timer policies; product E2E/live stays separate. See
-  [maintainer-tooling routing](../../ci/scope-and-routing/node-test-lanes.md).
-- Inject clocks; do not add real timers, sleeps, or polling. Claim ports through
-  `src/test-utils/port-claims.ts`, isolate each file's state, and reuse suite-level
-  Gateway/process fixtures; never boot one per test when a suite-level fixture
-  exists. Import narrow APIs, not broad barrels. Fix shared state; do not add
-  serial configs or worker pins.
-- Async E2E waits: produced state, never action return.
-- For compiled subprocesses and legacy timeout helpers, follow the
-  [collection/preload and timeout migration recipes](fixtures.md#compiled-subprocesses-and-timeout-helpers).
+- Split over-budget jobs by owner or consider `RELEASE_ONLY_*` in
+  `scripts/lib/ci-node-test-plan.mts`. Weigh PR risk against later detection.
+  Preserve coverage, assigned configs, process and timer policies. Keep product
+  E2E and live tests separate. See [routing](../../ci/scope-and-routing/node-test-lanes.md).
+- Inject clocks. Don’t add real timers, sleeps or polling. Claim ports via `src/test-utils/port-claims.ts`.
+  Isolate file state, import narrow APIs and reuse suite-level processes when available.
+  Fix shared state rather than pinning workers or serializing suites.
+  In async E2E, wait for the resulting state, not the action’s return.
+- [Compiled subprocesses and timeout helpers](fixtures.md#compiled-subprocesses-and-timeout-helpers).
 
 ## Test Temp Directories
 
@@ -81,35 +66,19 @@ Close the background worker and isolate passive refresh as described in
 
 ## Flake triage
 
-Follow the canonical
-[test failure policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#test-failure-policy).
-Reproduce the original shard order before running alone; order-only failures
-usually mean earlier-file shared-state leaks. Classify fixture state, missing
-completion signals, and product races. Repair the producer. Fixes must hold on
-very slow and very fast machines. If a removal caused
-the red, read its PR's accepted tradeoffs before restoring it. Choose repeat
-counts for the reproduced failure mode, not a fixed clean-run quota.
+Follow the [failure policy](../../../.agents/skills/openclaw-testing/SKILL.md#test-failure-policy).
+Order-only failures suggest leaked state. Choose repeats for the failure mode,
+not a pass quota. Check the original tradeoffs before restoring a removed path.
 
-The Control UI's non-isolated `unit` project reports per-test DOM leaks with
-`[ui-test-leak]` after fixture teardown. Reports name the test and leftover body
-children, body or HTML styles/classes, pointer captures, repository-owned global
-listeners, or fake timers. Node-environment tests still check fake timers. The
-guard currently reports without failing; fix the fixture or resource owner
-rather than adding an ignore list. Use `mountSolid` for owned render roots,
-dispose non-rendering owners, and restore document-wide state changed by a
-fixture. A unit report does not cover the separate real-browser project.
+Control UI `unit` reports `[ui-test-leak]` after teardown without failing.
+Check DOM children, styles, classes, pointer captures, global listeners and
+fake timers. Node also checks timers. Use `mountSolid`, dispose other owners
+and restore document state rather than ignoring leaks. Browser tests run separately.
 
 ## Adding regressions (guidance)
 
-Pass bounded synthetic inventories and fixed timing through real planners for
-capacity bugs. Preserve coverage, ownership, and execution-budget assertions;
-keep real-checkout inventory coverage in its existing integration tests.
-
-For live provider bugs, prefer a CI-safe regression at the smallest production
-composition reaching the defect: real adapters with captured requests, Gateway
-integration for session/history/tool pipelines, or independent parser unit
-contracts. Keep inherently live-only checks narrow and opt-in.
-
-New `includeInPlan` SecretRef families in `src/secrets/target-registry-data.ts`
-need classification in `src/secrets/exec-secret-ref-id-parity.test.ts` so sampled
-traversal-segment rejection cannot silently skip them.
+- Capacity: use bounded inventories and fixed timing with real planners. Keep
+  ownership and budget checks. Leave real-checkout coverage in its integration test.
+- Providers: prefer captured adapter requests, real Gateway session/history/tool
+  paths or independent parsers. Keep live-only checks narrow and opt-in.
+- Registry families: follow the [SecretRef contract](boundary-scenarios.md#secretref-registry-regression-contract).

@@ -8,39 +8,34 @@ read_when:
 
 ## Scenario contracts
 
-Choose cases by the wrong result a caller could observe. Test equivalent inputs
-at the narrowest boundary that can detect the error. Combine dimensions when
-their interaction changes the outcome. For example, check spelling variants
-at the resolver and exercise delivery when the account or thread affects the
-destination.
+Select cases by the wrong outcome a caller could observe. Combine dimensions
+only when their interaction changes that outcome. For example:
 
-Keep independent expected values. Check exact bytes, counts and ordering when
-they protect storage, billing, delivery or protocol contracts.
+- Test equivalent prefixes at the resolver. Exercise delivery for account or
+  thread differences that change the destination.
+- Keep an actual restart for a persistence failure. Queue order in memory
+  cannot prove recovery after the process exits.
 
-- Capture final serialized requests and resolved routing after real assembly:
-  instructions, tools/order, input prefix, parameters, cache identity, endpoint,
-  and auth mode. Warm-prefix reuse shares one preparation owner; document
-  permitted differences. Standalone summaries need an intentional contract.
-- Keep a paid provider result or never request it. Preflight predictable failures
-  before calling. Distinguish not sent, uncertain, completed, and persisted;
-  reconcile uncertainty. Exactly-once claims need proof retries cannot duplicate
-  effects. Inject relevant failures and assert physical requests/usage, including
-  rejected results. Local processing errors must not silently buy another call;
-  preserve valid results without bypassing redaction, cancellation, or authority.
-- Prove recovery through its diagnostic consumer with a sanitized reason/outcome.
-  Warn on unexpected degradation; expected recovery may use a documented
-  structured outcome. Persist replay decisions, reconstruct, and exercise the
-  next request. Cover relevant compaction, switching, and concurrent edits;
-  transient errors must not become permanent bans.
-- Exercise defaults through the code that decides eligibility. Choose routes,
-  auth modes, capabilities and stored states that change the decision. Cover
-  supported and unsupported cases, not copied tables or precomputed flags.
-- Support cost/performance claims with comparable request counts, input/cached/
-  output tokens, and latency; name model, route, and conditions. Live cache or
-  billing claims need live evidence; label estimates. Unrelated edits do not
-  require paid benchmarks.
+Use independent expectations and synthetic data. Keep credentials out of captures.
+Check exact bytes, counts and ordering for storage, billing, delivery and protocol contracts.
 
-Use synthetic content and keep credentials out of captures.
+- Requests: inspect the serialized request after real assembly, including instructions,
+  tool order, prefix, parameters, cache identity, routing, endpoint and auth.
+  Share warm-prefix preparation. Document allowed differences and justify separate summaries.
+- Paid work: preflight predictable failures. Keep a paid result or avoid the call.
+  Distinguish unsent, uncertain, completed and persisted work. Reconcile uncertainty.
+  Inject relevant failures, including rejection. Verify physical requests and usage.
+  Prove retries don’t duplicate effects. Local errors must not silently buy another
+  call or bypass redaction, cancellation or authority.
+- Recovery: check the diagnostic consumer’s sanitized reason and outcome. Warn on
+  unexpected degradation. Document expected recovery. Persist replay decisions,
+  reconstruct and exercise the next request. Cover relevant compaction, switching
+  and concurrent edits. Transient errors must not become permanent bans.
+- Defaults: exercise supported and unsupported decisions through the eligibility
+  owner. Vary routes, auth, capabilities and stored states that affect the decision.
+- Performance: compare requests, input/cached/output tokens and latency under
+  matched model, route and conditions. Label estimates. Live cache or billing
+  claims need live evidence. Unrelated edits don’t require paid benchmarks.
 
 ## SecretRef registry regression contract
 
