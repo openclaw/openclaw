@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
@@ -149,6 +153,23 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       });
     },
   );
+
+  it("leaves an unconsumed dispatch pending when shutdown rejects it without a restart reason", async () => {
+    setChildren();
+    deliverSpy.mockImplementationOnce(async (params) => {
+      await prepareDispatch(params);
+      markGatewayRestartDraining("stop (SIGTERM)");
+      return { delivered: false, path: "direct", error: "Gateway is shutting down" };
+    });
+    try {
+      expect(await wake()).toBe(false);
+      expect(completeBatchSpy).not.toHaveBeenCalled();
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+    expect(await wake()).toBe(true);
+    expect(completeBatchSpy).toHaveBeenCalledOnce();
+  });
 
   it("preserves delivered replies when consumption bookkeeping fails", async () => {
     setChildren();
