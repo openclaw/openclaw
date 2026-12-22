@@ -9,7 +9,7 @@ packages/ai/src/openai-completions-messages.ts	2
 packages/ai/src/providers/agent-tools-parameter-schema.ts	4
 packages/ai/src/providers/anthropic-auth-headers.ts	1
 packages/ai/src/providers/anthropic-model-contract.ts	11
-packages/ai/src/providers/anthropic-server-fallback.ts	4
+packages/ai/src/providers/anthropic-server-fallback.ts	3
 packages/ai/src/providers/anthropic.ts	13
 packages/ai/src/providers/azure-openai-responses-client-compat.ts	5
 packages/ai/src/providers/azure-openai-responses.ts	2
@@ -68,7 +68,7 @@ packages/ai/src/transports/provider-transport-stream.ts	1
 packages/ai/src/transports/provider-transport-turn-state.ts	3
 packages/ai/src/transports/session-affinity.ts	1
 packages/ai/src/transports/simple-completion-transport.ts	9
-packages/llm-core/src/model-contracts/anthropic.ts	14
+packages/llm-core/src/model-contracts/anthropic.ts	13
 src/agents/agent-auth-discovery.ts	1
 src/agents/agent-bundle-mcp-harness.ts	1
 src/agents/ai-transport-runtime-host.ts	1
