@@ -76,9 +76,9 @@ services, and processes its commands left running. A sub-agent waiting in
 session to keep it after the sub-agent ends. Visible spawned sessions keep their
 processes until reset, delete, or archive.
 
-Archiving a session also archives its supervised sub-agents and their
-descendants, including children in another agent's session store. Sessions opened
-with `sessions_create` do not cascade. Restoring a session restores only that
+Archiving a session also archives its hidden sub-agents and their hidden
+descendants, including those in another agent's session store. Visible child
+sessions stay active. Choose **Archive all** to include nested sessions. Restoring a session restores only that
 session. Automatic archiving skips running or protected sub-agents and retries
 missed cascades later. Doctor reports active sub-agents whose parent is missing
 but does not archive them.
