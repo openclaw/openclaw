@@ -4,7 +4,10 @@ import type {
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
 import { codeModeToolSurfaceObserver, type BaseOpenAIStreamOptions } from "../provider-options.js";
-import { prepareModelRequestBody } from "../transports/model-request-body.js";
+import {
+  modelRequestBodyState,
+  prepareModelRequestBody,
+} from "../transports/model-request-body.js";
 import { isNativeOpenAIEndpoint } from "../transports/openai-completions-compat.js";
 import {
   buildOpenAIResponsesReasoningReplayMetadata,
@@ -249,6 +252,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       maxRetries: 0,
     };
     const { stream: hookedOpenAIStream } = await createResponsesStreamWithRecovery({
+      onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
       client: client as never,
       request: requestParams as never,
       requestOptions,

@@ -16,6 +16,7 @@ import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
   clearProviderPromptState,
   getProviderPromptState,
+  readPreparedProviderRequest,
   markLastProviderPromptContextRejected,
   type PromptPreparationResult,
   type PromptPreparationTask,
@@ -172,6 +173,8 @@ describe("provider prompt state", () => {
       ...context,
       messages: [{ role: "user", content: "hello", timestamp: 1 }],
     };
+    const runId = crypto.randomUUID();
+    state = getProviderPromptState(runId);
     const sentPayloads: unknown[] = [];
     const transport = vi.fn<StreamFn>(async (_model, _context, options) => {
       const rawPayload = { input: "raw", model: model.id };
@@ -185,6 +188,7 @@ describe("provider prompt state", () => {
     await (await wrapped(model, userContext, { onPayload: () => finalPayload })).result();
     markLastProviderPromptContextRejected(state);
 
+    expect(readPreparedProviderRequest(runId)).toBeUndefined();
     const changedPayload = { input: "changed", model: model.id };
     await (await wrapped(model, userContext, { onPayload: () => changedPayload })).result();
 
@@ -194,6 +198,8 @@ describe("provider prompt state", () => {
       }),
     ).rejects.toThrow("byte-identical provider payload");
     expect(transport).toHaveBeenCalledTimes(3);
+    expect(readPreparedProviderRequest(runId)).toBeUndefined();
+    clearProviderPromptState(runId);
     expect(sentPayloads).toEqual([finalPayload, changedPayload]);
     expect(JSON.stringify(state)).not.toContain("final");
   });

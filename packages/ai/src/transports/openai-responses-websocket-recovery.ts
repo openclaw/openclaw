@@ -41,6 +41,7 @@ export function createRecoverableResponsesWebSocketStream<
     request?: TRequest,
     kind?: RecoveryParams["initialAttemptKind"],
     rejected?: RecoveryParams["initialRejectedCompaction"],
+    initialTierCeiling?: RecoveryParams["initialTierCeiling"],
   ) => Promise<AsyncIterable<unknown>>;
   closeWebSocketForFallback: (reason: string) => void;
   logWebSocketFallback: (reason: string) => void;
@@ -119,10 +120,12 @@ export function createRecoverableResponsesWebSocketStream<
             if (rejectedTier === "ultrafast" || rejectedTier === "priority") {
               responsesServiceTierObserver.reject(options, rejectedTier);
             }
-            yield* await createSseStream({
-              ...(await buildRequest("full-history")),
-              service_tier: nextTier,
-            });
+            yield* await createSseStream(
+              await buildRequest("full-history"),
+              "initial",
+              undefined,
+              nextTier,
+            );
             return;
           }
           // Explicit server rejection proves no output was accepted. Resume at the next

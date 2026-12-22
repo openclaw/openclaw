@@ -319,6 +319,7 @@ export function markLastProviderPromptContextRejected(
   const attempted = state.lastAttempt;
   if (attempted) {
     state.lastRejected = attempted;
+    preparedRequests.delete(state);
   }
   return attempted;
 }
@@ -338,6 +339,8 @@ export function wrapStreamFnWithProviderPromptState(params: {
     const summary = params.persistent && checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = summary ? {} : params.state;
     state.lastAttempt = undefined; // Custom transports must not leave a stale candidate.
+    preparedRequests.delete(state);
+    let preparedRequest: PreparedProviderRequest | undefined;
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
     const readBranch = params.readBranch;
@@ -349,13 +352,15 @@ export function wrapStreamFnWithProviderPromptState(params: {
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
       onPayload: async (payload, payloadModel) => {
+        preparedRequests.delete(state);
+        preparedRequest = undefined;
         const replacement = await originalOnPayload?.(payload, payloadModel);
         const finalPayload = replacement === undefined ? payload : replacement;
         if (finalPayload && typeof finalPayload === "object" && !Array.isArray(finalPayload)) {
           // SAFETY: the guard above admits only a plain, non-array request object.
           params.finalizePayload?.(finalPayload as Record<string, unknown>);
           // Shallow: transports reassign top-level fields after the hook; items stay shared.
-          preparedRequests.set(state, { model: payloadModel, body: { ...finalPayload } });
+          preparedRequest = { model: payloadModel, body: { ...finalPayload } };
         }
         if (modelRequestBodyState(observedOptions).enabled) {
           return finalPayload;
@@ -367,6 +372,9 @@ export function wrapStreamFnWithProviderPromptState(params: {
           signal: options?.signal,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
+        if (preparedRequest) {
+          preparedRequests.set(state, preparedRequest);
+        }
         return finalPayload;
       },
       onResponse: async (response, responseModel) => {
@@ -402,7 +410,15 @@ export function wrapStreamFnWithProviderPromptState(params: {
       },
     };
     markModelPayloadObserver(observedOptions.onPayload!, originalOnPayload);
-    modelRequestBodyState(observedOptions).encode = async (payload, finalize) => {
+    const bodyState = modelRequestBodyState(observedOptions);
+    bodyState.onReplayOverride = (fields) => {
+      if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
+        preparedRequest = { ...preparedRequest, body: { ...preparedRequest.body, ...fields } };
+        preparedRequests.set(state, preparedRequest);
+      }
+    };
+    bodyState.encode = async (payload, finalize) => {
+      preparedRequests.delete(state);
       const encoded = await recordProviderPrompt({
         state,
         model,
@@ -411,6 +427,9 @@ export function wrapStreamFnWithProviderPromptState(params: {
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
       });
+      if (preparedRequest) {
+        preparedRequests.set(state, preparedRequest);
+      }
       const wire = state.lastAttempt?.wire;
       if (wire) {
         wire.routeHash = sha256Hex(model.baseUrl).slice(0, 16);

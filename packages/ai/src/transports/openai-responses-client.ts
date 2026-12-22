@@ -3,7 +3,6 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
@@ -11,8 +10,9 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
+import { buildAzureResponsesParams } from "./azure-responses-params.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
-import { prepareModelRequestBody } from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -376,9 +376,11 @@ function createResponsesTransportExecutor(config: {
             params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
           initialRejectedCompaction?: ResponsesStreamParams["initialRejectedCompaction"],
+          initialTierCeiling?: ResponsesStreamParams["initialTierCeiling"],
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
+            onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
             client,
             ...preparePersistentResponsesWire(initialRequest, encodeBody, persistent, evidence),
             requestOptions,
@@ -387,6 +389,7 @@ function createResponsesTransportExecutor(config: {
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),
             initialRejectedCompaction,
+            initialTierCeiling,
             buildFullHistoryRequest: () => buildRequest("full-history"),
             buildItemConflictRequest,
             onCompactionRejected: (checkpoint) =>
@@ -690,23 +693,6 @@ export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {
       const { createAzureOpenAIClient } = await import("../providers/openai-provider-client.js");
       return createAzureOpenAIClient(...args);
     },
-    buildRequest: (model, context, options, metadata, replayMode, retainUsers, onItemRecovery) => {
-      const deploymentName = resolveAzureDeploymentNameFromMap({
-        modelId: model.id,
-        deploymentMap: process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP,
-      });
-      const params = buildOpenAIResponsesParams(
-        model,
-        context,
-        options,
-        metadata,
-        replayMode,
-        retainUsers,
-        onItemRecovery,
-      );
-      params.model = deploymentName;
-      delete params.store;
-      return params;
-    },
+    buildRequest: buildAzureResponsesParams,
   });
 }

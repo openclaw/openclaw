@@ -91,6 +91,7 @@ class ModelRequestJson {
 }
 type ModelRequestBodyState = {
   enabled?: boolean;
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   reportsBytes?: boolean;
   encode?: (
     payload: unknown,

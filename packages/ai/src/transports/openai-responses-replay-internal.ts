@@ -280,6 +280,8 @@ export async function createResponsesStreamWithRecovery(params: {
   observePrompt?: NonNullable<ReturnType<typeof createResponsesPromptEgressObserver>>;
   initialAttemptKind?: ResponsesEncryptedContentAttemptKind;
   initialRejectedCompaction?: CompactionReplayRejection;
+  initialTierCeiling?: "priority" | "default";
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
   canRetryStream?: () => boolean;
   onServiceTierRejected?: (tier: "ultrafast" | "priority") => void;
@@ -436,7 +438,7 @@ export async function createResponsesStreamWithRecovery(params: {
   const retryRejectedClawRouterTier = Symbol.for(
     "openclaw.internal.clawrouter.retryOnServiceTierNotAllowed",
   );
-  let tierCeiling: "priority" | "default" | undefined;
+  let tierCeiling = params.initialTierCeiling;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&
     (request.service_tier === "ultrafast" ||
@@ -489,6 +491,9 @@ export async function createResponsesStreamWithRecovery(params: {
         payloadVariant: attempt.kind,
       });
       const bodyOptions = await encodeBody(attempt.request);
+      if (tierCeiling && attempt.request.service_tier === tierCeiling) {
+        params.onReplayOverride?.({ service_tier: tierCeiling });
+      }
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses
