@@ -5,7 +5,7 @@ import { upsertAuthProfileAsync, type OpenClawConfig } from "openclaw/plugin-sdk
 import { getSpeechProvider, type SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech";
 import { withServer, withTempHome } from "openclaw/plugin-sdk/test-env";
 import { synthesizeSpeech, textToSpeechTelephony } from "openclaw/plugin-sdk/tts-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const AUDIO = Buffer.from([0x49, 0x44, 0x33, 1, 2, 3]);
 type Request = { url: string; auth?: string; vendorKey?: string; body: Record<string, unknown> };
@@ -546,14 +546,46 @@ describe("ClawRouter native speech", () => {
   });
 
   it("aborts an in-flight HTTP body at the request deadline and releases its socket", async () => {
+    const firstByte = createDeferred();
     const closed = createDeferred();
     await withFixture(
       async ({ cfg, request, requests }) => {
-        await expect(speech(cfg).synthesize({ ...request(), timeoutMs: 250 })).rejects.toThrow(
-          /timed out|abort/i,
-        );
-        expect(requests).toHaveLength(1);
-        await closed.promise;
+        const provider = speech(cfg);
+        const read = Object.getOwnPropertyDescriptors(ReadableStreamDefaultReader.prototype).read
+          .value;
+        if (!read) {
+          throw new Error("Expected a readable stream reader method");
+        }
+        // Keep real HTTP I/O, but don't let auth and catalog setup consume the body deadline.
+        vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+        const reader = vi
+          .spyOn(ReadableStreamDefaultReader.prototype, "read")
+          .mockImplementation(async function (this: ReadableStreamDefaultReader<Uint8Array>) {
+            const chunk = await read.call(this);
+            if (
+              !chunk.done &&
+              chunk.value instanceof Uint8Array &&
+              chunk.value.length === 1 &&
+              chunk.value[0] === AUDIO[0]
+            ) {
+              firstByte.resolve();
+            }
+            return chunk;
+          });
+        try {
+          const result = provider.synthesize({ ...request(), timeoutMs: 250 });
+          await Promise.race([firstByte.promise, result]);
+          await vi.advanceTimersByTimeAsync(249);
+          expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+          const rejected = expect(result).rejects.toThrow(/timed out|abort/i);
+          await vi.advanceTimersByTimeAsync(1);
+          await rejected;
+          expect(requests).toHaveLength(1);
+          await closed.promise;
+        } finally {
+          reader.mockRestore();
+          vi.useRealTimers();
+        }
       },
       (res) => {
         res.setHeader("content-type", "audio/mpeg");
