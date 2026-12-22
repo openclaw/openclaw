@@ -276,6 +276,27 @@ describe("openrouter video generation provider", () => {
     ]);
   });
 
+  it("drops the -1 any-duration sentinel the runtime filter also drops", async () => {
+    mockCatalog([
+      {
+        id: "bytedance/seedance-2.5",
+        supported_durations: [-1, 4, 5],
+        supported_frame_images: ["first_frame"],
+      },
+    ]);
+
+    const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
+
+    expect(rows).toEqual([
+      expect.objectContaining({
+        model: "bytedance/seedance-2.5",
+        capabilities: expect.objectContaining({
+          generate: expect.objectContaining({ supportedDurationSeconds: [4, 5] }),
+        }),
+      }),
+    ]);
+  });
+
   it("keeps reference images out of the frame budget", async () => {
     const model = "test/one-frame";
     mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
