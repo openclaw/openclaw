@@ -167,11 +167,13 @@ async function reconcileRestorePublications(
         isRegularFileWithoutFollowingSymlinks(target.storePath)
       ) {
         const completed = new Set(target.completedMoves.map(migrationMoveKey));
+        const consumed = collectRecordedConsumedArchives(context.manifest);
         const planned = target.plannedMoves.filter(
           (move) =>
             (sourcePath !== undefined &&
               canonicalMigrationFilePath(sourcePath) !== move.sourcePath) ||
             completed.has(migrationMoveKey(move)) ||
+            consumed.has(move.archivePath) ||
             !isUnpublishedMigrationMove(move, target),
         );
         if (planned.length !== target.plannedMoves.length) {
