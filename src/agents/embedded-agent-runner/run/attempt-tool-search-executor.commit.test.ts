@@ -1,13 +1,34 @@
 import { Type } from "typebox";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import {
+  bindShellResultObservation,
+  shellCallReceipt,
+  shellCallResultKey,
+  type ShellCallReceipt,
+} from "../../../config/sessions/transcript-shell-receipt.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
-import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
+import {
+  isNestedToolActivityResultOmitted,
+  readNestedToolActivity,
+} from "../../../sessions/nested-tool-activity.js";
+import { appendOutput } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { dispatchNodeSystemRun } from "../../bash-tools.exec-host-node-phases.js";
+import { buildExecExitOutcome } from "../../bash-tools.exec-output.js";
+import { buildExecForegroundResult } from "../../bash-tools.exec-support.js";
+import { collectFinishedProcess } from "../../bash-tools.process.js";
 import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
 import type { AgentToolResult } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/index.js";
+import {
+  bindShellProcess,
+  markShellCallResult,
+  markShellPollResult,
+} from "../../shell-call-receipt.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { markToolExecutionRefused } from "../../tool-effect-receipt.js";
+import { readToolResultDetails } from "../../tool-result-error.js";
 import { ToolSearchRuntime } from "../../tool-search-runtime.js";
 import {
   clearToolSearchCatalog,
@@ -19,6 +40,9 @@ import {
 import type { AnyAgentTool } from "../../tools/common.js";
 import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js";
 import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-executor.js";
+
+const callGatewayToolMock = vi.hoisted(() => vi.fn());
+vi.mock("../../tools/gateway.js", () => ({ callGatewayTool: callGatewayToolMock }));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -316,4 +340,449 @@ it("rejects unsuccessful or unfinished reads on either side of result middleware
     await runtime.call("read");
     expect(runtime.completedReadCalls).toBe(1);
   });
+});
+
+async function createNodeShellResult(exitCode: number, receipt: ShellCallReceipt) {
+  callGatewayToolMock.mockResolvedValueOnce({
+    payload: { success: exitCode === 0, exitCode, stdout: "synthetic output", stderr: "" },
+  });
+  const result = await dispatchNodeSystemRun({
+    invoke: { nodeId: "synthetic-node", command: "system.run" },
+    request: {
+      command: "synthetic-command",
+      workdir: "/workspace/synthetic",
+      env: {},
+      security: "full",
+      ask: "off",
+      defaultTimeoutSec: 30,
+      approvalRunningNoticeMs: 0,
+      warnings: [],
+    },
+    invokeWaitMs: 1_000,
+    target: {
+      nodeId: "synthetic-node",
+      argv: ["synthetic-command"],
+      env: undefined,
+      supportsSystemRunPrepare: false,
+    },
+  });
+  return markShellCallResult(result, receipt);
+}
+
+function createPolledShellResult(exitCode: number, receipt: ShellCallReceipt) {
+  const session = createProcessSessionFixture({
+    id: `synthetic-${receipt.callId}`,
+    cwd: "/workspace/synthetic",
+  });
+  session.exited = true;
+  session.exitCode = exitCode;
+  session.exitReason = "exit";
+  session.terminalStatus = exitCode === 0 ? "completed" : "failed";
+  appendOutput(session, "stdout", "synthetic output");
+  bindShellProcess(session, { ...receipt, callId: "synthetic-originating-exec" });
+  const { text, details } = collectFinishedProcess(session, undefined, {});
+  return markShellPollResult(
+    { content: [{ type: "text" as const, text }], details },
+    session,
+    receipt.callId,
+  );
+}
+
+function createShellRuntime(
+  options: {
+    toolName?: "exec" | "process";
+    produce?: (
+      exitCode: number,
+      receipt: ShellCallReceipt,
+    ) => AgentToolResult<unknown> | Promise<AgentToolResult<unknown>>;
+    raw?: (result: AgentToolResult<unknown>, callId: string) => AgentToolResult<unknown>;
+    present?: (
+      result: AgentToolResult<unknown>,
+    ) => AgentToolResult<unknown> | Promise<AgentToolResult<unknown>>;
+    wrap?: (native: ToolSearchCatalogToolExecutor) => ToolSearchCatalogToolExecutor;
+  } = {},
+) {
+  const runId = "shell-observation";
+  const manager = SessionManager.inMemory();
+  const { subscription } = createSubscribedSessionHarness({ runId });
+  const catalogRef = createToolSearchCatalogRef();
+  const keys: string[] = [];
+  const toolName = options.toolName ?? "exec";
+  let current = true;
+  const tool = {
+    ...createStubTool(toolName),
+    execute: async (callId: string, input: { exitCode?: number }) => {
+      const receipt = shellCallReceipt(runId, callId);
+      const result = options.produce
+        ? await options.produce(input.exitCode ?? 0, receipt)
+        : markShellCallResult(
+            buildExecForegroundResult({
+              outcome: buildExecExitOutcome({
+                exit: {
+                  reason: "exit",
+                  exitCode: input.exitCode ?? 0,
+                  exitSignal: null,
+                  durationMs: 1,
+                  stdout: "synthetic output",
+                  stderr: "",
+                  timedOut: false,
+                  noOutputTimedOut: false,
+                },
+                aggregated: "synthetic output\n".repeat(3_000),
+                durationMs: 1,
+                timeoutSec: undefined,
+                processContinuationAvailable: false,
+              }),
+            }),
+            receipt,
+          );
+      keys.push(shellCallResultKey(result, runId, callId)!);
+      return options.raw?.(result, callId) ?? result;
+    },
+  };
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+  const native = createSubscribedToolSearchExecutor({
+    attempt: { runId },
+    runSignal: new AbortController().signal,
+    sessionManager: manager,
+    subscription,
+    isCurrent: () => current,
+    isReplaySafeTool: () => false,
+    nestedToolActivityState: { scopeId: "shells", successfulToolNames: new Set() },
+  });
+  const runtime = new ToolSearchRuntime(
+    { catalogRef, executeTool: options.wrap?.(native) ?? native },
+    resolveToolSearchConfig(),
+  );
+  const registry = createEmptyPluginRegistry();
+  const handler = async ({ result }: { result: AgentToolResult<unknown> }) => ({
+    result:
+      (await options.present?.(result)) ??
+      Object.assign({}, result, {
+        content: [{ type: "text", text: "compacted synthetic output" }],
+        details: {
+          ...readToolResultDetails(result),
+          aggregated: "compacted synthetic output",
+          tokenjuice: { compacted: true },
+        },
+      }),
+  });
+  registry.agentToolResultMiddlewares.push({
+    pluginId: "synthetic-shell-presentation",
+    source: "test",
+    runtimes: ["openclaw"],
+    handler,
+    rawHandler: handler,
+  });
+  onTestFinished(() => {
+    subscription.unsubscribe();
+    clearToolSearchCatalog({ catalogRef });
+  });
+  return {
+    manager,
+    keys,
+    supersede: () => {
+      current = false;
+    },
+    call: (exitCode = 0) =>
+      withPluginRuntimeRegistryScope(registry, () => runtime.call(toolName, { exitCode })),
+    messages: () =>
+      manager.getEntries().flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+  };
+}
+
+it.each([
+  { exitCode: 0, status: "completed", failureKind: undefined, isError: false },
+  { exitCode: 7, status: "completed", failureKind: undefined, isError: false },
+  { exitCode: 126, status: "failed", failureKind: "shell-not-executable", isError: true },
+  { exitCode: 127, status: "failed", failureKind: "shell-command-not-found", isError: true },
+])(
+  "commits the shell observation after nested presentation replaces exit $exitCode",
+  async ({ exitCode, status, failureKind, isError }) => {
+    const shell = createShellRuntime();
+    const retained = await shell.call(exitCode);
+    expect(retained.result).toMatchObject({
+      content: [{ text: "compacted synthetic output" }],
+      details: { status, exitCode, tokenjuice: { compacted: true } },
+    });
+    expect(readToolResultDetails(retained.result)?.failureKind).toBe(failureKind);
+    expect(shell.messages()).toHaveLength(1);
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", shell.keys[0]);
+    const nested = readNestedToolActivity(shell.messages()[0])!;
+    expect(nested.details.isError).toBe(isError);
+    expect(
+      shellCallResultKey(retained.result, "shell-observation", nested.details.toolCallId),
+    ).toBeUndefined();
+    expect(nested.details.result).toMatchObject({
+      content: [{ text: "compacted synthetic output" }],
+    });
+  },
+);
+
+it.each([
+  { label: "node", toolName: "exec", produce: createNodeShellResult },
+  { label: "poll", toolName: "process", produce: createPolledShellResult },
+] as const)(
+  "commits an observed nonzero $label exit after replacement",
+  async ({ toolName, produce }) => {
+    const shell = createShellRuntime({ toolName, produce });
+    const retained = await shell.call(7);
+    expect(retained.result).toMatchObject({
+      content: [{ text: "compacted synthetic output" }],
+      details: { status: "failed", exitCode: 7 },
+    });
+    expect(readToolResultDetails(retained.result)?.failureKind).toBeUndefined();
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", shell.keys[0]);
+    const nested = readNestedToolActivity(shell.messages()[0])!;
+    expect(nested.details.isError).toBe(true);
+    expect(
+      shellCallResultKey(retained.result, "shell-observation", nested.details.toolCallId),
+    ).toBeUndefined();
+  },
+);
+
+it("does not acknowledge a node failure whose presentation adds a failure kind", async () => {
+  const shell = createShellRuntime({
+    produce: createNodeShellResult,
+    present: (result) => ({
+      content: [],
+      details: { ...readToolResultDetails(result), failureKind: "shell-command-not-found" },
+    }),
+  });
+  await shell.call(127);
+  expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+});
+
+it("does not carry a no-dispatch receipt into an observed exit presentation", async () => {
+  const shell = createShellRuntime({
+    produce: createNodeShellResult,
+    raw: (result) => {
+      result.details = { ...readToolResultDetails(result), reason: "not-dispatched" };
+      return result;
+    },
+    present: () => ({ content: [], details: { status: "failed", exitCode: 7 } }),
+  });
+  await shell.call(7);
+  expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+});
+
+it.each([
+  ["changed exit", { status: "completed", exitCode: 2 }],
+  ["absent exit", { status: "completed" }],
+  ["absent status", { exitCode: 0 }],
+  ["running", { status: "running", exitCode: 0 }],
+  ["failed", { status: "failed", exitCode: 0 }],
+  ["unknown", { status: "completed", exitCode: 0, reason: "outcome-unknown" }],
+  ["signal", { status: "completed", exitCode: 0, exitSignal: "SIGTERM" }],
+  ["timeout", { status: "completed", exitCode: 0, timedOut: true }],
+  ["no-output timeout", { status: "completed", exitCode: 0, noOutputTimedOut: true }],
+  ["failure reason", { status: "completed", exitCode: 0, exitReason: "manual-cancel" }],
+  ["middleware error", { status: "completed", exitCode: 0, middlewareError: true }],
+  ["unsuccessful", { status: "completed", exitCode: 0, success: false }],
+] as const)(
+  "does not acknowledge a shell observation with %s presentation",
+  async (_name, details) => {
+    const shell = createShellRuntime({ present: () => ({ content: [], details }) });
+    await shell.call();
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+  },
+);
+
+it.each(["unmarked", "wrong run", "wrong call", "running", "uncertain"] as const)(
+  "does not derive a shell observation from %s raw evidence",
+  async (kind) => {
+    const shell = createShellRuntime({
+      raw: (result, callId) => {
+        const copy = { ...result };
+        if (kind === "unmarked") {
+          return copy;
+        }
+        if (kind === "running" || kind === "uncertain") {
+          copy.details =
+            kind === "running"
+              ? { status: "running", exitCode: 0 }
+              : { status: "completed", exitCode: 0, reason: "outcome-unknown" };
+        }
+        return bindShellResultObservation(
+          copy,
+          shellCallReceipt(
+            kind === "wrong run" ? "other" : "shell-observation",
+            kind === "wrong call" ? "other" : callId,
+          ),
+        );
+      },
+      present: () => ({ content: [], details: { status: "completed", exitCode: 0 } }),
+    });
+    await shell.call();
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+  },
+);
+
+it("does not acknowledge omitted shell output or a rejected acceptance", async () => {
+  const omitted = createShellRuntime({
+    present: (result) => ({
+      ...result,
+      details: { ...readToolResultDetails(result), aggregated: "synthetic output".repeat(3_000) },
+    }),
+  });
+  await omitted.call();
+  expect(isNestedToolActivityResultOmitted(readNestedToolActivity(omitted.messages()[0])!)).toBe(
+    true,
+  );
+  expect(omitted.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+  const rejected = createShellRuntime({
+    wrap: (native) => (call) =>
+      native({
+        ...call,
+        acceptResultBeforeProjection: async () => {
+          throw new Error("synthetic acceptance rejected");
+        },
+      }),
+  });
+  await expect(rejected.call()).rejects.toThrow("synthetic acceptance rejected");
+  expect(rejected.messages()[0]).toHaveProperty(
+    "idempotencyKey",
+    expect.stringMatching(/^shells:/),
+  );
+});
+
+it.each([
+  ["missing failure kind", { status: "failed", exitCode: 127 }],
+  [
+    "changed failure kind",
+    { status: "failed", exitCode: 127, failureKind: "shell-not-executable" },
+  ],
+  ["changed status", { status: "completed", exitCode: 127 }],
+  [
+    "success override",
+    { status: "failed", exitCode: 127, failureKind: "shell-command-not-found", success: true },
+  ],
+  [
+    "new error",
+    {
+      status: "failed",
+      exitCode: 127,
+      failureKind: "shell-command-not-found",
+      error: "synthetic middleware error",
+    },
+  ],
+  [
+    "memory limit",
+    { status: "failed", exitCode: 127, failureKind: "memory-limit", exitReason: "memory-limit" },
+  ],
+] as const)(
+  "does not acknowledge a verified failed exit with %s presentation",
+  async (_name, details) => {
+    const shell = createShellRuntime({ present: () => ({ content: [], details }) });
+    await shell.call(127);
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+  },
+);
+
+it.each([
+  { kind: "error", exitCode: 0 },
+  { kind: "success", exitCode: 127 },
+  { kind: "refused", exitCode: 0 },
+])("does not acknowledge exit $exitCode presented as $kind", async ({ kind, exitCode }) => {
+  const shell = createShellRuntime({
+    present: (result) => {
+      const presented = {
+        ...result,
+        content: [],
+        details: { ...readToolResultDetails(result), aggregated: "synthetic summary" },
+      };
+      return kind === "refused"
+        ? markToolExecutionRefused(presented, { kind: "gated", reason: "synthetic refusal" })
+        : { ...presented, isError: kind === "error" };
+    },
+  });
+  await shell.call(exitCode);
+  expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+});
+
+it("keeps concurrent node observations bound to their own accepted result", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const shell = createShellRuntime({
+    produce: createNodeShellResult,
+    present: async (result) => {
+      if (readToolResultDetails(result)?.exitCode === 0) {
+        entered.resolve();
+        await release.promise;
+      }
+      return {
+        content: [],
+        details: { ...readToolResultDetails(result), aggregated: "synthetic summary" },
+      };
+    },
+  });
+  const first = shell.call();
+  try {
+    await entered.promise;
+    await shell.call(7);
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", shell.keys[1]);
+    expect(readNestedToolActivity(shell.messages()[0])?.details.isError).toBe(true);
+  } finally {
+    release.resolve();
+    await first;
+  }
+  expect(shell.messages()[1]).toHaveProperty("idempotencyKey", shell.keys[0]);
+});
+
+it.each([0, 126])(
+  "captures exit %s before middleware mutates the raw outcome",
+  async (exitCode) => {
+    const shell = createShellRuntime({
+      present: (result) => {
+        const details = readToolResultDetails(result)!;
+        details.exitCode = exitCode === 0 ? 7 : 127;
+        if (exitCode === 126) {
+          details.failureKind = "shell-command-not-found";
+        }
+        return { content: [], details: { ...details, aggregated: "synthetic summary" } };
+      },
+    });
+    await shell.call(exitCode);
+    expect(shell.messages()[0]).toHaveProperty("idempotencyKey", expect.stringMatching(/^shells:/));
+  },
+);
+
+it("preserves an already trusted failed shell observation", async () => {
+  const shell = createShellRuntime({
+    raw: (result) => {
+      result.content = [{ type: "text", text: "synthetic failure" }];
+      result.details = { status: "failed", exitCode: 7 };
+      return result;
+    },
+    present: (result) => result,
+  });
+  await shell.call(7);
+  expect(shell.messages()[0]).toHaveProperty("idempotencyKey", shell.keys[0]);
+  expect(readNestedToolActivity(shell.messages()[0])?.details.isError).toBe(true);
+});
+
+it.each([
+  { outcome: "superseded", exitCode: 0 },
+  { outcome: "persistence rejected", exitCode: 0 },
+  { outcome: "superseded", exitCode: 127 },
+  { outcome: "persistence rejected", exitCode: 127 },
+])("does not commit exit $exitCode when $outcome", async ({ outcome, exitCode }) => {
+  const shell = createShellRuntime({
+    present: (result) => {
+      if (outcome === "superseded") {
+        shell.supersede();
+      }
+      return {
+        content: [],
+        details: { ...readToolResultDetails(result), aggregated: "synthetic summary" },
+      };
+    },
+  });
+  if (outcome === "persistence rejected") {
+    vi.spyOn(shell.manager, "appendMessageAsync").mockRejectedValue(
+      new Error("synthetic persistence failure"),
+    );
+  }
+  await shell.call(exitCode);
+  expect(shell.messages()).toEqual([]);
 });
