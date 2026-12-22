@@ -595,7 +595,11 @@ export class TwilioProvider implements VoiceCallProvider {
   ${gather}
 </Response>`;
 
-    await this.updateLiveCallTwiml(input.providerCallId, twiml, "playTts");
+    if (input.respondWithTwiml) {
+      input.respondWithTwiml(twiml);
+    } else {
+      await this.updateLiveCallTwiml(input.providerCallId, twiml, "playTts");
+    }
   }
 
   async sendDtmf(input: SendDtmfInput): Promise<void> {
@@ -697,7 +701,11 @@ export class TwilioProvider implements VoiceCallProvider {
   ${buildSpeechGather(this.requireCallWebhookUrl(input.providerCallId), input.language, input.turnToken)}
 </Response>`;
 
-    await this.updateLiveCallTwiml(input.providerCallId, twiml, "startListening");
+    if (input.respondWithTwiml) {
+      input.respondWithTwiml(twiml);
+    } else {
+      await this.updateLiveCallTwiml(input.providerCallId, twiml, "startListening");
+    }
   }
 
   private requireCallWebhookUrl(providerCallId: string): string {

@@ -1,6 +1,5 @@
-import { createHmac } from "node:crypto";
-import { IncomingMessage, ServerResponse } from "node:http";
-import { Socket } from "node:net";
+import { createHmac, randomUUID } from "node:crypto";
+import { request } from "node:http";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { normalizeVoiceCallConfig } from "./config.js";
@@ -19,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   api: vi.fn<(request: CarrierRequest) => Promise<unknown>>(),
   generate: vi.fn(),
 }));
-// mock-isolation: Replace external carrier HTTP and model inference. Signature
+// mock-isolation: Replace external carrier HTTP and model inference; retain the HTTP server, signature verification, admission, manager, storage, and TwiML generation.
 
 vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./providers/shared/guarded-json-api.js")>()),
@@ -31,7 +30,7 @@ vi.mock("./response-generator.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
-  mocks.api.mockReset().mockResolvedValue({ sid: "CA-fallback", status: "queued" });
+  mocks.api.mockReset();
   mocks.generate.mockReset().mockResolvedValue({ text: "I can hear you.", deliveredEarly: false });
   vi.stubGlobal(
     "fetch",
@@ -46,16 +45,20 @@ beforeEach(() => {
 });
 
 async function fixture(direction: "inbound" | "outbound" = "outbound") {
+  const providerCallId = `CA-${randomUUID()}`;
+  mocks.api.mockResolvedValue({ sid: providerCallId, status: "queued" });
   const publicUrl = "https://voice.example.test/voice/webhook";
   const authToken = "synthetic-twilio-test-token";
   const config = normalizeVoiceCallConfig({
     enabled: true,
     provider: "twilio",
     fromNumber: "+15550000000",
-    inboundPolicy: "open",
+    inboundPolicy: "allowlist",
+    allowFrom: ["+15550000001"],
     inboundGreeting: "Hello & welcome.",
     streaming: { enabled: false },
   });
+  config.serve.port = 0;
   const manager = registerTestManagerCleanup(
     new CallManager(
       config,
@@ -97,34 +100,58 @@ async function fixture(direction: "inbound" | "outbound" = "outbound") {
     expect(started.success).toBe(true);
     url += `?callId=${started.callId}`;
   }
-  const post = async (target: string, fields: Record<string, string> = {}, signature?: string) => {
+  const localUrl = new URL(await server.start());
+  const post = async (
+    target: string,
+    fields: Record<string, string | undefined> = {},
+    signature?: string,
+    headers?: Record<string, string>,
+  ) => {
     const body = new URLSearchParams({
-      CallSid: "CA-fallback",
+      CallSid: providerCallId,
       Direction: direction === "outbound" ? "outbound-api" : "inbound",
       CallStatus: "in-progress",
       From: "+15550000001",
       To: "+15550000000",
-      ...fields,
     });
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined) {
+        body.delete(key);
+      } else {
+        body.set(key, value);
+      }
+    }
     let material = target;
     for (const [key, value] of [...body].toSorted(([a], [b]) => a.localeCompare(b))) {
       material += key + value;
     }
-    const req = new IncomingMessage(new Socket());
-    req.method = "POST";
-    req.url = new URL(target).pathname + new URL(target).search;
-    req.headers = {
-      host: "voice.example.test",
-      "content-type": "application/x-www-form-urlencoded",
-      "x-twilio-signature":
-        signature ?? createHmac("sha1", authToken).update(material).digest("base64"),
-    };
-    req.push(body.toString());
-    req.push(null);
-    const res = new ServerResponse(req);
-    const end = vi.spyOn(res, "end").mockReturnValue(res);
-    await server["handleRequest"](req, res, config.serve.path);
-    return { status: res.statusCode, body: String(end.mock.calls[0]?.[0]) };
+    const destination = new URL(new URL(target).pathname + new URL(target).search, localUrl);
+    return await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request(
+        destination,
+        {
+          method: "POST",
+          headers: {
+            ...headers,
+            host: "voice.example.test",
+            "content-type": "application/x-www-form-urlencoded",
+            "x-twilio-signature":
+              signature ?? createHmac("sha1", authToken).update(material).digest("base64"),
+          },
+        },
+        (res) => {
+          let response = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => {
+            response += chunk;
+          });
+          res.on("end", () => resolve({ status: res.statusCode!, body: response }));
+          res.on("error", reject);
+        },
+      );
+      req.on("error", reject);
+      req.end(body.toString());
+    });
   };
   const updates = () =>
     mocks.api.mock.calls.flatMap(([input]) => {
@@ -154,6 +181,70 @@ function listening(xml: string) {
     action: String(action).replaceAll("&amp;", "&"),
   };
 }
+
+it.each(["ringing", undefined])(
+  "greets an admitted native inbound %s webhook once before collecting speech",
+  async (status) => {
+    const f = await fixture("inbound");
+    const admission = vi.spyOn(f.manager, "processEvent");
+    const greeting = vi.spyOn(f.manager, "speakInitialMessage");
+    const response = await f.post(f.url, { CallStatus: status });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatch(/<Say[^>]*>Hello &amp; welcome\.<\/Say>\s*<Gather/);
+    const { action } = listening(response.body);
+    expect(f.updates()).toEqual([]);
+    const call = f.manager.getActiveCalls()[0]!;
+    expect(call.state).toBe("listening");
+    expect(call.metadata).not.toHaveProperty("initialMessage");
+    const replay = await f.post(f.url, { CallStatus: status }, undefined, {
+      "I-Twilio-Idempotency-Token": "synthetic-read-timeout-retry",
+    });
+    expect(replay).toEqual(response);
+    expect(admission).toHaveBeenCalledOnce();
+    expect(greeting).toHaveBeenCalledOnce();
+    const retry = await f.post(f.url, { CallStatus: status, RetryCount: "1" });
+    expect(retry.status).toBe(200);
+    listening(retry.body);
+    expect(retry.body).not.toContain("<Say");
+    expect((await f.post(`${f.url}?type=status`)).body).not.toContain("<Say");
+    await f.answer();
+    expect(f.updates()).toEqual([]);
+    expect(call.transcript.map(({ text }) => text)).toEqual(["Hello & welcome."]);
+    expect((await f.post(action, { SpeechResult: "Can you hear me?" })).status).toBe(200);
+    await f.released.promise;
+    expect(f.updates()).toHaveLength(1);
+    expect(f.updates()[0]).toMatch(/<Say[^>]*>I can hear you\.<\/Say>\s*<Gather/);
+    listening(f.updates()[0]!);
+    expect(call.transcript.map(({ speaker, text }) => ({ speaker, text }))).toEqual([
+      { speaker: "bot", text: "Hello & welcome." },
+      { speaker: "user", text: "Can you hear me?" },
+      { speaker: "bot", text: "I can hear you." },
+    ]);
+  },
+);
+
+it("does not greet native inbound calls before verification and caller admission", async () => {
+  const f = await fixture("inbound");
+  expect(await f.post(f.url, { CallStatus: "ringing" }, "invalid")).toEqual({
+    status: 401,
+    body: "Unauthorized",
+  });
+  const denied = await f.post(f.url, { CallStatus: "ringing", From: "+15550000002" });
+  expect(denied.status).toBe(200);
+  expect(denied.body).not.toMatch(/<Say|<Gather/);
+  expect(f.manager.getActiveCalls()).toEqual([]);
+  expect(f.updates()).toEqual([]);
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it("does not start native speech from a ringing status callback", async () => {
+  const f = await fixture("inbound");
+  const response = await f.post(`${f.url}?type=status`, { CallStatus: "ringing" });
+  expect(response.status).toBe(200);
+  expect(response.body).not.toMatch(/<Say|<Gather/);
+  expect(f.manager.getActiveCalls()[0]?.transcript).toEqual([]);
+  expect(f.updates()).toEqual([]);
+});
 
 it.each(["inbound", "outbound"] as const)(
   "does not replace the %s greeting Say with a second live update",

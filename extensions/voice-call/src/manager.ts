@@ -471,9 +471,12 @@ export class CallManager {
     return this.runOperation(() => sendDtmfWithContext(this.getContext(), callId, digits));
   }
 
-  async speakInitialMessage(providerCallId: string): Promise<void> {
+  async speakInitialMessage(
+    providerCallId: string,
+    respondWithTwiml?: (twiml: string) => void,
+  ): Promise<void> {
     return this.runOperation(() =>
-      speakInitialMessageWithContext(this.getContext(), providerCallId),
+      speakInitialMessageWithContext(this.getContext(), providerCallId, respondWithTwiml),
     );
   }
 
