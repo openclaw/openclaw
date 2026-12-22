@@ -141,6 +141,12 @@ export async function runWithGatewayRequestEnvelope<T>(
     }
     const params = options.requestParams;
     if (
+      method === "openclawId.formerPeople" &&
+      !(params && typeof params === "object" && "dismiss" in params && params.dismiss === true)
+    ) {
+      return undefined;
+    }
+    if (
       params &&
       typeof params === "object" &&
       "action" in params &&

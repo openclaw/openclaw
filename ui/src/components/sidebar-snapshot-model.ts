@@ -162,19 +162,14 @@ export function snapshotSections(
   };
 }
 
-export function restoreSnapshotSession(
-  row: SidebarSnapshotSession,
-  selected: string,
-): SidebarRecentSession {
+export function restoreSnapshotSession(row: SidebarSnapshotSession): SidebarRecentSession {
   const state = row.state;
-  const children = row.children.map((child) => restoreSnapshotSession(child, selected));
+  const children = row.children.map(restoreSnapshotSession);
   return {
     ...row,
     ...state,
     snapshot: state ?? {},
     renameValue: row.label,
-    active: row.key === selected,
-    visuallyActive: row.key === selected,
     hasActiveRun: false,
     modelSelectionLocked: true,
     pinnable: false,
@@ -198,9 +193,6 @@ export function restoreSnapshotSession(
     childLoadParentKeys: row.childLoadParentKeys ?? [],
     children,
     loadingChildren: false,
-    containsActiveDescendant: children.some(
-      (child) => child.visuallyActive || child.containsActiveDescendant,
-    ),
     runningChildCount: state?.runningChildCount ?? 0,
   };
 }

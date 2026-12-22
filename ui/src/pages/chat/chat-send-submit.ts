@@ -41,7 +41,11 @@ import {
   currentChatGoalSession,
   replaceExistingChatGoal,
 } from "./chat-goals.ts";
-import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
+import {
+  getChatRefreshSendTarget,
+  isInitialChatHistoryUnavailable,
+  setChatError,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
@@ -144,9 +148,11 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
-  );
+  const draftAttachments = fromComposer ? host.chatAttachments : opts.attachmentsOverride;
+  const attachmentsToSend =
+    !intent && !widgetPrompt && isChatStopCommand(rawMessage)
+      ? []
+      : snapshotChatAttachments(draftAttachments ?? []);
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -595,6 +601,10 @@ export async function handleSendChat(
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
     const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
+    const refreshTarget =
+      !connectionBound && !recoveryRunId && !applyRunPolicy
+        ? getChatRefreshSendTarget(host)
+        : undefined;
     const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : inlineEdit
@@ -636,6 +646,7 @@ export async function handleSendChat(
       refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
       sendRunId,
+      ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),
       ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
@@ -744,6 +755,7 @@ export async function handleSendChat(
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
+    host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     let sendResult: Awaited<ReturnType<typeof withChatSubmitHandoff>>;
     try {
@@ -762,6 +774,8 @@ export async function handleSendChat(
         (deliveryItem) =>
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
+            userInitiated: true,
+            refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
             ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),

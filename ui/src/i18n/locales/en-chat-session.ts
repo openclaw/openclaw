@@ -93,6 +93,7 @@ const enChatSession = {
     sessionHeader: {
       sideChat: "Side chat",
       people: "People",
+      participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
       mentionsTruncated: "Some people are not included. Type @ in the composer to search.",
       mention: "Mention",
@@ -215,7 +216,6 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steering: "Steering…",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },

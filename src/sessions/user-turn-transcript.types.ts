@@ -212,7 +212,7 @@ export type UserTurnTranscriptRecorder = {
   setAdmissionHandler?: (
     handler: (admission: UserTurnTranscriptAdmissionReceipt) => void | Promise<void>,
   ) => void;
-  markSentToProvider?: () => void;
+  markSentToProvider?: (assertCurrent?: () => void) => void;
   markRuntimePersistencePending: (pending: Promise<void>) => void;
   markRuntimePersisted: (
     message?: PersistedUserTurnMessage,

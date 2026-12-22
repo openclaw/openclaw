@@ -186,6 +186,7 @@ export class CodexToolProgressProjection {
     callId: string;
     tool: string;
     asyncStarted?: boolean;
+    terminate?: boolean;
     terminalResolution?: ReturnType<NonNullable<CodexRunAttemptParams["observeToolTerminal"]>>;
     success: boolean;
     terminalType?: "blocked" | "completed" | "error";
@@ -200,6 +201,7 @@ export class CodexToolProgressProjection {
       toolName: existing?.toolName ?? params.tool,
       ...(existing?.meta ? { meta: existing.meta } : {}),
       ...(params.asyncStarted === true ? { asyncStarted: true } : {}),
+      ...(params.terminate === true && params.success ? { terminate: true } : {}),
       isError: !params.success,
     });
     if (params.terminalResolution) {
@@ -419,6 +421,7 @@ export class CodexToolProgressProjection {
       toolName,
       ...(meta ? { meta } : {}),
       ...(existing?.asyncStarted ? { asyncStarted: true } : {}),
+      ...(existing?.terminate ? { terminate: true } : {}),
       ...(isError === undefined ? {} : { isError }),
     });
   }

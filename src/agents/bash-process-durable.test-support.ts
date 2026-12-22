@@ -618,15 +618,18 @@ void it("reports a restored follow-up exit without calling a polled result unrea
   });
 });
 
-void it("keeps a running durable process removed across restart", async () => {
+void it("keeps a stopped and cleared durable process gone across restart", async () => {
   await scenario(async (state) => {
     await initializeDurableProcesses();
     const { id } = await launch(state, false);
     const session = getSession(id)!;
     const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-    const removed = await tool.execute("remove", { action: "remove", sessionId: id });
-    assert.partialDeepStrictEqual(removed.details, { cancellationRequested: true });
+    const stopped = await tool.execute("kill", { action: "kill", sessionId: id });
+    assert.partialDeepStrictEqual(stopped.details, { cancellationRequested: true });
     await waitForExecSession(session);
+    const cleared = await tool.execute("clear", { action: "clear", sessionId: id });
+    assert.deepEqual(cleared.details, { status: "completed" });
+    await session.durable!.finalize();
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     await initializeDurableProcesses();
@@ -799,15 +802,17 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         return getSession(result.details.sessionId!)!;
       };
       const store = createDurableProcessStore();
-      const stop = async (session: ProcessSession, action: "kill" | "remove") => {
-        const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-        const result = await tool.execute(action, { action, sessionId: session.id });
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const stop = async (session: ProcessSession) => {
+        const result = await tool.execute("kill", { action: "kill", sessionId: session.id });
         assert.partialDeepStrictEqual(result.details, { cancellationRequested: true });
         await waitForExecSession(session);
       };
       await initializeDurableProcesses();
       await waitForExecSession(await ordinary("sleep 0.2; printf finished"));
-      await stop(await ordinary("sleep 30"), "remove");
+      const cleared = await ordinary("sleep 30");
+      await stop(cleared);
+      await tool.execute("clear", { action: "clear", sessionId: cleared.id });
       const crashed = await ordinary("sleep 30");
       await delay(5);
       const stopped = await ordinary("sleep 30");
@@ -839,8 +844,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       const sandboxed = unobserved("sandboxed-waiter", sessionKey, "sandbox-container");
       unobserved("incognito-waiter", "agent:main:dashboard:incognito-waiter");
       setExitWakeRecorder(undefined);
-      await stop(crashed, "kill");
-      await stop(stopped, "kill");
+      await stop(crashed);
+      await stop(stopped);
       await disposeDurableProcesses();
       assert.partialDeepStrictEqual(
         (await store.list()).toSorted((a, b) => a.startedAt - b.startedAt),

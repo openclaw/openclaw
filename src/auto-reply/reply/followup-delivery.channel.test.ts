@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
@@ -10,6 +11,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
@@ -687,6 +689,48 @@ describe("follow-up delivery channel boundary", () => {
       }),
     ).toEqual([]);
   });
+
+  it.each([
+    ["direct", "discord", "operator.read", " [View logs](<https://gateway.example/logs>)"],
+    ["group", "discord", "operator.admin", ""],
+    ["direct", "slack", "operator.admin", ""],
+    ["direct", "discord", "operator.sessions.read", ""],
+  ] as const)(
+    "uses the queued %s %s reader's %s access at delivery",
+    async (chatType, source, scope, action) => {
+      channelState.outcomes = ["delivered"];
+      const turn = createTurn(source, "discord");
+      turn.config.gateway = { publicOrigin: "https://gateway.example" };
+      turn.queued.originatingChatType = chatType;
+      turn.queued.originatingTo = "123";
+      turn.queued.operatorAuthority = createTestOperatorAuthority({
+        profileId: "queued",
+        canonicalIdentity: { profileId: "queued" },
+        scopes: [scope],
+        channelRecoverySource: { reference: { version: 1, id: "source" } },
+      });
+      const payload = buildTerminalAgentRunFailureReplyPayload({
+        replyExpectation: "required",
+        visibleReplyDelivered: false,
+      });
+      const decision = await resolveFollowupDeliveryDecision({
+        turn,
+        execution: { runId: "run-1", outcome: { kind: "rejected", payload } },
+      });
+      await deliverFollowupDecision({
+        turn,
+        decision,
+        defaults: createDefaults(vi.fn(async () => {})),
+        runId: "run-1",
+        runFollowup: vi.fn(async () => {}),
+      });
+      expect(channelState.deliver).toHaveBeenCalledOnce();
+      expect(channelState.deliver.mock.calls[0]?.[0]).toMatchObject({
+        channel: "discord",
+        payloads: [{ text: "OpenClaw couldn’t finish this reply." + action }],
+      });
+    },
+  );
 
   it("renders post-compaction model failures after queued payload selection", async () => {
     const decision = await resolveFollowupDeliveryDecision({

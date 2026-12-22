@@ -100,7 +100,7 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
-  it.each([false, true])("keeps history on queued opener read (failed=%s)", async (failed) => {
+  it.each(["edit", "failure", "delete"])("keeps history on queued opener %s", async (action) => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
     let rowsAtClose: number | undefined;
@@ -127,7 +127,10 @@ describe("executeFollowupTurn", () => {
         body: "Port 3000",
         label: "Port 3000",
         read: async () => {
-          if (failed) {
+          if (action === "delete") {
+            return { body: null, label: "Slack thread #room" };
+          }
+          if (action === "failure") {
             throw new Error("opener unavailable");
           }
           return { body: "Port 4000", label: "Port 4000" };
@@ -185,11 +188,17 @@ describe("executeFollowupTurn", () => {
       expect(rowsAtClose).toBe(0);
       const context = input.currentInboundContext;
       expect(context?.text).toMatch(/Earlier note[\s\S]+Friday\nDock 3[\s\S]+Late notice/);
+      const failed = action === "failure";
       const expected = failed ? "Port 3000" : "Port 4000";
       for (const view of [context?.text, context?.fragments?.map((f) => f.text).join("\n")]) {
         expect(view).toContain("Earlier note");
-        expect(view).toContain(formatThreadStarterNote(expected));
-        expect(view).toContain(`"thread_label":"${expected}"`);
+        if (action === "delete") {
+          expect(view).not.toContain("[Thread starter");
+          expect(view).toContain('"thread_label":"Slack thread #room"');
+        } else {
+          expect(view).toContain(formatThreadStarterNote(expected));
+          expect(view).toContain(`"thread_label":"${expected}"`);
+        }
         expect(view).not.toContain(failed ? "Port 4000" : "Port 3000");
       }
       expect(context?.text).not.toContain("Retired goal");

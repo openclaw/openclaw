@@ -187,6 +187,7 @@ function* createMessageToolSteps(
         scheduledAccountScope: resolveMessageToolScheduledAccountScope(
           options?.scheduledToolPolicy,
           sessionEntry,
+          turnAuthority.scheduledDiscordRead,
         ),
         sessionKey: options?.agentSessionKey,
         sessionId: options?.sessionId,
