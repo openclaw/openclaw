@@ -10,6 +10,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { automaticallyCleanUpdateRecovery } from "../cli/update-cli/automatic-cleanup.js";
 import { prepareUpdateCommandTerminalResult } from "../cli/update-cli/update-command-terminal.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { finalizeRestartUpdateRun } from "../gateway/server-restart-update-run.js";
 import { cleanupGatewayUpdateRecovery } from "../gateway/update-automatic-cleanup.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
@@ -40,6 +41,7 @@ import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import * as updateRunWrites from "../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
@@ -48,7 +50,10 @@ import {
 } from "./doctor-migration-backup-artifacts.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
-import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
+import {
+  runPublicSessionSqlite,
+  useDoctorSessionSqliteTestFixture,
+} from "./doctor-session-sqlite.test-support.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 import { cleanupCompletedUpdateRecovery } from "./update-automatic-cleanup.js";
 import {
@@ -937,5 +942,38 @@ it.each([false, true])(
         (step) => step.detail === "An earlier cleanup warning was resolved by a later cleanup.",
       ),
     ).toBe(true);
+  },
+);
+
+it.each(["automatic", "explicit"])(
+  "keeps imported chats that a rollback removed from the database: %s cleanup",
+  async (mode) => {
+    const fixture = await recoveryFixture();
+    const originals = originalBytes(fixture);
+    await closeOpenClawAgentDatabasesAsync();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
+    }
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: "agent:main:main", env },
+      { sessionId: "chat-after-rollback", updatedAt: now },
+    );
+    await closeOpenClawAgentDatabasesAsync();
+
+    if (mode === "automatic") {
+      const { runId } = capturedRun(now);
+      verifyHealthy(runId);
+      await complete(runId, now + 1);
+    } else {
+      const item = (await cleanUp())(fixture.archivePath);
+      expect(item).toMatchObject({ outcome: "protected", reason: "chats-not-in-database" });
+      expect(item?.detail).toContain("openclaw doctor --session-sqlite restore");
+    }
+
+    expectOriginals(originals);
+    await closeOpenClawStateDatabaseAsync();
+    const restored = await runPublicSessionSqlite(fixture.store, "restore");
+    expect(restored.exitCode, JSON.stringify(restored.report.targets)).toBe(0);
+    expect(fs.existsSync(fixture.store.transcriptPath)).toBe(true);
   },
 );
