@@ -17,6 +17,7 @@ import {
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
+import { preparedShellIdentity } from "../infra/exec-approvals-allowlist.js";
 import {
   type ExecApprovalsFile,
   type ExecAllowlistEntry,
@@ -520,6 +521,13 @@ export async function analyzeNodeApprovalRequirement(params: {
     preparedShellPayload === params.request.command &&
     transport.length === params.prepared.argv.length &&
     transport.every((arg, index) => arg === params.prepared.argv[index]);
+  const hostCoverage = params.prepared.allowAlwaysCoverage;
+  const only =
+    autoReviewBindingEval.segments.length === 1 ? autoReviewBindingEval.segments[0] : undefined;
+  const shellIdentity =
+    only && hostCoverage?.complete
+      ? preparedShellIdentity(only, hostCoverage.patterns, approvalCwd, params.target.platform)
+      : undefined;
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
@@ -734,7 +742,13 @@ export async function analyzeNodeApprovalRequirement(params: {
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
-      preparedCoverage: params.prepared.allowAlwaysCoverage,
+      preparedCoverage:
+        shellIdentity && hostCoverage
+          ? {
+              complete: true,
+              patterns: hostCoverage.patterns.filter((entry) => entry !== shellIdentity),
+            }
+          : hostCoverage,
     }),
     autoReviewArgv,
   };

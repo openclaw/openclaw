@@ -21,7 +21,12 @@ import {
   POSIX_SHELLS_WITH_PLUS_OPTIONS,
 } from "./shell-wrapper-resolution.js";
 
-const POSIX_SHELL_CODE_LOADING_OPTIONS = new Set(["--init-file", "--rcfile", "--startup-script"]);
+const POSIX_SHELL_CODE_LOADING_OPTIONS = new Set([
+  "--init-file",
+  "--rcfile",
+  "--startup-file",
+  "--startup-script",
+]);
 
 function normalizeOptionFlag(token: string): string {
   return normalizeLowercaseStringOrEmpty(parseInlineOptionToken(token).name);

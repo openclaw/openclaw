@@ -366,7 +366,7 @@ function isCommandTextBoundInterpreterInvocation(argv: string[], executable: str
   return Boolean(detectInlineEvalArgv(argv));
 }
 
-export function isPythonNonFileCommand(argv: string[]): boolean {
+function isPythonNonFileCommand(argv: string[]): boolean {
   if (!/^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u.test(normalizeExecutableToken(argv[0] ?? ""))) {
     return false;
   }
@@ -425,7 +425,7 @@ async function resolveMutableFileOperand(
   cwd: string | undefined,
   env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text" | "startup"> {
+): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text" | "startup" | "unknown-option"> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -498,13 +498,13 @@ async function resolveMutableFileOperand(
     if (file?.hasStartup) {
       return "startup";
     }
-    const entry = powerShell ? (file?.argvIndex ?? null) : resolveNodeEntry(unwrapped.argv);
-    if (typeof entry !== "number") {
+    const entry = powerShell ? file : resolveNodeEntry(unwrapped.argv);
+    if (!entry || typeof entry === "string") {
       return entry;
     }
     return {
-      argvIndex: unwrapped.baseIndex + entry,
-      filePath: resolveExecFilePath(unwrapped.argv[entry] ?? "", cwd, "lexical"),
+      argvIndex: unwrapped.baseIndex + entry.argvIndex,
+      filePath: resolveExecFilePath(unwrapped.argv[entry.argvIndex] ?? "", cwd, "lexical"),
     };
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
@@ -766,6 +766,7 @@ export type SystemRunBindingFailure = {
   ok: false;
   message: string;
   reason?: "unsupported-command-shape";
+  requiresReview?: true;
 };
 
 export const UNBOUND_INTERPRETER = {
@@ -782,7 +783,7 @@ export const PROGRAM_SEARCH_DENIED = {
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   firstExpansion?: number;
-  allowCommandTextBinding?: boolean;
+  allowCommandTextBinding?: boolean | "login";
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -868,11 +869,27 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
+  if (params.allowCommandTextBinding === "login") {
+    const plan = resolveExecWrapperTrustPlan(params.argv);
+    if (plan.dispatchChain && isPythonNonFileCommand(plan.argv)) {
+      return { ok: true, argvIndex: null };
+    }
+  }
   const operand = await resolveMutableFileOperand(params.argv, params.cwd, params.env, unwrapped);
+  if (operand === "unknown-option") {
+    return {
+      ok: false,
+      requiresReview: true,
+      reason: "unsupported-command-shape",
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot safely identify the Node script. Retry with node and the script path without unknown options.",
+    };
+  }
   if (operand === "startup") {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup files",
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup files for PowerShell. Profiles or additional startup files may run. If only the script is needed, retry with pwsh -NoProfile -File ./job.ps1 without configuration or settings switches.",
     };
   }
   if (operand === "unsupported-forwarding") {
@@ -923,6 +940,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   ) {
     return {
       ok: false,
+      ...(isNodeInterpreter(executable) ? { requiresReview: true } : {}),
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }

@@ -113,6 +113,12 @@ const NODE_STARTUP_OPTIONS = new Set([
   "--tsconfig",
 ]);
 const NODE_VALUE_OPTIONS = new Set([
+  "--cpu-prof-dir",
+  "--cpu-prof-interval",
+  "--heap-prof-dir",
+  "--heap-prof-name",
+  "--heap-prof-interval",
+  "--diagnostic-dir",
   "--input-type",
   "--unhandled-rejections",
   "--stack-trace-limit",
@@ -124,8 +130,11 @@ const NODE_VALUE_OPTIONS = new Set([
   "--trace-event-file-pattern",
 ]);
 const NODE_SCRIPT_FLAGS = new Set([
-  "--check",
-  "-c",
+  "--cpu-prof",
+  "--heap-prof",
+  "--trace-gc",
+  "--trace-gc-nvp",
+  "--trace-gc-verbose",
   "--enable-source-maps",
   "--pending-deprecation",
   "--no-deprecation",
@@ -138,20 +147,27 @@ const NODE_SCRIPT_FLAGS = new Set([
   "--use-strict",
 ]);
 
-export function resolveNodeEntry(argv: string[]): number | "command-text" | null {
+export function resolveNodeEntry(
+  argv: string[],
+): { argvIndex: number; check: boolean } | "command-text" | "unknown-option" | null {
   let text = false;
+  let check = false;
   for (let i = 1; i < argv.length; i++) {
     const token = argv[i] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       if (text) {
         return "command-text";
       }
-      return token === "--" ? i + 1 : i;
+      return { argvIndex: token === "--" ? i + 1 : i, check };
     }
     const parsed = parseInlineOptionToken(token);
     const option = parsed.name.replaceAll("_", "-");
     if (["--version", "-v", "--help", "-h"].includes(option)) {
       text = true;
+      continue;
+    }
+    if (option === "-c" || option === "--check") {
+      check = true;
       continue;
     }
     const kind = runtimeOptionKind(option, false);
@@ -164,7 +180,7 @@ export function resolveNodeEntry(argv: string[]): number | "command-text" | null
       if (kind === "flag" || NODE_SCRIPT_FLAGS.has(option)) {
         continue;
       }
-      return null;
+      return token === "-" ? null : "unknown-option";
     }
     if (!parsed.hasInlineValue) {
       const value = argv[++i];

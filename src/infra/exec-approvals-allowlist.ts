@@ -38,6 +38,7 @@ import {
 } from "./exec-approvals-analysis.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
+  canDelegatePosixShell,
   canUseReusableWrapperPayloadCandidates,
   effectiveExpansionIndex,
   isPathScopedExecutableToken,
@@ -45,6 +46,7 @@ import {
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
 import {
+  isCwdBoundHashedArgPattern,
   isInstalledGitShell,
   isPosixScriptShell,
   isShellApplet,
@@ -63,6 +65,7 @@ import { isTrustedSafeBinPath } from "./exec-safe-bin-trust.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 import {
   extractBindableShellWrapperInlineCommand,
+  hasPosixShellStartupBeforeInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
   isShellWrapperExecutable,
   normalizeExecutableToken,
@@ -474,6 +477,21 @@ function remoteTrustPath(
   return target;
 }
 
+export function preparedShellIdentity(
+  segment: ExecCommandSegment,
+  patterns: readonly AllowAlwaysPattern[] | undefined,
+  cwd: string | undefined,
+  platform?: string | null,
+) {
+  if (!cwd || patterns?.length !== 2 || !isShellWrapperSegment(segment)) {
+    return undefined;
+  }
+  const argPattern = buildCwdBoundHashedArgPattern(segment.argv, cwd, platform);
+  return patterns.find(
+    (entry) => entry.argPattern === argPattern && canDelegatePosixShell(segment, entry.pattern),
+  );
+}
+
 async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
   requireArguments?: boolean;
@@ -548,15 +566,28 @@ async function resolveSegmentAllowlistMatch(params: {
   const invocationRules = params.requireArguments
     ? params.context.allowlist.filter((entry) => entry.argPattern?.trim())
     : params.context.allowlist;
-  let executableMatch = carrier
-    ? null
-    : matchAllowlist(
-        invocationRules,
-        candidateResolution,
-        effectiveArgv,
-        params.context.platform,
-        params.context.cwd,
-      );
+  let executableMatch = matchAllowlist(
+    invocationRules,
+    candidateResolution,
+    effectiveArgv,
+    params.context.platform,
+    params.context.cwd,
+  );
+  if (carrier && executableMatch) {
+    const target = resolveShellPositionalTarget(
+      effectiveArgv,
+      resolvePosixInlineCommand(effectiveArgv),
+      carrier,
+    );
+    if (
+      !target ||
+      target === "unstable" ||
+      !effectiveArgv[target.argvIndex]?.trim() ||
+      !isCwdBoundHashedArgPattern(executableMatch.argPattern)
+    ) {
+      executableMatch = null;
+    }
+  }
   const hasBoundArgPattern =
     typeof executableMatch?.argPattern === "string" && executableMatch.argPattern.trim().length > 0;
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;
@@ -566,12 +597,19 @@ async function resolveSegmentAllowlistMatch(params: {
   if (requiresBoundArgPattern && !hasBoundArgPattern && !isBareWildcardMatch) {
     executableMatch = null;
   }
-  const needsNodeTarget =
-    params.multipleCommands &&
-    params.context.remotePaths === "caller" &&
-    !params.context.preparedPatterns?.length;
+  const delegate =
+    isShellWrapperInvocation &&
+    (carrier || inlineCommand === null) &&
+    (remote
+      ? preparedShellIdentity(
+          allowlistSegment,
+          params.context.preparedPatterns,
+          params.context.cwd,
+          params.context.platform,
+        )
+      : canDelegatePosixShell(allowlistSegment));
   const shellPositionalArgvCandidate =
-    carrier && !needsNodeTarget
+    carrier && delegate
       ? await resolveShellWrapperPositionalArgvCandidate({
           carrier,
           segment: allowlistSegment,
@@ -620,7 +658,7 @@ async function resolveSegmentAllowlistMatch(params: {
     : null;
   const primary = executableMatch ?? shellPositionalArgvMatch;
   const script =
-    !primary && (powerShellFileScriptArgv || inlineCommand === null)
+    !primary && (powerShellFileScriptArgv || (inlineCommand === null && delegate))
       ? await resolveShellScriptCandidate(
           allowlistSegment,
           params.context,
@@ -1411,6 +1449,12 @@ async function collectAllowAlwaysPatterns(
     segment,
     cwd: params.cwd,
   });
+  if (
+    POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(segment.argv[0] ?? "")) &&
+    !canDelegatePosixShell(segment)
+  ) {
+    return;
+  }
   const inlineCommand = powerShellFileScriptArgv ? null : trustPlan.shellInlineCommand;
   if (inlineCommand && isOpaquePosixShellWrapperSegment(segment)) {
     return;

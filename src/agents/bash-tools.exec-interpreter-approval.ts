@@ -45,5 +45,5 @@ export async function opaqueProgramAsk(
     cwd: params.workdir,
     env: params.env,
   });
-  return binding.ok;
+  return binding.ok || binding.requiresReview === true;
 }

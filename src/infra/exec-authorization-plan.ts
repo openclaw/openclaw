@@ -25,6 +25,7 @@ import {
   shellWrapperPreludeReasons,
   stepReasons,
 } from "./exec-authorization-risks.js";
+import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
@@ -41,7 +42,7 @@ import {
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
-import { resolvePosixShellScriptOperand } from "./system-run-shell-file-operand.js";
+import { hasPosixShellCodeLoadingOption, resolvePosixShellScriptOperand } from "./system-run-shell-file-operand.js";
 
 type ExecAuthorizationDialect = "argv" | "posix-shell" | "windows-cmd" | "powershell";
 
@@ -388,6 +389,25 @@ function isShellExecutable(argv: readonly string[]): boolean {
   return POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable);
 }
 
+export function canDelegatePosixShell(
+  segment: ExecCommandSegment,
+  target = segment.resolution?.execution.resolvedRealPath,
+): boolean {
+  const shell = normalizeExecutableToken(segment.argv[0] ?? "");
+  if (
+    !target ||
+    !POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) ||
+    hasPosixShellCodeLoadingOption(segment.argv, shell)
+  ) {
+    return false;
+  }
+  const actual = path.posix.basename(target);
+  return (
+    (actual === shell || (shell === "sh" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(actual))) &&
+    (target === "/bin/" + actual || target === "/usr/bin/" + actual)
+  );
+}
+
 function canUseWrapperShellInvocation(
   segment: ExecCommandSegment,
   inspectAbsolute = false,
@@ -405,7 +425,8 @@ function canUseWrapperShellInvocation(
   }
   return (
     POSIX_PARSEABLE_SHELL_WRAPPERS.has(argv[0] ?? "") &&
-    extractBindableShellWrapperInlineCommand(argv) !== null
+    extractBindableShellWrapperInlineCommand(argv) !== null &&
+    canDelegatePosixShell(segment)
   );
 }
 
@@ -637,6 +658,16 @@ async function wrapperPayloadPlan(params: {
     transport,
     risks,
   });
+  if (params.hasAssignment) {
+    for (const { candidates } of groups) {
+      for (const candidate of candidates) {
+        candidate.allowAlways = false;
+        if (!isSafeBuiltinSegment({ segment: candidate.sourceSegment })) {
+          candidate.trustMode = "prompt-only";
+        }
+      }
+    }
+  }
   return groups.length > 0 ? groups : null;
 }
 

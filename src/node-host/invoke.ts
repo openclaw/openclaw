@@ -14,7 +14,10 @@ import {
   McpSdkCompatibilityError,
   toLegacyMcpCallToolResult,
 } from "../agents/mcp-sdk-compatibility.js";
-import { isPowerShellFileTransport } from "../infra/exec-approvals-allowlist.js";
+import {
+  isPowerShellFileTransport,
+  resolveAllowAlwaysPatternEntries,
+} from "../infra/exec-approvals-allowlist.js";
 import { DEFAULT_ASK, DEFAULT_SECURITY } from "../infra/exec-approvals-config.js";
 import {
   analyzeArgvCommand,
@@ -36,7 +39,12 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
-import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import {
+  extractShellWrapperCommand,
+  POSIX_PARSEABLE_SHELL_WRAPPERS,
+  normalizeExecutableToken,
+} from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -125,6 +133,12 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
 }) {
   const cwd = params.cwd ?? undefined;
   const shellWrapper = extractShellWrapperCommand(params.argv, params.rawCommand);
+  const context = {
+    cwd,
+    env: params.env,
+    platform: process.platform,
+    strictInlineEval: params.strictInlineEval,
+  };
   let segments: ExecCommandSegment[];
   let complete = true;
   if (shellWrapper.isWrapper && !shellWrapper.command) {
@@ -145,6 +159,37 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       return { complete: false, patterns: [] };
     }
     const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
+    const only = candidates.length === 1 ? candidates[0] : undefined;
+    if (
+      only &&
+      only.transport.kind === "direct" &&
+      only.sourceSegment.firstExpansion === undefined &&
+      (only.allowAlways || only.trustMode === "exact-command") &&
+      POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(only.sourceSegment.argv[0] ?? ""))
+    ) {
+      const patterns = await resolveAllowAlwaysPatternEntries({
+        ...context,
+        segments: [only.sourceSegment],
+      });
+      const shell = only.sourceSegment.resolution?.execution.resolvedRealPath;
+      if (patterns.length !== 1 || !shell || !cwd) {
+        return { complete: false, patterns: [] };
+      }
+      return {
+        complete: true,
+        patterns: [
+          ...patterns,
+          {
+            pattern: shell,
+            argPattern: buildCwdBoundHashedArgPattern(
+              only.sourceSegment.argv,
+              cwd,
+              process.platform,
+            ),
+          },
+        ],
+      };
+    }
     segments = candidates
       .filter((candidate) => candidate.allowAlways)
       .map((candidate) => candidate.sourceSegment);
@@ -156,13 +201,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     }
     segments = analysis.segments;
   }
-  const coverage = await resolveAllowAlwaysPatternCoverage({
-    segments,
-    cwd,
-    env: params.env,
-    platform: process.platform,
-    strictInlineEval: params.strictInlineEval,
-  });
+  const coverage = await resolveAllowAlwaysPatternCoverage({ ...context, segments });
   return { ...coverage, complete: coverage.complete && complete };
 }
 

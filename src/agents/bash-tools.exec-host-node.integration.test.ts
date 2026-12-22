@@ -918,7 +918,10 @@ it.each(["canonical", "legacy"])(
     if (!invoke) {
       throw new Error("missing node transport fixture");
     }
-    let partial = false;
+    let coverage: { complete: boolean; patterns: { pattern: string; argPattern: string }[] } = {
+      complete: false,
+      patterns: [],
+    };
     rpc.mockImplementation(async (method, options, params) => {
       if (method === "node.invoke" && params.command === "system.run.prepare") {
         return {
@@ -931,10 +934,7 @@ it.each(["canonical", "legacy"])(
                   ? params.params.rawCommand
                   : formatExecCommand(params.params.command),
             },
-            allowAlwaysCoverage: {
-              complete: false,
-              patterns: partial ? [{ pattern: "/unrelated", argPattern: "other" }] : [],
-            },
+            allowAlwaysCoverage: coverage,
             execPolicy: { security: "full", ask: "off" },
           },
         };
@@ -965,8 +965,29 @@ it.each(["canonical", "legacy"])(
         command: `true && bash -c 'exec "$0" "$@"' ${quoteCliArg(printfRealPath)} hello`,
       }),
     ).rejects.toThrow("allowlist miss");
-    partial = true;
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    const proof = {
+      pattern: printfRealPath,
+      argPattern: buildCwdBoundHashedArgPattern([printfRealPath, "hello"], cwd, process.platform),
+    };
+    coverage = { complete: false, patterns: [proof] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    coverage = { complete: true, patterns: [{ ...proof, pattern: "/unrelated" }] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    coverage = { complete: true, patterns: [proof] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
+    const shell = {
+      pattern: "/bin/sh",
+      argPattern: buildCwdBoundHashedArgPattern(
+        ["sh", "-c", '"$0" "$@"', printfRealPath, "hello"],
+        cwd,
+        process.platform,
+      ),
+    };
+    coverage = { complete: true, patterns: [proof, { ...shell, pattern: path.join(cwd, "sh") }] };
+    await expect(run(printfRealPath)).rejects.toThrow("allowlist miss");
     expect(invokeCount).toBe(0);
+    coverage = { complete: true, patterns: [proof, shell] };
     expect((await run(printfRealPath)).details).toMatchObject({
       status: "completed",
       aggregated: "hello",

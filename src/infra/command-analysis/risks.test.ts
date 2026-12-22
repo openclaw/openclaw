@@ -90,6 +90,8 @@ describe("command-analysis risks", () => {
     expectInlineEval(["bash", "-c", 'exec "$0" "$@"', "-a", "py", "python3", "-c", "pass"]);
     expectNoInlineEval(["bash", "-c", 'exec -- "$0" "$@"', "--", "python3", "-c", "pass"]);
     expectInlineEval(["command", "node", "--eval", "1"], "--eval");
+    expectInlineEval(["command", "bash", "-c", "python3 -c pass"]);
+    expect(detectInlineEvalArgv(["command", "bash", "-c", "true"])).toBeNull();
     expectInlineEval(["env", "-S", 'python3 -c "print(1)"']);
     expectInlineEval(["sh", "-lc", '$0 "$@"', ...find], "-exec");
     expectInlineEval(["sh", "-c", '$0 "$@"', "", ...find], "-exec");

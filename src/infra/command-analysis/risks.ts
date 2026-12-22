@@ -92,6 +92,7 @@ function stripLeadingEnvAssignments(argv: string[]): string[] {
 
 export function detectInlineEvalArgv(
   argv: string[] | undefined | null,
+  inspectPayload = false,
 ): InterpreterInlineEvalHit | null {
   if (!Array.isArray(argv)) {
     return null;
@@ -141,7 +142,7 @@ export function detectInlineEvalArgv(
     }
     const carrier = parseShellPositionalCarrier(inline.command);
     if (!carrier) {
-      if (shellDepth === 0) {
+      if (!inspectPayload && shellDepth === 0 && words === argv) {
         return null;
       }
       const payload = splitShellArgs(inline.command, { rejectShellSyntax: true });
@@ -221,10 +222,16 @@ export function detectInlineEvalInSegments(
 ): InterpreterInlineEvalHit | null {
   for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
+    const real = segment.resolution?.execution.resolvedRealPath;
+    const alias =
+      real &&
+      POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(real)) &&
+      !POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(effective[0] ?? ""));
     const hit =
-      detectInlineEvalArgv(effective) ??
-      detectInlineEvalArgv(segment.argv) ??
-      segment.nestedInlineEval;
+      segment.nestedInlineEval ??
+      detectInlineEvalArgv(effective, effective.length < segment.argv.length) ??
+      (alias ? detectInlineEvalArgv([real, ...effective.slice(1)], true) : null) ??
+      (effective === segment.argv ? null : detectInlineEvalArgv(segment.argv));
     if (hit) {
       return hit;
     }
@@ -246,10 +253,7 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
     }
   } else if (executable === "node") {
     const entry = resolveNodeEntry(argv);
-    return (
-      entry !== "command-text" &&
-      !argv.slice(1, entry ?? argv.length).some((arg) => arg === "-c" || arg === "--check")
-    );
+    return entry !== "command-text" && (entry === "unknown-option" || !entry?.check);
   } else {
     return false;
   }

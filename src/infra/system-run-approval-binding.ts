@@ -1,3 +1,4 @@
+import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
@@ -31,7 +32,6 @@ import {
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
   resolveMutableShellStep,
-  isPythonNonFileCommand,
   UNSTABLE_SHELL_TARGET,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
@@ -227,7 +227,7 @@ export function toSystemRunApprovalMismatchError(params: {
 
 export async function resolveMutableFileOperandSnapshot(params: {
   firstExpansion?: number;
-  allowCommandTextBinding?: boolean;
+  allowCommandTextBinding?: boolean | "login";
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -285,10 +285,13 @@ export async function resolveMutableFileOperandSnapshot(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  return await snapshotFileOperandAtPath({
+  const result = await snapshotFileOperandAtPath({
     argvIndex: target.argvIndex,
     filePath,
   });
+  return !result.ok && isNodeRuntime(unwrapSystemRunMutableFileOperandArgv(params.argv)[0] ?? "")
+    ? { ...result, requiresReview: true }
+    : result;
 }
 
 export async function revalidateApprovedMutableFileOperand(params: {
@@ -478,9 +481,6 @@ async function prepareMutableFileBindingsForArgv(params: {
       if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      if (isPythonNonFileCommand(payloadArgv)) {
-        continue;
-      }
       if (payloadArgv.length && expansions.size) {
         const payloadExpansion = expansions.values().next().value ?? Infinity;
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
@@ -511,7 +511,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,
-            allowCommandTextBinding: true,
+            allowCommandTextBinding: "login",
             expansions,
           })
         : null;

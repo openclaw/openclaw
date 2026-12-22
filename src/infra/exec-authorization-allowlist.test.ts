@@ -17,12 +17,17 @@ import {
 import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { resolveExecSafeBinRuntimePolicy } from "./exec-safe-bin-runtime-policy.js";
 
+function shellEnv(cwd?: string) {
+  return { PATH: [cwd, "/bin", "/usr/bin"].filter(Boolean).join(path.delimiter) };
+}
+
 function evaluate(
   command: string,
   options: Partial<Parameters<typeof evaluateShellAllowlistWithAuthorization>[0]> = {},
 ) {
   return evaluateShellAllowlistWithAuthorization({
     command,
+    env: shellEnv(),
     allowlist: [],
     safeBins: new Set(),
     platform: process.platform,
@@ -74,10 +79,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const cwd = makeExecApprovalsTempDir();
     const options = {
       cwd,
-      env: makePathEnv(cwd),
+      env: shellEnv(cwd),
       allowlist: [{ pattern: makeExecutable(cwd, "job") }],
     };
-    makeExecutable(cwd, "sh");
     makeExecutable(cwd, "sh ");
     expect((await evaluate("sh ./job", options)).allowlistSatisfied).toBe(true);
     for (const command of ["'sh ' ./job", "'sh ' -c true", "'sh ' -c '\"$0\" \"$@\"' ./job"]) {
@@ -110,6 +114,20 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
     }
   });
+
+  it.each(["RANDOM=2", "x=ok"])(
+    "keeps benign builtins eligible after %s without delegating script access",
+    async (assignment) => {
+      const cwd = makeExecApprovalsTempDir();
+      const options = { cwd, allowlist: [{ pattern: makeExecutable(cwd, "job") }] };
+      expect(
+        (await evaluate(`bash -c '${assignment}; true; true'`, options)).allowlistSatisfied,
+      ).toBe(true);
+      expect((await evaluate(`bash -c '${assignment}; sh job'`, options)).allowlistSatisfied).toBe(
+        false,
+      );
+    },
+  );
 
   it("preserves argument restrictions on a shell alias", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
@@ -168,9 +186,26 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
     const only = "/synthetic-node-only/tool";
     const command = 'bash -c \'"$0" "$@"\' ' + only + " hello";
+    const proof = {
+      pattern: only,
+      argPattern: buildCwdBoundHashedArgPattern([only, "hello"], cwd, process.platform),
+    };
+    const shell = {
+      pattern: "/bin/bash",
+      argPattern: buildCwdBoundHashedArgPattern(
+        ["bash", "-c", '"$0" "$@"', only, "hello"],
+        cwd,
+        process.platform,
+      ),
+    };
     for (const pattern of [only, file]) {
+      const remote = { cwd, allowlist: [{ pattern }], remotePaths: "caller" as const };
+      expect((await evaluate(command, remote)).allowlistSatisfied).toBe(false);
       expect(
-        (await evaluate(command, { cwd, allowlist: [{ pattern }], remotePaths: "caller" }))
+        (await evaluate(command, { ...remote, preparedPatterns: [proof] })).allowlistSatisfied,
+      ).toBe(false);
+      expect(
+        (await evaluate(command, { ...remote, preparedPatterns: [proof, shell] }))
           .allowlistSatisfied,
       ).toBe(pattern === only);
     }
@@ -217,6 +252,17 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect((await evaluate(command, remote)).allowlistSatisfied).toBe(false);
     expect(
       (await evaluate(command, { ...remote, preparedPatterns: [grant] })).allowlistSatisfied,
+    ).toBe(false);
+    const shell = {
+      pattern: "/bin/bash",
+      argPattern: buildCwdBoundHashedArgPattern(
+        ["bash", "-c", 'exec "$0" "$@"', file, "hello"],
+        cwd,
+        process.platform,
+      ),
+    };
+    expect(
+      (await evaluate(command, { ...remote, preparedPatterns: [grant, shell] })).allowlistSatisfied,
     ).toBe(true);
     expect(
       (
@@ -287,7 +333,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const script = makeExecutable(cwd, "job[12].ps1");
     const options = {
       cwd,
-      env: makePathEnv(cwd),
+      env: shellEnv(cwd),
       allowlist: [{ pattern }, { pattern: stable }, { pattern: script }, { pattern: cwd + "/$" }],
     };
     for (const [command, allowed] of [
@@ -331,7 +377,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const script = makeExecutable(cwd, "job.ps1");
     const decoy = makeExecutable(home, "job.ps1");
     fs.symlinkSync("home/subdir", path.join(cwd, "link"));
-    const env = { ...makePathEnv(cwd), HOME: home };
+    const env = { ...shellEnv(cwd), HOME: home };
     for (const [command, actual, neighbor] of [
       ['"~"/job', local, other],
       ['"~"/link/../job', other, local],
@@ -370,7 +416,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const cwd = makeExecApprovalsTempDir();
     const result = await evaluate("sh '~/job' $", {
       cwd,
-      env: makePathEnv(cwd),
+      env: shellEnv(cwd),
       allowlist: [{ pattern: cwd + "/~/job", argPattern: "^[$]$" }],
     });
     expect(result.allowlistSatisfied).toBe(true);
@@ -417,7 +463,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   it("checks expansion before reducing a wrapper and in its decoded payload", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");
-    const env = makePathEnv(cwd);
+    const env = shellEnv(cwd);
     const allowlist = [
       { pattern, argPattern: "^[$]$" },
       { pattern, argPattern: "^[*][.]txt [$]$" },
@@ -472,7 +518,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const pattern = makeExecutable(cwd, "tool");
     const options = {
       cwd,
-      env: makePathEnv(cwd),
+      env: shellEnv(cwd),
       allowlist: [{ pattern, argPattern: "^[$][(]printf sample[)] [$]$" }],
     };
     const prefix = "sh -c '$0 \"$@\"' " + pattern;
@@ -504,7 +550,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       const pattern = makeExecutable(cwd, "tool");
       const options = {
         cwd,
-        env: makePathEnv(cwd),
+        env: shellEnv(cwd),
         allowlist: [{ pattern, argPattern: "^[*][.]txt [$]$" }],
       };
       expect((await evaluate(command + " *.txt $", options)).allowlistSatisfied).toBe(false);
@@ -561,7 +607,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const pattern = makeExecutable(cwd, "bash");
     const result = await evaluate(command, {
       cwd,
-      env: makePathEnv(cwd),
+      env: shellEnv(cwd),
       allowlist: [{ pattern, argPattern: "^" + flag + " python3 -c pass$" }],
     });
     expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
@@ -611,8 +657,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const command = "sh -c 'true {1..2}'";
     const options = {
       cwd,
-      env: makePathEnv(cwd),
-      allowlist: [{ pattern: makeExecutable(cwd, "sh"), argPattern: "^-c true [{]1[.][.]2[}]$" }],
+      env: shellEnv(cwd),
+      allowlist: [{ pattern: fs.realpathSync("/bin/sh"), argPattern: "^-c true [{]1[.][.]2[}]$" }],
     };
     expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
     for (const suffix of [

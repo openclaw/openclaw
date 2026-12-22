@@ -152,7 +152,9 @@ describe("exec authorization renderer", () => {
     fs.mkdirSync(dir);
     makeExecutable(dir, "head");
     await expect(
-      render("sh -c 'head -n 5'", "safeBins", ["safeBins"], makePathEnv(dir)),
+      render("sh -c 'head -n 5'", "safeBins", ["safeBins"], {
+        PATH: dir + path.delimiter + POSIX_ENV.PATH,
+      }),
     ).resolves.toEqual({ ok: false, reason: "shell quoting required in wrapper payload" });
   });
 

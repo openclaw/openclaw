@@ -139,29 +139,26 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  it.each(["python3 -I --version", "python3 -m pip --version"])(
-    "keeps login approval for %s without a script operand",
-    async (payload) => {
-      const command = `/bin/bash -lc '${payload}'`;
-      const tool = makeTool("ask");
-      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-      expect((await tool.execute("deny", { command })).details.status).toBe("failed");
-      expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
-        "exec.approval.request",
-      );
-      expect(spawn).not.toHaveBeenCalled();
-      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
-      expect((await tool.execute("allow", { command })).details.status).toBe("completed");
-      expect(spawn).toHaveBeenCalledOnce();
-    },
-  );
-
   it.each([
-    "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
-    "echo start && node --trace-uncaught ./main.mjs",
-    "echo start && node --max-old-space-size=4096 ./main.mjs -r",
-    "echo start && node --conditions dev ./main.mjs --version",
-  ])("rechecks the script after approval for %s", async (command) => {
+    "python3 -I --version",
+    "python3 -m pip --version",
+    "env python3 -I --version",
+    "env python3 -m pip --version",
+  ])("keeps login approval for %s without a script operand", async (payload) => {
+    const command = `/bin/bash -lc '${payload}'`;
+    const tool = makeTool("ask");
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    expect((await tool.execute("deny", { command })).details.status).toBe("failed");
+    expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+      "exec.approval.request",
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    expect((await tool.execute("allow", { command })).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  function allowNodeChain() {
     const node = path.join(binDir, "node");
     fs.writeFileSync(node, "", { mode: 0o755 });
     saveExecApprovals({
@@ -173,6 +170,20 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         },
       },
     });
+  }
+
+  it.each([
+    "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
+    "echo start && node --trace-uncaught ./main.mjs",
+    "echo start && node --trace-gc-nvp ./main.mjs",
+    "echo start && node --cpu-prof --cpu-prof-dir=. ./main.mjs",
+    "echo start && node --cpu-prof --cpu-prof-dir decoy ./main.mjs -r --version",
+    "bash -c 'RANDOM=2; sh main.mjs'",
+    "bash -c 'x=ok; sh main.mjs'",
+    "echo start && node --max-old-space-size=4096 ./main.mjs -r",
+    "echo start && node --conditions dev ./main.mjs --version",
+  ])("rechecks the script after approval for %s", async (command) => {
+    allowNodeChain();
     const script = path.join(root, "main.mjs");
     fs.writeFileSync(script, "");
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
@@ -199,6 +210,16 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(restored.details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
   });
+
+  it.each(["--trace-gc-nvp missing.mjs", "--unknown-option main.mjs -c"])(
+    "does not skip required review when the script cannot be pinned for node %s",
+    async (args) => {
+      allowNodeChain();
+      const command = "echo start && node " + args;
+      expect((await makeTool("ask").execute("unsafe", { command })).details.status).toBe("failed");
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);

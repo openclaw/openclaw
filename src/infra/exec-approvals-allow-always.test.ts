@@ -108,7 +108,7 @@ function resolvedExecutable(executable: string, executableName = "tool") {
 function fixture(inheritPath = false) {
   const dir = makeExecApprovalsTempDir();
   const env = inheritPath
-    ? { PATH: dir + path.delimiter + (process.env.PATH ?? "") }
+    ? { PATH: [dir, "/bin", "/usr/bin", process.env.PATH].join(path.delimiter) }
     : makePathEnv(dir);
   const context = (platform: string = process.platform) => ({ cwd: dir, env, platform });
   const evaluate = (command: string, allowlist: Allowlist, platform: string = process.platform) =>
@@ -336,7 +336,7 @@ it.skipIf(process.platform === "win32")(
   "preserves empty positions when matching and saving forwarded arguments",
   async () => {
     const f = fixture();
-    const sh = f.exe("sh");
+    const sh = "/bin/sh";
     const tool = f.exe("tool");
     const carrier = [sh, "-c", '"$0" "$@"'];
     const withEmpty = await f.analyze([...carrier, tool, "a", ""]);
@@ -361,7 +361,7 @@ it.skipIf(process.platform === "win32")(
   "saves a forwarded literal home directory relative to cwd",
   async () => {
     const f = fixture();
-    const sh = f.exe("sh");
+    const sh = "/bin/sh";
     fs.mkdirSync(path.join(f.dir, "~"));
     const target = f.exe("~/tool");
     const argv = [sh, "-c", '"$0"', "~/tool"];
@@ -467,11 +467,10 @@ it("extracts all inner binaries from reusable shell chains and deduplicates", as
   if (process.platform === "win32") {
     return;
   }
-  const f = fixture();
-  f.exe("zsh");
+  const f = fixture(true);
   const whoami = f.exe("whoami");
   const ls = f.exe("ls");
-  expect(new Set((await f.persist("zsh -c 'whoami && ls && whoami'")).persisted)).toEqual(
+  expect(new Set((await f.persist("sh -c 'whoami && ls && whoami'")).persisted)).toEqual(
     new Set([whoami, ls]),
   );
 });
@@ -1010,6 +1009,31 @@ it.each([" ", "="])("rejects shell startup options with %j separators", async (s
   }
 });
 
+it.skipIf(process.platform === "win32").each(["-i", "-ei", "--interactive"])(
+  "does not derive a script grant for interactive Bash %s",
+  async (flag) => {
+    const f = scriptFixture();
+    const command = `bash ${flag} scripts/save_crystal.sh`;
+    await f.expectAllowed(command, [{ pattern: f.script }], false);
+    expect((await f.persist(command)).persisted).toEqual([]);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "requires the actual shell before delegating permission",
+  async () => {
+    const f = scriptFixture();
+    f.exe("bash");
+    const program = f.exe("program");
+    for (const [command, pattern] of [
+      ["./bash scripts/save_crystal.sh", f.script],
+      [`./bash -c -e -- '"$0" "$@"' ${program} ok`, program],
+    ] as const) {
+      await f.expectAllowed(command, [{ pattern }], false);
+      expect((await f.persist(command)).persisted).toEqual([]);
+    }
+  },
+);
+
 it.each(["-norc", "-noediting"])("matches the script Bash runs after %s", async (option) => {
   if (process.platform === "win32") {
     return;
@@ -1310,11 +1334,10 @@ it.each(["zsh -oxtrace true", "zsh +oxtrace true", "mksh +oxtrace true", "ksh -o
   "does not read c inside an attached option name as an inline command for %s",
   async (command) => {
     const f = fixture();
-    f.exe(command.split(" ")[0] ?? "");
     f.write("true", "#!/bin/sh\necho script\n", true);
     await f.reject(command, []);
     const argv = command.split(" ");
-    const analysis = await f.analyze(argv);
+    const analysis = await systemShellAnalysis(argv);
     expect(await f.allowed(analysis, [{ pattern: "/bin/true" }])).toBe(false);
   },
 );

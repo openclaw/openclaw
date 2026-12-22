@@ -637,7 +637,7 @@ describe("node host invoke", () => {
         });
         expect(result).toMatchObject({
           ok: false,
-          error: { message: expect.stringContaining("shell startup files") },
+          error: { message: expect.stringMatching(/shell startup files.*pwsh -NoProfile -File/) },
         });
       }
       for (const options of [[], ["-wd", "/other"]]) {

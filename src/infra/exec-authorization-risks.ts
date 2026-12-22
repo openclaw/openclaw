@@ -175,9 +175,7 @@ export function hasBlockingRisk(
   }
   const unsupportedShape = explanation.shapes.find(
     (shape) =>
-      UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape) &&
-      (shape !== "standalone-assignment" ||
-        explanation.risks.some((entry) => entry.kind === "shell-wrapper")),
+      UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape) && shape !== "standalone-assignment",
   );
   if (unsupportedShape) {
     return unsupportedShape;
@@ -189,7 +187,10 @@ export function hasBlockingRisk(
   if (dynamicArgument) {
     return dynamicArgument.kind;
   }
-  return null;
+  return explanation.shapes.includes("standalone-assignment") &&
+    explanation.risks.some((entry) => entry.kind === "shell-wrapper")
+    ? "standalone-assignment"
+    : null;
 }
 
 export function shellWrapperPreludeReasons(params: {

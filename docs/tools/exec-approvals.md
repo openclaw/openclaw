@@ -285,6 +285,7 @@ Edit each agent's allowlist in the macOS app. Manual globs match paths like `~/.
 Bare `rg` matches `PATH` lookups, excluding `./rg` and `/tmp/rg`.
 
 For `host=node`, the Gateway skips its own `PATH`. Use absolute paths or **Always allow here**.
+The node verifies the forwarding shell.
 
 Use `agents.main`. Writes with `agents.default` fail. Run `openclaw doctor --fix` or `openclaw update`
 to [migrate saved policies](/gateway/doctor/config-migrations#exec-approval-policy) containing `agents.default` or `commandText`.
