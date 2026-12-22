@@ -670,7 +670,9 @@ function renderCliPreservedTurns(
       ) === true);
   const replayFork = freshOpening
     ? !params.forkRequesterUserEntryId ||
-      (!params.sessionManager && !requester?.opening && !sentImages)
+      (!params.sessionManager &&
+        !sentImages &&
+        (!params.cliSessionBinding || params.sessionEntry?.spawnDepth === 1))
     : binding?.forkNextResume === true;
   const selected =
     freshOpening && !replayFork
@@ -772,6 +774,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
+    sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
     forkImageInput?: CliForkImageInput;

@@ -302,6 +302,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
       allowRawTranscriptReseed: true,
+      sessionEntry: { sessionId: target.sessionId, updatedAt: 1, spawnDepth: 1 },
       forkRequesterUserEntryId: imageBudget ? requesterId : undefined,
       forkImageInput: stoppedImageCount ? { workspaceDir: dir } : undefined,
       userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
@@ -470,6 +471,11 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         ...context.params,
         ...child,
         sessionTarget: child,
+        sessionEntry: {
+          sessionId: child.sessionId,
+          updatedAt: 1,
+          spawnDepth: child === target ? 1 : 2,
+        },
         nativeSessionId,
         rawTranscriptReseedReason: reason,
         allowRawTranscriptReseed: true,
@@ -657,9 +663,8 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       ...(captioned ? [] : [middleImage]),
       { type: "image", mimeType: "image/png", data: steerPng.toString("base64") },
     ];
-    const withoutReceipt = captioned ? [...steered, ...opening.forkImages] : steered;
     rememberCliForkRequester(requesterTarget, leaf, requester);
-    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(withoutReceipt);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual(steered);
     context.beforeModelRequest = undefined;
@@ -712,7 +717,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       ...opening.forkImages,
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
-    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(withoutReceipt);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
     await executePreparedCliRun(context, binding.sessionId, { forkImages: [] });
     expect(execute.mock.lastCall?.[0].args).toContain("--resume");
     expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual([]);
