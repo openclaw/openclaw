@@ -142,6 +142,10 @@ export async function executeScreenshotAction({
     extraText,
     details: screenshotDetails,
     imageSanitization,
+    // Viewport screenshots get their own size note below (with click
+    // coordinates). Full-page and element captures have none, so the model
+    // is told here when they were shrunk.
+    annotateDownscale: !result.viewport,
   });
   const image = imageResult.content.find((block) => block.type === "image");
   const shown =

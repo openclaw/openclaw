@@ -741,7 +741,11 @@ it.each([
     expect(mapping[0]).toMatchObject({
       text: expect.stringContaining("multiply image x by 1.6 and image y by 1.6"),
     });
-  }
+  } // Viewport captures carry the size note above; full-page and element
+  // captures ask the sanitizer for a downscale note instead.
+  expect(lastMockCallArg<ImageParams>(runtime.imageResultFromFile, 0).annotateDownscale).toBe(
+    !viewport,
+  );
 });
 
 it.each(["image sanitization", "vision text", "vision failure", "sharing failure"] as const)(

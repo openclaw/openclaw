@@ -9,6 +9,8 @@ export async function imageResultFromFile(params: {
   extraText?: string;
   details?: Record<string, unknown>;
   imageSanitization?: ImageSanitizationLimits;
+  /** Add a text note after the image when it had to be downscaled. Off by default. */
+  annotateDownscale?: boolean;
 }): Promise<AgentToolResult<unknown>> {
   const buf = (await readLocalFileSafely({ filePath: params.path })).buffer;
   const mimeType = (await detectMime({ buffer: buf.slice(0, 256) })) ?? "image/png";
@@ -38,5 +40,8 @@ export async function imageResultFromFile(params: {
     },
   };
   const { sanitizeToolResultImages } = await import("./tool-images.runtime.js");
-  return await sanitizeToolResultImages(result, params.label, params.imageSanitization);
+  return await sanitizeToolResultImages(result, params.label, {
+    ...params.imageSanitization,
+    annotateDownscale: params.annotateDownscale,
+  });
 }
