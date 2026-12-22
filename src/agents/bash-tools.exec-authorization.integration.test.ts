@@ -367,6 +367,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "x=local; f() { node -e 0; }; if false; then f() { true; }; fi; f",
     "x=local; f() { node -e 0; }; false && f() { true; }; f",
     "x=local; f() { true; }; for i in 1 2; do f; f() { node -e 0; }; done",
+    "x=local; f() { true; }; g() { f() { node -e 0; }; }; for i in 1 2; do f; g; done",
     'x=f; f() { node -e 0; }; "$x"',
   ])(
     "requires strict inline approval inside a wrapper with an assignment (%s)",
@@ -393,6 +394,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "(true() { node -e 0; }); true",
     "f() { g() { node -e 0; }; }; f; true",
     "f() { node -e 0; }; f() { true; }; f",
+    "f() { true; }; g() { f() { node -e 0; }; }; f; g",
     'f() { sh -c "g() { node -e 0; }; g"; }; true',
   ])("keeps inactive functions out of strict inline inspection (%s)", async (payload) => {
     saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });

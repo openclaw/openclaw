@@ -430,7 +430,9 @@ describe("mutable file operand binding", () => {
   it.runIf(process.platform !== "win32").each([
     ["node", "-e ' console.log(1) '"],
     ["python3", "-c 'print(1)' ' data '"],
-  ])("binds inline code and data to the command text for %s", async (program, args) => {
+    ["node", "--no-warnings -e ' console.log(1) '"],
+    ["python3", "-B -c 'print(1)' ' data '"],
+  ])("binds inline code and data to the command text for %s %s", async (program, args) => {
     const text = program + " " + args;
     await withTempDir("approval-inline-", async (cwd) => {
       await fsp.writeFile(path.join(cwd, program), "fixture\n", { mode: 0o755 });

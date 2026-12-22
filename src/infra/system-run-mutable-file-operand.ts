@@ -183,6 +183,13 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   for (let i = 1; i < params.argv.length; i += 1) {
     const token = params.argv[i] ?? "";
     if (!hits.length && (!token || token !== token.trim())) {
+      if (
+        !afterDoubleDash &&
+        detectInlineEvalArgv(params.argv.slice(0, i)) &&
+        !(await resolvesToExistingFile(token, params.cwd))
+      ) {
+        return null;
+      }
       return i;
     }
     if (!afterDoubleDash && token === "--") {

@@ -659,6 +659,7 @@ function visitNode(
   context: CommandContext,
   state: WalkState,
   conditional: boolean,
+  calls: FunctionAction[],
 ): CommandContext {
   recordShape(node, output);
 
@@ -703,7 +704,7 @@ function visitNode(
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
     if (node.type === "command" && nameNode && !parsed) {
-      state.actions.push({ step: null, conditional: true });
+      calls.push({ step: null, conditional: true });
       output.risks.push({
         kind: "dynamic-executable",
         span: spanFromNode(nameNode, state.spanBase),
@@ -742,7 +743,7 @@ function visitNode(
         step.parentCommandId = state.parentCommandId;
       }
       if (step.executable) {
-        state.actions.push({ step, conditional });
+        calls.push({ step, conditional });
         if (state.inFunction) {
           step.functionInvoked = false;
         }
@@ -770,7 +771,7 @@ function visitNode(
               });
             }
             const actions: FunctionAction[] = [];
-            state.actions.push({ body: actions, fresh: true });
+            calls.push({ body: actions, fresh: true });
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
               actions,
@@ -823,6 +824,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
     index: number;
     scope: Scope;
     conditional: boolean;
+    loopCalls?: Set<string | undefined>;
   };
   const newScope = (parent?: Scope): Scope => ({
     definitions: new Map(parent?.definitions),
@@ -839,13 +841,14 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       pending.pop();
       continue;
     }
-    const { scope } = frame;
+    const { scope, loopCalls } = frame;
     const { definitions, inspected } = scope;
     const conditional = frame.conditional || Boolean(action.conditional);
     if ("step" in action) {
       if (action.step?.functionInvoked === false) {
         action.step.functionInvoked = true;
       }
+      loopCalls?.add(action.step?.executable);
       const targets = action.step
         ? [definitions.get(action.step.executable)]
         : definitions.values();
@@ -861,6 +864,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
               body: def.body,
               index: 0,
               scope,
+              loopCalls,
               conditional: conditional || Boolean(target?.prior),
             });
           }
@@ -870,8 +874,21 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       const prior = conditional ? definitions.get(action.name) : undefined;
       definitions.set(action.name, { body: action.body, prior });
       inspected.clear();
+      if (loopCalls && (loopCalls.has(action.name) || loopCalls.has(undefined))) {
+        output.remainingNodes -= action.body.length;
+        inspected.add(action.body);
+        pending.push({ body: action.body, index: 0, scope, conditional: true, loopCalls });
+      }
     } else if (action.loop) {
-      pending.push({ body: action.body, index: 0, scope, conditional: true });
+      output.remainingNodes -= action.body.length;
+      inspected.clear();
+      pending.push({
+        body: action.body,
+        index: 0,
+        scope,
+        conditional: true,
+        loopCalls: loopCalls ?? new Set(),
+      });
     } else {
       output.remainingNodes -= action.body.length + (action.fresh ? 0 : definitions.size);
       pending.push({
@@ -938,12 +955,20 @@ function walk(
       const name =
         node.type === "function_definition" ? node.childForFieldName("name")?.text : undefined;
       const actions: FunctionAction[] = [];
-      (name && loop ? loop : state.actions).push({ name, body: actions, conditional });
+      (loop ?? state.actions).push({ name, body: actions, conditional });
       loop = undefined;
       state = { ...state, actions, inFunction: state.inFunction || Boolean(name) };
       conditional = false;
     }
-    const childContext = visitNode(source, node, output, context, state, conditional);
+    const childContext = visitNode(
+      source,
+      node,
+      output,
+      context,
+      state,
+      conditional,
+      loop ?? state.actions,
+    );
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
