@@ -218,6 +218,11 @@ export type ControlUiComposerTask = {
 
 export type ControlUiComposerHandle = {
   readonly draft: string;
+  /**
+   * True while the composer holds attachments or is still reading them. Text sent outside the
+   * composer leaves them behind.
+   */
+  readonly hasAttachments: boolean;
   setDraft: (text: string) => void;
   startTask: (options: { title: string; startedAt?: number }) => ControlUiComposerTask;
   propose: (
@@ -229,7 +234,7 @@ export type ControlUiComposerHandle = {
 export type ControlUiAction = {
   id: string;
   label: string;
-  placement: "composer" | "header" | "session";
+  placement: "composer" | "header" | "session" | "memory";
   icon?: string;
   resolve?: (
     context: BoardGetParams & {

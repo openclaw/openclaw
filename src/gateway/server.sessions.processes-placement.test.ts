@@ -20,8 +20,8 @@ const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 
 test.each([
   ["move", /retry after the move completes/i],
-  ["pending-result", /workspace result is pending/i],
-] as const)("process list explains a worker %s", async (scenario, message) => {
+  ["pending-result", undefined],
+] as const)("process list during a worker %s", async (scenario, message) => {
   await createSessionStoreDir();
   const session = sessionIdentity(`process-list-${scenario}`);
   await writeSessionStore({
@@ -39,6 +39,8 @@ test.each([
       target: { kind: "gateway" },
     });
   } else {
+    // A running remote-exec turn holds its workspace result pending; its processes stay listable.
+    expect(active.executionMode).toBe("remote-exec");
     const claim = await placements.claimTurn(placementClaim(active, "pending"));
     await placements.markWorkspaceResultPending(claim);
   }
@@ -57,8 +59,15 @@ test.each([
   });
 
   const response = await rpcReq(ws, "sessions.processes.list", { key: session.sessionKey });
-  expect(response).toMatchObject({
-    ok: false,
-    error: { code: "UNAVAILABLE", message: expect.stringMatching(message) },
-  });
+  if (message) {
+    expect(response).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE", message: expect.stringMatching(message) },
+    });
+  } else {
+    expect(response).toMatchObject({
+      ok: true,
+      payload: { sessionId: session.sessionId, processes: [] },
+    });
+  }
 });

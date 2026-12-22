@@ -25,6 +25,7 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { InputProvenance } from "./input-provenance.js";
 import type { ReplyBackendTurnStatus } from "./session-controller.turn-status.types.js";
 import type {
@@ -42,6 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
+  steeringTiming?: "after-tool";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;
@@ -75,12 +77,15 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";
   };
+  orchestratorProfileId?: string;
   inboundAudio?: boolean;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;
   inputRequesterDeviceId?: string;
   assertCurrent?: () => void;
+  /** A supervised child's report to its completion owner joins the owner's turn even when narrowed. */
+  childReport?: true;
 };
 
 export type ReplyToolAuthorityRoute = Readonly<{
@@ -102,11 +107,13 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   conversationId?: string;
   messageThreadId?: string | number;
   groupId?: string;
+  groupParentId?: string;
   groupChannel?: string;
   groupSpace?: string;
   memberRoleIds?: string[];
   spawnedBy?: string;
   senderId?: string;
+  senderAliases?: readonly string[];
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;
@@ -116,7 +123,7 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
   traceAuthorized: boolean;
   approvalReviewerDeviceId?: string;
@@ -262,6 +269,7 @@ export type ReplyBackendHandle = {
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   readonly supportsQueueMessageImages?: boolean;
+  readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   claimPendingUserInputAnswer?: (

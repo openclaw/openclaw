@@ -8,7 +8,7 @@ import {
   gatewayStartupUnavailableDetails,
   GATEWAY_STARTUP_RETRY_AFTER_MS,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
-import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -49,7 +49,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-sharing.js"
 import type { SessionSubscribePhase } from "../slow-request-diagnostics.js";
 import { gatewayRouterUploadPolicyError } from "./core-handlers.js";
 import { authorizeAuthenticatedProfileForMethod } from "./gateway-client-identity.js";
-import { authorizeGatewayMethod } from "./method-authorization.js";
+import { authorizeGatewayMethod, gatewayStartupUnavailableError } from "./method-authorization.js";
 import {
   prepareStartupReadAgents,
   prepareStartupStoreAgents,
@@ -75,6 +75,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   expectedProfileBinding?: ExpectedProfileBinding;
   hasCurrentClientAuthority?: () => boolean;
   signal?: AbortSignal;
+  preparationSignal?: AbortSignal;
   assertInvocationCurrent?: () => void;
   assertPreparationCurrent?: () => void;
   controllerInput?: SessionControllerInput;
@@ -95,13 +96,26 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   const signal = params.methodRegistry.isObservation(params.method)
     ? getAsyncWorkSignal()
     : undefined;
+  const preparationSignal =
+    params.method === "chat.send" && !params.admitted
+      ? AbortSignal.any(
+          [params.signal, params.preparationSignal].filter(
+            (candidate): candidate is AbortSignal => candidate !== undefined,
+          ),
+        )
+      : undefined;
   let startupReadSignal: AbortSignal | undefined;
   let startupReadDeadline: number | undefined;
   let startupReadResult: { cfg: OpenClawConfig; agents?: string[]; timedOut: boolean } | undefined;
   signal?.throwIfAborted();
+  preparationSignal?.throwIfAborted();
   if (params.context.ensureSessionRowProjection) {
     params.markSessionSubscribePhase?.("projectionReadiness");
-    await params.context.ensureSessionRowProjection();
+    await racePromiseWithAbortSignal(
+      () => params.context.ensureSessionRowProjection!(),
+      preparationSignal,
+    );
+    preparationSignal?.throwIfAborted();
   }
   params.markSessionSubscribePhase?.("accessFacts");
   // SAFETY: The host-owned method registry carries the PluginRegistry selected for dispatch.
@@ -137,12 +151,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       ),
     };
   }
-  const unavailableDuringStartup = () =>
-    errorShape(ErrorCodes.UNAVAILABLE, `${params.method} unavailable during gateway startup`, {
-      retryable: true,
-      retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-      details: { ...gatewayStartupUnavailableDetails(), method: params.method },
-    });
+  const unavailableDuringStartup = () => gatewayStartupUnavailableError(params.method);
   const startupError = (pending = params.context.unavailableGatewayMethods?.has(params.method)) => {
     if (!pending) {
       return null;
@@ -162,6 +171,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   let assertChatRoutingCurrent: (() => void) | undefined;
   while (true) {
     signal?.throwIfAborted();
+    preparationSignal?.throwIfAborted();
     startupReadSignal?.throwIfAborted();
     const uploadError = gatewayRouterUploadPolicyError(params, params.methodRegistry);
     if (uploadError) {
@@ -183,6 +193,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
               params.context.getRuntimeConfig().gateway?.roles,
             ))),
     });
+    preparationSignal?.throwIfAborted();
     if (profileError) {
       return { error: profileError };
     }
@@ -398,6 +409,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         return authorizationError;
       }
       try {
+        preparationSignal?.throwIfAborted();
         params.expectedProfileBinding?.assertCurrent();
         assertCurrent?.();
       } catch (error) {
@@ -416,6 +428,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         ? { error: null }
         : await resolveSessionMutationAuthorizationAsync({
             ...sessionAuthorizationParams,
+            preparationSignal,
             assertInvocationCurrent: assertSessionInvocationCurrent,
           });
     let transferred = false;

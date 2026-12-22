@@ -10,8 +10,12 @@ import {
   message as responsesMessage,
   outputItem,
 } from "../../../../packages/ai/src/transports/openai-responses-stream-parity.test-helpers.js";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { addSession, appendOutput, markExited } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -51,9 +55,11 @@ type Step = string | AssistantMessage["content"] | AssistantMessage;
 
 type RunKind = {
   oneShotCliRun?: boolean;
-  trigger?: "user" | "cron";
+  trigger?: "user" | "cron" | "event";
+  inputProvenance?: InputProvenance;
   spawnedBy?: string;
   terminalReplyExpectation?: "result-required";
+  contextTokenBudget?: number;
 };
 const oneShotCli: RunKind = {
   oneShotCliRun: true,
@@ -64,7 +70,7 @@ const oneShotCli: RunKind = {
 async function runScript(
   steps: Step[],
   run: RunKind = oneShotCli,
-  options: { streamReplies?: boolean; completionCheck?: boolean } = {},
+  options: { streamReplies?: boolean; completionCheck?: boolean; finalStopReason?: "length" } = {},
 ) {
   const uncheckedFileChanges = createUncheckedFileChanges();
   const delivered: string[] = [];
@@ -136,7 +142,15 @@ async function runScript(
     const step = steps[Math.min(requests++, steps.length - 1)]!;
     return createAssistantResultStream(
       typeof step === "string" || Array.isArray(step)
-        ? createAssistant(model, step, typeof step === "string" ? "stop" : "toolUse")
+        ? createAssistant(
+            model,
+            step,
+            typeof step !== "string"
+              ? "toolUse"
+              : requests >= steps.length
+                ? (options.finalStopReason ?? "stop")
+                : "stop",
+          )
         : { ...step, api: model.api, provider: model.provider, model: model.id },
     );
   });
@@ -158,6 +172,9 @@ async function runScript(
     notices: session.messages.filter(
       (message) =>
         message.role === "custom" && message.customType === "openclaw.unchecked-file-changes",
+    ),
+    jobResults: session.messages.filter(
+      (message) => message.role === "custom" && message.customType === "openclaw.run-job-results",
     ),
   };
 }
@@ -181,6 +198,56 @@ it("sends one notice when a file changed after the last command, then lets the r
   expect(result.payloads.at(-1)).toBe(
     "Re-ran the tests after the edit; then tweaked the parser again (untested).",
   );
+});
+
+it("sends the unchecked-file notice once, then the finished job's result, before a one-shot run ends", async () => {
+  const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+  Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "BUILD_JOB_DONE");
+  markExited(job, 0, null, "completed");
+  try {
+    const result = await runScript(
+      [
+        call("test-1", "exec", { command: "pytest" }),
+        call("patch-1", "apply_patch", { input: "patch" }),
+        "Fixed it.",
+        call("test-2", "exec", { command: "pytest" }),
+        "Verified: all tests pass.",
+      ],
+      { ...oneShotCli, contextTokenBudget: 128_000 },
+    );
+
+    expect(result.notices).toHaveLength(1);
+    expect(result.jobResults).toHaveLength(1);
+    expect(result.followUps).toHaveLength(2);
+    expect(result.followUps[0]).toContain("1 file changed after your last command ran");
+    expect(result.followUps[1]).toContain("BUILD_JOB_DONE");
+    expect(result.followUps[1]).toContain("Process exited with code 0.");
+    expect(result.requests).toBe(6);
+    expect(result.payloads.at(-1)).toBe("Verified: all tests pass.");
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("leaves a finished job pending when a one-shot answer stops on the output limit", async () => {
+  const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+  Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "BUILD_JOB_DONE");
+  markExited(job, 0, null, "completed");
+  try {
+    const result = await runScript(
+      [call("test-1", "exec", { command: "pytest" }), ""],
+      { ...oneShotCli, contextTokenBudget: 128_000 },
+      { completionCheck: false, finalStopReason: "length" },
+    );
+    expect(result.jobResults).toHaveLength(0);
+    expect(result.followUps.join("\n")).not.toContain("BUILD_JOB_DONE");
+  } finally {
+    resetProcessRegistryForTests();
+  }
 });
 
 it("finishes without a notice or extra model call when a command ran after the last change", async () => {
@@ -245,21 +312,46 @@ it("treats a subagent's nested Code Mode patch as a change and the cell itself a
   expect(result.requests).toBe(4);
 });
 
-it("leaves a chat turn with a person waiting untouched", async () => {
+it.each<[string, RunKind]>([
+  ["a person's chat turn", { trigger: "user", terminalReplyExpectation: "result-required" }],
+  [
+    "a background command's completion wake in a chat session",
+    { trigger: "event", inputProvenance: { kind: "internal_system", sourceTool: "exec" } },
+  ],
+  [
+    "a subagent's completion report in its parent chat",
+    {
+      trigger: "event",
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+    },
+  ],
+])("leaves %s untouched, so the chat never shows a second answer", async (_name, run) => {
   const result = await runScript(
     [
       call("test-1", "exec", { command: "pytest" }),
       call("patch-1", "apply_patch", { input: "patch" }),
       "Fixed and verified.",
     ],
-    { trigger: "user", terminalReplyExpectation: "result-required" },
+    run,
   );
 
   expect(result.notices).toHaveLength(0);
   expect(result.requests).toBe(3);
 });
 
-it("checks a scheduled run whose reply is optional", async () => {
+it.each<[string, RunKind]>([
+  ["a scheduled run whose reply is optional", { trigger: "cron" }],
+  [
+    "a peer session's sessions_send request, whose result returns to the requesting agent",
+    {
+      inputProvenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSessionKey: "agent:main:main",
+      },
+    },
+  ],
+])("checks %s", async (_name, run) => {
   const result = await runScript(
     [
       call("test-1", "exec", { command: "pytest" }),
@@ -267,7 +359,7 @@ it("checks a scheduled run whose reply is optional", async () => {
       "Nightly fix applied and verified.",
       "The nightly fix after the last test run is untested.",
     ],
-    { trigger: "cron" },
+    run,
   );
 
   expect(result.notices).toHaveLength(1);

@@ -52,7 +52,7 @@ const target = (storeScope: string, sessionKey = key, incarnation = "incarnation
 function adopt(
   input: Parameters<typeof adoptSource>[0],
   physical: ReturnType<typeof captureTarget>,
-  overrides: Partial<Parameters<typeof adoptSource>[1]> = {},
+  overrides: Partial<Parameters<typeof adoptSource>[1]>,
 ) {
   adoptSource(input, {
     protocolRunId: "settle-run",

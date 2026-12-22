@@ -19,11 +19,26 @@ type StallProfileInterval = { startedAt: number; endedAt: number; task?: string 
 type SelfFrame = { frame: string; app: string | null; samples: number; timeUs: number | null };
 type SampledStack = { frames: string[]; samples: number; timeUs: number | null };
 
+function stallFrameLabel(frame: Runtime.CallFrame) {
+  if (
+    frame.url ||
+    frame.functionName === "[native]" ||
+    frame.functionName === "(garbage collector)"
+  ) {
+    return `${frame.functionName || "(anonymous)"}@${frame.url}:${frame.lineNumber + 1}`.slice(
+      0,
+      240,
+    );
+  }
+  return undefined;
+}
+
 function formatStallFrames(
   header: string,
   counts: Map<string, number>,
   selfFrames: Map<string, SelfFrame>,
   stacks: Map<string, SampledStack>,
+  postReturnStack: string[],
 ) {
   const inclusive = [...counts].toSorted((a, b) => b[1] - a[1]).slice(0, 8);
   const self = [...selfFrames.values()]
@@ -39,9 +54,18 @@ function formatStallFrames(
     .toSorted((a, b) => (b.timeUs ?? 0) - (a.timeUs ?? 0) || b.samples - a.samples)
     .slice(0, 3)
     .map(({ samples, frames }) => [samples, frames]);
+  const postReturnCaller = postReturnStack.find((frame) => frame.includes("@openclaw:"));
+  const trimPostReturnStack = () => {
+    const keepCaller = postReturnStack.length > 1 && postReturnStack.at(-1) === postReturnCaller;
+    postReturnStack.splice(keepCaller ? -2 : -1, 1);
+  };
   let reportTruncated = false;
-  const render = () =>
-    `${header} inclusive=${JSON.stringify(inclusive)} reportTruncated=${reportTruncated} self=${JSON.stringify(self)} deepest=${JSON.stringify(deepest)}`;
+  const render = () => {
+    const postReturn = postReturnStack.length
+      ? ` postReturnStackMode=interrupt-may-be-next-tick postReturnStack=${JSON.stringify(postReturnStack)}`
+      : "";
+    return `${header} inclusive=${JSON.stringify(inclusive)} reportTruncated=${reportTruncated}${postReturn} self=${JSON.stringify(self)} deepest=${JSON.stringify(deepest)}`;
+  };
   let report = render();
   while (Buffer.byteLength(report) > MAX_REPORT_BYTES) {
     reportTruncated = true;
@@ -53,10 +77,14 @@ function formatStallFrames(
       self.pop();
     } else if ((deepest[0]?.[1].length ?? 0) > 3) {
       deepest[0]![1].splice(1, 2, "[...]");
+    } else if (postReturnStack.length > 3) {
+      trimPostReturnStack();
     } else if (self.length) {
       self.pop();
-    } else {
+    } else if (deepest.length) {
       deepest.pop();
+    } else {
+      trimPostReturnStack();
     }
     report = render();
   }
@@ -69,6 +97,7 @@ export function formatStallProfile(
   packageRoot: string | null,
   kernelSummary = "",
   interruptSamples: StallStackSample[] = [],
+  postReturnStack?: Runtime.CallFrame[],
 ) {
   const counts = new Map<string, number>();
   const selfFrames = new Map<string, SelfFrame>();
@@ -88,16 +117,8 @@ export function formatStallProfile(
     let first = true;
     for (const rawFrame of callFrames) {
       const { callFrame: frame, redacted } = sanitizeDiagnosticProfileFrame(rawFrame, packageRoot);
-      if (
-        frame.url ||
-        frame.functionName === "[native]" ||
-        frame.functionName === "(garbage collector)"
-      ) {
-        const label =
-          `${frame.functionName || "(anonymous)"}@${frame.url}:${frame.lineNumber + 1}`.slice(
-            0,
-            240,
-          );
+      const label = stallFrameLabel(frame);
+      if (label !== undefined) {
         if (!seen.has(label)) {
           seen.add(label);
           counts.set(label, (counts.get(label) ?? 0) + cost.samples);
@@ -203,10 +224,18 @@ export function formatStallProfile(
     /^[a-zA-Z0-9_.:-]{1,160}$/u.test(stall.task)
       ? ` task=${JSON.stringify(stall.task)}`
       : "";
+  const postReturnFrames: string[] = [];
+  for (const frame of postReturnStack ?? []) {
+    const label = stallFrameLabel(sanitizeDiagnosticProfileFrame(frame, packageRoot).callFrame);
+    if (label !== undefined) {
+      postReturnFrames.push(label);
+    }
+  }
   return formatStallFrames(
     `windowMs=${Math.round(stall.endedAt - stall.startedAt)} windowStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} windowEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${Math.round(performance.timeOrigin + performance.now())} ${cpu}${task} truncated=${truncated}${kernelSummary}`,
     counts,
     selfFrames,
     stacks,
+    postReturnFrames,
   );
 }

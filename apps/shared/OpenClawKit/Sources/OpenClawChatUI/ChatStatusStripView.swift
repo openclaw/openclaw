@@ -6,7 +6,13 @@ import SwiftUI
 /// transcript up instead of covering it. A status that only informs is a centered pill; one with an
 /// action spans the composer's width. Both are the same height at a given text size.
 struct ChatStatusStripView: View {
-    let strip: OpenClawChatStatusStrip
+    let viewModel: OpenClawChatViewModel
+    private var strip: OpenClawChatStatusStrip {
+        self.viewModel.statusStrip
+    }
+
+    @State private var showsDetails = false
+    @State private var signInRunID: String?
     /// Room between the strip and what sits under it: the pills, an approval card or the composer.
     let spaceBelow: CGFloat
     @Environment(\.openClawChatComposerPanels) private var panels
@@ -18,6 +24,9 @@ struct ChatStatusStripView: View {
 
     var body: some View {
         let status = self.strip.current ?? self.lastShown
+        let failure = self.viewModel.replyFailure
+        let authRun = self.viewModel.healthOK && failure?.needsSignIn == true ? failure?.latest.runID : nil
+        let recovery = self.recovery(for: failure)
         ZStack {
             if let status {
                 self.row(status)
@@ -34,6 +43,29 @@ struct ChatStatusStripView: View {
             ? -((self.panels?.effortBarHeight ?? 0) + ChatComposerPanelMetrics.gap)
             : 0)
         .padding(.bottom, status == nil ? 0 : self.spaceBelow)
+        .task(id: authRun) {
+            self.signInRunID = nil
+            guard let authRun, await self.viewModel.modelSignInContext()?.canStartSignIn == true,
+                  !Task.isCancelled else { return }
+            self.signInRunID = authRun
+        }
+        .onChange(of: failure, initial: true) { previous, current in
+            if let current {
+                self.strip.clear(ChatRunFailure.stripID)
+                self.post(current, recovery: recovery)
+            } else if previous != nil {
+                self.showsDetails = false
+                self.strip.clear(ChatRunFailure.receiptStripID)
+            }
+        }
+        .onChange(of: recovery) { _, action in
+            if let failure, self.strip.entries[ChatRunFailure.receiptStripID] != nil {
+                self.post(failure, recovery: action)
+            }
+        }
+        .sheet(isPresented: self.$showsDetails) {
+            if let failure { ChatRunFailureDetails(failure: failure) }
+        }
         .onChange(of: self.strip.current.map(Announcement.init)) { _, announcement in
             announcement?.post()
         }
@@ -51,6 +83,42 @@ struct ChatStatusStripView: View {
                 withTransaction(Transaction(animation: nil)) { self.lastShown = nil }
             }
         }
+    }
+
+    private enum Recovery { case signIn, changeModel, details }
+
+    private func recovery(for failure: ChatRunFailure?) -> Recovery {
+        guard let failure, self.panels != nil, self.viewModel.healthOK,
+              !self.viewModel.hasBlockingRunActivity, !self.viewModel.isSending,
+              !self.viewModel.isSubmittingDraft else { return .details }
+        if failure.needsSignIn, failure.latest.runID == self.signInRunID { return .signIn }
+        if let reason = failure.latest.reason, reason == "billing" || reason == "rate_limit",
+           !self.viewModel.composerModelChoicesLocked,
+           self.viewModel.modelChoices.contains(where: {
+               !self.viewModel.isCurrentPickerModel($0) && self.viewModel.canSelectModel($0.selectionID)
+           }) { return .changeModel }
+        return .details
+    }
+
+    private func post(_ failure: ChatRunFailure, recovery: Recovery) {
+        let panels = self.panels
+        let details = self.$showsDetails
+        let action: OpenClawChatStatus.Action = switch recovery {
+        case .signIn:
+            .init(title: String(localized: "Sign in")) { panels?.openAccounts() }
+        case .changeModel:
+            .init(title: String(localized: "Change model")) { panels?.toggle(.model, composerFocused: false) }
+        case .details:
+            .init(title: String(localized: "Details")) { details.wrappedValue = true }
+        }
+        self.strip.post(OpenClawChatStatus(
+            id: ChatRunFailure.receiptStripID,
+            priority: OpenClawChatStatusPriority.runBlocked - 1,
+            text: failure.title,
+            tone: .error,
+            systemImage: failure.needsSignIn ? "key" : nil,
+            action: action,
+            clearing: .onSend))
     }
 
     private func row(_ status: OpenClawChatStatus) -> some View {
@@ -74,10 +142,12 @@ struct ChatStatusStripView: View {
             // Full width: the sentence takes the row up to the action, which keeps its own width.
             .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
             .layoutPriority(1)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: status.text))
-            .accessibilityAddTraits(.isStaticText)
-            .accessibilityIdentifier("chat-status-strip-text")
+            .modifier(StripSentence(
+                status: status,
+                hasDetails: self.viewModel.replyFailure != nil &&
+                    [ChatRunFailure.receiptStripID, ChatModelSignInStrip.id, ChatRunBlockingFailure.stripID]
+                    .contains(status.id),
+                showsDetails: self.$showsDetails))
             if let action = status.action {
                 self.actionButton(action)
                     .transition(Self.swap)
@@ -178,6 +248,28 @@ struct ChatStatusStripView: View {
         .foregroundStyle(OpenClawChatTheme.assistantText)
         .frame(minWidth: 20)
         .accessibilityHidden(true)
+    }
+
+    private struct StripSentence: ViewModifier {
+        let status: OpenClawChatStatus
+        let hasDetails: Bool
+        @Binding var showsDetails: Bool
+
+        func body(content: Content) -> some View {
+            Group {
+                if self.hasDetails {
+                    Button { self.showsDetails = true } label: {
+                        content.frame(minHeight: ChatStatusStripMetrics.height).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Show error details")
+                } else {
+                    content.accessibilityElement(children: .ignore).accessibilityAddTraits(.isStaticText)
+                }
+            }
+            .accessibilityLabel(Text(verbatim: self.status.text))
+            .accessibilityIdentifier("chat-status-strip-text")
+        }
     }
 
     private func actionButton(_ action: OpenClawChatStatus.Action) -> some View {

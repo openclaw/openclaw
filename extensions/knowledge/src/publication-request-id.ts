@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { RememberInput } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
 import { canonical } from "./storage-types.js";
@@ -53,16 +54,24 @@ export function rememberRequest(
       ),
     };
   }
+  const requestId = toolRequestId("remember", tool, toolCallId);
+  return { value: { ...input, requestId } };
+}
+
+export function toolRequestId(
+  operation: "remember" | "create-claim",
+  tool: OpenClawPluginToolContext,
+  toolCallId: string,
+): string {
   const binding = tool.toolBindings?.knowledge_remember;
   const logicalCall: unknown = typeof binding === "function" ? binding(toolCallId) : undefined;
-  const requestId = publicationRequestId(
+  return publicationRequestId(
     JSON.stringify([
-      "knowledge-remember-call",
+      `knowledge-${operation}-call`,
       tool.agentId,
       tool.sessionId ?? tool.sessionKey,
       tool.runId,
       typeof logicalCall === "string" ? logicalCall : toolCallId || randomUUID(),
     ]),
   );
-  return { value: { ...input, requestId } };
 }

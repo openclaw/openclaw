@@ -13,6 +13,7 @@ import {
   resolveClientIp,
   resolveRequestClientIpFromHeaders,
 } from "./net.js";
+import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import type { RemoteControlUiIngressContext } from "./server/client-identity-types.js";
 
 export const PROXY_ATTRIBUTION_REQUIRED_REASON = "proxy_attribution_required";
@@ -37,6 +38,7 @@ export type GatewayIngressTransport =
 type OpenClawIdTunnelIngressTransport = {
   kind: "openclaw-id-tunnel";
   peerKey: string;
+  resolveChannel?: () => OpenClawIdTunnelPrincipal | undefined;
   clientIp: string;
 };
 
@@ -71,7 +73,7 @@ export type GatewayIngressAttribution =
       verifyIdentity: () => Promise<VerifiedTailscaleIngressIdentity | null | undefined>;
     })
   | (AttributedGatewayIngress & { kind: "tailscale-funnel" })
-  | (AttributedGatewayIngress & { kind: "openclaw-id-tunnel"; peerKey: string })
+  | (AttributedGatewayIngress & OpenClawIdTunnelIngressTransport)
   | {
       kind: "unattributable-proxy";
       reason: typeof PROXY_ATTRIBUTION_REQUIRED_REASON;
@@ -105,7 +107,8 @@ export function markGatewayIngressTransport(
         existing.mode !== transport.mode) ||
       (existing.kind === "openclaw-id-tunnel" &&
         transport.kind === "openclaw-id-tunnel" &&
-        existing.peerKey !== transport.peerKey)
+        (existing.peerKey !== transport.peerKey ||
+          existing.resolveChannel !== transport.resolveChannel))
     ) {
       throw new Error("Gateway ingress transport was already assigned");
     }
@@ -133,6 +136,11 @@ export function isManagedTailscaleServeRequest(
     transport?.kind === "managed-tailscale" &&
     transport.mode === "serve"
   );
+}
+
+export function isOpenClawIdBrowserChannelRequest(req: IncomingMessage): boolean {
+  const transport = readGatewayIngressTransport(req);
+  return transport?.kind === "openclaw-id-tunnel" && transport.resolveChannel !== undefined;
 }
 
 export function getRemoteControlUiIngressContext(
@@ -311,6 +319,7 @@ function resolveGatewayIngressAttribution(params: {
       kind: "openclaw-id-tunnel",
       clientIp: transport.clientIp,
       peerKey: transport.peerKey,
+      ...(transport.resolveChannel ? { resolveChannel: transport.resolveChannel } : {}),
       rateLimit: Object.freeze({
         subject: Object.freeze({ key: `openclaw-id:${transport.peerKey}` }),
         resetOnSuccess: true as const,

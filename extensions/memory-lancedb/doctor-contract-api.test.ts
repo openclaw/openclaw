@@ -207,7 +207,9 @@ describe("MemoryDB agent isolation", () => {
       const parked = getDbPath() + ".parked";
       await fs.rename(getDbPath(), parked);
       try {
-        await expect(readMemoryImportPage({ ...source, cursor })).rejects.toThrow(/changed/);
+        await expect(readMemoryImportPage({ ...source, cursor })).resolves.toEqual({
+          lanceDbStatus: "source-changed",
+        });
         await expect(readMemoryImportPage(source)).resolves.toEqual({ entries: [] });
       } finally {
         await fs.rename(parked, getDbPath());

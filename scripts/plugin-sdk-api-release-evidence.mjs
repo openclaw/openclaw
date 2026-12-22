@@ -246,9 +246,14 @@ export function createPluginSdkApiReleaseEvidenceSet(selectors) {
 }
 
 export class PluginSdkApiAcknowledgementError extends Error {
-  constructor(digest) {
-    super(`Plugin SDK API changes require acknowledgement digest ${digest}`);
+  constructor(
+    digest,
+    correction = digest,
+    message = `Plugin SDK API changes require acknowledgement digest ${digest}`,
+  ) {
+    super(message);
     this.digest = digest;
+    this.correction = correction;
   }
 }
 
@@ -334,8 +339,20 @@ export function validatePluginSdkApiReleaseEvidence({
   if (typeof evidence.baseRef !== "string" || evidence.baseRef.length === 0) {
     throw new Error("Plugin SDK API evidence base ref is missing");
   }
+  const payload = diffPayload(evidence.diff);
+  const digest = createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
+  if (evidence.digest !== digest || evidence.diff.digest !== digest) {
+    throw new Error("Plugin SDK API release evidence digest does not match its diff");
+  }
+  const changed = hasChanges(payload);
+  if (evidence.hasChanges !== changed) {
+    throw new Error("Plugin SDK API release evidence change state does not match its diff");
+  }
+  const expectedAcknowledgement = digest.slice(0, 8);
   if (acknowledgedPredecessor && acknowledgedPredecessor !== evidence.baseRef) {
-    throw new Error(
+    throw new PluginSdkApiAcknowledgementError(
+      expectedAcknowledgement,
+      `${expectedAcknowledgement}@${evidence.baseRef}`,
       `Plugin SDK API acknowledgement names ${acknowledgedPredecessor}, but the evidence compares against ${evidence.baseRef}`,
     );
   }
@@ -369,16 +386,6 @@ export function validatePluginSdkApiReleaseEvidence({
       predecessorDrift = { qualifiedRef: evidence.baseRef, currentRef: currentSelectorRef };
     }
   }
-  const payload = diffPayload(evidence.diff);
-  const digest = createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
-  if (evidence.digest !== digest || evidence.diff.digest !== digest) {
-    throw new Error("Plugin SDK API release evidence digest does not match its diff");
-  }
-  const changed = hasChanges(payload);
-  if (evidence.hasChanges !== changed) {
-    throw new Error("Plugin SDK API release evidence change state does not match its diff");
-  }
-  const expectedAcknowledgement = digest.slice(0, 8);
   if (changed && acknowledgedDigest !== expectedAcknowledgement) {
     throw new PluginSdkApiAcknowledgementError(expectedAcknowledgement);
   }

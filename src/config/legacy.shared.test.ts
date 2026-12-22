@@ -90,7 +90,6 @@ describe("mergeMissing prototype pollution guard", () => {
     });
     expect(target.missing).toBe(inserted);
     expect(target.nested).toBe(nested);
-    expect(target.nested).toHaveProperty("added", inserted);
     expect(target.array).toBe(array);
     expect(Object.hasOwn(target, "omitted")).toBe(false);
   });

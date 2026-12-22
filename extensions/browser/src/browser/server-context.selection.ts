@@ -1,5 +1,6 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { closeBrowserLogin } from "../browser-login.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js";
@@ -9,7 +10,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
-import { noteBrowserPageAccess } from "./request-scope.js";
+import { getBrowserRequestScope, noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -168,16 +169,25 @@ export function createProfileSelectionOps({
         : new Error(formatErrorMessage(lastListError));
     }
 
-    const stickyTargetId = runtime.lastTargetId ?? undefined;
+    const toolTab = getBrowserRequestScope()?.toolTab;
+    const usable = (tab: BrowserTab) => !toolTab?.isBlocked(tab.targetId);
+    const stickyTargetId =
+      runtime.lastTargetId && !toolTab?.isBlocked(runtime.lastTargetId)
+        ? runtime.lastTargetId
+        : undefined;
     const chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
       : stickyTargetId
         ? candidates.find((tab) => tab.targetId === stickyTargetId)
-        : (candidates.find((tab) => (tab.type ?? "page") === "page") ?? candidates.at(0));
+        : (candidates.find((tab) => usable(tab) && (tab.type ?? "page") === "page") ??
+          candidates.find(usable) ??
+          candidates.find((tab) => (tab.type ?? "page") === "page") ??
+          candidates.at(0));
 
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
+    toolTab?.select(chosen.targetId);
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
@@ -189,7 +199,9 @@ export function createProfileSelectionOps({
 
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
-    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    const tab = resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    getBrowserRequestScope()?.toolTab?.select(tab.targetId);
+    return tab;
   };
 
   const assertTabClosed = async (
@@ -289,11 +301,13 @@ export function createProfileSelectionOps({
     const resolvedTargetId = (await resolveTabOrThrow(targetId, options)).targetId;
     const close = await prepareTabOperation("close", resolvedTargetId, options);
     options?.signal?.throwIfAborted();
+    getBrowserRequestScope()?.toolTab?.release();
     await dispatchBrowserTabClose(resolvedTargetId, profile.name, () => {
       options?.signal?.throwIfAborted();
       return close();
     });
 
+    await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       runtime.lastTargetId = null;
     }

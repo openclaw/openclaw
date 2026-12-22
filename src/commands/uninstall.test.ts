@@ -46,18 +46,31 @@ describe("uninstallCommand", () => {
   });
 
   it("defaults bare interactive uninstall to gateway service only", async () => {
-    await uninstallCommand(runtime, { yes: true, dryRun: true });
-
+    await uninstallCommand(runtime, { dryRun: true });
     expect(clackMocks.multiselect).toHaveBeenCalledWith(
       expect.objectContaining({ initialValues: ["service"] }),
     );
+    expect(clackMocks.confirm).not.toHaveBeenCalled();
     expect(cleanupCommandLogMessages(runtime)).toContain("[dry-run] remove gateway service");
     expectDataPreserved();
   });
 
-  it.each(["isAbsent", "isLoaded", "stop", "uninstall", "nix"] as const)(
-    "preserves user data when gateway teardown is blocked by %s",
-    async (failure) => {
+  it.each([
+    ["host", "isAbsent"],
+    ["host", "isLoaded"],
+    ["host", "nix"],
+    ["darwin", "uninstall"],
+    ["linux", "stop"],
+    ["linux", "uninstall"],
+    ["win32", "stop"],
+    ["win32", "uninstall"],
+  ] as const)(
+    "preserves user data when %s teardown is blocked by %s",
+    async (platform, failure) => {
+      using _ =
+        platform === "host"
+          ? undefined
+          : vi.spyOn(process, "platform", "get").mockReturnValue(platform);
       if (failure === "nix") {
         setCleanupNixMode(true);
       } else {
@@ -72,9 +85,30 @@ describe("uninstallCommand", () => {
       if (failure === "nix") {
         expect(gatewayService.stop).not.toHaveBeenCalled();
         expect(gatewayService.uninstall).not.toHaveBeenCalled();
+      } else {
+        expect(gatewayService[failure]).toHaveBeenCalledOnce();
       }
     },
   );
+
+  it("preserves a loaded macOS job when uninstall refuses its ownership", async () => {
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    gatewayService.uninstall.mockRejectedValue(new Error("LaunchAgent was left unchanged"));
+
+    await expectFailure({ service: true, state: true });
+
+    expect(gatewayService.stop).not.toHaveBeenCalled();
+    expect(gatewayService.uninstall).toHaveBeenCalledOnce();
+    expectDataPreserved();
+  });
+
+  it("blocks data removal while a legacy service is still running", async () => {
+    gatewayService.uninstall.mockResolvedValue("legacy-running");
+
+    await expectFailure({ all: true });
+    expectDataPreserved();
+    await runUninstall({ service: true });
+  });
 
   it("removes an unloaded service definition before deleting user data", async () => {
     gatewayService.isLoaded.mockResolvedValue(false);

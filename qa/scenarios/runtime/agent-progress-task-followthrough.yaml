@@ -14,7 +14,7 @@ scenario:
     - QA bus progress delivery is ordered before final delivery.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - extensions/qa-lab/src/providers/mock-openai/server.ts

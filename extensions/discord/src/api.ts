@@ -4,7 +4,7 @@ import {
   resolveFetch,
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
@@ -235,9 +235,13 @@ export async function requestDiscord<T>(
       shouldRetry: (err) => err instanceof DiscordApiError && err.status === 429,
       retryAfterMs: (err) =>
         err instanceof DiscordApiError && typeof err.retryAfter === "number"
-          ? Math.min(Math.max(0, err.retryAfter * 1000), retryConfig.maxDelayMs)
+          ? err.retryAfter * 1000
           : undefined,
-      sleep: (ms) => sleepWithAbort(ms, options?.signal),
+      sleep: async (ms) => {
+        for (let remaining = ms; remaining > 0; remaining -= MAX_TIMER_TIMEOUT_MS) {
+          await sleepWithAbort(Math.min(remaining, MAX_TIMER_TIMEOUT_MS), options?.signal);
+        }
+      },
     },
   );
 }

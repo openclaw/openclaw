@@ -10,6 +10,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
 import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-overview-sql.worker.js";
+import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import { resolveUsageCostWorkerDayBucket } from "../../infra/session-cost-usage-worker-runtime.js";
 import {
   loadSessionLogs,
@@ -128,14 +129,15 @@ export const usageHandlers: GatewayRequestHandlers = {
     }
 
     const activity = params.projection === "activity";
-    const activityKey = activity ? normalizeOptionalString(params.creatorKey) : undefined;
-    if (activity && !activityKey) {
+    const creatorKey = normalizeOptionalString(params.creatorKey);
+    if (activity && !creatorKey) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, "Activity requires a creatorKey");
       return;
     }
     const p: typeof params = activity
       ? {
           projection: "overview" as const,
+          creatorKey,
           agentId: params.agentId,
           agentScope: params.agentScope,
           startDate: params.startDate,
@@ -148,9 +150,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         }
       : params;
     if (activity) {
-      const unsupported = Object.keys(params).find(
-        (key) => key !== "creatorKey" && !Object.hasOwn(p, key),
-      );
+      const unsupported = Object.keys(params).find((key) => !Object.hasOwn(p, key));
       if (unsupported) {
         respondError(
           respond,
@@ -225,7 +225,6 @@ export const usageHandlers: GatewayRequestHandlers = {
     const includeAllContext = extractQueryTerms(overviewOptions?.query ?? "").some(
       (term) => term.key?.toLowerCase() === "has" && term.value.toLowerCase() === "context",
     );
-    const creatorKey = normalizeOptionalString(p.creatorKey);
     const specificKey = normalizeOptionalString(p.key) ?? null;
     const requestedAgentId = normalizeOptionalString(p.agentId);
     const requestedAllAgents = p.agentScope === "all";
@@ -290,7 +289,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         specificKey,
         includeContextWeight,
         creatorKey,
-        projection: p.projection === "overview" ? "overview" : "detail",
+        projection: activity ? "activity" : p.projection === "overview" ? "overview" : "detail",
         includeAllContext,
         ...(sqlOverview
           ? {
@@ -300,7 +299,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
         shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
-        load: async (sharedBudget) => {
+        load: async (sharedBudget, beginStoreRead) => {
           const readBudget = sharedBudget ?? budget;
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
@@ -317,6 +316,7 @@ export const usageHandlers: GatewayRequestHandlers = {
             ? await readBudget.read(
                 async () =>
                   loadUsageOverviewSqlAgents({
+                    beginStoreRead,
                     config,
                     agentId: effectiveAgentId,
                     startMs,
@@ -513,6 +513,10 @@ export const usageHandlers: GatewayRequestHandlers = {
               : summarizing
                 ? { partial: summarizing }
                 : {}),
+            ...(activity &&
+            (!summedAgents || summedAgents.some((agent) => agent.report.creatorScoped))
+              ? { scopedCreatorKey: creatorKey }
+              : {}),
             sources: visibleEntries,
             ...(overviewSummaries && !summed ? { overviewUsage: overviewSummaries.usage } : {}),
             ...(summed ? { summed } : {}),
@@ -723,6 +727,17 @@ export const usageHandlers: GatewayRequestHandlers = {
           reportFor.covers(selected) ? report : reportFor.local(selected),
           visible,
         );
+      } else if (activity && result.summed) {
+        accumulator.merge({
+          totals: createEmptyCostUsageTotals(),
+          aggregates: {
+            ...result.summed.attribution,
+            byCreator: result.summed.attribution.byCreator?.filter(
+              (creator) => creator.key === creatorKey,
+            ),
+          },
+        });
+        slice = { sessions: [], totals: accumulator.totals, aggregates: accumulator.finish() };
       } else if (result.summed && overviewOptions) {
         slice = buildSummedUsageOverview({
           ...result.summed,
@@ -902,14 +917,14 @@ export const usageHandlers: GatewayRequestHandlers = {
       };
       respond(
         true,
-        activityKey
+        activity
           ? ({
               updatedAt: report.updatedAt,
               startDate: report.startDate,
               endDate: report.endDate,
               aggregates: {
                 byCreator: report.aggregates.byCreator?.filter(
-                  (creator) => creator.key === activityKey,
+                  (creator) => creator.key === creatorKey,
                 ),
               },
               cacheStatus: report.cacheStatus,

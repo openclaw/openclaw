@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { normalizeSqliteNonNegativeInteger } from "./sqlite-busy-timeout.js";
 import { assertTransactionUsable } from "./sqlite-transaction.js";
 import type {
   SqliteWalCheckpointMode,
@@ -10,6 +11,8 @@ import type {
 export type SqliteWalPeriodicRequest = {
   maxPages: number;
   continuation?: boolean;
+  scheduled?: boolean;
+  emergency?: boolean;
   checkpointMode: SqliteWalCheckpointMode;
   checkpoint?: SqliteWalCheckpointSnapshot;
 };
@@ -17,6 +20,7 @@ export type SqliteWalPeriodicRequest = {
 export type SqliteWalPeriodicResult = {
   reclaimedPages: number;
   checkpoint?: SqliteWalCheckpointSnapshot;
+  deferred?: boolean;
 };
 
 type MaintenanceAdmission = {
@@ -32,12 +36,23 @@ const admissions = resolveGlobalSingleton(
   () => new WeakMap<DatabaseSync, MaintenanceAdmission>(),
 );
 
+export const DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES = 16_384;
+
+export function setSqliteWalAutoCheckpoint(
+  database: DatabaseSync,
+  pages = DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES,
+): void {
+  const limit = normalizeSqliteNonNegativeInteger(pages, "autoCheckpointPages");
+  // sqlite-allow-raw -- Checkpoint policy belongs to the WAL owner.
+  database.exec(`PRAGMA wal_autocheckpoint = ${limit};`);
+}
+
 export function registerSqliteWalWorkerMaintenance(
   database: DatabaseSync,
   execute: NonNullable<MaintenanceAdmission["execute"]>,
   cancel?: MaintenanceAdmission["cancel"],
 ): void {
-  database.exec("PRAGMA wal_autocheckpoint = 0;"); // sqlite-allow-raw -- Checkpoint policy belongs to the WAL owner.
+  setSqliteWalAutoCheckpoint(database, 0);
   const stopCheckpointTick = admissions.get(database)?.stopCheckpointTick;
   admissions.set(database, { execute, cancel });
   stopCheckpointTick?.();
@@ -93,7 +108,7 @@ export function createSqliteWalMaintenanceScheduler(
           }
           const reclaimed = result?.reclaimedPages ?? 0;
           remaining -= reclaimed;
-          if (reclaimed <= 0 || remaining <= 0) {
+          if (result?.deferred || reclaimed <= 0 || remaining <= 0) {
             return;
           }
           continuation = true;

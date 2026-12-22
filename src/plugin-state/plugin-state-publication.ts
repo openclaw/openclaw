@@ -450,6 +450,9 @@ export function beginPluginStatePublication(
   }
   return {
     install: pending.committed,
+    isOnlyPending() {
+      return holds.size === 1 && holds.has(hold) && identity() === pendingIdentity;
+    },
     finish(outcome: "completed" | "unknown") {
       release();
       pending.finish(outcome === "completed", true);

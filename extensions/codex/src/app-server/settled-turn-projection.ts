@@ -1,15 +1,13 @@
 import { Buffer } from "node:buffer";
 import { convertToLlm } from "openclaw/plugin-sdk/agent-core";
-import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  type AgentMessage,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   hasPersistedMedia,
   MEDIA_ONLY_USER_TEXT,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createCodexModelHistoryProjector } from "./codex-model-history.js";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { CodexHistoryRejection } from "./history-rejection.js";
 import type { JsonValue } from "./protocol.js";
@@ -249,9 +247,6 @@ class HistoryProjection {
   }
 
   append(message: AgentMessage): void {
-    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
-      return;
-    }
     if (message.role === "user") {
       this.projectUserMessage(message);
     } else if (message.role === "assistant") {
@@ -328,9 +323,11 @@ export function projectSettledCodexMessages(
   seenCallIds = new Set<string>(),
 ): JsonValue[] {
   const projection = new HistoryProjection(seenCallIds, "reject");
+  const visible = createCodexModelHistoryProjector((message) => projection.append(message));
   for (const message of messages) {
-    projection.append(message);
+    visible.push(message);
   }
+  visible.finish();
   projection.finish();
   if (projection.completedResults === 0) {
     throw new CodexHistoryRejection("incomplete_pairing");

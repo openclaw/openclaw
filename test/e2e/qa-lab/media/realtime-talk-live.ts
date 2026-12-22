@@ -137,6 +137,7 @@ function isLegStatus(value: string): value is LegStatus {
 export function createRealtimeTalkResultParser() {
   const statuses = new Map<ExpectedLeg, LegStatus[]>();
   let carry = "";
+  let audioFailure: string | undefined;
 
   const consumeLine = (line: string) => {
     const match =
@@ -148,12 +149,21 @@ export function createRealtimeTalkResultParser() {
     if (!isExpectedLeg(leg) || !isLegStatus(status)) {
       return;
     }
+    if (leg === "openai-backend-audio-roundtrip" && status === "failed") {
+      audioFailure =
+        /^openai-backend-audio-roundtrip: failed audioFailure=(synthesis|connect|send|response|output-audio|input-marker|output-marker|close)(?:\s|$)/u.exec(
+          line,
+        )?.[1];
+    }
     const entries = statuses.get(leg) ?? [];
     entries.push(status);
     statuses.set(leg, entries);
   };
 
   return {
+    get audioFailure() {
+      return audioFailure;
+    },
     append(chunk: unknown) {
       const text = `${carry}${String(chunk)}`;
       const lines = text.split(/\r?\n/u);
@@ -300,6 +310,9 @@ async function runRealtimeTalkLiveProof(params: {
 
   const statuses = parser.finish();
   const summary = summarizeLegStatuses(statuses);
+  if (parser.audioFailure && statuses.get("openai-backend-audio-roundtrip")?.length === 1) {
+    summary.push(`audioFailure=${parser.audioFailure}`);
+  }
   const digest = statusDigest(summary);
   const complete = EXPECTED_LEGS.every((leg) => statuses.get(leg)?.length === 1);
   const allPassed = EXPECTED_LEGS.every((leg) => statuses.get(leg)?.[0] === "ok");

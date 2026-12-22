@@ -78,7 +78,6 @@ describe("buildCodeSpanIndex", () => {
 describe("markdown-core code spans", () => {
   function expectCodeRegionSlices(text: string, expectedSlices: readonly string[]) {
     const regions = findMarkdownCodeRegions(text).map(({ start, end }) => [start, end] as const);
-    expect(regions).toHaveLength(expectedSlices.length);
     expect(regions.map(([start, end]) => text.slice(start, end))).toEqual(expectedSlices);
   }
 

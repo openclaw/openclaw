@@ -171,7 +171,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .addOption(updateExecutorOption())
     .description("Restart the Gateway service (launchd/systemd/schtasks)")
     .option("--preserve-definition", "Keep the native service definition", false)
-    .option("--force", "Begin restart now; drain admitted work within the shutdown budget", false)
+    .option("--force", "Begin restart now, even if this interrupts active work", false)
     .option(
       "--safe",
       "Request an OpenClaw-aware restart after active work drains " +
@@ -180,7 +180,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .option(
       "--skip-deferral",
-      "Bypass the safe-restart active-work deferral gate; close-stage reply drain still applies; requires --safe",
+      "Skip the wait for active work (requires --safe). This can interrupt replies.",
       false,
     )
     .option(

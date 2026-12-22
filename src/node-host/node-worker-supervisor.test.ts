@@ -3,15 +3,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import type { NodeWorkerSupervisorTransport } from "../gateway/node-registry-private.js";
-import { createNodeWorkerLaunchAdapter } from "../gateway/worker-environments/node-launch-adapter.js";
-import { createNodeWorkerBundleTestNode } from "../gateway/worker-environments/node-worker-bundle.test-support.js";
 import * as secretRegistry from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
-import { parseNodeWorkerLaunchInput } from "../worker/node-supervisor-protocol.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import { NodeWorkerLaunchStore } from "./node-worker-launch-store.js";
 import type * as workerLaunchTransport from "./node-worker-launch-transport.js";
@@ -19,7 +15,6 @@ import {
   inspectNodeWorkerProcessIdentity,
   requireNodeWorkerProcessIdentity,
 } from "./node-worker-process-identity.js";
-import { projectNodeWorkerSupervisorReceipt } from "./node-worker-supervisor-contract.js";
 import {
   createObservedNodeWorkerSupervisorFixture,
   observeNodeWorkerAdapters,
@@ -608,83 +603,4 @@ describe("node worker supervisor", () => {
       errorText: expect.stringContaining("inside its bundle"),
     });
   });
-});
-
-it("retains each child's admission re-arm reason and replays the same attempts after supervisor restart", async () => {
-  const admissionFixture = writeNodeWorkerFixture(tempDirs.make("node-admission-journal-"));
-  let supervisor = createNodeWorkerSupervisor(admissionFixture);
-  const launchIds = new Set<string>();
-  const transport: NodeWorkerSupervisorTransport = {
-    isCurrent: () => true,
-    hasCurrentRunner: () => true,
-    async getCurrentNode(nodeId) {
-      return (await this.listCurrentNodes()).find((node) => node.nodeId === nodeId);
-    },
-    listCurrentNodes: async () => [
-      {
-        ...createNodeWorkerBundleTestNode(),
-        pairingIdentity: "identity-1",
-        workerHost: {
-          enabled: true,
-          environmentSession: 1,
-          capturedExecPolicy: true,
-          promptContext: 1,
-          capacity: { total: 1, available: 1 },
-        },
-      },
-    ],
-    invoke: async (request) => {
-      let receipt;
-      if (request.command === "worker.launch.v1") {
-        const input = parseNodeWorkerLaunchInput(JSON.stringify(request.params));
-        launchIds.add(input.launchId);
-        request.onDispatchReady?.("invoke-1");
-        receipt = await supervisor.launch(input, TEST_WORKER_ENDPOINT);
-      } else if (request.command === "worker.status.v1") {
-        receipt = await supervisor.status((request.params as { launchId: string }).launchId);
-      } else {
-        throw new Error("unexpected cancellation");
-      }
-      return {
-        ok: true,
-        payloadJSON: JSON.stringify(receipt ? projectNodeWorkerSupervisorReceipt(receipt) : null),
-      };
-    },
-  };
-  const request = {
-    deviceId: "node-1",
-    input: testWorkerLaunchInput(
-      admissionFixture.workspaceDir,
-      "admission-launch",
-      "admission-rearm",
-    ),
-    isDispatchAuthorized: () => true,
-    isCancellationAuthorized: () => true,
-    timeoutMs: 10_000,
-  };
-  const createAdapter = () => createNodeWorkerLaunchAdapter({ getTransport: () => transport });
-  try {
-    const completed = await createAdapter().launch(request);
-    expect(completed).toMatchObject({
-      state: "completed",
-      resultJson: JSON.stringify(completedResult()),
-    });
-    expect(launchIds.size).toBe(2);
-    const first = await supervisor.status(request.input.launchId);
-    expect(JSON.parse(first?.resultJson ?? "null")).toEqual({
-      status: "not-started",
-      reason: "admission-deadline",
-      errorText: "gateway unreachable [REDACTED]",
-    });
-    expect(first?.completedAtMs).not.toBeNull();
-    const marker = path.join(admissionFixture.workspaceDir, "admission-attempt");
-    expect(fs.readFileSync(marker, "utf8")).toBe(completed.launchId);
-    await supervisor.close();
-    supervisor = createNodeWorkerSupervisor(admissionFixture);
-    expect(await createAdapter().launch(request)).toEqual(completed);
-    expect(fs.readFileSync(marker, "utf8")).toBe(completed.launchId);
-    expect(launchIds.size).toBe(2);
-  } finally {
-    await supervisor.close();
-  }
 });

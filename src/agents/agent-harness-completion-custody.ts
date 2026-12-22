@@ -13,10 +13,17 @@ import {
   getInProcessGatewayRequestContext,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { retainGatewayRootWorkAdmissionContinuationScope } from "../process/gateway-work-admission.js";
+import {
+  getGatewayRestartDrainSignal,
+  isGatewayWorkAdmissionClosed,
+  retainGatewayRootWorkAdmissionContinuationScope,
+  tryBeginGatewayIndependentRootWorkContinuationScope,
+  waitForGatewayWorkAdmissionChange,
+} from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import {
   assertAgentHarnessCompletionScope,
   type AgentHarnessCompletionScope,
@@ -27,10 +34,14 @@ import {
 } from "./subagents/announce/subagent-announce-delivery.runtime.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+type ResumeExecution = () => boolean | ((signal?: AbortSignal) => Promise<void>);
+
 export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
   isCurrent(): boolean;
   retain(): AgentHarnessCompletionCustody;
+  /** @returns A function that can resume this hold once, or undefined if nothing paused. */
+  pauseExecution?(): ResumeExecution | undefined;
   settleExecution(): void;
   release(): void;
 };
@@ -74,6 +85,10 @@ export function captureAgentHarnessCompletionCustody(
   if (!context) {
     return Promise.resolve(undefined);
   }
+  const drain =
+    context.localEmbedded || getOpenClawDatabaseMaintenanceScope()
+      ? undefined
+      : getGatewayRestartDrainSignal();
   const root = retainGatewayRootWorkAdmissionContinuationScope();
   if (isIncognitoSessionKey(scope.requesterSessionKey)) {
     let handedOff = false;
@@ -114,6 +129,7 @@ export function captureAgentHarnessCompletionCustody(
             },
             releaseRequester,
             root,
+            drain,
           ),
         );
         handedOff = custody !== undefined;
@@ -171,6 +187,7 @@ export function captureAgentHarnessCompletionCustody(
                 released.resolve();
               },
               root,
+              drain,
             );
             if (custody) {
               handedOff = true;
@@ -210,8 +227,10 @@ async function captureAgentHarnessCompletionCustodyOwner(
   scopeInput: AgentHarnessCompletionScope,
   assertRequesterCurrent: () => void,
   releaseRequester: () => void,
-  root: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>,
+  initialRoot: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>,
+  drain: AbortSignal | undefined,
 ): Promise<AgentHarnessCompletionCustody | undefined> {
+  let root = initialRoot;
   const scope = assertAgentHarnessCompletionScope(scopeInput);
   const requesterTarget = {
     sessionKey: scope.requesterSessionKey,
@@ -248,7 +267,10 @@ async function captureAgentHarnessCompletionCustodyOwner(
     }
     const lifetime = new AbortController();
     let executionSettled = settled;
-    const settleExecution = () => {
+    let paused: AbortController | undefined;
+    const stopExecution = (nextPause?: AbortController) => {
+      paused?.abort();
+      paused = nextPause;
       if (!executionSettled) {
         executionSettled = true;
         if (--executions === 0) {
@@ -262,20 +284,66 @@ async function captureAgentHarnessCompletionCustodyOwner(
       captured.signal.throwIfAborted();
       assertRequesterCurrent();
     };
+    const signal = AbortSignal.any([lifetime.signal, captured.signal]);
     const custody: AgentHarnessCompletionCustody = {
-      signal: AbortSignal.any([lifetime.signal, captured.signal]),
+      signal,
       isCurrent: () => isAgentHarnessCompletionCustodyCurrent(custody, scope),
       retain() {
         assertCurrent();
         return retain(executionSettled);
       },
-      settleExecution,
+      pauseExecution() {
+        assertCurrent();
+        if (executionSettled) {
+          return undefined;
+        }
+        if (!drain) {
+          stopExecution();
+          return () => false;
+        }
+        if (!root) {
+          return undefined;
+        }
+        const pause = new AbortController();
+        const resume: ResumeExecution = () => {
+          if (
+            pause.signal.aborted ||
+            drain.aborted ||
+            !isAgentHarnessCompletionCustodyCurrent(custody, scope)
+          ) {
+            return false;
+          }
+          if (isGatewayWorkAdmissionClosed()) {
+            return (cancel) =>
+              waitForGatewayWorkAdmissionChange(
+                AbortSignal.any(cancel ? [cancel, signal, drain] : [signal, drain]),
+                pause.signal,
+              );
+          }
+          if (executions === 0) {
+            const next = tryBeginGatewayIndependentRootWorkContinuationScope("harness-observation");
+            if (!next) {
+              return false;
+            }
+            root = next;
+            captured.signal.addEventListener("abort", releaseRoot, { once: true });
+          }
+          executionSettled = false;
+          paused = undefined;
+          pause.abort();
+          executions += 1;
+          return true;
+        };
+        stopExecution(pause);
+        return resume;
+      },
+      settleExecution: () => stopExecution(),
       release() {
         if (lifetime.signal.aborted) {
           return;
         }
         lifetime.abort(new Error("Harness completion custody was released"));
-        settleExecution();
+        stopExecution();
         if (--references === 0) {
           captured.release();
           releaseRequester();

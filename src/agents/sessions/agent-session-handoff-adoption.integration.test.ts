@@ -1,11 +1,7 @@
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { runActiveReplySteer } from "../../auto-reply/reply/agent-runner-steer-adoption.js";
 import { createSteerParams } from "../../auto-reply/reply/agent-runner-steer-adoption.test-support.js";
 import {
@@ -29,6 +25,7 @@ import {
   testing as embeddedRunsTesting,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -83,7 +80,7 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     },
   };
   const requests: Context[] = [];
-  const firstRequest = createDeferred();
+  const firstRequest = createTestCheckpoint();
   streamMocks.streamSimple.mockImplementation((activeModel: Model, context: Context) => {
     requests.push(context);
     firstRequest.resolve();
@@ -227,12 +224,9 @@ it("cancels a pending-acceptance steer before one follow-up reuses the session",
     setActiveEmbeddedRun(sessionId, queueHandle, queueKey);
 
     const initialPrompt = session.prompt("yield now");
-    await withinTest(
-      awaitGateBeforeSettlement(
-        firstRequest.promise,
-        initialPrompt,
-        "Initial prompt settled before its first provider request",
-      ),
+    await firstRequest.waitBefore(
+      initialPrompt,
+      "Initial prompt settled before its first provider request",
       signal,
     );
     expect(requests).toHaveLength(1);

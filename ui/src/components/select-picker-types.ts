@@ -5,6 +5,7 @@ export type PickerOption = {
   value: string;
   label: string;
   labelSuffix?: string;
+  badgeText?: string;
   description?: string;
   labelStyle?: string;
   disabled?: boolean;

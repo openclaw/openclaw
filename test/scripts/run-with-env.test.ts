@@ -20,11 +20,7 @@ import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
 import {
@@ -44,16 +40,10 @@ function runWrapper(args: string[], env = process.env) {
   });
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 function withReceiptClient(source: string): string {
-  return `${fixtureReceiptClientSource(receipts.endpoint)}
+  return `${fixtureReceiptClientSource(getReceipts().endpoint)}
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 ${source}`;
@@ -105,7 +95,10 @@ ${childScript}`),
   return {
     signal: (value: NodeJS.Signals) => wrapper.kill(value),
     async waitForReady(filename: string) {
-      await withinTest(fixtureReadyBeforeSettlement(receipts, filename, completion), testSignal);
+      await withinTest(
+        fixtureReadyBeforeSettlement(getReceipts(), filename, completion),
+        testSignal,
+      );
     },
     async waitForExit() {
       const exit = await withinTest(completion, testSignal);
@@ -118,7 +111,7 @@ ${childScript}`),
       if (wrapper.pid && groupPresent(wrapper)) {
         terminateManagedChild(wrapper, "SIGKILL", { processGroupFallback: "never" });
       }
-      await Promise.race([receipts.waitFor(pidFile, "ready"), completion]);
+      await Promise.race([getReceipts().waitFor(pidFile, "ready"), completion]);
       let wrappedGroup: { pid: number } | undefined;
       if (existsSync(pidFile)) {
         const pid = Number(readFileSync(pidFile, "utf8"));

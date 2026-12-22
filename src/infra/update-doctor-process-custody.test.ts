@@ -9,6 +9,7 @@ import * as groups from "../process/child-process-tree.js";
 import type { CommandProcessIdentity } from "../process/command-process-custody.types.js";
 import { spawnCommand, withCommandProcessScope } from "../process/exec-spawn.js";
 import * as birthIdentity from "../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import * as packageRoot from "./openclaw-root.js";
 import {
   createUpdateDoctorProcessCustody,
@@ -21,10 +22,7 @@ import { createManagedHandoffLeaseStore } from "./update-managed-service-handoff
 const directories = useAutoCleanupTempDirTracker(afterEach);
 type NativeCustody = Awaited<ReturnType<typeof nativeCustody.createManagedCommandProcessCustody>>;
 type DoctorCustody = Awaited<ReturnType<typeof retainUpdateDoctorProcesses>>;
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function doctorFixture() {
   const root = fs.realpathSync(directories.make("doctor-custody-"));
