@@ -317,6 +317,7 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
           {
             env: params.env,
             workspaceDir,
+            preserveBundledDefaultEnablement: true,
             onCapabilityConsent: createPluginCapabilityConsentPrompter(
               params.prompter,
               params.beforePersistentEffect,
