@@ -379,12 +379,26 @@ const suite = createControlUiE2eSuite({
             delivery: { mode: "none" },
             state: {},
           };
-          reviewed.state.review = {
-            reviewedAtMs: now,
-            configRevision: resolveCronJobConfigRevision(reviewed),
-            offer: { kind: "prompt", message: suggestedPrompt, reason: "Avoid repeat alerts." },
+          const appBound: CronStoredJob = {
+            ...reviewed,
+            id: "garden-app",
+            name: "Garden sensors",
+            runtimeAuthority: {
+              version: 1,
+              runtimeId: "fixture",
+              namespace: "garden",
+              payload: { app: "sensors" },
+            },
+            state: {},
           };
-          jobs.push(reviewed);
+          for (const job of [reviewed, appBound]) {
+            job.state.review = {
+              reviewedAtMs: now,
+              configRevision: resolveCronJobConfigRevision(job),
+              offer: { kind: "prompt", message: suggestedPrompt, reason: "Avoid repeat alerts." },
+            };
+            jobs.push(job);
+          }
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -419,6 +433,22 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
+  it("keeps a suggestion readable without offering takeover for separate app authorization", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const page = await context.newPage();
+    const id = "garden-app";
+    await page.goto(new URL("automations?job=" + id, urls[0]).toString());
+    await waitForControlUiGatewayReady(page);
+    const job = await rpc<CronJob>(page, "cron.get", { id });
+    expect(job.canManage).toBe(true);
+    expect(job).not.toHaveProperty("runtimeAuthority");
+    const card = page.locator('[data-test-id="cron-review-offer"]');
+    await card.locator("summary").click();
+    expect(await card.locator("pre").textContent()).toBe(suggestedPrompt);
+    expect(await card.getByRole("button").allTextContents()).toEqual(["Not now"]);
+    expect(await card.textContent()).toContain("Ask the automation’s owner");
+  });
+
   it("requires confirmation before applying a Shared owner suggestion with an admin's account", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const page = await context.newPage();

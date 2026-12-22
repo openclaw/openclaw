@@ -75,6 +75,7 @@ import {
   assertHumanCronTargetAccess,
   captureHumanCronAccess,
   cronViewerAccess,
+  hasSeparateCronAuthorization,
   humanCronUpdatePatch,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
@@ -463,13 +464,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     try {
       if (
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
-        (currentJob.requiresOperatorSource ||
-          currentJob.runtimeAuthority ||
-          currentJob.streamOperatorSource ||
-          currentJob.streamSandbox ||
-          currentJob.payload.kind === "command" ||
-          currentJob.schedule.kind === "stream" ||
-          currentJob.schedule.kind === "on-exit")
+        hasSeparateCronAuthorization(currentJob)
       ) {
         throw new TypeError(
           "This automation has a separate script, app, or process authorization. The current owner and schedule have not changed.",

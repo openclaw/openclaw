@@ -122,6 +122,18 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
+export function hasSeparateCronAuthorization(job: CronStoredJob): boolean {
+  return Boolean(
+    job.requiresOperatorSource ||
+    job.runtimeAuthority ||
+    job.streamOperatorSource ||
+    job.streamSandbox ||
+    job.payload.kind === "command" ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit",
+  );
+}
+
 export function cronViewerAccess(
   human: HumanCronAccess,
   view: Record<string, unknown>,
@@ -131,6 +143,22 @@ export function cronViewerAccess(
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
   const canManage = Boolean(current && human.canManage(current));
   const pending = view.pendingOwnerProfileId;
+  if (
+    !pending &&
+    current?.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+    current.state.review?.offer?.kind === "prompt" &&
+    current.state.review.configRevision === view.configRevision &&
+    current.enabled &&
+    !current.pendingOwnerProfileId &&
+    !current.openClawIdSuspension &&
+    human.admin &&
+    human.directWriter &&
+    human.profileId !== GATEWAY_OWNER_PROFILE_ID &&
+    !hasSeparateCronAuthorization(current) &&
+    resolveCronJobConfigRevision(current) === view.configRevision
+  ) {
+    return { canManage, canTakeOwnershipForReview: true };
+  }
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
     return { canManage };
