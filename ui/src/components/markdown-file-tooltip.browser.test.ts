@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import "../lib/toast-host.tsx";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -33,10 +33,10 @@ async function focusFile() {
   await expect.element(copyButton()).toBeVisible();
 }
 const tooltipOwner = () => copyButton().element().closest("openclaw-tooltip")!;
-async function clickCopyPath() {
+async function clickCopyPath(write: MockInstance<Clipboard["writeText"]>) {
   await expect.poll(() => tooltipSurface(tooltipOwner())?.dataset.phase).toBe("open");
   await copyButton().click();
-  expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(filePath);
+  expect(write).toHaveBeenCalledExactlyOnceWith(filePath);
 }
 const waitForReopen = (tooltip: HTMLElementTagNameMap["openclaw-tooltip"]) =>
   new Promise<void>((resolve) => {
@@ -52,7 +52,7 @@ async function reopen(tooltip: HTMLElementTagNameMap["openclaw-tooltip"]) {
 
 it("keeps the popup reachable and copies the exact path without opening the file", async () => {
   const copied = Promise.withResolvers<void>();
-  vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
   const open = vi.fn();
   anchor().addEventListener("click", open);
   const outside = document.querySelector<HTMLButtonElement>("#outside")!;
@@ -63,7 +63,7 @@ it("keeps the popup reachable and copies the exact path without opening the file
   await expect.element(copyButton()).toBeVisible();
   expect(card()?.textContent?.trim()).toBe(filePath);
   await copyButton().hover();
-  await clickCopyPath();
+  await clickCopyPath(write);
   copied.resolve();
   await expect.poll(() => card()?.querySelector('[role="status"]')?.textContent).toBe("Copied");
   expect(open).not.toHaveBeenCalled();
@@ -132,10 +132,10 @@ it.each(["Escape", "outside", "reopen"])(
   "cancels delayed clipboard fallback after %s dismissal",
   async (dismissal) => {
     const copied = Promise.withResolvers<void>();
-    vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
     const fallback = vi.spyOn(document, "execCommand").mockReturnValue(true);
     await focusFile();
-    await clickCopyPath();
+    await clickCopyPath(write);
     const tooltip = tooltipOwner();
     await (dismissal === "outside" ? outsideButton().click() : userEvent.keyboard("{Escape}"));
     await expect.poll(card).toBeNull();
@@ -155,10 +155,10 @@ it.each(["path changes", "link is removed", "file switches"])(
   "retires copy controls and pending feedback when the %s",
   async (change) => {
     const copied = Promise.withResolvers<void>();
-    vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
     const source = anchor();
     await focusFile();
-    await clickCopyPath();
+    await clickCopyPath(write);
     if (change === "path changes") {
       source.dataset.filePath = "/workspace/replacement.ts";
     } else if (change === "link is removed") {
