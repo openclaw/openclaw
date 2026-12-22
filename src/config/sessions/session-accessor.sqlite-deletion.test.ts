@@ -18,6 +18,7 @@ import { writePrivateTempFile } from "../../agents/sessions/tools/private-temp-f
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { cleanupSessionLifecycleArtifacts } from "../../plugin-sdk/session-store-runtime.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   markPluginRegistryActive,
@@ -832,6 +833,21 @@ describe("session deletion and native owner state", () => {
       }
     },
   );
+
+  it("removes temporary session history when the calling plugin retires before cleanup", async () => {
+    const owner = nativeOwner();
+    const target = { sessionKey, sessionId, storePath };
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync(target, [{ type: "session", id: sessionId }]);
+
+    await owner.run(async () => {
+      markPluginRegistryRetired(owner.registry);
+      await cleanupSessionLifecycleArtifacts({ agentId: "main", sessionKey, storePath });
+    });
+
+    expect(read()).toBeUndefined();
+    expect(await loadTranscriptEvents(target)).toEqual([]);
+  });
 
   it("keeps the exact prepared owner through publication and expires it on return", async () => {
     await seed();
