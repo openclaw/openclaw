@@ -139,4 +139,4 @@ patchedDependencies:
   acorn@8.19.0: patches/acorn@8.19.0.patch
   tinyglobby@0.2.17: patches/tinyglobby@0.2.17.patch
   pi-acp@0.0.33: patches/pi-acp@0.0.33.patch
-  acpx@0.26.0: patches/acpx@0.26.0.patch
+  acpx@0.27.2: patches/acpx@0.27.2.patch

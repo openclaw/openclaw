@@ -30,7 +30,10 @@ import {
   selectCompletionAuthorityBatch,
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
-import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
+import {
+  isTerminalDiscardedSubagentRun,
+  projectSubagentRunForSessionList,
+} from "./subagent-delivery-state.js";
 import {
   bindSubagentExecRequestOwners,
   readSubagentExecRequestOwners,
@@ -534,7 +537,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
           !isSubagentPausedByYield(record) &&
           (record.cleanupCompletedAt !== undefined ||
             record.delivery?.status === "suspended" ||
-            record.delivery?.status === "discarded" ||
+            isTerminalDiscardedSubagentRun(record) ||
             record.suppressCompletionDelivery === true))
       ) {
         this.releaseCompletionAuthority(entry);
@@ -802,7 +805,7 @@ export function getSubagentRunsForChildSession(
 
 export function getSubagentRunsForRequesterSession(
   requesterSessionKey: string,
-): Iterable<SubagentRunRecord> {
+): readonly SubagentRunRecord[] {
   return runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
 }
 

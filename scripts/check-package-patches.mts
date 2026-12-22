@@ -24,7 +24,7 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
   ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
   ["pi-acp@0.0.33", "patches/pi-acp@0.0.33.patch"],
-  ["acpx@0.26.0", "patches/acpx@0.26.0.patch"],
+  ["acpx@0.27.2", "patches/acpx@0.27.2.patch"],
 ]);
 
 const ALLOWED_PATCH_FILES = new Set(["patches/.gitkeep", ...ALLOWED_PATCHED_DEPENDENCIES.values()]);

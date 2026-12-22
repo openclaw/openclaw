@@ -302,6 +302,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
       allowRawTranscriptReseed: true,
+      sessionEntry: { sessionId: target.sessionId, updatedAt: 1, spawnDepth: 1 },
       forkRequesterUserEntryId: imageBudget ? requesterId : undefined,
       forkImageInput: stoppedImageCount ? { workspaceDir: dir } : undefined,
       userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
@@ -440,18 +441,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
     const freshRequest = execute.mock.lastCall?.[0];
     expect(freshRequest?.args).not.toContain("--resume");
-    if (imageBudget) {
-      expect(
-        freshRequest?.promptContext?.forkInputImages?.map((image) =>
-          sha256Hex(Buffer.from(image.data, "base64")),
-        ),
-      ).toEqual([sha256Hex(png)]);
-      expect(freshRequest?.promptContext?.appendContext).toContain(
-        "Attached screenshots in order: 1.",
-      );
-    } else {
-      expectStoppedImages(freshRequest);
-    }
+    expectStoppedImages(freshRequest);
     return;
   }
   if (requesterId) {
@@ -481,6 +471,11 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         ...context.params,
         ...child,
         sessionTarget: child,
+        sessionEntry: {
+          sessionId: child.sessionId,
+          updatedAt: 1,
+          spawnDepth: child === target ? 1 : 2,
+        },
         nativeSessionId,
         rawTranscriptReseedReason: reason,
         allowRawTranscriptReseed: true,

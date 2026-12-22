@@ -388,7 +388,7 @@ it("keeps transcript residency across entry patches without losing either owner'
     const rolledBack = f.read();
     expect(rolledBack.entry).toEqual(retained.entry);
     expect(rolledBack.transcript).toEqual(retained.transcript);
-    expect(rolledBack.pendingInputs).toEqual(retained.pendingInputs);
+    expect(rolledBack.hasUnconsumedInputs).toBe(retained.hasUnconsumedInputs);
     entryPatch({ lifecycleRevision: "new-lifecycle" });
     const replaced = f.read();
     expect(replaced.version.epoch).not.toBe(rolledBack.version.epoch);

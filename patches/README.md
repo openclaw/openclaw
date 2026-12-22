@@ -24,7 +24,7 @@ provider-error and healthy-follow-up scenario in
 `extensions/acpx/src/harness-attempt.replay.test.ts`, and actual same-ID
 reload/history continuation on Pi 0.80.10 and 0.87.1 without the patch.
 
-`acpx@0.26.0` carries the companion initialization and retirement backport.
+`acpx@0.27.2` carries the companion initialization and retirement backport.
 The existing session owner loads the saved native ID before publishing a changed
 launcher, preserves durable conversation and session preferences, and retains
 cleanup obligations after initialization fails. Confirmed load absence is exposed
@@ -39,13 +39,13 @@ existing owner flush, and shared status remains a stored snapshot. No new saved
 field, locking layer, or atomic read-and-set guarantee is added. Explicit model
 controls and Pi reselection keep their existing behavior.
 
-The package is rebuilt from publisher commit
-`f052d68b046b7b77207f373a0f16ee345f879c5f` with Node 24.22.3,
-pnpm 11.28.12 and npm 11.19.1. The unmodified build reproduces the official
-tarball exactly. The patch SHA-256 is
-`8cd4b606b41da817319bcb23b8a56c025ab128c3d5f04939f41dd464a26d726e`;
-the patched `dist/runtime.js` SHA-256 is
-`eed663ecf6df022755f6159247aa0151dba2f5eeb1829ac7fcd967ccf3aa8651`.
+Rebuild from publisher commit `219f35cfa63e2143f6133a2ba78f021376a260f8`
+with Node 24.24.0 and pnpm 11.29.1. The unmodified build matches all published
+`dist` files. Keep the published `queue-owner-runtime-aa6183bb.js` filename
+and its imports when generating the patch. The patch SHA-256 is
+`8efca3394ee8283a9280226356d0f5a3f7be67df811c02260479f560b28b9ab6`.
+The patched `dist/runtime.js` SHA-256 is
+`bc8c80bfc27d631d14c7e3d5a05e0c468fd9ea0253eadc55bef12b0d19f75906`.
 
 Remove this patch, its registration, explicit bundle entry and exact-version
 guard when a published SDK preserves same-ID handoff and model replacement,

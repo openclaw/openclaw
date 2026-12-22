@@ -1382,6 +1382,34 @@ fs.opendirSync=(path,...args)=>{const directory=originalDirectory(path,...args);
 describe.skipIf(process.platform === "win32")(
   "staging recovery through the real producer and wrapper",
   () => {
+    it.runIf(process.platform === "linux" && lstatSync(tmpdir()).birthtimeMs > 0)(
+      "checks birthtime after Linux device renumbering",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const path = join(stage.root, "staging.json");
+          const receipt = JSON.parse(readFileSync(path, "utf8"));
+          for (const identity of [
+            receipt.syncRootIdentity,
+            receipt.rootIdentity,
+            receipt.payloadIdentity,
+            receipt.claims.anchor,
+          ]) {
+            identity.dev = String(BigInt(identity.dev) + 1n);
+            identity.stable.volume = "device:" + identity.dev;
+          }
+          const original = JSON.stringify(receipt);
+          const payload = receipt.payloadIdentity.stable;
+          payload.birthtimeNs = String(BigInt(payload.birthtimeNs) + 1n);
+          writeFileSync(path, JSON.stringify(receipt));
+          expect((await f.recover(stage)).report.reason).toContain("identity changed");
+          writeFileSync(path, original);
+          const { report } = await f.recover(stage);
+          expect(report.recovered, report.reason).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+    );
+
     it(
       "recovers unchanged staging during shared Git writes in a large store and preserves changed staging",
       async () =>

@@ -690,6 +690,7 @@ async function runIsolatedCompletionOwned(
         model: assistant.model,
         owner: { kind: "harness", id: harness.id },
         usage: assistant.usage,
+        ...(assistant.stopReason === "length" && { truncated: true as const }),
       };
     };
     return await lease.run(() =>

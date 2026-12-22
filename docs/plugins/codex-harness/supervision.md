@@ -57,7 +57,7 @@ To add a Codex home that OpenClaw doesn't know about:
 - Changes apply without a Gateway restart in the default hybrid reload mode.
 - [New terminal sessions](/web/control-ui/sessions-and-sidebar#start-a-native-coding-cli) use the primary `Local Codex` home or a paired node, not an added home.
 
-The catalog and its chats use a separate supervision connection. Without explicit `appServer` connection settings, that is managed stdio with your user Codex home. Explicit settings apply to it too. `homeScope: "user"` changes the harness, not the catalog. If that connection changes or is disabled, existing supervised chats stop with an error instead of moving to the agent's own Codex home.
+The catalog and its chats use a separate supervision connection. Without explicit `appServer` connection settings, that is managed stdio with your user Codex home. Explicit settings apply to it too. If that connection changes or is disabled, existing supervised chats stop with an error.
 
 ### Agent tools
 

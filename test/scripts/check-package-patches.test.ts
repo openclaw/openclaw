@@ -47,7 +47,7 @@ it("allows approved pnpm patches together", () => {
     ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
     ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
     ["pi-acp@0.0.33", "patches/pi-acp@0.0.33.patch"],
-    ["acpx@0.26.0", "patches/acpx@0.26.0.patch"],
+    ["acpx@0.27.2", "patches/acpx@0.27.2.patch"],
   ] as const;
   const dir = makeRepo();
   const hash = "a9aea1790d2c65b1ae543c77faca4119bbfb91ee3b6ca6c38d1cad4f5702ada2";

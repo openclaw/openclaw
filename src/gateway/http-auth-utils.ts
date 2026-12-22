@@ -57,6 +57,7 @@ import {
   getRemoteControlUiIngressContext,
   isOpenClawIdBrowserChannelRequest,
   prepareGatewayIngressAttribution,
+  readPreparedGatewayIngressAttribution,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
 } from "./ingress-attribution.js";
 import {
@@ -65,6 +66,7 @@ import {
   authorizeOperatorScopesForMethod,
 } from "./method-scopes.js";
 import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { resolveBrowserOriginPolicy } from "./origin-check.js";
 import { withSerializedCredentialFallbackAttempt } from "./rate-limit-attempt-serialization.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
@@ -114,6 +116,7 @@ type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
   allowQueryToken?: boolean;
   replyOnFailure?: boolean;
   requiredOperatorMethod?: string;
+  resolveDeviceLogin?: (identity: HttpOperatorDeviceToken["identity"]) => string | undefined;
   onPluginFrameGrants?: (grants: readonly ControlUiPluginFrameGrantAck[]) => void;
 };
 
@@ -417,14 +420,35 @@ export async function authorizeControlUiReadRequestOrReply(
     },
     authorizeControlUiReadHttpGatewayConnect,
   );
-  if (!authResult.ok) {
+  const expectedLogin =
+    deviceToken &&
+    !deviceToken.person &&
+    auth.allowTailscale &&
+    readPreparedGatewayIngressAttribution(params.req)?.kind === "tailscale-serve"
+      ? params.resolveDeviceLogin?.(deviceToken.identity)
+      : undefined;
+  const profileIdentity = expectedLogin
+    ? await authorizeControlUiReadHttpGatewayConnect({
+        auth,
+        req: params.req,
+        browserOriginPolicy: resolveHttpBrowserOriginPolicy(params.req, cfg),
+      })
+    : authResult;
+  if (
+    !profileIdentity.ok ||
+    (expectedLogin && !matchesVerifiedIdentity(expectedLogin, profileIdentity.user ?? ""))
+  ) {
     if (params.replyOnFailure !== false) {
-      sendGatewayAuthFailure(params.res, authResult, selected.dedicated);
+      sendGatewayAuthFailure(
+        params.res,
+        profileIdentity.ok ? { ok: false, reason: "device_token_mismatch" } : profileIdentity,
+        selected.dedicated,
+      );
     }
     return null;
   }
   const profileAuth = await checkAuthenticatedHttpUserProfile({
-    authResult,
+    authResult: profileIdentity,
     cfg,
     getRuntimeConfig: params.getRuntimeConfig,
     req: params.req,

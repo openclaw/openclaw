@@ -1,0 +1,402 @@
+diff --git a/dist/queue-owner-runtime-aa6183bb.js b/dist/queue-owner-runtime-aa6183bb.js
+index b4d1597..899626f 100644
+--- a/dist/queue-owner-runtime-aa6183bb.js
++++ b/dist/queue-owner-runtime-aa6183bb.js
+@@ -10913,7 +10913,7 @@ function resolveModeToReplay(params) {
+ 	const { desiredModeId, reportedModeId } = params;
+ 	if (!desiredModeId || params.createdFreshSession) return desiredModeId;
+ 	if (reportedModeId === void 0 || reportedModeId === desiredModeId) return;
+-	const observedModeId = normalizeModeId(params.originalAcpx?.current_mode_id);
++	const observedModeId = normalizeModeId(params.observedModeId);
+ 	return observedModeId === void 0 || observedModeId === desiredModeId ? desiredModeId : void 0;
+ }
+ function modeReplayMetadataSnapshot(record) {
+@@ -11062,7 +11062,7 @@ async function connectAndLoadSession(options) {
+ 	});
+ 	const { resumed, loadError, sessionId, createdFreshSession, pendingAgentSessionId, sessionModels } = loadState;
+ 	applyReconnectedModelState(record, sessionModels, loadState.configOptionsPresent, loadState.legacyModelMetadataPresent, createdFreshSession);
+-	const preferenceReplay = await replaySessionPreferences({
++	await replaySessionPreferences({
+ 		client,
+ 		record,
+ 		createdFreshSession,
+@@ -11074,16 +11074,18 @@ async function connectAndLoadSession(options) {
+ 		originalAgentSessionId,
+ 		originalAcpx,
+ 		desiredModeId,
++		observedModeId: originalAcpx?.current_mode_id,
+ 		reportedModeId: loadState.reportedModeId,
+ 		desiredModelId,
+ 		desiredConfigOptions,
+ 		sessionModels,
++		configOptionsPresent: loadState.configOptionsPresent,
++		legacyModelMetadataPresent: loadState.legacyModelMetadataPresent,
+ 		timeoutMs: options.timeoutMs,
+ 		verbose: options.verbose,
+ 		suppressWarnings: options.suppressWarnings,
+ 		authority: options.authority
+ 	});
+-	applyReconnectedModelState(record, resolveModelsAfterReplay(preferenceReplay, sessionModels), resolveConfigOptionsPresenceAfterReplay(preferenceReplay, loadState.configOptionsPresent), loadState.legacyModelMetadataPresent, createdFreshSession);
+ 	options.onSessionIdResolved?.(sessionId);
+ 	return {
+ 		reusingLoadedSession,
+@@ -11140,10 +11142,7 @@ function resolveReplacingConfigOptionId(replacement, record) {
+ 	return replacement?.resolve?.(record) ?? replacement?.key;
+ }
+ async function replaySessionPreferences(params) {
+-	if (params.reusingLoadedSession) return {
+-		modelReplay: { replayed: false },
+-		configReplay: { replayed: false }
+-	};
++	if (params.reusingLoadedSession) return;
+ 	let modelReplay = { replayed: false };
+ 	let configReplay = { replayed: false };
+ 	let modeMetadata;
+@@ -11195,11 +11194,12 @@ async function replaySessionPreferences(params) {
+ 	}
+ 	params.record.acpSessionId = params.sessionId;
+ 	params.record.agentSessionId = params.pendingAgentSessionId;
+-	return {
++	const replayResult = {
+ 		modelReplay,
+ 		configReplay,
+ 		modeMetadata
+ 	};
++	applyReconnectedModelState(params.record, resolveModelsAfterReplay(replayResult, params.sessionModels), resolveConfigOptionsPresenceAfterReplay(replayResult, params.configOptionsPresent), params.legacyModelMetadataPresent, params.createdFreshSession);
+ }
+ function settleFailedReplay(params, replay, error) {
+ 	if (replay.isAuthorityFailure(error) && replay.acknowledged) {
+@@ -14231,4 +14231,4 @@ async function sendSession(options) {
+ 	}
+ }
+ const queueOwnerRuntimeTestInternals = { queueOwnerExitIsFatal };
+-export { AUTH_POLICIES, AcpClient, AcpxOperationalError, AgentSpawnError, DEFAULT_HISTORY_LIMIT, DEFAULT_QUEUE_OWNER_TTL_MS, DISCARD_OUTPUT_FORMATTER, EXIT_CODES, InterruptedError, LiveSessionCheckpoint, NON_INTERACTIVE_PERMISSION_POLICIES, OUTPUT_FORMATS, PERMISSION_MODES, PERMISSION_POLICY_ACTIONS, PromptInputValidationError, REQUESTED_MODEL_UNSUPPORTED_ERROR_CODE, REQUESTED_MODEL_UNSUPPORTED_REASONS, RequestedModelUnsupportedError, SESSION_RECORD_SCHEMA, SESSION_STEERING_METHOD, SessionNotFoundError, SessionResolutionError, SessionWatchError, TimeoutError, __exportAll, _usingCtx, absolutePath, acquireSessionImport, acquireSessionScope, advertisedModelState, agentEnvironmentIdentity, applyConfigOptionSelection, applyConfigOptionsToRecord, applyConversation, applyInitialModelSelection, applyInitializeResultToRecord, applyLifecycleSnapshotToRecord, applyModelSelection, applyRequestedModelIfAdvertised, assertControlAuthority, assertPersistedKeyPolicy, boundedEventMaxSegments, buildQueueOwnerArgOverride, cancelSessionPrompt, canonicalAgentCommand, cloneSessionAcpxState, cloneSessionConversation, closeSession, compactionSummaryText, connectAndLoadSession, createInitialSessionRecord, createSession, createSessionConversation, createSessionWithClient, defaultSessionEventLog, describeSpawnEnoent, ensureSession, exitCodeForOutputErrorCode, extractAcpError, extractSessionUpdateNotification, findGitRepositoryRoot, findSession, findSessionByDirectoryWalk, flushPerfMetricsCapture, getAcpxVersion, installPerfMetricsCapture, ipc_exports, isAcpJsonRpcMessage, isAcpResourceNotFoundError, isAgentProcessEnvEntry, isEnvName, isLegacyZedCodexAcpInvocation, isProcessAlive, isRequestedModelUnsupportedError, listAgentSessions, listSessionEvents, listSessions, listSessionsForAgent, mergePromptSourceWithText, modelStateFromConfigOptions, normalizeAgentSessionId, normalizeName, normalizeOutputError, normalizeQueueOwnerTtlMs, normalizeSessionOptionShape, observeProcessIncarnation, parseJsonRpcErrorMessage, parsePermissionNotice, parsePromptSource, parsePromptStopReason, parseSessionRecord, permissionModeSatisfies, persistSessionOptions, probeQueueOwnerHealth, promptToDisplayText, pruneSessions, queueOwnerRuntimeTestInternals, readQueueOwnerRecord, readSessionRecord, reconcileAgentSessionId, recordClientOperation, recordPromptSubmission, recordSessionUpdate, resolveRequestedConfigOption, resolveRequestedModelId, resolveSessionRecord, resolveSteeringMethod, runOnce, runPromptTurn, runQueuedTask, runSessionQueueOwner, sendSession, sendSessionDirect, serializeSessionRecordForDisk, sessionControlTestInternals, sessionEventActivePath, sessionEventLockPath, sessionOptionsFromRecord, sessionUpdateHasRequiredFields, setDesiredModeId, setSessionConfigOption, setSessionConfigOptionOnOwner, setSessionMode, setSessionModeOnOwner, setSessionModel, setSessionModelOnOwner, snapshotEnvNames, textPrompt, tryCancelOnRunningOwner, watchSession, withConnectedSession, withInterrupt, withTimeout, writePrivateFile, writePrivateJsonFile, writeSessionRecord };
++export { AUTH_POLICIES, AcpClient, AcpxOperationalError, AgentSpawnError, DEFAULT_HISTORY_LIMIT, DEFAULT_QUEUE_OWNER_TTL_MS, DISCARD_OUTPUT_FORMATTER, EXIT_CODES, InterruptedError, LiveSessionCheckpoint, NON_INTERACTIVE_PERMISSION_POLICIES, OUTPUT_FORMATS, PERMISSION_MODES, PERMISSION_POLICY_ACTIONS, PromptInputValidationError, REQUESTED_MODEL_UNSUPPORTED_ERROR_CODE, REQUESTED_MODEL_UNSUPPORTED_REASONS, RequestedModelUnsupportedError, SESSION_RECORD_SCHEMA, SESSION_STEERING_METHOD, SessionNotFoundError, SessionResolutionError, SessionWatchError, TimeoutError, __exportAll, _usingCtx, absolutePath, acquireSessionImport, acquireSessionScope, advertisedModelState, agentEnvironmentIdentity, applyConfigOptionSelection, applyConfigOptionsToRecord, applyConversation, applyInitialModelSelection, applyInitializeResultToRecord, applyLifecycleSnapshotToRecord, applyModelSelection, applyReconnectedModelState, applyRequestedModelIfAdvertised, assertControlAuthority, assertPersistedKeyPolicy, boundedEventMaxSegments, buildQueueOwnerArgOverride, cancelSessionPrompt, canonicalAgentCommand, cloneSessionAcpxState, cloneSessionConversation, closeSession, compactionSummaryText, connectAndLoadSession, createInitialSessionRecord, createSession, createSessionConversation, createSessionWithClient, defaultSessionEventLog, describeSpawnEnoent, ensureSession, exitCodeForOutputErrorCode, extractAcpError, extractSessionUpdateNotification, findGitRepositoryRoot, findSession, findSessionByDirectoryWalk, flushPerfMetricsCapture, formatUnknownErrorMessage, getAcpxVersion, getDesiredConfigOptions, getDesiredModeId, getDesiredModelId, installPerfMetricsCapture, ipc_exports, isAcpJsonRpcMessage, isAcpResourceNotFoundError, isAgentProcessEnvEntry, isEnvName, isLegacyZedCodexAcpInvocation, isProcessAlive, isRequestedModelUnsupportedError, listAgentSessions, listSessionEvents, listSessions, listSessionsForAgent, mergePromptSourceWithText, modelStateFromConfigOptions, normalizeAgentSessionId, normalizeName, normalizeOutputError, normalizeQueueOwnerTtlMs, normalizeSessionOptionShape, observeProcessIncarnation, parseJsonRpcErrorMessage, parsePermissionNotice, parsePromptSource, parsePromptStopReason, parseSessionRecord, permissionModeSatisfies, persistSessionOptions, probeQueueOwnerHealth, promptToDisplayText, pruneSessions, queueOwnerRuntimeTestInternals, readQueueOwnerRecord, readSessionRecord, reconcileAgentSessionId, recordClientOperation, recordPromptSubmission, recordSessionUpdate, replaySessionPreferences, resolveRequestedConfigOption, resolveRequestedModelId, resolveSessionRecord, resolveSteeringMethod, runOnce, runPromptTurn, runQueuedTask, runSessionQueueOwner, sendSession, sendSessionDirect, serializeSessionRecordForDisk, sessionControlTestInternals, sessionEventActivePath, sessionEventLockPath, sessionOptionsFromRecord, sessionUpdateHasRequiredFields, setDesiredModeId, setSessionConfigOption, setSessionConfigOptionOnOwner, setSessionMode, setSessionModeOnOwner, setSessionModel, setSessionModelOnOwner, snapshotEnvNames, textPrompt, toAcpErrorPayload, tryCancelOnRunningOwner, watchSession, withConnectedSession, withInterrupt, withTimeout, writePrivateFile, writePrivateJsonFile, writeSessionRecord };
+diff --git a/dist/runtime.d.ts b/dist/runtime.d.ts
+index 02745d0..741d37b 100644
+--- a/dist/runtime.d.ts
++++ b/dist/runtime.d.ts
+@@ -755,6 +755,7 @@ declare class AcpRuntimeManager {
+   private abandonInitializingSessionOwner;
+   private settleRetiredSessionRecord;
+   private prepareInitialRuntimeRecord;
++  private replayOwnedSessionPreferences;
+   private retainInitializedSessionOwner;
+   startTurn(input: RuntimeTurnTask["input"]): AcpRuntimeTurn;
+   private closeRetainedOneShotHandle;
+diff --git a/dist/runtime.js b/dist/runtime.js
+index 3ec4262..f9d6dc1 100644
+--- a/dist/runtime.js
++++ b/dist/runtime.js
+@@ -1,4 +1,4 @@
+-import { AcpClient, DISCARD_OUTPUT_FORMATTER, LiveSessionCheckpoint, REQUESTED_MODEL_UNSUPPORTED_ERROR_CODE, REQUESTED_MODEL_UNSUPPORTED_REASONS, RequestedModelUnsupportedError, TimeoutError, advertisedModelState, applyConfigOptionSelection, applyConfigOptionsToRecord, applyConversation, applyInitialModelSelection, applyInitializeResultToRecord, applyLifecycleSnapshotToRecord, applyModelSelection, applyRequestedModelIfAdvertised, assertControlAuthority, assertPersistedKeyPolicy, cancelSessionPrompt, cloneSessionAcpxState, cloneSessionConversation, closeSession, compactionSummaryText, connectAndLoadSession, createInitialSessionRecord, ensureSession, extractAcpError, findSession, isAcpResourceNotFoundError, isRequestedModelUnsupportedError, normalizeOutputError, normalizeSessionOptionShape, parseSessionRecord, persistSessionOptions, pruneSessions, readSessionRecord, reconcileAgentSessionId, recordClientOperation, recordPromptSubmission, recordSessionUpdate, resolveRequestedConfigOption, resolveRequestedModelId, resolveSessionRecord, resolveSteeringMethod, runPromptTurn, sendSession, serializeSessionRecordForDisk, sessionOptionsFromRecord, sessionUpdateHasRequiredFields, setDesiredModeId, setSessionConfigOptionOnOwner, setSessionModeOnOwner, setSessionModelOnOwner, snapshotEnvNames, textPrompt, tryCancelOnRunningOwner, withConnectedSession, withTimeout, writePrivateJsonFile } from "./queue-owner-runtime-aa6183bb.js";
++import { AcpClient, DISCARD_OUTPUT_FORMATTER, LiveSessionCheckpoint, REQUESTED_MODEL_UNSUPPORTED_ERROR_CODE, REQUESTED_MODEL_UNSUPPORTED_REASONS, RequestedModelUnsupportedError, TimeoutError, advertisedModelState, applyConfigOptionSelection, applyConfigOptionsToRecord, applyConversation, applyInitialModelSelection, applyInitializeResultToRecord, applyLifecycleSnapshotToRecord, applyModelSelection, applyReconnectedModelState, applyRequestedModelIfAdvertised, assertControlAuthority, assertPersistedKeyPolicy, cancelSessionPrompt, cloneSessionAcpxState, cloneSessionConversation, closeSession, compactionSummaryText, connectAndLoadSession, createInitialSessionRecord, ensureSession, extractAcpError, findSession, formatUnknownErrorMessage, getDesiredConfigOptions, getDesiredModeId, getDesiredModelId, isAcpResourceNotFoundError, isRequestedModelUnsupportedError, normalizeOutputError, normalizeSessionOptionShape, parseSessionRecord, persistSessionOptions, pruneSessions, readSessionRecord, reconcileAgentSessionId, recordClientOperation, recordPromptSubmission, recordSessionUpdate, replaySessionPreferences, resolveRequestedConfigOption, resolveRequestedModelId, resolveSessionRecord, resolveSteeringMethod, runPromptTurn, sendSession, serializeSessionRecordForDisk, sessionOptionsFromRecord, sessionUpdateHasRequiredFields, setDesiredModeId, setSessionConfigOptionOnOwner, setSessionModeOnOwner, setSessionModelOnOwner, snapshotEnvNames, textPrompt, toAcpErrorPayload, tryCancelOnRunningOwner, withConnectedSession, withTimeout, writePrivateJsonFile } from "./queue-owner-runtime-aa6183bb.js";
+ import { DEFAULT_AGENT_NAME, createAgentRegistry, normalizeAgentCommandInput, resolveAgentSessionCwd } from "./agent-registry-a37d3da6.js";
+ import { randomUUID } from "node:crypto";
+ import path from "node:path";
+@@ -794,6 +794,7 @@ function sameArgv(left, right) {
+ }
+ // src/runtime/engine/status.ts
+ function runtimeStatusFromRecord(record) {
++	const desiredModelId = getDesiredModelId(record.acpx);
+ 	return {
+ 		...record.lastRequestId ? { lastRequestId: record.lastRequestId } : {},
+ 		...record.acpx?.session_origin ? { sessionOrigin: record.acpx.session_origin } : {},
+@@ -805,6 +806,7 @@ function runtimeStatusFromRecord(record) {
+ 		...buildUsageField(record),
+ 		...buildAvailableCommandsField(record),
+ 		details: {
++			...desiredModelId ? { desiredModelId } : {},
+ 			cwd: record.cwd,
+ 			...record.title ? { title: record.title } : {},
+ 			lastUsedAt: record.lastUsedAt,
+@@ -1030,6 +1032,11 @@ async function startRuntimeClient(client, agent, timeoutMs) {
+ 		throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", `ACP agent ${path.basename(agent.agentArgv?.[0] ?? agent.agentCommand.split(/\s+/)[0])} did not complete ACP initialization within ${timeoutMs}ms. Check that the configured command starts an ACP server.`, { cause: error });
+ 	}
+ }
++var RuntimeSessionLoadAbsence = class extends Error {
++	constructor(cause) {
++		super("ACP session load reported a missing resource.", { cause });
++	}
++};
+ async function withSessionSetupTimeout(method, request, timeoutMs) {
+ 	try {
+ 		return await withTimeout(request, timeoutMs);
+@@ -1038,7 +1045,7 @@ async function withSessionSetupTimeout(method, request, timeoutMs) {
+ 		throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", `ACP ${method} did not complete within ${timeoutMs}ms. Retry session setup and check that the configured ACP agent is responding.`, { cause: error });
+ 	}
+ }
+-async function createOrLoadRuntimeSession(client, resumeSessionId, cwd, timeoutMs) {
++async function createOrLoadRuntimeSession(client, resumeSessionId, cwd, timeoutMs, suppressReplayUpdates = false) {
+ 	if (resumeSessionId) {
+ 		if (client.supportsResumeSession()) {
+ 			const resumed = await withSessionSetupTimeout("session/resume", client.resumeSession(resumeSessionId, cwd), timeoutMs);
+@@ -1049,7 +1056,7 @@ async function createOrLoadRuntimeSession(client, resumeSessionId, cwd, timeoutM
+ 			};
+ 		}
+ 		if (!client.supportsLoadSession()) throw new Error(`Agent does not support session/resume or session/load; cannot resume session ${resumeSessionId}`);
+-		const loaded = await withSessionSetupTimeout("session/load", client.loadSession(resumeSessionId, cwd), timeoutMs);
++		const loaded = await withSessionSetupTimeout("session/load", suppressReplayUpdates ? client.loadSessionWithOptions(resumeSessionId, cwd, { suppressReplayUpdates: true }) : client.loadSession(resumeSessionId, cwd), timeoutMs);
+ 		return {
+ 			sessionId: resumeSessionId,
+ 			agentSessionId: loaded.agentSessionId,
+@@ -1332,7 +1339,7 @@ var AcpRuntimeManager = class {
+ 		]);
+ 	}
+ 	async retrySessionCleanup(recordId) {
+-		for (const owner of this.retiringSessionOwners) if (owner.recordId === recordId) {
++		for (const owner of this.retiringSessionOwners) if (owner.recordId === recordId || owner.sessionKey === recordId) {
+ 			owner.retirement ??= this.finalizeSessionConnection({
+ 				client: owner.client,
+ 				owner
+@@ -1409,11 +1416,13 @@ var AcpRuntimeManager = class {
+ 		if (owner) {
+ 			const ownedRecord = owner.projection?.record ?? record;
+ 			try {
++				await this.replayOwnedSessionPreferences(owner, ownedRecord, replayOptions, authority);
+ 				const value = await run({
+ 					client: owner.client,
+ 					sessionId: ownedRecord.acpSessionId,
+ 					record: ownedRecord
+ 				});
++				owner.pendingSessionLoad = void 0;
+ 				this.refreshOwnedRecordLifecycle(owner, ownedRecord);
+ 				await owner.checkpoint.checkpoint();
+ 				return value;
+@@ -1499,14 +1508,20 @@ var AcpRuntimeManager = class {
+ 		applyLifecycleSnapshotToRecord(record, owner.client.getAgentLifecycleSnapshot());
+ 	}
+ 	async ensureSession(input) {
+-		return await this.withEnsureSessionLock(input, async () => {
+-			const record = await this.ensureSessionWithOwnership(input);
+-			if (input.resumeSessionId && !this.exactSessionRecordIds.has(record.acpxRecordId)) {
+-				this.assertRuntimeSessionIdle(record.acpxRecordId);
+-				this.exactSessionRecordIds.add(record.acpxRecordId);
+-			}
+-			return record;
+-		});
++		try {
++			return await this.withEnsureSessionLock(input, async () => {
++				const record = await this.ensureSessionWithOwnership(input);
++				if (input.resumeSessionId && !this.exactSessionRecordIds.has(record.acpxRecordId)) {
++					this.assertRuntimeSessionIdle(record.acpxRecordId);
++					this.exactSessionRecordIds.add(record.acpxRecordId);
++				}
++				return record;
++			});
++		} catch (error) {
++			if (error instanceof RuntimeSessionLoadAbsence) throw error.cause;
++			if (toAcpErrorPayload(error)?.code === -32002 || error instanceof Error && "code" in error && error.code === -32002) throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", `ACP session initialization failed: ${formatUnknownErrorMessage(error)}`, { cause: error });
++			throw error;
++		}
+ 	}
+ 	async withEnsureSessionLock(input, run) {
+ 		const key = `${input.mode}\0${input.sessionKey}`;
+@@ -1565,14 +1580,17 @@ var AcpRuntimeManager = class {
+ 	}
+ 	async acquireRuntimeSession(input, agent) {
+ 		const existing = await this.loadExistingRuntimeSession(input);
+-		if (existing && this.canReuseRuntimeSession(input, agent, existing)) return await this.reuseRuntimeSession(existing);
+-		await this.closeConflictingPersistentSession(input, existing?.owner);
+-		return await this.createOwnedRuntimeSession(input, agent);
++		if (!existing) return await this.createOwnedRuntimeSession(input, agent);
++		if (this.canReuseRuntimeSession(input, agent, existing)) return await this.reuseRuntimeSession(existing);
++		await this.closeConflictingPersistentSession(input, existing.owner);
++		const resumedRecord = input.mode === "persistent" && input.resumeSessionId === existing.record.acpSessionId && path.resolve(existing.record.cwd) === agent.cwd && existing.record.acpx?.reset_on_next_ensure !== true ? structuredClone(existing.record) : void 0;
++		return await this.createOwnedRuntimeSession(input, agent, resumedRecord);
+ 	}
+ 	async loadExistingRuntimeSession(input) {
+ 		const existingRecordId = input.mode === "persistent" ? input.sessionKey : this.pendingOneShotRecordIds.get(input.sessionKey);
++		await this.retrySessionCleanup(input.sessionKey);
+ 		if (!existingRecordId) return;
+-		await this.retrySessionCleanup(existingRecordId);
++		if (existingRecordId !== input.sessionKey) await this.retrySessionCleanup(existingRecordId);
+ 		let record = await this.findSession(existingRecordId);
+ 		if (!record) return;
+ 		const owner = this.retainedSessionOwners.get(record.acpxRecordId);
+@@ -1617,8 +1635,9 @@ var AcpRuntimeManager = class {
+ 			await this.retrySessionCleanup(owner.recordId);
+ 		}
+ 	}
+-	async createOwnedRuntimeSession(input, agent) {
++	async createOwnedRuntimeSession(input, agent, resumedRecord) {
+ 		const { cwd, agentCommand, agentArgv } = agent;
++		const sessionOptions = resumedRecord ? sessionOptionsFromRecord(resumedRecord) : input.sessionOptions;
+ 		const client = this.createClient({
+ 			agentCommand,
+ 			agentArgv,
+@@ -1639,19 +1658,26 @@ var AcpRuntimeManager = class {
+ 				sessionKey: input.sessionKey
+ 			},
+ 			verbose: this.options.verbose,
+-			sessionOptions: input.sessionOptions
++			sessionOptions
+ 		});
+ 		const owner = this.createSessionOwner({
+ 			client,
+ 			sessionKey: input.sessionKey,
+ 			mode: input.mode
+ 		});
+-		try {
++		const initialization = await settleAttempt(async () => {
+ 			await startRuntimeClient(client, agent, this.options.timeoutMs);
+ 			this.assertOpen();
+-			const session = await createOrLoadRuntimeSession(client, input.resumeSessionId, cwd, this.options.timeoutMs);
++			const session = await createOrLoadRuntimeSession(client, input.resumeSessionId, cwd, this.options.timeoutMs, resumedRecord !== void 0).catch((error) => {
++				if (input.resumeSessionId && toAcpErrorPayload(error)?.code === -32002) throw new RuntimeSessionLoadAbsence(error);
++				throw error;
++			});
+ 			const record = await this.prepareInitialRuntimeRecord({
+-				input,
++				input: {
++					...input,
++					sessionOptions
++				},
++				resumedRecord,
+ 				client,
+ 				owner,
+ 				agentCommand,
+@@ -1662,22 +1688,21 @@ var AcpRuntimeManager = class {
+ 			await this.retainInitializedSessionOwner(owner, record);
+ 			if (!input.resumeSessionId) this.exactSessionRecordIds.delete(record.acpxRecordId);
+ 			return record;
+-		} catch (error) {
+-			await settleAttempt(async () => this.abandonInitializingSessionOwner(owner));
+-			throw error;
++		});
++		if (initialization.ok) return initialization.value;
++		const error = initialization.error;
++		const cleanup = await settleAttempt(async () => this.abandonInitializingSessionOwner(owner, resumedRecord !== void 0));
++		if (!cleanup.ok) {
++			const primary = error instanceof RuntimeSessionLoadAbsence ? error.cause : error;
++			throw new AggregateError([primary, cleanup.error], "ACP session initialization and cleanup failed.", { cause: primary });
+ 		}
++		throw error;
+ 	}
+-	async abandonInitializingSessionOwner(owner) {
+-		const record = owner.recordId ? owner.projection?.record : void 0;
+-		owner.pendingResetRecord = record;
+-		await settleAttempt(() => owner.client.clearEventHandlers());
+-		const closeAttempt = await settleAttempt(async () => this.closeClient(owner.client));
+-		if (!record) return;
++	async abandonInitializingSessionOwner(owner, preserveRecord) {
++		owner.pendingResetRecord = !preserveRecord && owner.recordId ? owner.projection?.record : void 0;
++		owner.recordId = void 0;
+ 		this.retiringSessionOwners.add(owner);
+-		if (closeAttempt.ok) {
+-			await this.settleRetiredSessionRecord(owner);
+-			this.retiringSessionOwners.delete(owner);
+-		}
++		await this.retrySessionCleanup(owner.sessionKey);
+ 	}
+ 	async settleRetiredSessionRecord(owner) {
+ 		const record = owner.pendingResetRecord;
+@@ -1699,23 +1724,72 @@ var AcpRuntimeManager = class {
+ 			cwd,
+ 			agentSessionId: session.agentSessionId
+ 		});
++		const previous = params.resumedRecord;
++		if (previous) {
++			record.name = previous.name;
++			record.createdAt = previous.createdAt;
++			record.lastSeq = previous.lastSeq;
++			record.lastRequestId = previous.lastRequestId;
++			record.eventLog = previous.eventLog;
++			record.lastPromptAt = previous.lastPromptAt;
++			record.importedFrom = previous.importedFrom;
++			record.agentSessionId = session.agentSessionId ?? previous.agentSessionId;
++			record.acpx = cloneSessionAcpxState(previous.acpx);
++			applyConversation(record, cloneSessionConversation(previous));
++		}
+ 		this.closingActiveRecords.delete(record.acpxRecordId);
+ 		applyInitializeResultToRecord(record, client.initializeResult);
+ 		this.attachIdleProjection(owner, record);
+ 		applyConfigOptionsToRecord(record, session.sessionResult);
+-		const modelApplication = await applyRequestedModelIfAdvertised({
+-			client,
+-			sessionId: session.sessionId,
+-			requestedModel: input.sessionOptions?.model,
+-			models: session.sessionResult.models,
+-			agentCommand,
+-			timeoutMs: this.options.timeoutMs
+-		});
+-		applyInitialModelSelection(record, session.sessionResult.models, modelApplication);
++		if (previous) {
++			applyReconnectedModelState(record, session.sessionResult.models, session.sessionResult.configOptionsPresent, session.sessionResult.legacyModelMetadataPresent, false);
++			owner.pendingSessionLoad = {
++				session,
++				observedModeId: previous.acpx?.current_mode_id
++			};
++		} else {
++			const modelApplication = await applyRequestedModelIfAdvertised({
++				client,
++				sessionId: session.sessionId,
++				requestedModel: input.sessionOptions?.model,
++				models: session.sessionResult.models,
++				agentCommand,
++				timeoutMs: this.options.timeoutMs
++			});
++			applyInitialModelSelection(record, session.sessionResult.models, modelApplication);
++		}
+ 		applyLifecycleSnapshotToRecord(record, client.getAgentLifecycleSnapshot());
+ 		persistSessionOptions(record, input.sessionOptions);
+ 		return record;
+ 	}
++	async replayOwnedSessionPreferences(owner, record, options, authority) {
++		const pending = owner.pendingSessionLoad;
++		if (!pending) return;
++		const { session } = pending;
++		const originalAcpx = cloneSessionAcpxState(record.acpx);
++		await replaySessionPreferences({
++			client: owner.client,
++			record,
++			createdFreshSession: false,
++			reusingLoadedSession: false,
++			replacingConfigOption: options?.replacingConfigOption,
++			sessionId: session.sessionId,
++			pendingAgentSessionId: record.agentSessionId,
++			originalSessionId: record.acpSessionId,
++			originalAgentSessionId: record.agentSessionId,
++			originalAcpx,
++			desiredModeId: options?.replacingMode ? void 0 : getDesiredModeId(originalAcpx),
++			observedModeId: pending.observedModeId,
++			reportedModeId: session.sessionResult.currentModeId,
++			desiredModelId: getDesiredModelId(originalAcpx),
++			desiredConfigOptions: getDesiredConfigOptions(originalAcpx),
++			sessionModels: advertisedModelState(record.acpx),
++			configOptionsPresent: Array.isArray(record.acpx?.config_options),
++			legacyModelMetadataPresent: false,
++			timeoutMs: this.options.timeoutMs,
++			authority
++		});
++	}
+ 	async retainInitializedSessionOwner(owner, record) {
+ 		owner.recordId = record.acpxRecordId;
+ 		await owner.checkpoint.checkpoint();
+@@ -1944,7 +2018,7 @@ var AcpRuntimeManager = class {
+ 				acpxState,
+ 				client,
+ 				owner,
+-				connected: retainedOwner !== void 0,
++				connected: retainedOwner !== void 0 && retainedOwner.pendingSessionLoad === void 0,
+ 				promptMessageId
+ 			});
+ 			this.activateRuntimeTurn(task, turn);
+@@ -2155,6 +2229,17 @@ var AcpRuntimeManager = class {
+ 		return loaded;
+ 	}
+ 	async connectRuntimeTurnClient(task, turn) {
++		if (turn.owner.pendingSessionLoad) {
++			await this.replayOwnedSessionPreferences(turn.owner, turn.record, void 0, task.input);
++			turn.owner.pendingSessionLoad = void 0;
++			return {
++				sessionId: turn.record.acpSessionId,
++				agentSessionId: turn.record.agentSessionId,
++				resumed: true,
++				loadError: void 0,
++				reusingLoadedSession: true
++			};
++		}
+ 		return await connectAndLoadSession({
+ 			client: turn.client,
+ 			record: turn.record,

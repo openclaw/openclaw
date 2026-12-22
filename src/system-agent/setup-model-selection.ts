@@ -230,10 +230,25 @@ export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unkn
     return applyMergePatch(base, saved);
   }
   const providers = { ...base.models?.providers };
-  for (const provider of Object.keys(savedProviders)) {
+  for (const [provider, config] of Object.entries(savedProviders)) {
     const currentKey = findNormalizedProviderKey(providers, provider);
     if (currentKey) {
       delete providers[currentKey];
+    }
+    if (!isRecord(config) || !Array.isArray(config.models)) {
+      continue;
+    }
+    for (const model of config.models) {
+      if (!isRecord(model)) {
+        continue;
+      }
+      if (Array.isArray(model.input) && model.input.includes("document")) {
+        model.input = model.input.filter((item) => item !== "document");
+      }
+      if (isRecord(model.compat)) {
+        delete model.compat.supportsTopP;
+        delete model.compat.supportedServiceTiers;
+      }
     }
   }
   return applyMergePatch({ ...base, models: { ...base.models, providers } }, saved);

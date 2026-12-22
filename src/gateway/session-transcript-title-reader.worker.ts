@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
 import {
   readSessionTranscriptBoundedMessageTailPage,
   readSessionTranscriptMessageEventPage,
@@ -13,7 +14,10 @@ import { resolveSessionStorePathForScope } from "../config/sessions/session-stor
 import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { hasInterSessionUserProvenance } from "../sessions/input-provenance.js";
-import { resolveSessionTitleSource } from "../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  SESSION_TITLE_OPENING_MAX_CHARS,
+} from "../sessions/session-title-source.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import { sqliteMessageEventWithSeq } from "./session-transcript-entry-message.js";
@@ -73,7 +77,9 @@ function findFirstTitleUserText(
 ): string | null {
   for (const entry of entries) {
     const message = sqliteMessageEventWithSeq(entry);
-    const projected = projectSessionDisplayMessage(message);
+    const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+      maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
+    });
     if (
       projected?.role === "user" &&
       (includeInterSession || !hasInterSessionUserProvenance(asOptionalRecord(message)))
