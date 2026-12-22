@@ -40,6 +40,7 @@ import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "./history-merge.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
@@ -127,6 +128,26 @@ afterEach(() => {
 });
 
 describe("server-owned pending input display", () => {
+  it("releases only the optimistic run parked behind an automation", () => {
+    const host = createTestPageState(makeChatHost(pendingScope));
+    adoptStartedChatRun(host, "human", 100);
+    const queued = { ...input, state: "queued", queued: true, waitingFor: "automation" } as const;
+    applyChatPendingInputs(host, {
+      items: [{ ...queued, runId: "other" }],
+      total: 1,
+      queuedCount: 1,
+    });
+    expect(host.chatRunId).toBe("human");
+    applyChatPendingInputs(host, {
+      items: [{ ...queued, runId: "human" }],
+      total: 1,
+      queuedCount: 1,
+    });
+    expect(host.chatRunId).toBeNull();
+    expect(getChatPendingInputs(host)?.queuedInputs).toMatchObject([
+      { runId: "human", waitingFor: "automation" },
+    ]);
+  });
   it("publishes custody changes through the run projection while retaining the pending view", () => {
     const rendered: (readonly string[])[] = [];
     const { host, dispose } = createRoot((stop) => {

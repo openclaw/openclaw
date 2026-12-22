@@ -27,6 +27,7 @@ import {
   readChatSessionProjectionScope,
   reconcileChatInputCustody,
 } from "./history-merge.ts";
+import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
@@ -179,6 +180,16 @@ export function applyChatPendingInputs(
     view.ownOnly = undefined;
     view.request = undefined;
     view.before = undefined;
+  }
+  const localRunId = state.chatRunId;
+  if (
+    localRunId &&
+    !state.chatStream &&
+    displayPage.items.some(
+      (input) => input.runId === localRunId && input.queued && input.waitingFor,
+    )
+  ) {
+    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
   }
   const queuedInputs = reconcileQueuedInputs(
     view?.queuedInputs ?? [],

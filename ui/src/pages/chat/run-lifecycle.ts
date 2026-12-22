@@ -251,6 +251,7 @@ export function dismissChatRunError(state: ChatRunErrorHost) {
 }
 
 type SessionRunHost = {
+  chatPendingInputs?: import("./chat-pending-inputs.types.ts").ChatPendingInputView;
   chatRunId?: string | null;
   sessionKey: string;
   sessionsResult?: SessionsListResult | null;
@@ -261,11 +262,21 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
     return true;
   }
   const key = normalizeDefaultMainSessionAliasForUi(host.sessionKey);
+  const parked =
+    host.chatPendingInputs?.sessionKey === host.sessionKey
+      ? host.chatPendingInputs?.queuedInputs
+      : undefined;
   return Boolean(
     key &&
     host.sessionsResult?.sessions.some(
       (session) =>
-        (isSessionRunStateActive(session) ||
+        ((isSessionRunStateActive(session) &&
+          !(
+            session.activeRunIds?.length &&
+            session.activeRunIds.every((id) =>
+              parked?.some((input) => input.waitingFor && input.runId === id),
+            )
+          )) ||
           (includeSubagents && session.hasActiveSubagentRun === true)) &&
         normalizeDefaultMainSessionAliasForUi(session.key) === key,
     ),

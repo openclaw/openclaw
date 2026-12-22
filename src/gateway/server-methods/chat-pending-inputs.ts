@@ -6,13 +6,18 @@ import {
   type SessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
   listRpcSourceEntriesForTarget,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { isSessionControllerInputBehindStuckRun } from "../../sessions/session-controller.state.js";
+import {
+  getOperationBackendRunIds,
+  isSessionControllerInputBehindStuckRun,
+} from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -33,6 +38,22 @@ const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
 function isWaitingChatInput(source: RpcSourceRef): boolean {
   return isRpcSourceQueued(source) && source.input.phase === "waiting" && !source.input.injection;
+}
+
+function waitingForOwner(source: RpcSourceRef) {
+  const active = source.input.mailbox.owner.active;
+  if (active && !active.result) {
+    for (const runId of getOperationBackendRunIds(active) ?? []) {
+      if (readAutomationDisplayState(runId) !== "ordinary") {
+        return "automation";
+      }
+      const owner = getAgentRunContext(runId);
+      if (owner?.isControlUiVisible === false && owner.projectSessionMessages === false) {
+        return "background";
+      }
+    }
+  }
+  return undefined;
 }
 
 export function captureQueuedChatInputRunIds(
@@ -173,6 +194,9 @@ export async function readChatPendingInputs(
           display.steerNow = readSessionControllerSteerNow(source.input);
           if (isWaitingChatInput(source)) {
             display.steerOutcome = source.input.steerOutcome;
+            if (display.queued) {
+              display.waitingFor = waitingForOwner(source);
+            }
             if (isSessionControllerInputBehindStuckRun(source.input)) {
               display.stuck = true;
             }

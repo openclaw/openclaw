@@ -59,12 +59,13 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it.for(["hidden", "silent"])("queues DMs in order behind %s runs", async (mode, { signal }) => {
+  const owners = ["hidden", "silent", "checking", "no_change"];
+  it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
     const key = `agent:main:${mode}-followup`;
     const first = createQueueTestRun({
       prompt: "first input",
       messageId: `${mode}-first`,
-      originatingChannel: "telegram",
+      originatingChannel: mode === "checking" || mode === "no_change" ? "webchat" : "telegram",
     });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
@@ -93,7 +94,22 @@ describe("question response custody through reply adoption", () => {
           "accepted-backing-work",
           mode === "silent"
             ? { sessionEventDelivery: false }
-            : { isControlUiVisible: false, projectSessionMessages: false },
+            : mode === "hidden"
+              ? { isControlUiVisible: false, projectSessionMessages: false }
+              : {
+                  sessionEventDelivery: true,
+                  cronRunsByJobId: new Map([
+                    [
+                      "job",
+                      {
+                        nextCheckEnabled: false,
+                        ...(mode === "no_change"
+                          ? { result: { outcome: "no_change" as const } }
+                          : {}),
+                      },
+                    ],
+                  ]),
+                },
         );
         for (const run of [
           first,

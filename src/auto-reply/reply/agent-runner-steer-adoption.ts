@@ -7,6 +7,7 @@ import {
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
@@ -35,6 +36,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
@@ -372,9 +374,11 @@ export async function runActiveReplySteer(
     if (
       isInboundUserMessage &&
       injectionTarget.runId &&
-      getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
       inputChannel &&
-      isDeliverableMessageChannel(inputChannel)
+      (inputChannel === INTERNAL_MESSAGE_CHANNEL
+        ? readAutomationDisplayState(injectionTarget.runId) !== "ordinary"
+        : getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
+          isDeliverableMessageChannel(inputChannel))
     ) {
       return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
