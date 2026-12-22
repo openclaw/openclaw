@@ -21,13 +21,23 @@ import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
-import { addSession, markExited, type ProcessSession } from "./bash-process-registry.js";
+import {
+  addSession,
+  beginNotifyOnExit,
+  deleteSession,
+  markExited,
+  recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
+  type ProcessSession,
+} from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { hasExecYieldWake } from "./bash-tools.exec-notify.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import { settleRequesterRun } from "./requester-run-settlement.js";
 import * as persistence from "./subagents/registry/subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagents/registry/subagent-registry-persistence.js";
+import { markSubagentRunTerminated } from "./subagents/registry/subagent-registry.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByRunId,
@@ -614,6 +624,65 @@ describe("requester yield ownership", () => {
       // Only an accepted yield arms the exit to resume this run.
       expect(onYield).toHaveBeenCalledTimes(expected === "yielded" ? 1 : 0);
       expect(process.resumesYieldedRun).toBe(expected === "yielded" ? true : undefined);
+    },
+  );
+
+  it.each(["running", "queued", "retrying"])(
+    "retires a stopped follow-up's %s exec wake without stopping its independent service",
+    async (phase) => {
+      const sessionKey = "agent:main:subagent:watcher";
+      const runId = "run-watcher";
+      const chat = { agentId: "main", sessionKey };
+      await seedNativeChild({
+        runId,
+        childSessionKey: sessionKey,
+        childAgentId: chat.agentId,
+        spawnMode: "session",
+      });
+      const service = backgroundProcess(sessionKey);
+      Object.assign(service, {
+        agentId: chat.agentId,
+        startedByRunId: "earlier-turn",
+        independentService: true,
+        exitWakeAfterYield: true,
+        processActivity: {
+          deadlineAtMs: Date.now() + 60_000,
+          resultSettled: false,
+          lastOutputAtMs: Date.now(),
+        },
+      });
+      await expectYield(watcherTool({ onYield: vi.fn() }), "yielded");
+      expect(hasExecYieldWake(chat)).toBe(true);
+      const cancel = vi.fn(() => true);
+      if (phase !== "running") {
+        beginNotifyOnExit(service);
+        markExited(service, 0, null, "completed");
+        if (phase === "queued") {
+          recordNotifyOnExitRemoval(service, cancel);
+        }
+        delete service.sessionKey;
+        deleteSession(service.id);
+      }
+      expect(await markSubagentRunTerminated({ runId, reason: "killed" })).toBe(1);
+      expect(hasExecYieldWake(chat)).toBe(false);
+      expect(service.cancellationRequested).not.toBe(true);
+      if (phase === "running") {
+        await seedNativeChild({
+          runId: "new-request",
+          childSessionKey: sessionKey,
+          childAgentId: chat.agentId,
+          spawnMode: "session",
+        });
+        await expectYield(watcherTool({ runId: "new-request", onYield: vi.fn() }), "yielded");
+        expect(hasExecYieldWake(chat)).toBe(true);
+        return;
+      }
+      expect(cancel).toHaveBeenCalledTimes(phase === "queued" ? 1 : 0);
+      delete service.notifyOnExit;
+      const retry = vi.fn(() => true);
+      recordNotifyOnExitRemoval(service, retry);
+      expect(retry).toHaveBeenCalledOnce();
+      settleNotifyOnExit(service);
     },
   );
 

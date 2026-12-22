@@ -48,7 +48,7 @@ export function createRequesterYieldCallback(params: {
   if (isSchedulerOwnedRequesterYield(params)) {
     // The cron run executor resumes a yield on this run chat's wake-armed commands in place.
     const resumesInPlace = isCronRunSessionKey(params.requesterSessionKey);
-    return () => {
+    return async () => {
       const execs =
         resumesInPlace && params.requesterSessionKey
           ? listYieldAwaitableExecs({
@@ -59,7 +59,7 @@ export function createRequesterYieldCallback(params: {
       if (execs.length === 0) {
         return { schedulerOwned: true };
       }
-      awaitExecsForYield(execs);
+      await awaitExecsForYield(execs);
       return { resumesInPlace: true };
     };
   }
@@ -134,7 +134,7 @@ export function createRequesterYieldCallback(params: {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (runtimeClaim === true || registryClaimed || execs.length > 0) {
-        awaitExecsForYield(execs);
+        await awaitExecsForYield(execs, params.requesterTurnRunId);
         return true;
       }
       if (taskChildrenPending) {

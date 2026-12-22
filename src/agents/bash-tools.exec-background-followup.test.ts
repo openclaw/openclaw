@@ -799,7 +799,7 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
       expect(listYieldAwaitableExecs({ agentId: "research", sessionKey })).toEqual([]);
       const awaited = listYieldAwaitableExecs({ agentId: "main", sessionKey });
       expect(awaited.map((session) => session.id)).toEqual([started.sessionId]);
-      awaitExecsForYield(awaited);
+      await awaitExecsForYield(awaited);
     }
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -827,7 +827,7 @@ test("resumes a yielded cron run in place with the exit instead of a session eve
   try {
     const started = runningSession((await exec("cron-yield", waitForRelease(release))).details);
     expect(started.followUp).toContain("If only waiting remains, call sessions_yield now");
-    awaitExecsForYield(listYieldAwaitableExecs({ agentId: "main", sessionKey }));
+    await awaitExecsForYield(listYieldAwaitableExecs({ agentId: "main", sessionKey }));
     await fs.writeFile(release, "release");
     expect(await withinTest(resume.next(signal), signal)).toMatch(
       /^Exec completed \([^)]*\):\nWAITER_DONE$/,

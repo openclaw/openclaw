@@ -18,6 +18,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import { ProcessOutput } from "./bash-process-output-buffer.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 
@@ -27,8 +28,6 @@ const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
-const EMPTY_OUTPUT = { order: 0, text: Buffer.alloc(0) };
-
 function clampTtl(value: number | undefined) {
   return clampWithDefault(value, DEFAULT_JOB_TTL_MS, MIN_JOB_TTL_MS, MAX_JOB_TTL_MS);
 }
@@ -45,99 +44,6 @@ type ProcessStatus = "running" | "completed" | "failed" | "killed";
 
 /** Removes one queued notify-on-exit event, if it is still pending. */
 type NotifyOnExitRemoval = () => boolean;
-
-type PendingOutputChunk = {
-  order: number;
-  text: Buffer;
-};
-
-// UTF-16 bytes own their storage without round-tripping each append back to a
-// string. A head offset makes eviction independent of the retained log's size.
-class ProcessOutput {
-  private chunks: PendingOutputChunk[] = [];
-  private head = 0;
-  private offset = 0;
-  private finished: string | undefined;
-  length = 0;
-
-  append(chunk: PendingOutputChunk, cap: number, originalLength: number) {
-    // A pre-trimmed chunk replaces the old window even if a surrogate-safe
-    // boundary shortened its retained suffix by one additional code unit.
-    if (originalLength > cap) {
-      this.chunks = [];
-      this.head = 0;
-      this.offset = 0;
-      this.length = 0;
-    }
-    if (chunk.text.length === 0) {
-      return;
-    }
-    this.chunks.push(chunk);
-    this.length += chunk.text.length / 2;
-    let remove = Math.max(0, this.length - cap);
-    while (remove > 0) {
-      // Positive retained length guarantees an entry at the live head.
-      const first = this.chunks[this.head]!.text;
-      const count = Math.min(remove, first.length / 2 - this.offset);
-      const last = first.readUInt16LE((this.offset + count - 1) * 2);
-      this.offset += count;
-      this.length -= count;
-      remove -= count;
-      if (this.offset * 2 === first.length) {
-        this.chunks[this.head++] = EMPTY_OUTPUT;
-        this.offset = 0;
-      }
-      // Also handle a pair split across producer callbacks.
-      if (remove === 0 && this.length > 0 && last >= 0xd800 && last <= 0xdbff) {
-        const next = this.chunks[this.head]!.text.readUInt16LE(this.offset * 2);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          remove = 1;
-        }
-      }
-    }
-    if (this.head > 0 && this.head * 2 >= this.chunks.length) {
-      this.chunks = this.chunks.slice(this.head);
-      this.head = 0;
-    }
-  }
-
-  text(max = this.length): string {
-    if (this.finished !== undefined) {
-      return tail(this.finished, max);
-    }
-    let remaining = Math.min(max + 1, this.length);
-    const parts: Buffer[] = [];
-    for (let index = this.chunks.length - 1; index >= this.head && remaining > 0; index--) {
-      const chunk = this.chunks[index]!.text;
-      const start = Math.max(
-        index === this.head ? this.offset * 2 : 0,
-        chunk.length - remaining * 2,
-      );
-      parts.push(chunk.subarray(start));
-      remaining -= (chunk.length - start) / 2;
-    }
-    // Include the preceding code unit so a tail cut can recognize a surrogate
-    // pair even when its halves arrived in separate callbacks.
-    const text = Buffer.concat(parts.toReversed()).toString("utf16le");
-    return sliceUtf16Safe(text, Math.max(0, text.length - max));
-  }
-
-  freeze() {
-    this.finished = this.text();
-    this.chunks = [];
-    this.head = 0;
-    this.offset = 0;
-  }
-
-  entries(): PendingOutputChunk[] {
-    const entries = this.chunks.slice(this.head);
-    const first = entries[0];
-    if (first && this.offset > 0) {
-      entries[0] = { ...first, text: first.text.subarray(this.offset * 2) };
-    }
-    return entries;
-  }
-}
 
 type PendingPollDelivery = {
   output: string;
@@ -160,6 +66,7 @@ export interface ProcessSession {
   /** Systemd hosts the tree; the registry still owns observation and retention. */
   durable?: {
     observe: () => Promise<void>;
+    setWakeRetired?: (retired: boolean) => Promise<void>;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
     finalize: () => Promise<void>;
@@ -174,7 +81,8 @@ export interface ProcessSession {
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */
   exitWakeAfterYield?: true;
   /** sessions_yield awaits this command, so its exit resumes the yielded origin run. */
-  resumesYieldedRun?: true;
+  resumesYieldedRun?: boolean;
+  yieldWaiterRunId?: string;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
@@ -257,6 +165,9 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
+const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const yieldOwners = new WeakMap<ProcessSession, { agentId?: string; sessionKey?: string }>();
+const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 // Display uses start chronology; retained records are evicted in completion order.
 let processSessionStartOrders = new WeakMap<object, number>();
@@ -332,6 +243,55 @@ function queueProcessChange(session: ProcessSession) {
       }
     }, 5_000).unref(),
   );
+}
+
+function releaseYieldWaiter(session: ProcessSession) {
+  const runId = session.yieldWaiterRunId;
+  if (!runId) {
+    return;
+  }
+  const waiters = yieldWaiters.get(runId);
+  waiters?.delete(session);
+  if (!waiters?.size) {
+    yieldWaiters.delete(runId);
+  }
+  delete session.yieldWaiterRunId;
+}
+
+export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
+  releaseYieldWaiter(session);
+  if (runId) {
+    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
+    waiters.add(session);
+    yieldWaiters.set(runId, waiters);
+    session.yieldWaiterRunId = runId;
+    yieldOwners.set(session, { agentId: session.agentId, sessionKey: session.sessionKey });
+  }
+  const rearm = session.resumesYieldedRun === false;
+  if (!session.resumesYieldedRun) {
+    session.resumesYieldedRun = true;
+    queueProcessChange(session);
+  }
+  return rearm ? session.durable?.setWakeRetired?.(false) : undefined;
+}
+
+export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
+  const writes: Promise<void>[] = [];
+  for (const session of yieldWaiters.get(runId) ?? []) {
+    const owner = yieldOwners.get(session);
+    if (owner?.agentId !== agentId || owner?.sessionKey !== sessionKey) {
+      continue;
+    }
+    releaseYieldWaiter(session);
+    session.resumesYieldedRun = false;
+    const write = session.durable?.setWakeRetired?.(true);
+    if (write) {
+      writes.push(write);
+    }
+    removeNotifyOnExit(session);
+    queueProcessChange(session);
+  }
+  return writes;
 }
 
 /** Return whether a process session id is live, retained, or reserved for notification. */
@@ -601,6 +561,9 @@ export function markExited(
 /** Releases scope joins after the process owner's task and notification work settles. */
 export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
+  if (!pendingYieldWakes.has(session)) {
+    releaseYieldWaiter(session);
+  }
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
     activeExecSessions.delete(session.id);
@@ -637,11 +600,27 @@ export function recordNotifyOnExitRemoval(
   session: ProcessSession,
   remove: NotifyOnExitRemoval,
 ): void {
-  if (session.terminalPollObserved || session.requestCancelled) {
+  if (
+    session.terminalPollObserved ||
+    session.requestCancelled ||
+    session.resumesYieldedRun === false
+  ) {
     remove();
     return;
   }
   session.notifyOnExitRemoval = remove;
+}
+
+export function beginNotifyOnExit(session: ProcessSession) {
+  if (session.yieldWaiterRunId) {
+    pendingYieldWakes.add(session);
+  }
+}
+
+export function settleNotifyOnExit(session: ProcessSession) {
+  pendingYieldWakes.delete(session);
+  releaseYieldWaiter(session);
+  delete session.notifyOnExitRemoval;
 }
 
 /** Acknowledges one completion event without touching unrelated queue entries. */
@@ -755,14 +734,6 @@ function moveToFinished(session: ProcessSession) {
   scheduleSweeper();
 }
 
-/** Returns the last `max` characters of text without adding ellipses. */
-export function tail(text: string, max = 2000) {
-  if (text.length <= max) {
-    return text;
-  }
-  return Buffer.from(sliceUtf16Safe(text, text.length - max), "utf16le").toString("utf16le");
-}
-
 /** Lists backgrounded running sessions visible to reconnect/poll callers. */
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
@@ -787,6 +758,7 @@ function resetProcessRegistryForTests() {
     active.settled?.resolve();
   }
   activeExecSessions.clear();
+  yieldWaiters.clear();
   observeDurableProcesses = undefined;
   stopSweeper();
 }
@@ -843,3 +815,5 @@ function stopSweeper() {
   clearTimeout(sweeper);
   sweeper = null;
 }
+
+export { tail } from "./bash-process-output-buffer.js";

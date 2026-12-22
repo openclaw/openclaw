@@ -40,6 +40,8 @@ import {
 import {
   getSession,
   getFinishedSession,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
   getActiveBackgroundExecSessionCount,
   createProcessSession,
   markBackgrounded,
@@ -289,6 +291,13 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     const adopted = getSession(id)!;
     // Adoption prepares the exit wake, so poll and the Processes rows report it.
     assert.equal(hasExitWake(adopted), true);
+    await markProcessAwaitedByYield(adopted, "restored-wait");
+    await Promise.all(retireExecYieldWake("restored-wait", sessionKey, "main"));
+    assert.equal(hasExitWake(adopted), false);
+    assert.equal((await store.list())[0]?.notificationSettled, true);
+    await markProcessAwaitedByYield(adopted, "next-wait");
+    assert.equal(hasExitWake(adopted), true);
+    assert.equal((await store.list())[0]?.notificationSettled, false);
     const running = await runWithSpawnBroker(undefined, () =>
       tool.execute("running", { action: "poll", sessionId: id }),
     );

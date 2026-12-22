@@ -60,6 +60,7 @@ export const EXEC_WAIT_RECIPE =
   "To wait for a condition or a time, run one command that loops until it holds, exits non-zero on failure states and prints the result. To wait on a change you caused, pin the expected state: for example, wait for the exact commit you pushed and exit non-zero if it moved.";
 
 type ExitWakeFacts = {
+  resumesYieldedRun?: boolean;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   notifySessionTarget?: object;
@@ -75,6 +76,7 @@ type ExitWakeFacts = {
  */
 export function hasExitWake(session: ExitWakeFacts): boolean {
   return (
+    session.resumesYieldedRun !== false &&
     session.notifyOnExit === true &&
     // An explicit tools.exec.notifyOnExitEmptySuccess=false opt-out leaves silent success unannounced.
     session.notifyOnExitEmptySuccess === true &&

@@ -256,9 +256,13 @@ export async function initializeDurableProcesses(
       backgrounded: true,
       cursorKeyMode: "normal",
     });
+    if (record.notificationSettled && !record.result && record.notifyOnExit) {
+      session.resumesYieldedRun = false;
+    }
     // Prepare the wake at adoption so poll and process lists report it; exit prepares it again.
     const prepareNotification = () => {
-      session.notifyOnExit = record.notifyOnExit && !record.notificationSettled;
+      session.notifyOnExit =
+        record.notifyOnExit && (!record.notificationSettled || (!session.exited && !record.result));
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
@@ -525,6 +529,13 @@ function bind(
   );
   session.durable = {
     observe: () => enqueue(observeUnit),
+    setWakeRetired: (retired) => {
+      if (session.exited || record.result) {
+        return Promise.resolve();
+      }
+      record.notificationSettled = retired;
+      return enqueue(() => persistence.upsert(record));
+    },
     cancel: (assertSource) => {
       void cancel("manual-cancel", assertSource).catch(warn);
     },

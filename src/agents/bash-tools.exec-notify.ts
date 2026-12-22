@@ -16,7 +16,10 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  beginNotifyOnExit,
   listFinishedSessions,
+  markProcessAwaitedByYield,
+  settleNotifyOnExit,
   listRunningSessions,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
@@ -104,7 +107,7 @@ const execYieldResumes = new Map<string, ExecYieldResume>();
 /** A chat is its agent plus session key; a raw key such as `global` is shared across agents. */
 type ExecChat = { agentId: string; sessionKey: string };
 // Completion admission can outlive process retention and its start-time routing fields.
-const pendingExitWakes = new Set<ExecChat>();
+const pendingExitWakes = new Set<ExecChat & { session: ProcessSession }>();
 const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
 const processChat = (session: ProcessSession) =>
   session.sessionKey && session.agentId
@@ -126,17 +129,28 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
     return [];
   }
   return listChatRunningSessions(chat).filter(
-    (session) => !session.cancellationRequested && hasExitWake(session),
+    (session) =>
+      !session.cancellationRequested &&
+      (hasExitWake(session) ||
+        (session.resumesYieldedRun === false &&
+          session.notifyOnExit === true &&
+          session.notifyOnExitEmptySuccess === true &&
+          session.notifySessionTarget !== undefined &&
+          (!session.exitWakeAfterYield || session.processActivity?.deadlineAtMs !== undefined))),
   );
 }
 
 /** The notification owner keeps a wake alive through finalization and receipt settlement. */
 export function hasExecYieldWake(chat: ExecChat): boolean {
-  if (listYieldAwaitableExecs(chat).length > 0) {
+  if (listYieldAwaitableExecs(chat).some((session) => session.resumesYieldedRun !== false)) {
     return true;
   }
   for (const wake of pendingExitWakes) {
-    if (wake.agentId === chat.agentId && wake.sessionKey === chat.sessionKey) {
+    if (
+      wake.session.resumesYieldedRun !== false &&
+      wake.agentId === chat.agentId &&
+      wake.sessionKey === chat.sessionKey
+    ) {
       return true;
     }
   }
@@ -147,14 +161,19 @@ export function hasExecYieldWake(chat: ExecChat): boolean {
 }
 
 /** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
-export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
+export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+  const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    session.resumesYieldedRun = true;
+    const write = markProcessAwaitedByYield(session, runId);
+    if (write) {
+      writes.push(write);
+    }
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  await Promise.all(writes);
 }
 
 /**
@@ -220,6 +239,7 @@ function prepareExecExitWake(
   }
   if (
     !session.backgrounded ||
+    session.resumesYieldedRun === false ||
     !session.notifyOnExit ||
     session.requestCancelled ||
     readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
@@ -306,10 +326,12 @@ async function notifyOnExit(
         ),
       );
       recordNotifyOnExitRemoval(session, receipt.cancel);
-      const wake = { agentId, sessionKey: eventSessionKey };
+      beginNotifyOnExit(session);
+      const wake = { agentId, sessionKey: eventSessionKey, session };
       pendingExitWakes.add(wake);
       void receipt.settled.then((outcome) => {
         pendingExitWakes.delete(wake);
+        settleNotifyOnExit(session);
         if (outcome.status === "failed") {
           logWarn(
             `exec: completion delivery failed (${outcome.error}); inspect the process result.`,
