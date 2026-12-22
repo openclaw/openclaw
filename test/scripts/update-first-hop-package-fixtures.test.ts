@@ -315,6 +315,11 @@ it("packs distinct self-update targets without changing the candidate artifact",
   expect(receipts[2]?.sourceSha256).toBe(receipts[1]?.targetSha256);
   expect(fs.readFileSync(candidate)).toEqual(original);
   expect(() => packFuture(candidate, candidate)).toThrow("new tarball path");
+  if (process.platform === "linux") {
+    const truncated = path.join(root, "truncated.tgz");
+    fs.writeFileSync(truncated, original.subarray(0, -8));
+    expect(() => packFuture(truncated, path.join(root, "invalid.tgz"))).toThrow();
+  }
   expect(fs.readFileSync(candidate)).toEqual(original);
 });
 
