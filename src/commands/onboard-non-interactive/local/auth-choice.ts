@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApiKeyCredential } from "../../../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
@@ -250,7 +251,18 @@ export async function applyNonInteractiveAuthChoice(params: {
           `Custom provider ID "${resolvedProviderId.providerIdRenamedFrom}" already exists for a different base URL. Using "${result.providerId}".`,
         );
       }
-      if (customApiKeyInput !== undefined && resolvedCustomApiKey?.source !== "profile") {
+      const existing = baseConfig.models?.providers?.[result.providerId];
+      // A matching provider ID alone does not pin the endpoint (notably for Azure).
+      const unchangedKey =
+        existing?.baseUrl === customAuth.baseUrl &&
+        existing.baseUrl === result.config.models?.providers?.[result.providerId]?.baseUrl &&
+        (existing.auth === undefined || existing.auth === "api-key") &&
+        isDeepStrictEqual(customApiKeyInput, existing.apiKey);
+      if (
+        customApiKeyInput !== undefined &&
+        resolvedCustomApiKey?.source !== "profile" &&
+        !unchangedKey
+      ) {
         const { isSetupCredentialReplacement, saveSetupCredential } =
           await import("../../../system-agent/setup-inference-credentials.js");
         if (

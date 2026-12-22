@@ -236,6 +236,55 @@ describe("applyNonInteractiveAuthChoice", () => {
   });
 
   const discoveryKey = "fixture-configured-key";
+
+  it.each(["unchanged", "changed key", "changed endpoint"] as const)(
+    "checks custom API key retry against the saved provider: %s",
+    async (kind) => {
+      const credentials = await import("../../../system-agent/setup-inference-credentials.js");
+      const replacement = vi
+        .spyOn(credentials, "isSetupCredentialReplacement")
+        .mockResolvedValue(true);
+      const save = vi
+        .spyOn(credentials, "saveSetupCredential")
+        .mockImplementation(async ({ profile, config }) => ({ profile, config }));
+      const discovery = forbidDiscovery();
+      const baseConfig = localConfig({
+        apiKey: kind === "changed key" ? "fixture-old-key" : discoveryKey,
+        baseUrl: kind === "changed endpoint" ? "https://previous.invalid/v1" : customBaseUrl,
+      });
+      resolveKey("flag", discoveryKey);
+      const result = await applyChoice({
+        baseConfig,
+        nextConfig: localConfig({ apiKey: discoveryKey }),
+        opts: {
+          customBaseUrl,
+          customProviderId: "local",
+          customModelId: "chat-prod",
+          customApiKey: discoveryKey,
+        },
+      });
+      expect(discovery).not.toHaveBeenCalled();
+      if (kind === "unchanged") {
+        expect(provider(result, "local")?.apiKey).toBe(discoveryKey);
+        expectCleanRuntime();
+        expect(replacement).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+      } else {
+        expect(result).toBeNull();
+        expect(replacement).toHaveBeenCalledWith({
+          provider: "local",
+          baseConfig,
+          agentDir: target.agentDir,
+        });
+        expect(save).toHaveBeenCalledOnce();
+        expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("saved but inactive"));
+      }
+      expect(JSON.stringify([runtime.log.mock.calls, runtime.error.mock.calls])).not.toContain(
+        discoveryKey,
+      );
+    },
+  );
+
   it.each([
     [discoveryKey, undefined, true],
     ["OPENAI_API_KEY", undefined, true],
