@@ -42,6 +42,7 @@ import { createWorkerProviderLifecycle } from "./provider-lifecycle.js";
 import type { WorkerEnvironmentAbandonment } from "./provider-lifecycle.types.js";
 import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import type { WorkerEnvironmentServiceContract } from "./service-contract.js";
+import { startWorkerOperationDrain } from "./service-operation-drain.js";
 import { requireWorkerProfile } from "./service-validation.js";
 import type {
   WorkerEnvironmentCreateRequest,
@@ -446,10 +447,14 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     credentialBroker.clear();
     options.liveEvents?.clear();
     await step("bundle-transfers", () => options.stopNodeWorkerBundleTransfers?.());
+    const { operationsSettled, drainAcceptedOperations } = startWorkerOperationDrain(
+      activeOperations,
+      reconcileInFlight,
+    );
     try {
       await step("tunnels", () =>
         joinWorkerTunnelStops([
-          environmentAccess.stopAllTunnels(),
+          environmentAccess.stopAllTunnels(operationsSettled),
           options.nodePortalCarrier?.stopAll(),
         ]),
       );
@@ -463,12 +468,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       }
     } finally {
       // Tunnel failures cannot release shutdown before admitted owner-bound operations drain.
-      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
-      await step("accepted-operations", async () => {
-        while (activeOperations.size > 0) {
-          await Promise.allSettled(activeOperations);
-        }
-      });
+      await operationsSettled;
+      await drainAcceptedOperations();
       const cancellations = await step("inference-cancellations", () =>
         Promise.allSettled(inferenceCancellations),
       );

@@ -11,6 +11,7 @@ import {
 } from "../../test-utils/gateway-scheduler-clock.js";
 import { installWorkerPlacementReconcileGuard } from "../server-worker-placement-reconcile-guard.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { registerServiceSettlementCases } from "./service-lifetime.settlement.test-support.js";
 import * as support from "./service.test-support.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
@@ -21,6 +22,7 @@ type WorkerLifecycleLease = support.WorkerLifecycleLease;
 
 describe("worker environment service", () => {
   support.setupWorkerEnvironmentServiceSuite();
+  registerServiceSettlementCases();
 
   it("cancels inspections on suspend, resumes, then settles them on shutdown", async () => {
     const environment = await support.seedReady("suspend-in-flight");
@@ -523,65 +525,6 @@ describe("worker environment service", () => {
     });
 
     await expect(workerService.stop()).resolves.toBeUndefined();
-  });
-
-  it("waits for timed-out provider work during shutdown", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const provisionStarted = createDeferred();
-    const tunnelsStopped = createDeferred();
-    const { promise: provisionPending, resolve: finishProvision } = createDeferred();
-    const provision = vi.fn(async () => {
-      provisionStarted.resolve();
-      await provisionPending;
-      return { leaseId: "lease-stop-timeout", ssh: support.SSH_ENDPOINT };
-    });
-    const stopAll = vi.fn(async () => {
-      tunnelsStopped.resolve();
-    });
-    const tunnelManager = {
-      stopAll,
-    } as unknown as WorkerTunnelManager;
-    const workerService = support.createService(support.createProvider({ provision }), {
-      providerCallTimeoutMs: 5,
-      tunnelManager,
-    });
-    const creationResult = workerService
-      .createWithRequest({
-        profileId: "development",
-        idempotencyKey: "request-stop-provider-timeout",
-      })
-      .then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
-    let stopped = false;
-    let stopping: Promise<void> | undefined;
-
-    try {
-      await Promise.race([
-        provisionStarted.promise,
-        creationResult.then((result) => {
-          throw new Error("Creation ended before provider entry", { cause: result });
-        }),
-      ]);
-      await vi.advanceTimersByTimeAsync(5);
-      expect(await creationResult).toMatchObject({
-        ok: false,
-        error: { code: "provider_failure" } satisfies Partial<WorkerEnvironmentServiceError>,
-      });
-      stopping = workerService.stop().then(() => {
-        stopped = true;
-      });
-      await tunnelsStopped.promise;
-      expect(stopAll).toHaveBeenCalledOnce();
-      expect(stopped).toBe(false);
-    } finally {
-      finishProvision();
-      await creationResult;
-      await stopping;
-    }
-
-    expect(stopped).toBe(true);
   });
 
   it("reconciles periodically through the placement guard and retires the schedule on stop", async () => {

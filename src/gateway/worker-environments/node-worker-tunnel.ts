@@ -36,6 +36,7 @@ import { findNodeWorker } from "./node-worker-discovery.js";
 import { nodeWorkerGatewayNamespace } from "./node-worker-gateway-namespace.js";
 import { createNodeWorkerProcessObserver } from "./node-worker-process-observation.js";
 import { parseNodeWorkerResponse } from "./node-worker-response.js";
+import { stopStoredNodeTunnels } from "./node-worker-tunnel-stop.js";
 import type {
   NodeEnvironmentOwner,
   NodeTunnelEntry,
@@ -52,7 +53,6 @@ import {
 } from "./node-worker-workspace-drain.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
-import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import {
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,
@@ -704,28 +704,14 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     beginClose,
     cleanupSignal: shutdown.signal,
     stop,
-    async stopAll(): Promise<void> {
+    async stopAll(retryPendingAfter?: Promise<void>): Promise<void> {
       const live = new Set(
         [...entries.values(), ...retiredEntries].map((entry) => entry.environmentId),
       );
       const tunnelStops = joinWorkerTunnelStops([
         ...[...live].map((environmentId) => stop(environmentId)),
         // Retained owners drain above even after their inventory retires.
-        (async () => {
-          try {
-            // Return without awaiting so teardown failures stay outside this lookup catch.
-            return joinWorkerTunnelStops(
-              options
-                .listEnvironments()
-                .filter((record) => record.nodeDeviceId && !live.has(record.environmentId))
-                .map((record) => stop(record.environmentId)),
-            );
-          } catch (error) {
-            if (!(error instanceof WorkerEnvironmentInventoryClosedError)) {
-              throw error;
-            }
-          }
-        })(),
+        stopStoredNodeTunnels(options, live, stop, retryPendingAfter),
       ]);
       // Shared transfer state outlives every tunnel, even when a sibling's cleanup fails.
       const closeTransfers = () => options.workspaceTransfer.closeAll();

@@ -642,8 +642,12 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     reconcileDesktopPolicy,
     resolveSshIdentity,
     startTunnel,
-    stopAllTunnels: () =>
-      joinWorkerTunnelStops([tunnels?.stopAll(), nodeTunnels?.stopAll(), nodeDesktop?.stopAll()]),
+    stopAllTunnels: (retryPendingAfter?: Promise<void>) =>
+      joinWorkerTunnelStops([
+        tunnels?.stopAll(),
+        nodeTunnels?.stopAll(retryPendingAfter),
+        nodeDesktop?.stopAll(),
+      ]),
     stopTunnel,
   };
 }
