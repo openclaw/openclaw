@@ -405,6 +405,8 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   "keeps a standing grant for a login-shell script running without a prompt",
   async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     const command = "/bin/bash -lc ./report.sh";
     fs.writeFileSync(path.join(workdir, "report.sh"), "#!/bin/sh\necho report\n", {
       mode: 0o755,
