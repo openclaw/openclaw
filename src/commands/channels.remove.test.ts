@@ -73,6 +73,9 @@ vi.mock("../gateway/call.js", () => ({
 }));
 
 const prompterMocks = vi.hoisted(() => ({
+  intro: vi.fn(),
+  select: vi.fn(),
+  outro: vi.fn(),
   confirm: vi.fn(async () => true),
 }));
 
@@ -137,10 +140,37 @@ describe("channelsRemoveCommand", () => {
     );
     registryRefreshMocks.refreshPluginRegistryAfterConfigMutation.mockClear();
     gatewayMocks.callGateway.mockClear();
+    prompterMocks.select.mockReset();
+    prompterMocks.outro.mockClear();
     prompterMocks.confirm.mockClear();
     gatewayMocks.callGateway.mockResolvedValue({ stopped: true });
     setActivePluginRegistry(createTestRegistry());
   });
+
+  it.each([false, true])(
+    "skips empty removal pickers (channel present: %s)",
+    async (hasChannel) => {
+      configMocks.readConfigFileSnapshot.mockResolvedValue(createTestConfigSnapshot({}));
+      if (hasChannel) {
+        const plugin = createExternalChatDeletePlugin();
+        plugin.config.listAccountIds = () => [];
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]),
+        );
+        prompterMocks.select.mockResolvedValueOnce(plugin.id);
+      }
+
+      await channelsRemoveCommand({}, runtime, { hasFlags: false });
+
+      expect(prompterMocks.select).toHaveBeenCalledTimes(hasChannel ? 1 : 0);
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining(hasChannel ? "No accounts available" : "No channels available"),
+      );
+      expect(prompterMocks.confirm).not.toHaveBeenCalled();
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+      expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks users to add an external channel plugin before removing its account", async () => {
     configMocks.readConfigFileSnapshot.mockResolvedValue(
