@@ -929,12 +929,15 @@ export function startGatewayConfigReloader(
     if (elapsedMs < LEASE_PENDING_ACKNOWLEDGEMENT_MS) {
       return;
     }
-    for (const claim of candidateApplications(pendingInProcessConfig ?? retryCandidate)) {
+    const candidate = pendingInProcessConfig ?? retryCandidate;
+    const reloadOff = candidate && resolveSettings(candidate.config).mode === "off";
+    for (const claim of candidateApplications(candidate)) {
       claim.acknowledgeDeferred?.({
         status: "deferred",
         reason: "The Gateway is waiting for the plugin lifecycle lease.",
-        appliesWhen:
-          "The saved change will be processed automatically when the lease is available. No retry is needed.",
+        appliesWhen: reloadOff
+          ? "Automatic reload is off (gateway.reload.mode=off). Restart the Gateway to apply the saved change. No retry is needed."
+          : "The saved change will be processed automatically when the lease is available. No retry is needed.",
       });
     }
   }
