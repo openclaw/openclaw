@@ -130,3 +130,20 @@ it.each([
   }
   expect(report.ok).toBe(true);
 });
+
+it("reports an SSRF policy block as its own failing CDP state with a fix hint", () => {
+  const report = reportFor({
+    running: true,
+    cdpReady: false,
+    cdpHttp: false,
+    cdpBlockedByPolicy: true,
+    cdpUrl: "http://100.64.250.4:9223",
+  });
+  expect(report.ok).toBe(false);
+  for (const id of ["cdp-http", "cdp-websocket"]) {
+    const cdpCheck = check(report, id);
+    expect(cdpCheck?.status).toBe("fail");
+    expect(cdpCheck?.summary).toContain("blocked by the browser SSRF policy");
+    expect(cdpCheck?.fixHint).toContain("browser.ssrfPolicy.allowedHostnames");
+  }
+});

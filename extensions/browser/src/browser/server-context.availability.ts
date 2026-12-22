@@ -173,6 +173,37 @@ export function createProfileAvailability({
 
   const getCdpReachabilityPolicy = () =>
     resolveCdpReachabilityPolicy(profile, state().resolved.ssrfPolicy);
+  const isCdpBlockedByPolicyDiagnostic = (diagnostic: ChromeCdpDiagnostic): boolean =>
+    !diagnostic.ok &&
+    (diagnostic.code === "ssrf_blocked" || diagnostic.code === "websocket_ssrf_blocked");
+  const describeCdpDiagnostic = async (
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<ChromeCdpDiagnostic> => {
+    const { httpTimeoutMs, wsTimeoutMs } = resolveTimeouts(timeoutMs);
+    return await diagnoseChromeCdp(
+      profile.cdpUrl,
+      httpTimeoutMs,
+      wsTimeoutMs,
+      getCdpReachabilityPolicy(),
+      signal,
+    );
+  };
+  const throwRemoteCdpHttpUnavailable = async (): Promise<never> => {
+    const diagnostic = await describeCdpDiagnostic();
+    if (isCdpBlockedByPolicyDiagnostic(diagnostic)) {
+      throw new BrowserProfileUnavailableError(
+        `Remote CDP for profile "${profile.name}" is blocked by the browser SSRF policy at ${redactedProfileCdpUrl}. ` +
+          `The endpoint was not contacted. Add the host to browser.ssrfPolicy.allowedHostnames, ` +
+          "or set browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+          "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+      );
+    }
+    throw new BrowserProfileUnavailableError(
+      `Remote CDP for profile "${profile.name}" is not reachable at ${redactedProfileCdpUrl}. ` +
+        `${formatChromeCdpDiagnostic(diagnostic)}`,
+    );
+  };
   const readCdpPages = async (timeoutMs: number | undefined, signal?: AbortSignal) => {
     const targets = await fetchJson<{ type: string; url: string }[]>(
       appendCdpPath(normalizeCdpHttpBaseForJsonEndpoints(profile.cdpUrl), "/json/list"),
@@ -544,11 +575,11 @@ export function createProfileAvailability({
               `Open Chrome on this machine and check the extension popup shows "Connected". ${EXTENSION_PAIRING_HINT}`,
           );
         }
-        throw new BrowserProfileUnavailableError(
-          remoteCdp
-            ? `Remote CDP for profile "${profile.name}" is not reachable at ${redactedProfileCdpUrl}.`
-            : `Browser attachOnly is enabled and profile "${profile.name}" is not running.`,
-        );
+        throw remoteCdp
+          ? await throwRemoteCdpHttpUnavailable()
+          : new BrowserProfileUnavailableError(
+              `Browser attachOnly is enabled and profile "${profile.name}" is not running.`,
+            );
       }
       const launched = await launchManagedChrome(current, options, signal);
       if (!registerProfileHandle(runtime, launched)) {
@@ -613,11 +644,16 @@ export function createProfileAvailability({
           `The extension relay for profile "${profile.name}" is running but the OpenClaw Chrome extension is not connected. ${EXTENSION_PAIRING_HINT}`,
         );
       }
-      const detail = await describeCdpFailure(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal);
+      const diagnostic = await describeCdpDiagnostic(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal);
       throw new BrowserProfileUnavailableError(
         remoteCdp
-          ? `Remote CDP websocket for profile "${profile.name}" is not reachable. ${detail}`
-          : `Browser attachOnly is enabled and CDP websocket for profile "${profile.name}" is not reachable. ${detail}`,
+          ? isCdpBlockedByPolicyDiagnostic(diagnostic)
+            ? `Remote CDP websocket for profile "${profile.name}" is blocked by the browser SSRF policy. ` +
+              "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
+              "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+              "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
+            : `Remote CDP websocket for profile "${profile.name}" is not reachable. ${formatChromeCdpDiagnostic(diagnostic)}`
+          : `Browser attachOnly is enabled and CDP websocket for profile "${profile.name}" is not reachable. ${formatChromeCdpDiagnostic(diagnostic)}`,
       );
     }
 

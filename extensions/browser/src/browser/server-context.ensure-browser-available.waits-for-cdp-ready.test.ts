@@ -596,6 +596,37 @@ describe("browser server-context ensureBrowserAvailable", () => {
 
     expectNoProcessChanges();
   });
+
+  it("reports an SSRF policy block distinctly from network unreachability", async () => {
+    const { profile } = setupEnsureBrowserAvailableHarness({
+      profile: makeBrowserProfile({
+        name: "hostchrome",
+        cdpUrl: "http://100.64.250.4:9223",
+        cdpHost: "100.64.250.4",
+        cdpIsLoopback: false,
+        cdpPort: 9223,
+      }),
+      resolvedOverrides: { ssrfPolicy: {} },
+    });
+    chrome.reachable.mockResolvedValue(false);
+    const { diagnoseChromeCdp } = await import("./chrome.diagnostics.js");
+    vi.mocked(diagnoseChromeCdp).mockResolvedValue({
+      ok: false,
+      code: "ssrf_blocked",
+      cdpUrl: "http://100.64.250.4:9223",
+      message: "Blocked hostname or private/internal/special-use IP address",
+      elapsedMs: 1,
+    });
+
+    const promise = profile.ensureBrowserAvailable();
+    await expect(promise).rejects.toThrow(BrowserProfileUnavailableError);
+    await expect(promise).rejects.toThrow(
+      'Remote CDP for profile "hostchrome" is blocked by the browser SSRF policy',
+    );
+    await expect(promise).rejects.toThrow("browser.ssrfPolicy.allowedHostnames");
+
+    expectNoProcessChanges();
+  });
 });
 
 function createAvailability() {

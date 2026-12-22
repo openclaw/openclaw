@@ -158,31 +158,64 @@ export function buildBrowserDoctorReport(params: {
     checks.push({
       id: "cdp-http",
       label: "CDP HTTP",
-      status: status.cdpHttp ? "pass" : status.running ? "fail" : "info",
+      status: status.cdpHttp
+        ? "pass"
+        : status.cdpBlockedByPolicy
+          ? "fail"
+          : status.running
+            ? "fail"
+            : "info",
       summary: status.cdpHttp
         ? "CDP HTTP endpoint is reachable"
-        : status.running
-          ? "CDP HTTP endpoint is not reachable"
-          : "Browser is not currently running",
+        : status.cdpBlockedByPolicy
+          ? `CDP HTTP endpoint ${status.cdpUrl ? `(${status.cdpUrl}) ` : ""}is blocked by the browser SSRF policy`
+          : status.running
+            ? "CDP HTTP endpoint is not reachable"
+            : "Browser is not currently running",
       ...(status.cdpHttp || !status.running
         ? {}
-        : {
-            fixHint: "Run openclaw browser start or inspect browser.cdpUrl/CDP port reachability.",
-          }),
+        : status.cdpBlockedByPolicy
+          ? {
+              fixHint:
+                "Add the CDP host to browser.ssrfPolicy.allowedHostnames, or set " +
+                "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+                "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+            }
+          : {
+              fixHint:
+                "Run openclaw browser start or inspect browser.cdpUrl/CDP port reachability.",
+            }),
     });
 
     checks.push({
       id: "cdp-websocket",
       label: "CDP WebSocket",
-      status: status.cdpReady ? "pass" : status.running ? "fail" : "info",
+      status: status.cdpReady
+        ? "pass"
+        : status.cdpBlockedByPolicy
+          ? "fail"
+          : status.running
+            ? "fail"
+            : "info",
       summary: status.cdpReady
         ? "CDP WebSocket is reachable"
-        : status.running
-          ? "CDP WebSocket is not reachable"
-          : "Browser is not currently running",
+        : status.cdpBlockedByPolicy
+          ? `CDP WebSocket ${status.cdpUrl ? `(${status.cdpUrl}) ` : ""}is blocked by the browser SSRF policy`
+          : status.running
+            ? "CDP WebSocket is not reachable"
+            : "Browser is not currently running",
       ...(status.cdpReady || !status.running
         ? {}
-        : { fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts." }),
+        : status.cdpBlockedByPolicy
+          ? {
+              fixHint:
+                "Add the CDP host to browser.ssrfPolicy.allowedHostnames, or set " +
+                "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+                "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+            }
+          : {
+              fixHint: "Check Chrome launch logs, stale locks, proxy env, and port conflicts.",
+            }),
     });
 
     if (status.graphics) {
