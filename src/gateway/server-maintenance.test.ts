@@ -1,3 +1,4 @@
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
@@ -260,7 +261,76 @@ describe("startGatewayMaintenanceTimers", () => {
     }
   });
 
+  it.each([false, true])(
+    "rechecks archive capacity before revisiting a refused page (still full: %s)",
+    async (stillFull) => {
+      const sweep = startArchiveSweep();
+      const capacityAvailable = Promise.resolve();
+      const recheckCapacity = vi.fn(() =>
+        stillFull ? { message: "queue still full", capacityAvailable } : undefined,
+      );
+      try {
+        sweep.reconcile
+          .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "a" })
+          .mockRejectedValueOnce(
+            new WorkerTaskError("queue full", "overloaded", { capacityAvailable, recheckCapacity }),
+          );
+        await sweep.tick();
+        await sweep.tick();
+        expect(sweep.visits()).toEqual([
+          ["first", undefined],
+          ["first", "a"],
+        ]);
+        expect(sweep.errors).not.toHaveBeenCalled();
+        expect(recheckCapacity).not.toHaveBeenCalled();
+
+        await sweep.tick();
+        expect(recheckCapacity).toHaveBeenCalledOnce();
+        if (stillFull) {
+          expect(sweep.visits()).toHaveLength(2);
+          expect(sweep.errors).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("queue still full"),
+          );
+        } else {
+          expect(sweep.visits().slice(2)).toEqual([["first", "a"]]);
+          expect(sweep.errors).not.toHaveBeenCalled();
+        }
+        await sweep.tick();
+        expect(sweep.visits().at(-1)).toEqual(["second", undefined]);
+      } finally {
+        await sweep.stop();
+      }
+    },
+  );
+
   it.each([
+    {
+      failure: "repeated worker refusal",
+      error: new WorkerTaskError("queue full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity: () => undefined,
+      }),
+      attempts: 2,
+    },
+    {
+      failure: "overload without a capacity signal",
+      error: new WorkerTaskError("request too large", "overloaded"),
+      attempts: 1,
+    },
+    {
+      failure: "a preservation change after capacity recovers",
+      error: new WorkerTaskError("queue full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity: () => undefined,
+      }),
+      retryError: new SqliteSessionMutationConflictError("personal session pins changed"),
+      attempts: 2,
+    },
+    {
+      failure: "worker timeout",
+      error: new WorkerTaskError("deadline exceeded", "timeout"),
+      attempts: 1,
+    },
     {
       failure: "repeated conflict",
       error: new SqliteSessionMutationConflictError("personal session pins changed"),
@@ -276,11 +346,11 @@ describe("startGatewayMaintenanceTimers", () => {
       error: new Error("Session state changed while preparing personal session pins changed"),
       attempts: 1,
     },
-  ])("defers the failing archive store on $failure", async ({ error, attempts }) => {
+  ])("defers the failing archive store on $failure", async ({ error, retryError, attempts }) => {
     const sweep = startArchiveSweep();
     try {
       for (let i = 0; i < attempts; i++) {
-        sweep.reconcile.mockRejectedValueOnce(error);
+        sweep.reconcile.mockRejectedValueOnce(i === 0 ? error : (retryError ?? error));
       }
       for (let i = 0; i <= attempts; i++) {
         await sweep.tick();
