@@ -21,6 +21,11 @@ import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 const agentCompactionLog = createSubsystemLogger("auto-reply/compaction");
 const CODEX_APP_SERVER_COMPACTION_BACKEND = "codex-app-server";
 
+export type CompactionNoticeState = {
+  enabled: boolean;
+  boundedContextSent?: true;
+};
+
 export type MessageToolDeliveryState = {
   toolCallIds: Set<string>;
   completed: boolean;
@@ -35,7 +40,7 @@ export function createAgentRunEventHandler(params: {
   provider: string;
   model: string;
   effectiveSessionId?: string;
-  notifyUserAboutCompaction: boolean;
+  compactionNotices: CompactionNoticeState;
   onCompactionCompleted: () => number;
   messageToolDeliveryState: MessageToolDeliveryState;
 }): NonNullable<RunEmbeddedAgentParams["onAgentEvent"]> {
@@ -264,21 +269,25 @@ export function createAgentRunEventHandler(params: {
       if (noticePayload) {
         await deliverCompactionNoticePayload(noticePayload, "hook");
       }
-      if (!noticePhase) {
+      if (!noticePhase || !params.compactionNotices.enabled) {
         return;
       }
-      if (noticePhase === "context_bounded" || params.notifyUserAboutCompaction) {
-        await deliverCompactionNoticePayload(
-          createCompactionNoticePayload({
-            phase: noticePhase,
-            summaryRefused: evt.data.summaryRefused === true,
-            historyDropped: evt.data.historyDropped === true,
-            currentMessageId,
-            applyReplyToMode: params.turn.applyReplyToMode,
-          }),
-          noticePhase,
-        );
+      if (noticePhase === "context_bounded") {
+        if (params.compactionNotices.boundedContextSent) {
+          return;
+        }
+        params.compactionNotices.boundedContextSent = true;
       }
+      await deliverCompactionNoticePayload(
+        createCompactionNoticePayload({
+          phase: noticePhase,
+          summaryRefused: evt.data.summaryRefused === true,
+          historyDropped: evt.data.historyDropped === true,
+          currentMessageId,
+          applyReplyToMode: params.turn.applyReplyToMode,
+        }),
+        noticePhase,
+      );
     };
     if (phase === "notice") {
       await sendCompactionUserNotices();

@@ -665,6 +665,29 @@ describe("grouped chat rendering", () => {
     expect(notice?.querySelector("img[onerror]")).toBeNull();
   });
 
+  it("keeps omitted history in a single collapsed disclosure on a local turn", async () => {
+    const host = createHost({ chatRunId: "run-bounded" });
+    applyNotice(
+      host,
+      1,
+      {
+        phase: "context_bounded",
+        message: "⚠️ Continuing with bounded recent context.",
+      },
+      "run-bounded",
+      "compaction",
+    );
+    await loadNoticeContent.preload();
+    renderNotices(host, "run-bounded", "bounded-render-test");
+    await waitForSolid(() => expect(elements("details")).toHaveLength(1));
+    const disclosure = element("details");
+    expect(disclosure?.hasAttribute("open")).toBe(false);
+    expect(disclosure?.querySelector("summary")?.textContent).toContain(
+      "Only recent messages were available",
+    );
+    expect(disclosure?.textContent).toContain("Your full history is saved");
+  });
+
   it("renders Codex guardian decisions and warnings in the transcript", async () => {
     const host = createHost();
     applyNotice(host, 1, {
