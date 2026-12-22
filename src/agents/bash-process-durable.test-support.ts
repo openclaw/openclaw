@@ -138,7 +138,6 @@ async function readRetiredOutput(key: string | undefined): Promise<string | unde
   return report.content;
 }
 
-// Each start gives a restored command a new instance id, so look at every saved result.
 async function readRetiredOutputs() {
   const { items } = await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId });
   return Promise.all(items.map((item) => readRetiredOutput(item.message.idempotencyKey)));
@@ -1058,6 +1057,42 @@ void it("delivers a result kept for the next start when the writer has room only
     const outputs = await readRetiredOutputs();
     assert.equal(outputs.length, 1, "the finished result must reach its chat once");
     assert.ok(outputs[0]);
+  });
+});
+
+void it("ends a restored result three hours after its first refusal, across lookup and save", async (t) => {
+  await withResultOwedToNextStart(60_000, async ({ state, stop }) => {
+    const file = path.join(state.stateDir, "deadline.log");
+    setLoggerOverride({ level: "warn", file });
+    const reads = fillSessionReadQueue();
+    const now = Date.now.bind(Date);
+    let hours = 0;
+    t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
+    const gaveUp = async () => {
+      await flushLogger();
+      return (await fs.readFile(file, "utf8").catch(() => "")).includes("was not stored");
+    };
+    let writer: ReturnType<typeof fillWriterQueue> | undefined;
+    try {
+      const started = initializeDurableProcesses();
+      // A refused lookup takes two seconds.
+      await delay(3_000);
+      hours = 2;
+      writer = fillWriterQueue();
+      await reads.release();
+      await started;
+      await delay(8_000);
+      assert.equal(await gaveUp(), false);
+      hours = 3.1;
+      await waitUntil(gaveUp);
+      assert.equal(await gaveUp(), true, "lookup and save must share one limit");
+    } finally {
+      t.mock.restoreAll();
+      setLoggerOverride(null);
+      await reads.release();
+      writer?.release();
+      await stop();
+    }
   });
 });
 

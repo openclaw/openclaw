@@ -16,6 +16,7 @@ export async function recordUnreachableYieldFailure(params: {
   sessionKey: string;
   agentId: string;
   entry: InternalSessionEntry;
+  resultSaved?: boolean;
   signal: AbortSignal;
 }): Promise<void> {
   const { entry, signal } = params;
@@ -23,8 +24,9 @@ export async function recordUnreachableYieldFailure(params: {
   if (!runId) {
     return;
   }
-  const error =
-    "This turn yielded, but no registered continuation can resume it. The run has ended. Inspect its saved work, then send a message to continue.";
+  const error = params.resultSaved
+    ? "A background command finished, but its result could not be delivered. The run has ended. The result is saved and arrives after the next Gateway restart. Send a message to continue before that."
+    : "This turn yielded, but no registered continuation can resume it. The run has ended. Inspect its saved work, then send a message to continue.";
   await persistGatewaySessionLifecycleEvent({
     sessionKey: params.sessionKey,
     agentId: params.agentId,

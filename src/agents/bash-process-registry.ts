@@ -40,6 +40,7 @@ export { tail } from "./bash-process-output.js";
 const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000;
 const MIN_JOB_TTL_MS = 60 * 1000;
 export const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
+export type RetryLimit = { until?: number };
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
@@ -110,6 +111,10 @@ export interface ProcessSession {
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   /** Its chat lookup or save did not finish in time, so the next start delivers the result. */
   notifyOnNextStart?: true;
+  /** An earlier start saved this result, so its row delivers it. */
+  resultAlreadySaved?: true;
+  /** Shared by every retry of this result's delivery. In memory, so a restart starts it again. */
+  resultRetryLimit?: RetryLimit;
   child?: ChildProcessWithoutNullStreams;
   processActivity?: ProcessRunActivity;
   stdin?: ManagedRunStdin;
@@ -485,15 +490,9 @@ export function processSessionInstanceId(session: ProcessSession): string {
   return id;
 }
 
-/** The next start must recognize an ordinary command's saved result from its record alone. */
-export function ordinaryExecResultId(process: Pick<ProcessSession, "id" | "startedAt">): string {
+/** The next start must recognize a saved result from its process record alone. */
+export function execResultId(process: Pick<ProcessSession, "id" | "startedAt">): string {
   return `exec:${process.id}:${process.startedAt}`;
-}
-
-export function execResultId(session: ProcessSession): string {
-  return session.durable
-    ? `exec:${processSessionInstanceId(session)}`
-    : ordinaryExecResultId(session);
 }
 
 export function getSession(id: string) {

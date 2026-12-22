@@ -24,6 +24,8 @@ export type Owed = {
   kind: OwedKind;
   text: string;
   originFacts?: OwedOriginFacts;
+  /** Never stored: when this Gateway stops retrying a refused delivery. */
+  retryLimit?: { until?: number };
 };
 
 async function openOwed(item: Pick<Owed, "id" | "to">) {

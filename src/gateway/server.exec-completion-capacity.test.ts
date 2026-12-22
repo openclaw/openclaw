@@ -7,12 +7,15 @@ import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
+import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   drainSystemEventEntries,
   enqueueRequiredSystemEventEntry,
 } from "../infra/system-events.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
+import * as logger from "../logger.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { fillSessionReadQueue, fillWriterQueue } from "./full-queues.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
@@ -38,6 +41,7 @@ it.for([
   "wakes a waiting agent once, after a restart that began before it ended",
   "wakes a waiting agent once, after a restart that began before it ended, with the writer full until shutdown",
   "wakes a waiting agent once, after a restart that began before it ended, with the writer full past its limit",
+  "wakes a waiting agent once, after the next start, when its wake is refused for over three hours",
   "is withdrawn when the chat is reset after it ended",
   "is withdrawn when the chat is reset after it ended, with room in the queue",
   "is stopped when the chat is reset while it runs",
@@ -113,6 +117,7 @@ it.for([
         const roomy = scenario.endsWith("with room in the queue");
         const restarts = scenario.includes("after a restart");
         const crowded = scenario.includes("event queue");
+        const refused = scenario.includes("three hours");
         const pastLimit = scenario.endsWith("past its limit");
         const expected = reset ? [] : [pastLimit ? "unknown" : "result"];
         if (restarts) {
@@ -125,7 +130,28 @@ it.for([
             enqueueRequiredSystemEventEntry(`Waiting event ${index}`, events);
           }
         }
-        let reads = roomy || crowded ? undefined : fillSessionReadQueue();
+        const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
+        using wakes = vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost");
+        using warn = vi.spyOn(logger, "logWarn");
+        if (refused) {
+          wakes.mockImplementation((text, options, mode) => {
+            if (!options.execResultStored) {
+              return enqueue(text, options, mode);
+            }
+            const cause = new WorkerTaskError("worker task capacity reached", "overloaded");
+            return {
+              cancel: () => false,
+              accepted: Promise.resolve({ ok: false, cause }),
+              settled: Promise.resolve({
+                status: "failed",
+                executionStarted: false,
+                delivered: false,
+                error: cause.message,
+              }),
+            } as ReturnType<typeof enqueue>;
+          });
+        }
+        let reads = roomy || crowded || refused ? undefined : fillSessionReadQueue();
         try {
           if (reads) {
             expect(sessionStoreLane.pool.getSnapshot().pendingTasks).toBe(128);
@@ -141,7 +167,54 @@ it.for([
             expect(sessionStoreLane.pool.getSnapshot().pendingTasks).toBe(128);
             expect(drainSystemEventEntries(events.sessionKey)).toHaveLength(20);
           }
-          if (restarts) {
+          if (refused) {
+            const now = Date.now.bind(Date);
+            let hours = 0;
+            {
+              using _clock = vi
+                .spyOn(Date, "now")
+                .mockImplementation(() => now() + hours * 3_600_000);
+              // Later refusals must not start the three hours again.
+              for (hours of [0, 1, 2]) {
+                const before = wakes.mock.calls.length;
+                await vi.waitFor(
+                  () => expect(wakes.mock.calls.length).toBeGreaterThan(before + 1),
+                  20_000,
+                );
+              }
+              hours = 3.1;
+              await delay(5_000);
+              const ended = wakes.mock.calls.length;
+              await delay(5_000);
+              expect(wakes.mock.calls).toHaveLength(ended);
+            }
+            const kept = warn.mock.calls.filter(([line]) => line.includes("at the next start"));
+            expect(kept).toHaveLength(1);
+            // The chat must not wait in silence for that start.
+            await vi.waitFor(async () => {
+              const history = await fixture.sender.request<{ messages: unknown[] }>(
+                "chat.history",
+                { sessionKey: key },
+                { signal },
+              );
+              expect(JSON.stringify(history.messages)).toContain(
+                "The result is saved and arrives after the next Gateway restart.",
+              );
+            }, 90_000);
+            wakes.mockRestore();
+            await fixture.sender.request(
+              "chat.send",
+              {
+                agentId: "main",
+                sessionKey: key,
+                message: "Still there?",
+                idempotencyKey: "later",
+              },
+              { signal },
+            );
+            await delay(3_000);
+            await fixture.restart();
+          } else if (restarts) {
             await delay(2_000);
             const restarted = fixture.restart();
             if (writer) {

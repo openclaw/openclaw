@@ -20,8 +20,6 @@ import type {
   SpawnInput,
   TerminationReason,
 } from "../process/supervisor/types.js";
-import { chatRef } from "../sessions/chat-ref.js";
-import { isOwedRecorded } from "../sessions/owed.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -39,7 +37,6 @@ import {
   appendOutput,
   createProcessSession,
   listExecSessionsForCancellation,
-  ordinaryExecResultId,
   setDurableProcessObserver,
   setExitWakeRecorder,
   settleExitWakeRecord,
@@ -276,21 +273,9 @@ async function settleLostOrdinaryProcess(
   await waitForAgentDatabasePreparation(record.agentId);
   await prepareAdoptedDurableProcessNotification(session);
   ordinaryRecords.set(session, record);
-  const chat = session.notifySessionTarget;
-  if (chat?.storePath && !session.notifyOnNextStart) {
-    const saved = {
-      id: ordinaryExecResultId(record),
-      to: chatRef({
-        agentId: record.agentId,
-        storePath: chat.storePath,
-        sessionKey: chat.sessionKey ?? record.sessionKey,
-      }),
-    };
-    // The last Gateway saved the result but could not delete the record.
-    if (await settleBeforeShutdown(() => isOwedRecorded(saved))) {
-      settleExitWakeRecord(session);
-      return;
-    }
+  if (session.resultAlreadySaved) {
+    settleExitWakeRecord(session);
+    return;
   }
   addSession(session);
   await settleExecProcessExit({
