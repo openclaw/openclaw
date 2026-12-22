@@ -262,7 +262,15 @@ export async function createRepositoryPublicationFixture(
     async (args: string[], options: { input?: string | Buffer; env?: NodeJS.ProcessEnv } = {}) => {
       if (args[0] === "git") {
         const mapped = args.map((arg) => (arg === upstream ? pathToFileURL(remote).href : arg));
-        const result = await realRunCommand(mapped, options as never);
+        let gitOptions = options;
+        if (
+          (args.includes(upstream) || args.includes("origin")) &&
+          args.some((arg) => ["fetch", "push", "ls-remote"].includes(arg))
+        ) {
+          expect(options.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+          gitOptions = { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: "file" } };
+        }
+        const result = await realRunCommand(mapped, gitOptions as never);
         if (mapped.includes("push") && result.code === 0) {
           runtime.effects.push("push");
           if (runtime.pr) {
