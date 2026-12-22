@@ -955,12 +955,18 @@ const addChat = (sessionId: string) => async (storePath: string) => {
     { sessionId, updatedAt: now },
   );
 };
-it.each([
+const rolledBackDatabases = [
   { state: "an empty database", rebuild: openAgentDatabase },
   { state: "only a new chat", rebuild: addChat("chat-after-rollback") },
   { state: "only some of the chats", rebuild: addChat("session-1") },
-])("keeps every imported original when a rollback leaves $state", async ({ rebuild }) => {
-  for (const mode of ["automatic", "explicit"]) {
+];
+it.each(
+  ["automatic", "explicit"].flatMap((mode) =>
+    rolledBackDatabases.map((database) => ({ mode, ...database })),
+  ),
+)(
+  "$mode cleanup keeps every imported original when a rollback leaves $state",
+  async ({ mode, rebuild }) => {
     const fixture = await recoveryFixture(addSecondLegacyChat);
     const originals = originalBytes(fixture);
     await closeOpenClawAgentDatabasesAsync();
@@ -988,10 +994,8 @@ it.each([
     const restored = await runPublicSessionSqlite(fixture.store, "restore");
     expect(restored.exitCode, JSON.stringify(restored.report.targets)).toBe(0);
     expect(fs.existsSync(fixture.store.transcriptPath)).toBe(true);
-    await closeOpenClawAgentDatabasesAsync();
-    await closeOpenClawStateDatabaseAsync();
-  }
-});
+  },
+);
 it("keeps imported originals when the agent database cannot be read", async () => {
   const fixture = await recoveryFixture();
   const originals = originalBytes(fixture);
