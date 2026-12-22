@@ -116,6 +116,12 @@ The same applies to `/home/node/.openclaw/workspace/AGENTS.md`.
 `/tmp` must keep the sticky bit (mode `1777`), so keep the `gateway-tmp` setup if you change
 the volumes. `fsGroup` alone does not set it.
 
+If you mount a volume at `$HOME` and `fsGroup` leaves it group-writable (mode `2775`),
+ask the volume owner to set the sticky bit on the mount root (mode `3775`). This lets
+OpenClaw use the home directory for its cache and logs. Without it, SQLite snapshots
+can use private space under `/tmp` when you haven't set `XDG_CACHE_HOME`, but file
+logging can still fail.
+
 If your platform assigns its own UIDs, change the UID, GID, and `fsGroup` of the init
 container and the Gateway together. If the init container fails, read its log:
 
