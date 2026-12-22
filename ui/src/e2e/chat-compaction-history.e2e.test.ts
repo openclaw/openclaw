@@ -105,7 +105,7 @@ suite.define(() => {
           const prompt = thread.getByText("Keep the verified discussion visible.", { exact: true });
           await prompt.waitFor();
           const goal = page.locator(".agent-chat__goal");
-          await goal.getByText("Pursuing goal", { exact: true }).waitFor();
+          await goal.getByText("Goal active", { exact: true }).waitFor();
           await gateway.emitGatewayEvent("agent", {
             runId,
             sessionKey,
@@ -279,7 +279,7 @@ suite.define(() => {
               .getByText("The earlier verification is complete.", { exact: true })
               .count(),
           ).toBe(1);
-          expect(await goal.getByText("Pursuing goal", { exact: true }).count()).toBe(1);
+          expect(await goal.getByText("Goal active", { exact: true }).count()).toBe(1);
           expect(await queue.count()).toBe(1);
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         },

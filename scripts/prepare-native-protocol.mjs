@@ -81,6 +81,31 @@ export async function prepareNativeProtocol({ language = "all", out, check = fal
         target: "node24",
         write: false,
         metafile: true,
+        plugins: [
+          {
+            name: "node-resolution",
+            setup(esbuild) {
+              // Packages esbuild cannot find in this checkout resolve through Node, which
+              // also serves checkouts whose dependencies come from a qualified tooling root.
+              esbuild.onResolve({ filter: /^[^./]/ }, async ({ path: specifier, ...args }) => {
+                if (args.pluginData === esbuild) {
+                  return undefined;
+                }
+                const resolved = await esbuild.resolve(specifier, {
+                  importer: args.importer,
+                  kind: args.kind,
+                  resolveDir: args.resolveDir,
+                  pluginData: esbuild,
+                });
+                const local = path.relative(root, resolved.path);
+                return resolved.external ||
+                  (!resolved.errors.length && !local.startsWith("..") && !path.isAbsolute(local))
+                  ? undefined
+                  : { path: createRequire(args.importer).resolve(specifier) };
+              });
+            },
+          },
+        ],
       });
       const declaredInputs = new Set(inputs);
       for (const file of Object.keys(bundle.metafile.inputs)) {

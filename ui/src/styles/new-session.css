@@ -110,7 +110,7 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   padding: clamp(44px, 5vh, 52px) clamp(6px, 1vw, 12px) 6px;
 }
 
-@media not ((max-width: 932px) and (max-height: 500px) and (orientation: landscape)) {
+@media (width > 768px) and (height > 500px), (width > 932px) {
   .new-session-page__scroll {
     contain: layout;
     anchor-scope: --draft-input;
@@ -1641,6 +1641,15 @@ span.new-session-page__select {
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
   color: var(--muted);
+}
+
+.new-session-page__hosted-reason {
+  display: block;
+  block-size: 2lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
 }
 
 .new-session-page__environment-card strong {

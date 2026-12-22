@@ -40,7 +40,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -220,6 +219,8 @@ const catalog = {
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
       destinationMismatch:
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+      recordingDestinationUnknown:
+        "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
@@ -246,7 +247,6 @@ const catalog = {
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",
-        applyingSettings: "Applying session settings",
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
@@ -254,7 +254,6 @@ const catalog = {
         paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
-        sending: "Sending…",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",

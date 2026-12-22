@@ -7,7 +7,7 @@ import type {
 import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./catalog.js";
 import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";
-import { parseInput, planCommand, type Plan } from "./plan.js";
+import { identifier, parseInput, planCommand, type Plan } from "./plan.js";
 import {
   sessionResult,
   binaryFor,
@@ -51,6 +51,7 @@ type Ticket = {
 };
 type SessionBinding = Pick<Caller, "sessionId">;
 type OperationOwner = Pick<Execution, "agentId" | "sessionKey" | "sessionId">;
+type OperationResult = CallResult | { state: "handed_off"; sessionId: string };
 type Operation = {
   operationId: string;
   owner: OperationOwner;
@@ -58,7 +59,7 @@ type Operation = {
   startedAt: number;
   finishedAt?: number;
   progress?: string;
-  result?: CallResult;
+  result?: OperationResult;
   controller: AbortController;
   cancelExpiry?: () => void;
 };
@@ -89,9 +90,13 @@ function operationSummary(op: Operation) {
     startedAt: op.startedAt,
     state: op.result?.state ?? "running",
     ...(op.progress ? { progress: op.progress } : {}),
-    ...(op.result
-      ? { finishedAt: op.finishedAt, code: op.result.code, durationMs: op.result.durationMs }
-      : {}),
+    ...(op.result?.state === "handed_off"
+      ? { sessionId: op.result.sessionId }
+      : op.result && {
+          finishedAt: op.finishedAt,
+          code: op.result.code,
+          durationMs: op.result.durationMs,
+        }),
   };
 }
 function page(result: CallResult, offset = 0) {
@@ -116,7 +121,10 @@ function page(result: CallResult, offset = 0) {
   };
 }
 function detail(op: Operation, offset = 0) {
-  return { ...operationSummary(op), ...(op.result ? page(op.result, offset) : {}) };
+  return {
+    ...operationSummary(op),
+    ...(op.result && op.result.state !== "handed_off" ? page(op.result, offset) : {}),
+  };
 }
 function quote(token: string) {
   return /^[\w.:/@+=-]+$/u.test(token) ? token : "'" + token.split("'").join("'\\''") + "'";
@@ -380,7 +388,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       },
     };
   }
-  async function invokeFor(who: Execution, spec: Plan, abort: AbortSignal): Promise<CallResult> {
+  async function invokeFor(who: Execution, spec: Plan, abort: AbortSignal) {
     if (config.mode !== "session") {
       return run(config, spec, abort);
     }
@@ -396,6 +404,16 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       signal: abort,
     });
     const info = result.details;
+    if (record(info) && info.status === "running" && identifier.test(text(info.sessionId))) {
+      return {
+        state: "handed_off",
+        status: "running",
+        sessionId: text(info.sessionId),
+        followUp: redact(info.followUp).slice(0, 2400) || "Use process poll to collect the result.",
+        ...(info.warningText ? { warningText: redact(info.warningText).slice(0, 1200) } : {}),
+        ...(typeof info.deadlineAtMs === "number" ? { deadlineAtMs: info.deadlineAtMs } : {}),
+      } as const;
+    }
     if (!record(info) || (info.status !== "completed" && info.status !== "failed")) {
       throw new Error(
         redact(
@@ -445,6 +463,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       timeoutSeconds: 10,
     };
     const result = await bounded(() => invokeFor(who, spec, combine(who.signal)));
+    if (result.state === "handed_off") {
+      return result;
+    }
     const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
     if (!result.ok && !/^usage[: ]/imu.test(output)) {
       throw new Error(output.slice(0, 400) || "No CLI help available.");
@@ -499,8 +520,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     operations.set(op.operationId, op);
     return op;
   }
-  function finish(op: Operation, result: CallResult) {
-    op.result = result;
+  function finish(op: Operation, result: OperationResult) {
+    op.result =
+      result.state === "handed_off" ? { state: result.state, sessionId: result.sessionId } : result;
     op.finishedAt = Date.now();
     op.progress = undefined;
     op.cancelExpiry = deps.scheduler?.schedule({
@@ -743,8 +765,8 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         const result = await bounded(async () => {
           const primary = await invokeFor(who, listSpec, abort);
           if (
-            !primary.ok &&
             primary.state === "failed" &&
+            !primary.ok &&
             !abort.aborted &&
             canFallbackList(listSpec)
           ) {
@@ -752,6 +774,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
           }
           return primary;
         });
+        if (result.state === "handed_off") {
+          return result;
+        }
         const data = parseData(result.stdout);
         const rows = extractLeaseRows(data);
         if (!result.ok || result.droppedBytes || !rows) {
@@ -822,8 +847,11 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       return bounded(async () => {
         const op = add(who, spec);
         try {
-          finish(op, await invokeFor(who, spec, combine(who.signal)));
-          return detail(op);
+          const result = await invokeFor(who, spec, combine(who.signal));
+          finish(op, result);
+          return result.state === "handed_off"
+            ? { ...operationSummary(op), ...result }
+            : detail(op);
         } catch (error) {
           fail(op, error);
           throw error;

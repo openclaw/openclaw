@@ -150,7 +150,10 @@ describe("sidebar attention source publication", () => {
       "models.authStatus": () => emptyAuth(),
     });
     const harness = gateway(request, true);
-    const connect = (scope = role, methods = ["system.info", "health", "openclaw.chat"]) =>
+    const connect = (
+      scope = role,
+      methods = ["system.info", "health", "sessions.create", "chat.send"],
+    ) =>
       harness.update({
         phase: "connected",
         hello: {
@@ -173,7 +176,7 @@ describe("sidebar attention source publication", () => {
       requiresAction: true,
       dismissal: null,
       detail: "Running v26.15.0 · Recommended 26.15.1+",
-      action: { facts: [expect.stringContaining("26.15.1")] },
+      action: { canOpenChat: true, facts: [expect.stringContaining("26.15.1")] },
     });
     repeatEvent(() => harness.emitEvent("health", { ok: true }));
     harness.update({ sessionKey: "other" });
@@ -208,7 +211,7 @@ describe("sidebar attention source publication", () => {
     repeatEvent(() => harness.emitEvent("health", { ok: true }));
     expect(read).toHaveBeenCalledTimes(2);
     expect(harness.attention.entries[0]).toMatchObject({
-      action: { canAsk: false },
+      action: { canOpenChat: false },
       detail: expect.stringContaining("24.24.0"),
     });
     await vi.advanceTimersByTimeAsync(60_000);
@@ -593,7 +596,8 @@ describe("sidebar attention source publication", () => {
       harness.emitEvent("chat.metadata.changed", { authChanged: true });
       await settleRefresh();
     };
-    await waitLabels("OpenAI");
+    await vi.dynamicImportSettled();
+    expectLabels("OpenAI");
     attention.dismiss(attention.entries[0]!.dismissal!);
     await select({ profileId: "second" });
     await select(failed);

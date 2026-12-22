@@ -24,6 +24,7 @@ import {
 import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailable.js";
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
+import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
 import {
@@ -146,15 +147,18 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       terminalText`Service definition inspection incomplete: ${service.configAudit.definitionDriftError}`,
     );
   }
-  if (service.configAudit?.issues.length) {
-    printWarning("Service config looks out of date or non-standard.");
-    for (const issue of service.configAudit.issues) {
+  const auditIssues = service.configAudit?.issues ?? [];
+  const printAuditIssues = (prefix: string, issues: typeof auditIssues) => {
+    for (const issue of issues) {
       const detail = issue.detail ? ` (${issue.detail})` : "";
-      defaultRuntime.error(
-        `${warnText("Service config issue:")} ${terminalText`${issue.message}${detail}`}`,
-      );
+      defaultRuntime.error(`${prefix} ${terminalText`${issue.message}${detail}`}`);
     }
-    const runtimeNeedsAttention = service.configAudit.issues.some((issue) =>
+  };
+  const serviceIssues = auditIssues.filter((issue) => issue.repair !== "host");
+  if (serviceIssues.length) {
+    printWarning("Service config looks out of date or non-standard.");
+    printAuditIssues(warnText("Service config issue:"), serviceIssues);
+    const runtimeNeedsAttention = auditIssues.some((issue) =>
       Object.values(SERVICE_RUNTIME_AUDIT_CODES).some((code) => code === issue.code),
     );
     const recommendation = managerUnavailable
@@ -163,9 +167,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         (runtimeNeedsAttention
           ? `Recommendation: run "${formatCliCommand("openclaw doctor")}" interactively to resolve the runtime findings before reinstalling. Reinstalling alone may select the same runtime.`
           : `Recommendation: run "${formatCliCommand("openclaw doctor")}" interactively for guided checks, or reinstall with "${reinstallCommand}".`));
-    if (service.configAudit.issues.some((issue) => issue.repair !== "host")) {
-      printWarning(recommendation);
-    }
+    printWarning(recommendation);
+  }
+  const hostIssues = auditIssues.filter((issue) => issue.repair === "host");
+  if (hostIssues.length) {
+    defaultRuntime.error(
+      "Host recommendations (outside the service config; reinstalling does not change them):",
+    );
+    printAuditIssues("Host recommendation:", hostIssues);
   }
 
   if (status.config) {
@@ -269,7 +278,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the running Gateway is version ${gatewayVersion}.`,
         );
         printWarning(
-          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`; use the CLI matching the running Gateway before repairing shared config or plugins.",
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
         );
       }
     } else if (serviceInstallLine) {

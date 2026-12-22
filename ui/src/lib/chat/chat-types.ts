@@ -9,6 +9,7 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.js";
+import type { ExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
@@ -51,6 +52,7 @@ export type ChatAttachment = {
   mimeType: string;
   origin?: "paste" | "file";
   recordedAudio?: true;
+  recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
   browserAnnotation?: BrowserAnnotationAttachment;
@@ -100,6 +102,7 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachments?: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
@@ -155,7 +158,7 @@ export type ChatGuardianNotice = {
   runId: string;
   timestamp: number;
   kind: "approved" | "denied" | "reviewing" | "strict-review-required" | "warning";
-  source?: "system";
+  source?: "system" | "webchat";
   command?: string;
   riskLevel?: string;
   rationale?: string;
@@ -191,6 +194,8 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
+  displayTargetRunId?: string | null;
+  waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
@@ -276,6 +281,7 @@ export type ChatItem =
       runError?: RunFailureNotice;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
+      helperSessionKey?: string;
       retiredPendingInput?: { id: string; preview: string };
     }
   | {
@@ -490,6 +496,7 @@ export type NormalizedMessage = {
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
+  externalReply?: ExternalReplyReference;
   replyPreview?: { text: string; senderLabel?: string | null };
   replyTarget?:
     | {

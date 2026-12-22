@@ -31,13 +31,11 @@ how to switch; backend operations remain available.
 ## Enable custom plugin UI
 
 Native browser UI is on by default for enabled plugins, including user-installed
-and local development plugins. The browser catalog and assets load for any viewer
-with session access (`operator.sessions.read`, which `operator.read`,
-`operator.write`, and `operator.sessions.write` include). Contributions that
-declare `requiredScopes` stay hidden from viewers without those scopes, tabs
-served by Gateway-authenticated plugin routes require `operator.read`, and each
-plugin method checks its own scope. Plugin details list UI contributions under
-**Extensions**.
+and local development plugins. Any viewer with `operator.sessions.read` (included in
+`operator.read`, `operator.write`, and `operator.sessions.write`) loads the plugin's
+browser code. Contributions that declare `requiredScopes` stay hidden from viewers
+without those scopes. Tabs served by Gateway-authenticated plugin routes require
+`operator.read`. Each plugin method checks its own scope. Plugin details list UI contributions under **Extensions**.
 
 To disable native browser code from user-installed plugins, set:
 
@@ -85,8 +83,8 @@ use the built-in workspace.
 | `openclaw/plugin-sdk/feature-plugin`   | Register backend implementations as session actions, optional agent tools, and command adapters. |
 | `openclaw/plugin-sdk/control-ui`       | Native browser activation, host capabilities, contribution types, and component mounts.          |
 
-Browser code owns its DOM and bundles its framework dependencies. It does not
-import Control UI internals or return the host framework's templates.
+Browser code owns its DOM and bundles its framework dependencies. It cannot
+import Control UI internals.
 
 For plugin-owned messages, `translateControlUiMessage(messages, locale, key, params?)`
 from `openclaw/plugin-sdk/control-ui` does synchronous dotted-key lookup and
@@ -112,15 +110,11 @@ To present several operations as one tool, set `toolRoutes[operation]` in the ba
 
 Declare the additional operation IDs in `toolMetadata.<tool>.policyOperations`. For example, `["revision"]` on `knowledge_history` keeps `knowledge_revision` as an independent policy name, so allowing one does not grant the other.
 
-Contracts have no operation, tool, or event-type cap. OpenClaw logs advisory
-warnings when plugin registration or an embedded turn's tool preparation takes
-more than five seconds, or a session's tool catalog exceeds 64 tools.
-
 Thrown session-action errors return `ok: false` with code `OPERATION_FAILED` and
 the error's message, limited to 2,000 UTF-16 code units; blank messages use
 `Feature operation failed`. Validation failures use `INVALID_INPUT` or
 `INVALID_OUTPUT`. `createFeatureClient.invoke` rejects with the returned message, so
-keep error messages safe for callers. Stacks and causes are not included.
+keep error messages safe for callers.
 
 Use `createFeatureClient(contract, context.host)` inside a browser view:
 
@@ -149,8 +143,8 @@ const feature = createFeatureClient<typeof contract>(browserContract, context.ho
 For changing data, declare events in the contract and emit them through the
 `events` argument after the plugin service has started. Clients subscribe with
 `feature.on(...)`, or use `feature.watch(query, input, options)` for a fresh
-snapshot initially, after named events, and after reconnect. `watch` requires
-`onChange` and `onError`, returns a disposer, and does not poll.
+result initially, after named events, and after reconnect. `watch` requires
+`onChange` and `onError` and returns a disposer.
 
 ## Contribute and replace views
 
@@ -226,10 +220,9 @@ descriptor is advertised.
 
 **Run failure feedback.** The `run-failure-feedback` replacement occupies only the
 feedback action beside a terminal run failure. Its props are `{ sessionKey, agentId,
-runId, repeatCount }`; `runId` identifies the failed run. There is no built-in
-default, so `context.mountDefault(container)` mounts nothing. Rendering the slot
-does not authorize a report: keep classification, privacy checks, idempotency, and
-submission in the plugin's backend.
+runId, repeatCount }`. There is no built-in default, so
+`context.mountDefault(container)` mounts nothing. Do privacy checks and submission in
+the plugin's backend.
 
 **Replacements** can compose the built-in view with
 `context.mountDefault(container)`. A workspace replacement should use it to keep
@@ -242,16 +235,16 @@ the fresh operations from `update` when the view is presented again.
 
 ### Composer actions
 
-A composer action's `run` context also receives `composer`, bound to the pane
-that invoked it. `composer.draft` returns the draft and `composer.setDraft(text)`
-replaces it; both throw once the action's `signal` aborts. Header and session
+A composer action's `run` context also receives `composer`, bound to its
+pane. `composer.draft` returns the draft and `composer.setDraft(text)`
+replaces it. `composer.hasAttachments` is true while files are attached or
+loading. All three throw once the action's `signal` aborts. Header and session
 actions receive no `composer`.
 
 An action with a host `icon` renders as a toolbar button; on mobile it is under
 **+** and the plugin's name, with the [plugin icon](/plugins/manifest/surfaces#plugin-icon).
-Without an icon it is a text button above the composer. `resolve` receives the
-pane's current `draft`, so an action that needs text can return
-`{ disabled: !draft.trim() }`.
+Without one, a text button shows above the composer. `resolve` receives the
+current `draft`; return `{ disabled: !draft.trim() }` when text is required.
 
 For work that produces a draft, call `composer.startTask({ title })`. The host
 shows one card above the input:
@@ -321,8 +314,9 @@ Handles stop working when the account, connection, plugin activation, or view
 changes; acquire a new one and reauthorize the server resource before restoring
 private content. Do not fall back to an account-independent browser storage key.
 
-**Messages.** `onEvent("session.message", listener)` receives complete messages;
-delivery begins once the Gateway confirms full-body delivery for the connection.
+**Messages.** `onEvent("session.message", listener)` receives complete messages,
+`custom` included ([roster bodies](/gateway/protocol/rpc-bootstrap-and-events#message-bodies-in-roster-events)),
+once the Gateway confirms full-body delivery for the connection.
 
 **Session queries.** `host.sessions.rows` is the current filtered, paginated
 navigation list and can stay empty on mobile until the drawer opens;
@@ -345,7 +339,7 @@ activity is not yet known.
 surface? })`: `displayName` is a reusable title; `label` is unique. For a
 conversation owned by a plugin page's dock, pass `surface: "plugin-dock"`, which
 hides it from ordinary lists without changing access. Rows expose `isDock` and
-`createdSurface`; `createdVia` keeps its ordinary provenance. Host list queries exclude dock conversations unless you pass
+`createdSurface`. Session queries exclude dock conversations unless you pass
 `excludeDock: false`.
 
 **Components.** `host.components` mounts host-owned dialogs, agent pickers,
@@ -523,12 +517,9 @@ See the runnable [incident example](https://github.com/openclaw/openclaw/tree/ma
 ```
 
 `openclaw plugins build` bundles that source with the plugin's `esbuild` dev
-dependency. It writes immutable JavaScript and CSS under
-`dist/control-ui/<content-hash>/`, then publishes their paths in
-`openclaw.plugin.json.controlUi`. A failed build leaves the previous manifest and
-assets usable. `plugins validate` and `plugins build --check` detect stale source,
-assets, or generated metadata. Bundled host builds publish the declaration in
-`dist/openclaw.plugin.json` and leave the root manifest unchanged.
+dependency. It writes JavaScript and CSS under `dist/control-ui/<content-hash>/` and
+their paths in `openclaw.plugin.json.controlUi`. A failed build leaves the previous
+build usable. `plugins validate` and `plugins build --check` detect stale output.
 
 After browser-only edits, rebuild and open **Plugins → Advanced → Customize UI →
 Reload plugin UI** as an administrator. Loading or activation failures appear there,
@@ -623,8 +614,6 @@ Rows drawn with the host components take the ID as a prop:
 Rows that show a fact, a status, or an action pass `info: true` instead. `mountNavigation`
 takes the same two props. The host throws when a row names an undeclared ID. Rows drawn with
 your own markup carry the ID as the row element's `id`, or the `data-settings-info` attribute for an information row.
-For bundled plugins, `pnpm check:control-ui-setting-ids` requires every row to do one of the
-two and every declared ID to be drawn exactly once.
 
 #### Settings view module
 
@@ -634,9 +623,7 @@ The browser module exports `pluginId` and a `settingsViews` array of
 `mount(container, context)` that returns `update(snapshot)` and `dispose()`.
 
 The host supplies the selected agent, engine ID, availability, connection state,
-advertised Gateway methods, locale, shared Settings components, and bounded
-navigation. It keeps routing, agent selection, engine decisions, and config writes.
-Use `context.navigate("overview")` for the Memory overview; the deprecated
+advertised Gateway methods, locale, shared Settings components, and navigation. Use `context.navigate("overview")` for the Memory overview; the deprecated
 `context.navigate("dreams")` redirects there.
 
 **Memory views** stay mounted through a same-client reconnect: `connected` and
@@ -660,9 +647,6 @@ in-flight requests.
 
 Capture `captureLogout()` before awaiting the host's `confirm` dialog. Account,
 linked-state, access, or connection changes invalidate its callback.
-
-Source-checkout `pnpm ui:build` and `pnpm ui:dev` build declared Settings
-presentations. Restart the dev server after editing their sources.
 
 ### Bundle boundaries
 
@@ -728,11 +712,10 @@ Packing limits; use the normal package-install flow when they do not fit:
 - No `import.meta`, `__dirname`, `__filename`, or `require.resolve`, including in bundled dependencies. Import JSON or embed resources in the backend build.
 - Backend imports must be analyzable by esbuild. Direct CommonJS imports work; unresolved dynamic imports, indirect `require` calls, and opaque runtime loaders are rejected.
 
-The system agent can propose activation with that path and digest. Before
-approval, OpenClaw verifies and retains the exact archive and inspects its declared
-capabilities and native UI without executing the plugin. Changing the source file
-while approval is pending cannot change what is installed. Approval covers trusted
-backend code and native UI. Install policy and capability checks still apply.
+The system agent can propose activation with that path and digest. The approval shows
+the plugin's declared capabilities and native UI, and OpenClaw does not run the plugin
+before you approve. It installs exactly the archive you reviewed, even if the file
+changes later. Approval lets the plugin run trusted backend code and native UI.
 
 Pending imports expire after one hour. OpenClaw keeps at most eight pending
 archives of up to 32 MiB each. An expired or evicted review requires a fresh
@@ -744,8 +727,8 @@ Run `openclaw plugins install <archive>` from a trusted shell instead when:
 - The artifact replaces the plugin backing OpenClaw's active inference route. Stop OpenClaw first.
 
 After activation, `plugins.controlUi.status` shows `activated` or `failed` reports
-from connected Control UI clients. Hosts without a live Gateway save the install and
-report the follow-up; that does not confirm the plugin is running.
+from connected Control UI clients. Without a running Gateway, the install is saved but
+the plugin is not running yet.
 
 For the underlying manifest fields, see [Plugin manifest](/plugins/manifest).
 For install, update, and removal, see [Manage plugins](/plugins/manage-plugins).

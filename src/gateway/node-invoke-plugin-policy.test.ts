@@ -49,6 +49,7 @@ import {
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
 import { listPendingOperatorApprovals } from "./operator-approval-store.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   createApprovalClient,
   createApprovalClientLookup,
@@ -158,10 +159,7 @@ describe("applyPluginNodeInvokePolicy", () => {
         true,
       );
       const second = await anonymous.pending;
-      expect(second).toMatchObject({
-        ok: true,
-        payload: { toolCallId: undefined, runId: undefined },
-      });
+      expectRpcSuccess(second, { toolCallId: undefined, runId: undefined });
       expect(second).not.toHaveProperty("payload.approval.reviewerId");
       expect(auditEvents).toEqual([
         expect.objectContaining({

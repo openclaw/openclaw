@@ -47,6 +47,7 @@ type TalkRealtimeRelayEventData =
   | {
       type: "audio";
       audioBase64: string;
+      outputAudioTargetMs?: number;
       itemId?: string;
       responseId?: string;
     }

@@ -54,7 +54,6 @@ export const enUpdateToast = {
       toast: {
         preparing: "Preparing OpenClaw update…",
         processing: "Updating OpenClaw…",
-        succeeded: "OpenClaw updated",
         failed: "OpenClaw couldn’t finish the update.",
         skipped: "OpenClaw update skipped",
         "rolled-back": "OpenClaw update rolled back",

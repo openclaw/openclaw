@@ -116,7 +116,6 @@ it only after your administrator confirms support:
 | Choices        | Up to 255 alternatives                                                  |
 | Reasoning      | `auto` or omitted                                                       |
 | Key grant      | `openai/gpt-6-luna` with `llm.decisions` and the native Decisions route |
-| Endpoint       | `/v1/native/openai/v1/decisions`, upstream model `gpt-6-luna`           |
 
 Without the grant or route, decisions fail; chat is not used instead. For custom
 deployments, add the Luna row under `models.providers.clawrouter.models` with
@@ -190,10 +189,9 @@ OpenClaw sends the conversation identity in `x-clawrouter-session-id`; an explic
 from `A-Z`, `a-z`, digits, `. _ ~ : / + @ = -`. The header is attribution, not
 authorization.
 
-On Go Chat routes, `deepseek-v4-pro` maps xhigh/max to max effort and other levels to
-high. `deepseek-v4-flash` and `deepseek-v4.1-flash` map low to low, max to max, and
-other levels to high. Off/none disables thinking. Google/Gemini and WebSocket
-OpenCode transports are not supported.
+On Go Chat routes, `deepseek-v4-pro` has high and max effort. `deepseek-v4-flash` and
+`deepseek-v4.1-flash` have low, high, and max. `/think off` disables thinking.
+Google/Gemini and WebSocket OpenCode transports are not supported.
 
 ## Hosted web search
 
@@ -351,9 +349,8 @@ completions. See
 [model transport diagnostics](/gateway/logging#model-transport-diagnostics).
 
 To match OpenClaw events to ClawRouter's audit trail, use `X-Request-ID`, which carries
-the model call's `callId` (hashed above 128 characters). The plugin also sends
-`X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and `X-ClawRouter-Session-Id`. Headers
-you configure win.
+the model call's `callId`. The plugin also sends
+`X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and `X-ClawRouter-Session-Id`.
 
 ## Troubleshooting
 
