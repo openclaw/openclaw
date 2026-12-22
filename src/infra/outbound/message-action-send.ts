@@ -560,7 +560,10 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
+    const useTurnPolicy = Boolean(
+      input.requesterOrigin || input.fsPolicy || input.allowHostWorkspace !== undefined,
+    );
+    if (mediaUrls?.length && (workspaceRoots.length > 0 || useTurnPolicy)) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
@@ -571,7 +574,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
               isPathInside(path.resolve(root), path.resolve(localPath)),
             );
           const turnRead =
-            input.requesterOrigin &&
+            useTurnPolicy &&
             (localPath ? !resolveManagedMediaRoot(localPath) : isLocalMessageMediaSource(mediaUrl));
           if (!workspaceRead && !turnRead) {
             return mediaUrl;

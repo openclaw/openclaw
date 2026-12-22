@@ -43,10 +43,12 @@ import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
+import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
 } from "../agents/tool-policy-pipeline.js";
+import { isToolExecutionAllowed } from "../agents/tool-policy-shared.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
@@ -370,6 +372,16 @@ export async function resolveGatewayScopedTools(
   let messageToolAvailable = true;
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
+    mediaHostReadAllowed:
+      (params.toolsAllowCatalogOnly || isRuntimeToolAllowed("read", params.toolsAllow)) &&
+      (!params.toolExecutionAllow || isToolExecutionAllowed(params.toolExecutionAllow, "read")) &&
+      isToolAllowedByPolicies("read", [
+        configuredToolPolicies.profilePolicyWithAlsoAllow,
+        configuredToolPolicies.providerProfilePolicyWithAlsoAllow,
+        ...overridePolicies,
+        inheritedToolPolicy,
+        ...gatewayDenyPolicies,
+      ]),
     fsPolicy: resolveCapturedOpenClawToolsFsPolicy(
       {
         config: params.cfg,

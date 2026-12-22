@@ -346,7 +346,6 @@ async function handleInternalSourceReplySendAction(
     resolveAgentScopedOutboundMediaAccess({
       cfg: input.cfg,
       agentId,
-      workspaceDir: input.workspaceDir,
       mediaSources,
       ...messageActionRequesterMediaContext(input),
       messageProvider: input.sessionKey ? undefined : INTERNAL_MESSAGE_CHANNEL,
@@ -385,8 +384,8 @@ async function handleInternalSourceReplySendAction(
     resolveSendableOutboundReplyParts(sourceReplyPayload).mediaUrls.length;
   if (!dryRun && requestedMediaCount > 0) {
     const workspaceDir =
-      input.workspaceDir ??
       mediaAccess.workspaceDir ??
+      input.workspaceDir ??
       (agentId ? resolveAgentWorkspaceDir(input.cfg, agentId) : undefined);
     if (!workspaceDir) {
       throw new Error("Current-source media requires an agent workspace.");
@@ -395,8 +394,8 @@ async function handleInternalSourceReplySendAction(
       await import("../../auto-reply/reply/reply-media-paths.js");
     sourceReplyPayload = await createReplyMediaPathNormalizer({
       cfg: input.cfg,
-      sessionKey: input.sessionKey,
       agentId,
+      ...messageActionRequesterMediaContext(input),
       workspaceDir,
       messageProvider: INTERNAL_MESSAGE_CHANNEL,
       requesterSenderId: input.requesterSenderId ?? undefined,
@@ -404,7 +403,6 @@ async function handleInternalSourceReplySendAction(
       requesterSenderUsername: input.requesterSenderUsername ?? undefined,
       requesterSenderE164: input.requesterSenderE164 ?? undefined,
       mediaAccess,
-      workspaceMediaAccess: input.workspaceMediaAccess,
       htmlPublication: "explicit",
       sandboxRoot: input.sandboxRoot,
       sandboxContainerWorkdir: input.sandboxContainerWorkdir,
