@@ -152,7 +152,7 @@ Personal-library authoring uses the `skill_library` tool, not `skill_workshop`. 
 
 ### Skill Workshop plugin policy
 
-Skill Workshop is the bundled `skill-workshop` plugin, enabled by default. Until `meta.migrations.skillWorkshopPlugin: true` is recorded, older `skill-workshop` plugin entries and denies are ignored, and config writes that change `plugins` are refused. Run `openclaw doctor --fix`, then retry. Doctor removes the older policy and adds `skill-workshop` to a non-empty `plugins.allow`. Afterward, an exclusive `plugins.allow` without `skill-workshop`, or `plugins.enabled: false`, keeps Workshop off.
+Bundled `skill-workshop` defaults on. Until `meta.migrations.skillWorkshopPlugin: true`, OpenClaw ignores legacy Workshop rules (including denies) and blocks `plugins` changes. Run `openclaw doctor --fix` to remove legacy policy and add Workshop to nonempty `plugins.allow`, then retry. Afterward, a nonempty `plugins.allow` omitting Workshop or `plugins.enabled: false` disables it.
 
 ### Group allowlist fallback
 
@@ -172,7 +172,7 @@ Configs with `security.preset` (`personal` or `corporate`) fail startup. `opencl
 
 ### Cloud setup secret migration
 
-Doctor replaces each `setupEnv` name with a same-name store SecretRef under `settings.setupSecrets`. The store entry must already be protected (`kind: "secret"`) with explicit destination bindings; Doctor never creates entries or infers allowed hosts. Fix the store with `openclaw secrets`, then rerun Doctor. A conflict leaves the profile unchanged, and unrepaired `setupEnv` profiles refuse new provisioning.
+Doctor maps `setupEnv` names to matching store SecretRefs in `settings.setupSecrets`. Use `openclaw secrets` to ensure protected entries (`kind: "secret"`) explicitly bind destinations. Doctor never creates entries or infers hosts. Rerun Doctor. Conflicts preserve profiles. Unrepaired `setupEnv` blocks new provisioning.
 
 Reserved names (`OPENCLAW_*`, runner variables, proxy/CA variables) need manual migration: map each secret under a non-reserved `setupSecrets` key, update the setup command and repository setup files, then remove `setupEnv`. For example, `TS_AUTHKEY` can reference the existing `OPENCLAW_CW_TS_AUTHKEY` store ID.
 
@@ -309,7 +309,7 @@ For an agent with `runtime.type: "acp"`, `agents.entries.*.model` or `agents.ent
 
 A model with no `maxTokens` gets 32768 output tokens, or half its context window when that window is below 65,536 tokens (never below 8192 unless the window is smaller). Doctor reports `models.providers.*.models` rows with `maxTokens` 4096 or 8192 as `core/doctor/legacy-output-cap` and changes nothing. It skips Mistral and providers with their own `maxTokens`.
 
-Older Ollama setup could save a cloud model's whole context window as its output cap. Ollama Cloud then rejects replies with "The reply length is set too high for this model." Interactive `openclaw doctor` offers to remove each such `maxTokens` (default **No**); updates, `--yes`, and `--non-interactive` leave caps alone. Local models and an explicit Ollama `params.num_predict` are never offered.
+Older Ollama setups sometimes capped output at the context window. Ollama Cloud rejects this with "The reply length is set too high for this model." Interactive `openclaw doctor` offers per-cap `maxTokens` removal (default **No**), excluding local models and explicit `params.num_predict`. Updates, `--yes` and `--non-interactive` preserve caps.
 
 ### Missing plugins during migration
 
