@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -430,7 +431,7 @@ export const dispatchTelegramMessage = async (
     shouldSendFailureFallback &&
     terminalFailure &&
     !(turn.dispatchError
-      ? canSendTelegramError(turn, String(turn.dispatchError))
+      ? canSendTelegramError(turn, formatErrorMessage(turn.dispatchError))
       : reportTelegramError(turn, "telegram agent run failed"));
   if (hiddenFailure) {
     turn.suppressSilentReplyFallback = true;
