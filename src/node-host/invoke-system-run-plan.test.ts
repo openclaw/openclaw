@@ -562,6 +562,7 @@ describe("hardenApprovedExecutionPaths", () => {
         "exec /bin/sh - -x report",
         "bash -c 'sh - -x report'",
         "bash -c '/bin/sh - -x report'",
+        "bash -c '/bin/sh - -x \"$HOME\"'",
       ]) {
         expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
       }

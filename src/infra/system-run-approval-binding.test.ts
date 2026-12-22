@@ -430,7 +430,13 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(script, "# initial");
         fs.writeFileSync(path.join(cwd, "-x1"), "# sibling");
         const mapped = 'bash -c "' + '\\"'.repeat(8) + 'sh - FILE report"';
-        for (const command of ["sh - FILE report", "command sh - FILE report", mapped]) {
+        for (const command of [
+          "sh - FILE report",
+          "command sh - FILE report",
+          "env LANG=C /bin/sh - FILE report",
+          "LANG=C /bin/sh - FILE report",
+          mapped,
+        ]) {
           const text = command.replace("FILE", "-x[1]");
           expect(
             (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }))
@@ -449,6 +455,50 @@ describe("mutable file operand binding", () => {
         expect(
           scriptPaths(await bind({ kind: "argv", argv: ["sh", "-", "-x[1]", "report"] }, cwd)),
         ).toEqual([script]);
+        expect(
+          scriptPaths(
+            await bind(
+              { kind: "argv", argv: ["env", "LANG=C", "/bin/sh", "-", "-x[1]", "report"] },
+              cwd,
+            ),
+          ),
+        ).toEqual([script]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps literal assignment prefixes eligible for a one-time script approval",
+    async () => {
+      await withTempDir("openclaw-script-prefix-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "job.sh");
+        fs.writeFileSync(script, "# initial");
+        const command = "LANG=C /bin/sh ./job.sh report";
+        const plan = expectOk(await planShellAuthorization({ command, cwd }));
+        const candidates = plan.groups.flatMap((group) => group.candidates);
+        expect(candidates.map((c) => c.trustMode)).toEqual(["prompt-only"]);
+        const segments = candidates.map((c) => c.sourceSegment);
+        const binding = await bind({ kind: "segments", segments }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        const prompt = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
+        expect(prompt.requiresOneShot).toBe(true);
+        fs.writeFileSync(script, "# changed");
+        await expectRevalidation(binding, cwd, false);
+        expect((await prompt.revalidate()).ok).toBe(false);
+        fs.writeFileSync(script, "# initial");
+        await expectRevalidation(binding, cwd);
+        expect((await prompt.revalidate()).ok).toBe(true);
+        for (const prefix of ["BASH_ENV=profile", "env ENV=profile"]) {
+          expect(
+            (
+              await prepareSystemRunMutableFileApproval({
+                command: prefix + " /bin/bash ./job.sh",
+                cwd,
+              })
+            ).ok,
+          ).toBe(false);
+        }
       });
     },
   );

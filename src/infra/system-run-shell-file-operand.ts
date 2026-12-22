@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { isEnvAssignmentToken } from "./command-carriers.js";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
 import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
@@ -39,22 +40,35 @@ export function hasLiteralShellWords(
   segment: { raw: string; argv: string[] },
   shell?: { argv: string[]; executable: string },
 ): boolean {
+  let firstGlob = Number.POSITIVE_INFINITY;
+  const words = splitShellArgs(segment.raw, {
+    rejectShellSyntax: true,
+    onUnquotedGlob: (index) => {
+      firstGlob = Math.min(firstGlob, index);
+    },
+  });
+  if (!words || words.length < segment.argv.length) {
+    return false;
+  }
+  const offset = words.length - segment.argv.length;
+  if (offset) {
+    const prefix = words.slice(0, offset);
+    if (
+      !shell ||
+      !prefix.every(isEnvAssignmentToken) ||
+      hasPosixShellStartupEnvironment({ argv: prefix, executable: shell.executable })
+    ) {
+      return false;
+    }
+  }
   const operand = shell && resolvePosixShellOperand(shell.argv, shell.executable);
   const count =
     shell && operand
       ? segment.argv.length - shell.argv.length + operand.index + 1
       : segment.argv.length;
-  let expanded = false;
-  const words = splitShellArgs(segment.raw, {
-    rejectShellSyntax: true,
-    onUnquotedGlob: (index) => {
-      expanded ||= index < count;
-    },
-  });
   return (
-    !expanded &&
-    words?.length === segment.argv.length &&
-    words.every((word, index) => index >= count || word === segment.argv[index])
+    firstGlob >= offset + count &&
+    segment.argv.every((word, index) => index >= count || word === words[offset + index])
   );
 }
 

@@ -479,7 +479,10 @@ async function shellPayloadNeedsStableBinding(
     argv = plan.argv;
     if (plan.shellInlineCommand !== null) {
       const nested = await planShellAuthorization({ command: plan.shellInlineCommand, cwd });
-      for (const group of nested.ok ? nested.groups : []) {
+      if (!nested.ok) {
+        return true;
+      }
+      for (const group of nested.groups) {
         for (const { sourceSegment } of group.candidates) {
           const inner = sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv;
           const shell = normalizeExecutableToken(inner[0] ?? "");

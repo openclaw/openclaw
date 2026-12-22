@@ -356,13 +356,15 @@ async function prepareMutableFileBindingsForSegments(params: {
       !segment.resolution?.policyBlocked &&
       isPosixScriptShell(effective[0] ?? "");
     const scriptArgv = scriptShell ? effective : segment.argv;
-    if (scriptShell) {
-      const executable = normalizeExecutableToken(scriptArgv[0] ?? "");
-      if (!hasLiteralShellWords(segment, { argv: scriptArgv, executable })) {
-        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
-      }
-    }
     const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(scriptArgv);
+    const shell = normalizeExecutableToken(effectiveArgv[0] ?? "");
+    if (
+      params.shellCommand !== false &&
+      isPosixScriptShell(shell) &&
+      !hasLiteralShellWords(segment, { argv: effectiveArgv, executable: shell })
+    ) {
+      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+    }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";
     if (
