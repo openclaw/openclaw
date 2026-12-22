@@ -10,6 +10,10 @@ import { bindGatewayDeviceRevocation } from "./device-revocation.js";
 import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js";
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
+import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
+} from "./worker-environments/placement-destination.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
 /** Required placement contributes policy; the session and placement owners retain its effects. */
@@ -72,6 +76,14 @@ export function createRequiredWorkerSessionPreparation(options: {
             });
           },
         );
+        const sandboxError = requiredSandboxDevicePlacementError(
+          source.entry.sandbox,
+          isPairedDeviceDestination(options.getConfig(), { profileId: required }),
+          required,
+        );
+        if (sandboxError) {
+          throw new RequiredWorkerProfileError(sandboxError);
+        }
         const readNativeCredential =
           preparation?.readNativeCredential ??
           repositoryChatDispatchCredentialReader(
@@ -85,6 +97,7 @@ export function createRequiredWorkerSessionPreparation(options: {
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
+          sandbox: source.entry.sandbox,
           request: {
             sessionId: identity.sessionId,
             sessionKey: identity.sessionKey!,

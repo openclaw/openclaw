@@ -238,7 +238,10 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
 };
 
 export type WorkerPlacementDispatchAdmission = <T>(
-  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId">,
+  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId"> &
+    Partial<Pick<WorkerPlacementDispatchRequest, "profileId" | "deviceId" | "inheritedProfile">> & {
+      target?: WorkerPlacementMoveTarget;
+    },
   run: (signal?: AbortSignal, assertSessionCurrent?: () => void) => Promise<T>,
   authorize?: SessionSourceAssertion,
   signal?: AbortSignal,

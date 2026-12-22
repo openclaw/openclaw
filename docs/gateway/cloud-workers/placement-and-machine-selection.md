@@ -17,6 +17,10 @@ Gateway owns placement, including an empty managed workspace for a chat without
 a repository, and rejects attempts to select a local or different execution
 target. Normal users do not need manual dispatch privileges.
 
+Sessions that require sandboxing cannot use a paired-device profile, including
+as the deployment-required destination. Choose a cloud worker profile for those
+sessions. A paired device's managed workspace does not confine its OS account.
+
 If preparation fails, the initial message remains unsent and the existing
 placement recovery flow offers Retry or Stop. There is no local fallback. The
 optional selection procedures below apply when the Gateway has no required

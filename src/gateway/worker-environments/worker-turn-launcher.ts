@@ -50,6 +50,7 @@ import {
 } from "./worker-turn-failure.js";
 import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js";
 import * as workerTurnOwner from "./worker-turn-run-owner.js";
+import { prepareWorkerSandboxGuard } from "./worker-turn-sandbox-guard.js";
 import { prepareWorkerTurnSandbox } from "./worker-turn-sandbox.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
@@ -160,6 +161,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           }
           prepared.release();
           let identity = resolvePlacementIdentity(claim, current);
+          const assertSandbox = await prepareWorkerSandboxGuard(
+            identity,
+            inputTurn,
+            assertCurrent,
+            options,
+          );
           const reportProvisioning = () =>
             emitAgentRunStatusEvent({
               runId: claim.runId,
@@ -233,6 +240,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               initialSetup = ready;
               await previousSetup?.release();
             }
+            assertSandbox(routablePlacement.environmentId);
             if (
               routablePlacement.state === "reclaimed" ||
               (routablePlacement.state === "failed" && routablePlacement.activeOwnerEpoch !== null)
