@@ -89,6 +89,7 @@ import {
   idleChatHistory,
   row,
 } from "./chat-outbox-recovery.test-support.ts";
+import { resolveWorkingProgress } from "./chat-progress.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
   keepVolatileQueuedMessage,
@@ -2017,6 +2018,42 @@ describe("handleSendChat", () => {
     expect(host.chatRunId).toBe("started-run");
     expect(host.chatStreamSegments).toEqual([]);
     expect(host.chatToolMessages).toEqual([]);
+  });
+
+  it("times a queued follow-up from delivery, not its 47 minutes waiting", async () => {
+    const sessionKey = "agent:main:followup";
+    const ack = createDeferred<unknown>();
+    const host = makeChatHost({
+      sessionKey,
+      chatRunId: "previous",
+      chatFollowUpMode: "queue",
+      chatMessage: "Next",
+      requestHandlers: {
+        "chat.history": () => idleChatHistory(sessionKey),
+        "chat.send": () => ack.promise,
+      },
+    });
+    await handleSendChat(host);
+    expectItems(host.chatQueue, { sendState: "waiting-idle" });
+    const runId = host.chatQueue[0]!.sendRunId!;
+    const queuedAt = host.chatQueue[0]!.createdAt;
+    const waiting = {
+      ...host.chatQueue[0]!,
+      sendState: "waiting-model" as const,
+      sendSubmittedAtMs: 1,
+    };
+    resolveWorkingProgress(sessionKey, runId, null, [waiting], [], []);
+    const now = Math.ceil(queuedAt) + 2_825_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(performance, "now").mockReturnValue(now - performance.timeOrigin);
+    host.chatRunId = null;
+    const draining = flushChatQueueForEvent(host);
+    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    const start = resolveWorkingProgress(sessionKey, runId, null, host.chatQueue, [], []).startedAt;
+    ack.resolve({ runId, status: "started", messageSeq: 1 });
+    await draining;
+    expect(host.chatRunId).toBe(runId);
+    expect([start, host.chatStreamStartedAt]).toEqual([now, now]);
   });
 
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {

@@ -104,6 +104,31 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
   });
 });
 
+it("shows the active roster time on reload without a snapshot start", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const { pane, state, context } = createRefreshChatPane();
+  state.sessionKey = "agent:main:reload";
+  state.chatMessages = [{ role: "user", content: "Check the build", timestamp: 25_000 }];
+  state.sessionsResult = sessionsResult([
+    {
+      key: state.sessionKey,
+      kind: "direct",
+      updatedAt: 25_000,
+      status: "running",
+      hasActiveRun: true,
+      activeRunIds: ["live"],
+      startedAt: 25_000,
+    },
+  ]);
+  pane.render();
+  const container = createApplicationContextProvider(context);
+  renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe("1m 15s"),
+  );
+  expect(state.chatRunId).toBeNull();
+});
+
 describe("composer run status", () => {
   it.each(["editable", "view-only subagent", "read-only shared"] as const)(
     "keeps %s child counts and the request timer through roster hydration and settlement",

@@ -750,6 +750,25 @@ it.each(["live", "other"])("uses only a matching prompt timestamp on delta (%s)"
   expect(state.chatStreamStartedAt).toBe(runId === "live" ? 95_000 : null);
 });
 
+it("fills a missing start after an untimed snapshot on delta", async () => {
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(100_000);
+  const history = activeHistory("live");
+  history.sessionInfo!.startedAt = 25_000;
+  history.messages = [message("user", "Check", { runId: "live" }, 95_000)];
+  const state = createState(history);
+  await loadChatHistory(state);
+  expect(state).toMatchObject({ chatRunId: "live", chatStreamStartedAt: null });
+  const error = { runId: "other", summary: "Other run failed" };
+  state.chatRunError = error;
+  assistant(state, "live", "Checking");
+  expect(state.chatRunError).toBe(error);
+  expect(state.chatStreamStartedAt).toBe(Date.now() - 5_000);
+  state.chatStreamStartedAt = 90_000;
+  assistant(state, "live", "Still checking");
+  expect(state.chatStreamStartedAt).toBe(90_000);
+});
+
 it("does not let delayed history replace the start of an intervening live run", async () => {
   const history = activeHistory("live");
   history.inFlightRun!.startedAt = 25_000;

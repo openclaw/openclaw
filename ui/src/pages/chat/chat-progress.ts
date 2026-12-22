@@ -54,6 +54,15 @@ export function resolveLegacyCompactionMatch(
 const workingProgressBySession = new Map<string, WorkingProgress & { provisional: boolean }>();
 const rosterStarts = new Map<string, true>();
 
+export function queuedRunStart(item?: ChatQueueItem) {
+  if (item?.sendRequestStartedAtMs !== undefined) {
+    return Math.floor(performance.timeOrigin + item.sendRequestStartedAtMs);
+  }
+  return item?.sendState === "waiting-model" || item?.sendState === "submitting"
+    ? undefined
+    : item?.createdAt;
+}
+
 export function rosterStart(sessionKey: string, runId: string | null, start?: number) {
   if (!start || start <= 0 || start > Date.now()) {
     return null;
@@ -265,7 +274,7 @@ export function resolveWorkingProgress(
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
           : item === queuedProgress,
       )
-      .map((item) => item.createdAt),
+      .map(queuedRunStart),
   ].filter(valid);
   let observed = previous?.startedAt ?? now;
   for (const item of activity) {

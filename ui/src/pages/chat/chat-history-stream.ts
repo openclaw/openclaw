@@ -104,7 +104,7 @@ export function applyHistoryRun(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
   const activeRunIds = sessionInfo?.activeRunIds;
-  const inFlightRunId = run?.runId?.trim() ?? soleActiveRunId(sessionInfo);
+  const inFlightRunId = run?.runId?.trim() ?? (state.chatRunId && soleActiveRunId(sessionInfo));
   if (!inFlightRunId) {
     if (
       !sessionInfo ||

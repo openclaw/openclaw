@@ -492,13 +492,7 @@ export function handleChatGatewayEvent(
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
-      const last = asRecord(state.chatMessages[lastUserMessageIndex(state.chatMessages)]);
-      const prompt = readSessionMessageIdentity(last);
-      const start =
-        submittedRunStart(state, payload.runId) ??
-        (prompt?.role === "user" && prompt.runId === payload.runId ? last?.timestamp : null);
-      state.chatStreamStartedAt =
-        typeof start === "number" && start > 0 && start <= Date.now() ? start : null;
+      state.chatStreamStartedAt = null;
     }
   }
 
@@ -586,6 +580,15 @@ export function handleChatGatewayEvent(
   }
 
   if (payload.state === "delta") {
+    if (payload.runId && state.chatStreamStartedAt === null) {
+      const last = asRecord(state.chatMessages[lastUserMessageIndex(state.chatMessages)]);
+      const start =
+        submittedRunStart(state, payload.runId) ??
+        (readSessionMessageIdentity(last)?.runId === payload.runId ? last?.timestamp : null);
+      if (typeof start === "number" && start > 0 && start <= Date.now()) {
+        state.chatStreamStartedAt = start;
+      }
+    }
     const next = payload.message == null ? null : (extractText(payload.message) ?? "");
     if (
       payload.runId &&

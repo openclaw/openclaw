@@ -42,6 +42,7 @@ import {
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { queuedRunStart } from "./chat-progress.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -194,7 +195,9 @@ export function soleActiveRunId(row?: GatewaySessionRow | null) {
 }
 
 export function submittedRunStart(host: Pick<RunLifecycleHost, "chatQueue">, runId: string) {
-  return host.chatQueue?.find((item) => (item.sendRunId ?? item.pendingRunId) === runId)?.createdAt;
+  return queuedRunStart(
+    host.chatQueue?.find((item) => (item.sendRunId ?? item.pendingRunId) === runId),
+  );
 }
 
 export function adoptStartedChatRun(
