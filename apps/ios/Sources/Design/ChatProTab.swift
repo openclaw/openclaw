@@ -6,7 +6,6 @@ import SwiftUI
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatIsObscured) private var isChatObscured
@@ -817,9 +816,7 @@ struct ChatProTab: View {
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }
-                .environment(
-                    \.dynamicTypeSize,
-                    self.appearanceModel.chatTextSize.dynamicTypeSize(relativeTo: self.dynamicTypeSize))
+                .modifier(NativeChatTextSizing())
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :

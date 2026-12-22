@@ -28,6 +28,17 @@ enum NativeChatTextSize: String, CaseIterable, Identifiable {
     }
 }
 
+struct NativeChatTextSizing: ViewModifier {
+    @Environment(AppAppearanceModel.self) private var appearanceModel
+    @Environment(\.dynamicTypeSize) private var systemSize
+
+    func body(content: Content) -> some View {
+        content.environment(
+            \.dynamicTypeSize,
+            self.appearanceModel.chatTextSize.dynamicTypeSize(relativeTo: self.systemSize))
+    }
+}
+
 struct ChatTextSizeSettingsView: View {
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(\.dismiss) private var dismiss

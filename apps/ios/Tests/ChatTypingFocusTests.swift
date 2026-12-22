@@ -145,6 +145,14 @@ final class ChatTypingFocusTests: XCTestCase {
     }
 
     func testNativeChatTextSizeUpdatesFocusedComposerWithoutLosingDraft() throws {
+        try self.checkNativeChatTextSize(sideChat: false)
+    }
+
+    func testNativeChatTextSizeUpdatesFocusedSideChatComposerWithoutLosingDraft() throws {
+        try self.checkNativeChatTextSize(sideChat: true)
+    }
+
+    private func checkNativeChatTextSize(sideChat: Bool) throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
@@ -155,11 +163,22 @@ final class ChatTypingFocusTests: XCTestCase {
         let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         appModel.enterScreenshotFixtureMode()
         appModel.chatPresentation.sync(appModel: appModel)
-        let model = try XCTUnwrap(appModel.chatPresentation.viewModel)
+        let visit = sideChat ? ChatSideChatVisit(
+            key: "agent:main:dashboard:child",
+            appModel: appModel,
+            incognito: false) : nil
+        let model = try XCTUnwrap(visit?.model ?? appModel.chatPresentation.viewModel)
         defer { model.detachTransport() }
         model.input = "Keep the draft and cursor"
         let gatewayController = GatewayConnectionController(appModel: appModel, startDiscovery: false)
-        let controller = UIHostingController(rootView: ChatTypingRenderedOwner()
+        let content = Group {
+            if let visit {
+                ChatSideChatSheet(visit: visit, assistantName: "Assistant", options: [])
+            } else {
+                ChatTypingRenderedOwner()
+            }
+        }
+        let controller = UIHostingController(rootView: content
             .environment(appearance)
             .environment(appModel)
             .environment(appModel.voiceWake)
