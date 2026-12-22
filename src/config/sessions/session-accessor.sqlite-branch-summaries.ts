@@ -8,6 +8,7 @@ import {
   projectSessionBranchEntry,
   type SessionBranchTranscriptEntry,
 } from "./session-message-cut-content.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
 import {
   isCanonicalSessionTranscriptEntry,
@@ -15,7 +16,6 @@ import {
   selectSessionTranscriptTreeTipNodes,
   type SessionTranscriptTree,
 } from "./transcript-tree.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 
 type BranchTree = SessionTranscriptTree<SessionBranchTranscriptEntry | undefined>;
 type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined };
@@ -86,7 +86,7 @@ export function readSessionBranchSummaries(
     database.db,
     (parameter) =>
       db
-        .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+        .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
         .select(transcriptEventJsonSql(database.db).as("event_json"))
         .where("session_id", "=", sessionId)
         .where(

@@ -14,10 +14,10 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
 import { readTranscriptExportSnapshotReadOnlySync } from "../../../../src/config/sessions/session-accessor.transcript.js";
-import type { TranscriptV2Database } from "../../../../src/config/sessions/transcript-v2.js";
 import { createTrackedProvider } from "../../../../src/gateway/test-helpers.tracked-provider.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../../../src/state/openclaw-agent-db-readonly.js";
+import type { TranscriptV2Database } from "../../../../src/state/openclaw-agent-transcript-v2-schema.js";
 import { isRecord } from "../../../../src/utils.js";
 import { respondJson } from "../../../helpers/gateway-integration-fixtures.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";

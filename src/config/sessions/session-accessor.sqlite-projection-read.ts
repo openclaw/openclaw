@@ -45,6 +45,7 @@ import type {
   SessionTranscriptProjectionFacts,
 } from "./session-transcript-projection-facts.types.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
@@ -52,11 +53,7 @@ import {
   transcriptPredicateSql,
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
-import {
-  assertTranscriptV2Coverage,
-  hasTranscriptV2Storage,
-  transcriptEventRelation,
-} from "./transcript-v2.js";
+import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
 
 type ActiveTranscriptDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -237,7 +234,7 @@ export function selectActiveTranscriptEventRows(
     .crossJoin(
       source === "metadata"
         ? "transcript_events as event"
-        : transcriptEventRelation(database.db, "event"),
+        : transcriptPayloadRelation(database.db, "event"),
     )
     .whereRef("event.session_id", "=", "active.session_id")
     .whereRef("event.seq", "=", "active.event_seq");
@@ -322,7 +319,7 @@ export function readSnapshotEventRows(
     .selectFrom(
       identitiesOnly
         ? "transcript_events as event"
-        : transcriptEventRelation(projection.database.db, "event"),
+        : transcriptPayloadRelation(projection.database.db, "event"),
     )
     .$if(identitiesOnly, (identities) =>
       identities

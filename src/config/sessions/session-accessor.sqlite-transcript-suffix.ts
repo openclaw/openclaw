@@ -46,12 +46,13 @@ import {
 } from "./session-transcript-suffix-projection.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
 import {
   isSessionTranscriptLeafControl,
   parseSessionTranscriptTreeEntry,
 } from "./transcript-tree.js";
-import { transcriptEventRelation, truncateTranscriptV2 } from "./transcript-v2.js";
+import { truncateTranscriptV2 } from "./transcript-v2.js";
 
 type SqliteTranscriptSuffixMutationPlan = {
   expectedRows: readonly SqliteTranscriptStorageRow[];
@@ -81,7 +82,7 @@ function readTranscriptSuffixStorageRows(
   return executeSqliteQuerySync(
     database.db,
     getSessionKysely(database.db)
-      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
       .select([
         "created_at",
         projectTranscriptRetainedDataSql(

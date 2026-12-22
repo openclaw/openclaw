@@ -2,6 +2,18 @@ import type { DatabaseSync } from "node:sqlite";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import { stageOpenClawAgentDatabaseSchemaExtension } from "./openclaw-agent-db-schema-extension.worker.js";
 
+export type TranscriptV2Database = {
+  transcript_v2_heads: { session_id: string; next_seq: number; tail_block: string };
+  transcript_v2_spans: { session_id: string; first_seq: number; end_seq: number; block_id: string };
+  transcript_v2_cells: {
+    block_id: string;
+    seq: number;
+    event_json: string | null;
+    event_zstd: Uint8Array | null;
+    event_utf8_bytes: number;
+  };
+};
+
 export const TRANSCRIPT_V2_HEADS = "transcript_v2_heads";
 
 const install = createSqliteSchemaEnsurer(

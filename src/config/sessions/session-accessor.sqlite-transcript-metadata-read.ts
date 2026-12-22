@@ -26,12 +26,12 @@ import {
 } from "./session-cold-storage-state.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
 } from "./transcript-payload.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 
 export function readTranscriptEventAtSeqInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -41,7 +41,7 @@ export function readTranscriptEventAtSeqInTransaction(
   const row = executeSqliteQueryTakeFirstSync(
     database.db,
     getSessionKysely(database.db)
-      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
       .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
       .where("session_id", "=", sessionId)
       .where("seq", "=", seq),
@@ -176,7 +176,7 @@ export function readTranscriptHeaderFromDatabase(
     const row = executeSqliteQueryTakeFirstSync(
       database.db,
       db
-        .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+        .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
         .select(transcriptEventJsonSql(database.db).as("event_json"))
         .where("session_id", "=", sessionId)
         .orderBy("seq", "asc")
@@ -202,7 +202,7 @@ export function readLatestAssistantTextFromDatabase(
       const rows = iterateSqliteQuerySync(
         database.db,
         db
-          .selectFrom(transcriptEventRelation(database.db, "te"))
+          .selectFrom(transcriptPayloadRelation(database.db, "te"))
           .innerJoin("transcript_event_identities as ti", (join) =>
             join.onRef("ti.session_id", "=", "te.session_id").onRef("ti.seq", "=", "te.seq"),
           )

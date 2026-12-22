@@ -43,6 +43,7 @@ import {
   iterateTranscriptPayloadRows,
   transcriptEventReadBytesSql,
 } from "./session-transcript-read-bytes.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -54,7 +55,6 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 
 type TranscriptProjectionDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -200,7 +200,7 @@ function readProjectionSource(
     ...projectionFactsColumns(db),
   ] as const;
   const query = kysely
-    .selectFrom(transcriptEventRelation(db, "transcript_events"))
+    .selectFrom(transcriptPayloadRelation(db, "transcript_events"))
     .select("seq")
     .select(payload)
     .where("session_id", "=", sessionId);
@@ -624,7 +624,7 @@ function prepareProjectionTailCatchUp(
   const rows = executeSqliteQuerySync(
     db,
     getProjectionKysely(db)
-      .selectFrom(transcriptEventRelation(db, "transcript_events"))
+      .selectFrom(transcriptPayloadRelation(db, "transcript_events"))
       .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
       .select(projectionFactsColumns(db))
       .where("session_id", "=", plan.sessionId)

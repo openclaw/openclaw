@@ -1,8 +1,10 @@
+import { sql } from "kysely";
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
   SessionTranscriptReadScope,
@@ -27,8 +29,9 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./transcript-payload.js";
-import { assertTranscriptV2Coverage, transcriptEventRelation } from "./transcript-v2.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 type TranscriptExportOptions = {
   projection?: "reset-boundary";
@@ -175,11 +178,12 @@ export function readTranscriptExportSnapshotsFromDatabase(
         database.db,
         getSessionKysely(database.db)
           .selectFrom(
-            transcriptEventRelation(
-              database.db,
-              "transcript_events",
-              projection !== "reset-boundary",
-            ),
+            projection === "reset-boundary"
+              ? sql
+                  .table("transcript_events")
+                  .$castTo<DB["transcript_events"]>()
+                  .as("transcript_events")
+              : transcriptPayloadRelation(database.db, "transcript_events"),
           )
           .select([
             "session_id",

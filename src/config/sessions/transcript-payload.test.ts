@@ -24,6 +24,7 @@ import {
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
 } from "./session-model-context-projection.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   createTranscriptEventInserter,
   createTranscriptPayloadUpdater,
@@ -123,6 +124,31 @@ function compressedRecord(bytes: Uint8Array, rawBytes = bytes.byteLength): Paylo
 }
 
 describe("transcript payload storage boundary", () => {
+  it.each(["transcript_events", "event", "te", "parent"] as const)(
+    "composes the %s payload relation without executing or probing storage",
+    (alias) => {
+      using database = openNodeSqliteDatabase(":memory:");
+      createTable(database);
+      const db = getNodeSqliteKysely<PayloadDatabase>(database);
+      const expected = db
+        .selectFrom(`transcript_events as ${alias}` as const)
+        .selectAll()
+        .where(`${alias}.seq` as const, "=", 1)
+        .compile();
+      using prepare = vi.spyOn(database, "prepare");
+      using exec = vi.spyOn(database, "exec");
+      const actual = db
+        .selectFrom(transcriptPayloadRelation(database, alias))
+        .selectAll()
+        .where(`${alias}.seq` as const, "=", 1)
+        .compile();
+      expect(actual.sql).toBe(expected.sql);
+      expect(actual.parameters).toEqual(expected.parameters);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(exec).not.toHaveBeenCalled();
+    },
+  );
+
   it("prepares UTF-8 frames without decoding a duplicate event string", () => {
     using database = openNodeSqliteDatabase(":memory:");
     admitSqliteSchema(database);

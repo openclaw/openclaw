@@ -25,8 +25,8 @@ import type { SessionTranscriptAccessScope } from "./session-accessor.types.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import type { SessionLifecycleRevisionExpectation } from "./session-transcript-turn-lifecycle.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 import {
   assertOwnedTranscriptWriteCommit,
   SessionTranscriptWriterClaimReboundError,
@@ -52,7 +52,7 @@ export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
           const row = executeSqliteQueryTakeFirstSync(
             database.db,
             getSessionKysely(database.db)
-              .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+              .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
               .select(transcriptEventJsonSql(database.db).as("event_json"))
               .where("session_id", "=", resolved.sessionId)
               .where("seq", "=", anchor.rawSeq),

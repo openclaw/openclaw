@@ -8,10 +8,23 @@ import {
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
 
 export const MAX_COMPRESSED_EVENT_BYTES = 4 * 1024 * 1024;
 export type TranscriptPayloadAlias = "transcript_events" | "event" | "te" | "parent";
+
+export function transcriptPayloadRelation<A extends TranscriptPayloadAlias>(
+  database: EngineConnection,
+  alias: A,
+) {
+  const source = hasTranscriptV2Storage(database)
+    ? "transcript_v2_logical_events"
+    : "transcript_events";
+  return sql.table(source).$castTo<DB["transcript_events"]>().as(alias);
+}
+
 const DECODE_FUNCTION = "openclaw_transcript_payload_decode";
 const FIELD_FUNCTION = "openclaw_transcript_payload_field";
 const FIELDS_FUNCTION = "openclaw_transcript_payload_fields";

@@ -4,6 +4,7 @@ import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transactio
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { copySqliteSessionGenerationRows } from "./session-accessor.sqlite-generation-copy.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
@@ -20,7 +21,6 @@ import {
   withTranscriptDatabase,
 } from "./session-transcript-fixture.test-support.js";
 import { messageEvent } from "./transcript-message.test-support.js";
-import type { TranscriptV2Database } from "./transcript-v2.js";
 
 function initialEvents(sessionId: string) {
   return [

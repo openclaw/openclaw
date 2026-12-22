@@ -13,6 +13,7 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import {
   copyTrajectoryLogForRepair,
   readTrajectoryLogSync,
@@ -48,7 +49,7 @@ import {
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
-import { hasTranscriptV2Storage, type TranscriptV2Database } from "./transcript-v2.js";
+import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
 
 export function readSqliteSessionGenerationWindows(
   database: Pick<OpenClawAgentDatabase, "db">,

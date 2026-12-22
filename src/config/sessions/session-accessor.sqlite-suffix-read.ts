@@ -33,8 +33,8 @@ import {
   projectTranscriptRetainedDataSql,
   transcriptRetainedDataBytesSql,
 } from "./session-transcript-retained-data.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 
 export function loadTranscriptSuffixEventsBoundedSync(
   scope: SessionTranscriptReadScope,
@@ -119,7 +119,7 @@ export function loadTranscriptSuffixEventsBoundedFromDatabase(
       const rows = executeSqliteQuerySync(
         database.db,
         db
-          .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+          .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
           .select([
             projectTranscriptRetainedDataSql(
               database.db,

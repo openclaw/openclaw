@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sql } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
@@ -13,6 +14,7 @@ import {
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
@@ -58,13 +60,14 @@ import {
   captureSessionTranscriptQuestionAnswers,
   resolveSqliteSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
-import { assertTranscriptV2Coverage, transcriptEventRelation } from "./transcript-v2.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 export {
   createTranscriptIdentityReader,
@@ -202,11 +205,9 @@ export function prepareTranscriptEventReadQuery(
   assertTranscriptEventReadBudget(database, sessionId, options);
   return getSessionKysely(database.db)
     .selectFrom(
-      transcriptEventRelation(
-        database.db,
-        "transcript_events",
-        options.projection !== "reset-boundary",
-      ),
+      options.projection === "reset-boundary"
+        ? sql.table("transcript_events").$castTo<DB["transcript_events"]>().as("transcript_events")
+        : transcriptPayloadRelation(database.db, "transcript_events"),
     )
     .where("session_id", "=", sessionId)
     .$if(options.afterEventSeq !== undefined, (query) =>
@@ -293,7 +294,7 @@ function visitTranscriptEventRows(
   readHotSessionTranscriptSnapshot(database, sessionId, "raw rows", () => {
     assertTranscriptV2Coverage(database.db, sessionId);
     let query = getSessionKysely(database.db)
-      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
       .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc");
@@ -398,7 +399,7 @@ export function readTranscriptStorageRowsDigest(
     let count = 0;
     let lastSeq: number | null = null;
     const query = getSessionKysely(database.db)
-      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
       .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
       .where("session_id", "=", sessionId)
       .orderBy("seq", "asc");
@@ -425,7 +426,7 @@ export function readTranscriptStorageRows(
     const rows = executeSqliteQuerySync(
       database.db,
       getSessionKysely(database.db)
-        .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+        .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
         .select(["created_at", "event_json", "event_zstd", "event_utf8_bytes", "seq"])
         .where("session_id", "=", sessionId)
         .orderBy("seq", "asc"),
@@ -469,7 +470,7 @@ export function findTranscriptEventInDatabase(
 ): { event: TranscriptEvent } | undefined {
   return readHotSessionTranscriptSnapshot(database, sessionId, "match", () => {
     const events = getSessionKysely(database.db)
-      .selectFrom(transcriptEventRelation(database.db, "transcript_events"))
+      .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
       .where("session_id", "=", sessionId);
     const selection = navigationMatch
       ? transcriptEventNavigationSql(database.db)

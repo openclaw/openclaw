@@ -33,6 +33,7 @@ import {
   transcriptRewritePreservesProjection,
 } from "./session-transcript-rewrite-effects.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   clearSessionTranscriptActiveFacts,
   createTranscriptPayloadUpdater,
@@ -40,13 +41,11 @@ import {
   transcriptEventJsonSql,
   transcriptSerializedBytes,
 } from "./transcript-payload.js";
+import { hasTranscriptV2Storage, isTranscriptV2 } from "./transcript-v2-read.js";
 import {
-  hasTranscriptV2Storage,
-  isTranscriptV2,
   prepareTranscriptV2Payload,
   releaseTranscriptV2Position,
   replaceTranscriptV2Payload,
-  transcriptEventRelation,
 } from "./transcript-v2.js";
 
 export function rewriteSqliteTranscriptEventRowsInTransaction(
@@ -142,7 +141,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
               ? "event_json"
               : hasTranscriptV2Storage(database.db)
                 ? db
-                    .selectFrom(transcriptEventRelation(database.db, "event"))
+                    .selectFrom(transcriptPayloadRelation(database.db, "event"))
                     .select(transcriptEventJsonSql(database.db, "event").as("event_json"))
                     .where("event.session_id", "=", resolved.sessionId)
                     .where(

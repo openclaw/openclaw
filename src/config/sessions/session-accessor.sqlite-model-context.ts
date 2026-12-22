@@ -26,6 +26,7 @@ import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type {
@@ -75,6 +76,7 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   transcriptEventJsonSql,
   transcriptEventModelBytesSql,
@@ -90,7 +92,6 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
@@ -516,7 +517,12 @@ function withTranscriptContextSnapshot<T>(
           const selectRows = (source: "navigation" | "payload") =>
             db
               .selectFrom(
-                transcriptEventRelation(database.db, "transcript_events", source !== "navigation"),
+                source === "navigation"
+                  ? sql
+                      .table("transcript_events")
+                      .$castTo<DB["transcript_events"]>()
+                      .as("transcript_events")
+                  : transcriptPayloadRelation(database.db, "transcript_events"),
               )
               .where("session_id", "=", resolved.sessionId)
               .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))

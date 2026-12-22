@@ -48,7 +48,7 @@ import {
   readTranscriptStorageEncoding,
   transcriptEventJsonSql,
 } from "./transcript-payload.js";
-import { assertTranscriptV2Coverage } from "./transcript-v2.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 export type { SessionTranscriptHydrationConsumer } from "./session-transcript-hydration-stream.js";
 
 export function readSessionCompactionPreparation(

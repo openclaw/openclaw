@@ -42,6 +42,7 @@ import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
@@ -50,7 +51,6 @@ import {
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
-import { transcriptEventRelation } from "./transcript-v2.js";
 
 function readUnindexedLogicalParents(
   projection: CurrentTranscriptProjection,
@@ -562,7 +562,7 @@ export function createSessionTranscriptActiveContextReader(
       for (const row of iterateSqliteQuerySync(
         projection.database.db,
         db
-          .selectFrom(transcriptEventRelation(projection.database.db, "transcript_events"))
+          .selectFrom(transcriptPayloadRelation(projection.database.db, "transcript_events"))
           .where("session_id", "=", projection.resolved.sessionId)
           .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
           .where("seq", "in", transcriptPositionSet(projection, payloadSequences)),
