@@ -146,9 +146,11 @@ When channel streaming is `partial` or `block`, steering can look like several s
 - `block`: draft-sized blocks can create the same sequential appearance.
 - Without streaming, steering falls back to a followup after the active run when the runtime cannot accept same-turn steering.
 
-In the Control UI, **Queue** waits until the turn ends. **Steer** ends
-a wait for subagents or a background process and lets foreground commands
-finish. The model receives the message with the tool result.
+In the Control UI, **Queue** waits until the turn ends. **Steer** can end
+a wait for subagents or a background process. On supported backends,
+explicit steering can also let a foreground command continue in the
+background. If the current tool cannot be interrupted, the message waits.
+Eligible pending corrections offer **Send now** to retry steering.
 Use `/queue interrupt` to abort the current run on a new message.
 
 ## Answering a pending question

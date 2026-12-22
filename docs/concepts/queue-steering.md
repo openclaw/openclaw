@@ -18,15 +18,17 @@ In chat, ordinary sends keep their order. Only an explicit **Steer** can pass wa
 
 ## Runtime boundary
 
-In the Control UI, **Queue** waits until the turn ends. **Steer** ends
-a wait for subagents or a background process. The work continues and
-the agent can collect the result later. A foreground command and the
-current model response still finish normally. The next model request
-includes the correction after the tool results.
+In the Control UI, **Queue** waits until the turn ends. **Steer** can end
+a wait for a subagent or a background process. On a supported backend,
+explicit steering can also move a foreground command to the background.
+The command continues running and the agent can collect its result later.
 
-Other clients and channels can also end the wait for a foreground
-command. The command continues in the background. The following rules
-govern tool batches.
+If the backend cannot interrupt the current tool, the correction waits.
+For an eligible pending correction, **Send now** asks the backend to
+check again. A queued result means the running reply has not yet received
+the correction. An unconfirmed request is not retried automatically.
+
+The following rules govern tool batches.
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
