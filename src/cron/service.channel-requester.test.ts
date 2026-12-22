@@ -274,7 +274,7 @@ it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
 });
 
 it.each(["update", "declaration"] as const)(
-  "captures the native requester during %s without clearing captured harness authority",
+  "requires fresh app authority after a native request changes execution through %s",
   async (mutation) => {
     const input = requesterDeclaration();
     const runtimeAuthority = {
@@ -294,6 +294,8 @@ it.each(["update", "declaration"] as const)(
       },
       captureRuntimeAuthority: () => runtimeAuthority,
     });
+    await cron.update(created.id, { description: "Updated description" }, options);
+    expect((await readJob())?.runtimeAuthority).toEqual(runtimeAuthority);
     const payload = { kind: "agentTurn", message: "updated report" } as const;
     const repeat = () => cron.add({ ...input, payload }, options);
     if (mutation === "update") {
@@ -307,9 +309,23 @@ it.each(["update", "declaration"] as const)(
     expect(commitGuard).toHaveBeenCalled();
     const stored = (await readJob())!;
     expect(stored.toolsAllowProvenance).toEqual(fullRequesterProvenance);
-    expect(stored.runtimeAuthority).toEqual(runtimeAuthority);
-    expect(stored.runtimeAuthorityRecoveryRequired).toBeUndefined();
+    expect(stored.runtimeAuthority).toBeUndefined();
+    expect(stored.runtimeAuthorityRecoveryRequired).toBe(true);
     expect(stored.payload.toolsAllow).toEqual(["message"]);
+    const authorizedPayload = { ...payload, message: "reauthorized report" };
+    const freshOptions = {
+      ...options,
+      captureRuntimeAuthority: () => runtimeAuthority,
+    };
+    if (mutation === "update") {
+      await cron.update(created.id, { payload: authorizedPayload }, freshOptions);
+    } else {
+      await cron.add({ ...input, payload: authorizedPayload }, freshOptions);
+    }
+    const authorized = (await readJob())!;
+    expect(authorized.runtimeAuthority).toEqual(runtimeAuthority);
+    expect(authorized.runtimeAuthorityRecoveryRequired).toBeUndefined();
+    expect(authorized.toolsAllowProvenance).toEqual(fullRequesterProvenance);
   },
 );
 
