@@ -47,9 +47,20 @@ export function resolveProjectChip(params: {
   const selectedProject = params.selectedProject;
   const query = params.projectQuery.trim();
   const search = projectSearch(query);
-  const recents = params.recents
-    .filter((recent) => recent.kind !== "project")
-    .filter((recent) => recent.kind !== "folder" || recent.folder !== params.workspace);
+  const recents = params.recents.filter((recent) => recent.kind !== "project");
+  const workspaceRecent = recents.find(
+    (recent) => recent.kind === "folder" && recent.folder === params.workspace,
+  );
+  const showWorkspace =
+    Boolean(params.workspace) && !workspaceRecent && search.matches(params.workspace);
+  const visibleRecents = query
+    ? recents.filter((recent) =>
+        search.matches(recent.displayName, recent.kind === "folder" ? recent.folder : recent.url),
+      )
+    : recents.slice(0, showWorkspace ? 4 : 5);
+  if (!query && workspaceRecent && !visibleRecents.includes(workspaceRecent)) {
+    visibleRecents[visibleRecents.length - 1] = workspaceRecent;
+  }
   return {
     label: params.freshWorkspace
       ? t("newSession.newWorkspace")
@@ -61,11 +72,7 @@ export function resolveProjectChip(params: {
             ? pathDisplayName(folder)
             : pathDisplayName(params.workspace) || t("newSession.folderPlaceholder"),
     search,
-    recents: query
-      ? recents.filter((recent) =>
-          search.matches(recent.displayName, recent.kind === "folder" ? recent.folder : recent.url),
-        )
-      : recents.slice(0, params.workspace ? 4 : 5),
-    showWorkspace: search.matches(params.workspace),
+    recents: visibleRecents,
+    showWorkspace,
   };
 }

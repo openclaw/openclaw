@@ -225,7 +225,8 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
         repositoryIdentity: "acme-labs/cafe",
         source: "registered" as const,
       },
-      ...Array.from({ length: 5 }, (_, index) => ({
+      { id: "caron", displayName: "\u01f0", source: "registered" as const },
+      ...Array.from({ length: 4 }, (_, index) => ({
         id: `other-${index}`,
         displayName: `Other ${index}`,
         source: "registered" as const,
@@ -267,6 +268,10 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
   flush();
   expect(rows()).toHaveLength(1);
   expect(rows()[0]?.textContent).toContain("Cafe");
+  input.value = "J\u030c";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(rows().map((row) => row.dataset.value)).toEqual(["project:caron"]);
   view.unmount();
 });
 

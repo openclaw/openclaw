@@ -30,16 +30,17 @@ describe("What chip state", () => {
     expect(state.showWorkspace).toBe(showWorkspace);
   });
 
-  it("matches canonically equivalent Unicode in the workspace row", () => {
-    const nfcQuery = "Caf\u00e9";
-    const nfdWorkspace = "/workspace/Cafe\u0301";
-    expect(pathDisplayName(nfdWorkspace)).not.toBe(nfcQuery);
+  it.each([
+    ["/workspace/Cafe\u0301", "Caf\u00e9"],
+    ["/workspace/J\u030c", "\u01f0"],
+  ])("matches canonically equivalent Unicode in workspace %s", (workspace, projectQuery) => {
+    expect(pathDisplayName(workspace)).not.toBe(projectQuery);
     const state = resolveProjectChip({
       folder: "",
-      workspace: nfdWorkspace,
+      workspace,
       selectedRemoteProject: null,
       recents: [],
-      projectQuery: nfcQuery,
+      projectQuery,
     });
     expect(state.showWorkspace).toBe(true);
   });
@@ -73,8 +74,18 @@ describe("What chip state", () => {
   });
 
   it.each([
-    { name: "beside the workspace row", workspace: "/workspace", expected: 4 },
-    { name: "without a workspace row", workspace: "", expected: 5 },
+    { name: "beside the workspace row", workspace: "/workspace", expected: [0, 1, 2, 3] },
+    { name: "without a workspace row", workspace: "", expected: [0, 1, 2, 3, 4] },
+    {
+      name: "with a workspace already second in Recent",
+      workspace: "/work/folder-1",
+      expected: [0, 1, 2, 3, 4],
+    },
+    {
+      name: "with the workspace outside the preview",
+      workspace: "/work/folder-6",
+      expected: [0, 1, 2, 3, 6],
+    },
   ])("keeps Recent to five rows $name", ({ workspace, expected }) => {
     const recents = Array.from({ length: 8 }, (_, index) => ({
       kind: "folder" as const,
@@ -83,7 +94,8 @@ describe("What chip state", () => {
     }));
     const params = { folder: "", workspace, selectedRemoteProject: null, recents };
     const state = resolveProjectChip({ ...params, projectQuery: "" });
-    expect(state.recents).toEqual(recents.slice(0, expected));
+    expect(state.recents).toEqual(expected.map((index) => recents[index]));
+    expect(state.showWorkspace).toBe(expected.length === 4);
     const filtered = resolveProjectChip({ ...params, projectQuery: "FOLDER-7" });
     expect(filtered.recents).toEqual([recents[7]]);
   });
