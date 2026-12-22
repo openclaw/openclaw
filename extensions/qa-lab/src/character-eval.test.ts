@@ -523,7 +523,7 @@ describe("runQaCharacterEval", () => {
     {
       title: "marks idle-timeout fallback transcripts as failed output",
       transcript:
-        "ASSISTANT OpenClaw QA: The AI model stopped responding, so this reply was not finished.",
+        "ASSISTANT OpenClaw QA: The AI model stopped responding, so check any completed work before asking it to continue.",
       model: "google/gemini-test",
       expectedReason: "LLM timeout leaked into transcript",
     },

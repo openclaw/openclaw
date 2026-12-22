@@ -284,8 +284,16 @@ it("reports the run tool summary in timeout metadata", async () => {
 });
 
 it.each([
-  ["idle", "The AI model stopped responding, so this reply was not finished.", "timeoutSeconds"],
-  ["run_budget", "Request timed out before a response was generated.", "reached its 1s limit"],
+  [
+    "idle",
+    "The AI model stopped responding, so check any completed work before asking it to continue.",
+    "timeoutSeconds",
+  ],
+  [
+    "run_budget",
+    "Request timed out before a response was generated, so check any completed work before trying again.",
+    "reached its 1s limit",
+  ],
 ] as const)(
   "keeps %s timeout settings in the log, not the reply",
   async (source, text, operatorDetail) => {

@@ -71,8 +71,8 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         ? "This request timed out. Check what already happened before trying again."
         : "Context compaction timed out before a response was generated. Please try again."
       : idleTimedOut
-        ? "The AI model stopped responding, so this reply was not finished."
-        : "Request timed out before a response was generated.";
+        ? "The AI model stopped responding, so check any completed work before asking it to continue."
+        : "Request timed out before a response was generated, so check any completed work before trying again.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
   if (
     timeoutText === defaultTimeoutText &&

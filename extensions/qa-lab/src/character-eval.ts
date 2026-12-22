@@ -129,7 +129,7 @@ function detectTranscriptFailure(transcript: string): string | undefined {
     ],
     [/\buse \/new to start a fresh session\b/i, "generic request failure leaked into transcript"],
     [
-      /\bAI model stopped responding, so this reply was not finished\b/i,
+      /\bAI model stopped responding, so check any completed work\b/i,
       "LLM timeout leaked into transcript",
     ],
     [/\btool failed\b/i, "tool failure leaked into transcript"],
