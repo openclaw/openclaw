@@ -4,10 +4,12 @@ import { assert, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
+import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
+  gatewayContext,
   observeProofSteeringAdmission,
   registerProofModelScript,
   waitForProofRun,
@@ -25,6 +27,19 @@ async function start(sessionKey: string, message: string) {
   expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
   await expectProofIdle();
 }
+
+it("keeps the agent named by the sessions startup option", async () => {
+  await expect(
+    gateway.client.request("agents.delete", { agentId: "research", deleteFiles: true }),
+  ).rejects.toThrow(
+    'Agent "research" is required by --dangerously-allow-sessions-as-user and cannot be deleted. Restart the Gateway without that option, then retry.',
+  );
+  expect(readAgentDeletionJournal("research")).toBeUndefined();
+  await expect(gateway.client.request("agents.list", {})).resolves.toMatchObject({
+    agents: expect.arrayContaining([expect.objectContaining({ id: "research" })]),
+  });
+  expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+});
 
 it("keeps only contained creation available after steering", async ({ signal }) => {
   const marker = "PROVENANCE_SOURCE_steered_creation";
