@@ -251,34 +251,13 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 | Flag                            | Effect                                                                                                                                                                                                 |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--custom-base-url <url>`       | Base URL of the endpoint.                                                                                                                                                                              |
-| `--custom-model-id <id>`        | Model to use. Without it, OpenAI-compatible setup reads the endpoint's `/models` list and uses the first model as the default. Required for `anthropic`, and when the endpoint cannot list its models. |
-| `--custom-provider-id <id>`     | Set the key in `models.providers`. By default, OpenClaw derives it from `--custom-base-url`.                                                                                                           |
+| `--custom-model-id <id>`        | Defaults to the first `/models` entry for OpenAI-compatible endpoints. Required for `anthropic` or if the endpoint cannot list models.                                                                 |
+| `--custom-provider-id <id>`     | Defaults to `custom-<host>[-<port>]` (here `custom-llm-example-com`). Explicit `My--Prov_1--` becomes `my--prov-1`. Onboarding can reuse a matching provider key or add a numeric suffix such as `-2`. |
 | `--custom-api-key <key>`        | API key. Falls back to `CUSTOM_API_KEY`.                                                                                                                                                               |
-| `--custom-no-auth`              | The endpoint needs no key. Works only with `openai` compatibility, and not with `--custom-api-key`.                                                                                                    |
+| `--custom-no-auth`              | No key. Requires `openai` and conflicts with `--custom-api-key`.                                                                                                                                       |
 | `--custom-compatibility <mode>` | `openai` (default), `openai-responses` (for endpoints with `/v1/responses` only), or `anthropic`.                                                                                                      |
 | `--custom-image-input`          | The model accepts images. Common vision models are detected automatically.                                                                                                                             |
 | `--custom-text-input`           | The model accepts text only.                                                                                                                                                                           |
-
-On a fresh setup, the example saves `custom-llm-example-com/foo-large`.
-The default ID is `custom-<host>[-<port>]` (fallback: `custom`). OpenClaw
-lowercases the hostname, replaces each run of non-alphanumeric characters
-with one hyphen, appends any non-default port, then trims trailing hyphens
-from the assembled ID.
-
-Explicit IDs keep internal hyphens: `My--Prov_1--` becomes `my--prov-1`.
-OpenClaw lowercases the ID, replaces runs outside `a-z`, `0-9`, and `-` with
-one hyphen, and trims edge hyphens. Include at least one ASCII letter or digit.
-
-An unused explicit ID takes precedence. Otherwise, OpenClaw reuses the requested
-ID or its lowest numbered suffix for the same base URL, ignoring trailing
-slashes in the path. If the ID is taken and no suffix matches, OpenClaw adds
-the first free suffix (`-2`, `-3`, and so on).
-
-For Azure OpenAI and Azure AI Foundry, the hostname alone can match the
-requested ID. For numbered suffixes, the resource root, `/openai/v1`, and
-`/openai/deployments/<name>` match only when the rest of the URL, including
-the query and fragment, is identical. Use distinct explicit IDs to keep
-deployments separate.
 
 In interactive setup you can also choose **Unknown (detect automatically)**, which tests the endpoint to find the compatibility mode.
 
