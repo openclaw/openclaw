@@ -130,9 +130,11 @@ export function prepareSessionTranscriptArchivePublishPlans(
     // Stable builds could commit an oversized raw name before file publication.
     // Only pending rows can change names without orphaning a published file.
     const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+      archiveDirectory: params.archiveDirectory,
       createdAt: archive.created_at,
       encoding: archive.encoding,
       generation: archive.generation,
+      pendingName: archive.archive_name,
       reason: archive.reason,
       sessionId: archive.session_id,
     });
