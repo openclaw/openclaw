@@ -165,7 +165,7 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
   }
 }
 
-export async function cleanUpReleases(prefix: string, runId: string | undefined): Promise<void> {
+async function cleanUpReleases(prefix: string, runId: string | undefined): Promise<void> {
   const { warnings } = await collectReleases(prefix).catch((error: unknown) => ({
     warnings: [`Release collection failed: ${formatErrorMessage(error)}`],
   }));

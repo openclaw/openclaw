@@ -66,7 +66,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
-import { announceReady, cleanUpReleases } from "./gateway-trial.js";
+import { announceReady } from "./gateway-trial.js";
 import * as trialStore from "./store.js";
 import {
   allocateStaging,
@@ -1450,7 +1450,15 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   expect(maintenanceWarning).toHaveBeenCalledWith(
     expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
   );
-  await cleanUpReleases(prefix, run.runId);
+  const recordStep = vi.spyOn(writes, "recordUpdateRunStepAsync");
+  await announceReady(null);
+  await vi.waitFor(() => {
+    expect(recordStep).toHaveBeenCalledWith(
+      run.runId,
+      expect.objectContaining({ step: "warning:release-cleanup" }),
+    );
+    expect(recordStep).toHaveResolvedWith(expect.objectContaining({ runId: run.runId }));
+  });
   const repeated = await getUpdateRunAsync(run.runId);
   expect(repeated?.finishedAtMs).toBe(finished.finishedAtMs);
   expect(updateRunWarningMessages(repeated?.steps ?? [])).toEqual([
