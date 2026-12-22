@@ -810,7 +810,9 @@ describe("createBackupArchive", () => {
         expect.objectContaining({ stage: "verify-sqlite-content", phase: "done" }),
       );
       expect(
-        immediate.filter((event) => event.stage === "verify-sqlite-content" && event.phase === "done"),
+        immediate.filter(
+          (event) => event.stage === "verify-sqlite-content" && event.phase === "done",
+        ),
       ).toHaveLength(2);
       const standalone: BackupProgressEvent[] = [];
       await verifyBackupArchive(result.archivePath, [], (event) => standalone.push(event));
@@ -840,10 +842,9 @@ describe("createBackupArchive", () => {
         await file.close();
       }
       const changedArchive = state.path("changed.tar.gz");
-      await tar.c(
-        { file: changedArchive, cwd: state.path("extract"), gzip: true },
-        [result.archiveRoot],
-      );
+      await tar.c({ file: changedArchive, cwd: state.path("extract"), gzip: true }, [
+        result.archiveRoot,
+      ]);
       await expect(verifyBackupArchive(changedArchive)).resolves.toMatchObject({ ok: true });
       await expect(verifyCreatedBackupArchive(changedArchive, receipts)).rejects.toThrow(
         /SQLite snapshot changed after creation/iu,
@@ -867,7 +868,10 @@ describe("createBackupArchive", () => {
       expect(receipts.size).toBe(2);
       const partial = new Map(receipts);
       partial.delete(
-        expectDefined([...partial.keys()].find((key) => key.endsWith("openclaw-agent.sqlite"))),
+        expectDefined(
+          [...partial.keys()].find((key) => key.endsWith("openclaw-agent.sqlite")),
+          "agent receipt",
+        ),
       );
       const events: BackupProgressEvent[] = [];
       await verifyCreatedBackupArchive(result.archivePath, partial, (event) => events.push(event));

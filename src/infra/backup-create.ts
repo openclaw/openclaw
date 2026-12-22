@@ -330,7 +330,9 @@ async function createBackupArchiveWithOptions(
     : capture());
 }
 
-async function createBackupArchiveInScope(opts: BackupArchiveCaptureOptions): Promise<BackupCreateResult> {
+async function createBackupArchiveInScope(
+  opts: BackupArchiveCaptureOptions,
+): Promise<BackupCreateResult> {
   const nowMs = resolveDateTimestampMs(opts.nowMs);
   const onlyConfig = Boolean(opts.onlyConfig);
   const includeWorkspace = onlyConfig ? false : (opts.includeWorkspace ?? true);
@@ -373,7 +375,11 @@ async function createBackupArchiveInScope(opts: BackupArchiveCaptureOptions): Pr
 }
 
 async function createBackupArchiveAttempt(
-  opts: BackupArchiveCaptureOptions & { nowMs: number; onlyConfig: boolean; includeWorkspace: boolean },
+  opts: BackupArchiveCaptureOptions & {
+    nowMs: number;
+    onlyConfig: boolean;
+    includeWorkspace: boolean;
+  },
   plan: Awaited<ReturnType<typeof resolveBackupPlanFromDisk>>,
   requiredPaths: ReadonlySet<string>,
 ): Promise<BackupCreateResult> {
@@ -770,7 +776,10 @@ async function createBackupArchiveAttempt(
     }
     if (opts.onVerifiedSqliteContents) {
       const captured = new Map(
-        stateSqliteBackup.snapshots.map((snapshot) => [snapshot.archiveSourcePath, snapshot.sourcePath]),
+        stateSqliteBackup.snapshots.map((snapshot) => [
+          snapshot.archiveSourcePath,
+          snapshot.sourcePath,
+        ]),
       );
       for (const fact of snapshotFacts) {
         const stagedPath = captured.get(fact.sourcePath);

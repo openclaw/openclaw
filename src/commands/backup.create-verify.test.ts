@@ -14,21 +14,21 @@ const {
   createBackupArchiveWithIntegrityReceiptsMock,
   verifyCreatedBackupArchiveMock,
   recordBackupRunOutcomeMock,
-} = vi.hoisted(
-  () => ({
-    createBackupArchiveMock: vi.fn(),
-    createBackupArchiveWithIntegrityReceiptsMock: vi.fn(),
-    verifyCreatedBackupArchiveMock: vi.fn(),
-    recordBackupRunOutcomeMock: vi.fn(),
-  }),
-);
+} = vi.hoisted(() => ({
+  createBackupArchiveMock: vi.fn(),
+  createBackupArchiveWithIntegrityReceiptsMock: vi.fn(),
+  verifyCreatedBackupArchiveMock: vi.fn(),
+  recordBackupRunOutcomeMock: vi.fn(),
+}));
 
-vi.mock("../infra/backup-create.js", () => ({
+vi.mock("../infra/backup-create.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/backup-create.js")>()),
   createBackupArchive: createBackupArchiveMock,
   createBackupArchiveWithIntegrityReceipts: createBackupArchiveWithIntegrityReceiptsMock,
 }));
 
-vi.mock("./backup-verify.js", () => ({
+vi.mock("./backup-verify.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./backup-verify.js")>()),
   verifyCreatedBackupArchive: verifyCreatedBackupArchiveMock,
 }));
 

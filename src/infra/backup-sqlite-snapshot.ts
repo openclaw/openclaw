@@ -313,7 +313,10 @@ export async function createBackupSqliteSnapshotPlan(params: {
             await embed.embed(database);
           },
         });
-        verifiedContents.set(sourcePath, { sha256: snapshot.sha256, sizeBytes: snapshot.sizeBytes });
+        verifiedContents.set(sourcePath, {
+          sha256: snapshot.sha256,
+          sizeBytes: snapshot.sizeBytes,
+        });
         if (snapshot.deferredContentCheck) {
           deferredContentChecks.set(path.resolve(sourcePath), {
             identity: snapshot.deferredContentCheck.identity,

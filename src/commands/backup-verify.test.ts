@@ -1,5 +1,5 @@
-import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -546,12 +546,15 @@ describe("backupVerifyCommand", () => {
       verifyCreatedBackupArchive(
         archivePath,
         new Map([
-          [entryPath, {
-            role: "agent" as const,
-            agentId: "main",
-            sha256: createHash("sha256").update(payload).digest("hex"),
-            sizeBytes: payload.length,
-          }],
+          [
+            entryPath,
+            {
+              role: "agent" as const,
+              agentId: "main",
+              sha256: createHash("sha256").update(payload).digest("hex"),
+              sizeBytes: payload.length,
+            },
+          ],
         ]),
       ),
     ).rejects.toThrow(error);

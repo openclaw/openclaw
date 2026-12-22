@@ -12,6 +12,7 @@ import {
   normalizeArchiveRoot,
   buildBackupArchivePath,
 } from "../infra/backup-archive-path-policy.js";
+import type { BackupCreatedSqliteIntegrityReceipt } from "../infra/backup-create.js";
 import { createBackupProgressLogger, type ReportBackupProgress } from "../infra/backup-progress.js";
 import { readEngineAnchor } from "../infra/database-engine/open.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
@@ -26,7 +27,6 @@ import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
 import { readOpenClawAgentDatabaseRegistryRows } from "../state/openclaw-agent-db-registry.read.js";
 import { resolveBackupRecoveryConfig } from "./backup-recovery-config.js";
-import type { BackupCreatedSqliteIntegrityReceipt } from "../infra/backup-create.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import { resolveBackupArchivePath } from "./backup-shared.js";
 import {
@@ -714,12 +714,10 @@ async function prepareBackupArchiveWithContents(
     requiredSnapshots,
     onProgress,
     trustedContents,
-  ).catch(
-    (error: unknown) => {
-      const detail = error instanceof Error ? error.message : formatErrorMessage(error);
-      throw new Error(`Backup archive verification failed: ${archivePath}. ${detail}`);
-    },
-  );
+  ).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : formatErrorMessage(error);
+    throw new Error(`Backup archive verification failed: ${archivePath}. ${detail}`);
+  });
 }
 
 export async function verifyCreatedBackupArchive(
