@@ -8,6 +8,7 @@ import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import {
+  createInactiveAdmittedRunError,
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -244,7 +245,10 @@ export async function runPreparedEmbeddedLoop(
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
-        throw new Error("embedded run requires an active admitted run");
+        throw createInactiveAdmittedRunError(
+          preparedRuntime.admittedRunContext,
+          "embedded run requires an active admitted run",
+        );
       }
       assertAdmittedActive();
       if (getBackgroundSessionOperation(params.replyOperation)) {

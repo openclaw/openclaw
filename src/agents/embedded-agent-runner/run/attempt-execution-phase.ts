@@ -4,7 +4,10 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import { withGuardedFetchRequestAuthority } from "../../../infra/net/fetch-request-authority.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
-import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import {
+  createInactiveAdmittedRunError,
+  resolveAdmittedRunActiveAssertion,
+} from "../../admitted-run-context.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -49,7 +52,10 @@ export async function runEmbeddedAttemptExecutionPhase(
   );
   if (!assertActive) {
     input.runAbortController.signal.throwIfAborted();
-    throw new Error("embedded attempt requires an active admitted run");
+    throw createInactiveAdmittedRunError(
+      attempt.admittedRunContext,
+      "embedded attempt requires an active admitted run",
+    );
   }
   activeSession[agentSessionSetContextReplacementHook]((tokensAfter) => {
     declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });

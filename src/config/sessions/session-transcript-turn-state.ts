@@ -38,13 +38,14 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
     (expected.expectedOwner === undefined ||
       (selected.entry.lifecycleRevision === expected.expectedOwner.lifecycleRevision &&
         selected.entry.activeWriterRunId === expected.expectedOwner.activeWriterRunId)) &&
+    // Recovery clears this flag and a run start writes false; both mean "not aborted".
     (expectedState === undefined ||
       ("pendingShellCall" in expectedState
         ? selected.entry.pendingShellCalls?.runId === expectedState.pendingShellCall.runId &&
           selected.entry.pendingShellCalls.calls.some(
             (call) => call.key === expectedState.pendingShellCall.key,
           )
-        : selected.entry.abortedLastRun === expectedState.abortedLastRun &&
+        : (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
           (expectedState.pendingFinalDelivery === undefined ||
             isDeepStrictEqual(
               selected.entry.pendingFinalDelivery,

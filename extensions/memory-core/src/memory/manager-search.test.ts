@@ -52,6 +52,51 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
+itWithTrigramFts(
+  "keeps notes with short CJK words when a longer word fills the candidates",
+  async () => {
+    const { db } = createMemorySearchDb({ ftsTokenizer: "trigram" });
+    try {
+      const fixtures: Array<[id: string, text: string]> = [
+        ["zh-worms", "客户话啲蛋有虫，已經安排退款。"],
+        ["en-worms", "Customer found worms in the eggs, refund arranged."],
+        ...Array.from({ length: 8 }, (_, index): [string, string] => [
+          `other-${index}`,
+          `The supplier confirmed delivery ${index} for the morning route.`,
+        ]),
+      ];
+      for (const [id, text] of fixtures) {
+        insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+      }
+      const search = async (query: string, limit: number) => {
+        const options = {
+          query,
+          ftsTokenizer: "trigram" as const,
+          limit,
+          snippetMaxChars: 200,
+          sourceFilter: { sql: "", params: [] },
+        };
+        const { body } = await searchKeywordWithFallback({
+          db,
+          body: { ...options, ftsTable: "memory_index_chunks_fts", boostFallbackRanking: true },
+          path: { ...options, pathFtsTable: "memory_index_paths_fts" },
+        });
+        expect(body.error).toBeUndefined();
+        expect(body.rows.length).toBeLessThanOrEqual(limit);
+        return body.rows.toSorted((left, right) => right.score - left.score).map((hit) => hit.id);
+      };
+
+      for (const limit of [20, 4]) {
+        expect((await search("有虫 退款 supplier", limit))[0]).toBe("zh-worms");
+        expect((await search("worms refund supplier", limit))[0]).toBe("en-worms");
+      }
+      expect(await search("有虫 退款", 4)).toEqual(["zh-worms"]);
+    } finally {
+      db.close();
+    }
+  },
+);
+
 itWithTrigramFts("applies fallback lexical boosts without exceeding bounded scores", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const rows = [
