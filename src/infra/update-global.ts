@@ -803,7 +803,7 @@ function resolveBunGlobalInstallSpec(spec: string): string {
   return `${PRIMARY_PACKAGE_NAME}@${target}`;
 }
 
-async function resolveGlobalRoot(
+export async function resolveGlobalRoot(
   resolved: ResolvedGlobalInstallCommand,
   runCommand: CommandRunner,
   timeoutMs: number,

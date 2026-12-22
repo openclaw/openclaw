@@ -5,6 +5,7 @@ import {
 } from "../../agents/agent-runtime-id.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import {
   prepareProvisionalModelProfile,
@@ -27,7 +28,9 @@ import {
   isManifestPluginAvailableForControlPlane,
   loadManifestMetadataSnapshot,
 } from "../../plugins/manifest-contract-eligibility.js";
+import { resolveActiveFallbackModel } from "../../status/fallback-notice-state.js";
 import { resolveModelRuntimeDirective } from "./directive-handling.model-runtime.js";
+import type { HandleDirectiveOnlyParams } from "./directive-handling.params.js";
 
 export function normalizeRuntimeChoiceId(runtime: string | undefined): string {
   const normalized = normalizeLowercaseStringOrEmpty(runtime);
@@ -46,20 +49,36 @@ export function resolveRuntimeNormalization(cfg: OpenClawConfig): RuntimeModelNo
   };
 }
 
-export function findSelectedCatalogEntry(params: {
-  catalog?: readonly ModelCatalogEntry[];
-  provider: string;
-  model: string;
-}): ModelCatalogEntry | undefined {
-  const normalizedProvider = normalizeProviderId(params.provider);
-  // Selection already resolved the provider. A repeated prefix can be
-  // literal, so a partial refresh must not substitute a different model.
-  const modelId = params.model.trim();
-  return params.catalog?.find(
-    (entry) =>
-      normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
-  );
+export async function resolveFallbackThinkingPolicy(
+  params: Parameters<typeof resolveActiveFallbackModel>[0] & {
+    agentId: string;
+    sessionKey?: string;
+    sessionEntry?: SessionEntry;
+    catalog?: ModelCatalogEntry[];
+    resolveThinkingCatalog?: HandleDirectiveOnlyParams["resolveThinkingCatalog"];
+  },
+) {
+  const fallback = resolveActiveFallbackModel({ ...params, entry: params.sessionEntry });
+  if (!fallback) {
+    return undefined;
+  }
+  const loaded = await params.resolveThinkingCatalog?.(fallback);
+  const catalog = loaded?.length ? [...loaded, ...(params.catalog ?? [])] : params.catalog;
+  const row = findSelectedCatalogEntry({ ...fallback, catalog });
+  const agentRuntime = resolveEffectiveAgentRuntime({
+    cfg: params.config,
+    provider: fallback.provider,
+    modelId: fallback.model,
+    modelApi: row?.api,
+    modelBaseUrl: row?.baseUrl,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.sessionEntry,
+  });
+  return { ...fallback, catalog, agentRuntime, row };
 }
+
+export { findSelectedCatalogEntry };
 
 // Directive queries can run before turn preparation. Project a named default
 // against the selected row without choosing a profile for a pinned harness.

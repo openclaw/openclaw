@@ -14,6 +14,15 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.17" href="/releases/2026.12.17">
+    Patch fixes for interrupted chats, message delivery, updates and model settings.
+  </Card>
+  <Card title="v2026.12.16" href="/releases/2026.12.16">
+    Fixes for missing replies, interrupted automations, and unexpected model changes, plus Google transcription for calls.
+  </Card>
+  <Card title="v2026.12.15" href="/releases/2026.12.15">
+    Steer a coding agent while it works, schedule a retry when your usage limit resets, and download local models from Settings.
+  </Card>
   <Card title="v2026.12.14" href="/releases/2026.12.14">
     Fixes for chats that stall, missing attachments, unexpected model switches, and Gateway restarts.
   </Card>

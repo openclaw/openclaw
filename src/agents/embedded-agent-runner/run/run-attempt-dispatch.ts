@@ -24,6 +24,10 @@ import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.j
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
+import {
+  assertRequiredPlacementSandbox,
+  prepareSessionPlacementSandbox,
+} from "../../session-placement-admission.js";
 import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
 import { copyToolGrant } from "../../tool-policy-shared.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
@@ -50,6 +54,7 @@ import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.j
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
 import { buildPromptImageFailureNotice, formatPromptImageHydrationError } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { preparePlacementReplyMedia } from "./placement-reply-media.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
@@ -97,7 +102,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  params.assertModelInput?.(effectiveModel);
   const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
   delete sessionPromptState.activePrompt.afterRepetition;
@@ -183,7 +187,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const requireActiveAssertion = (signal?: AbortSignal) => {
     const assertion = runAdmission.resolveAdmittedRunActiveAssertion(admittedRunContext, signal);
     if (!assertion) {
-      throw new Error("embedded attempt reached dispatch without an active admitted run");
+      throw runAdmission.createInactiveAdmittedRunError(
+        admittedRunContext,
+        "embedded attempt reached dispatch without an active admitted run",
+      );
     }
     return assertion;
   };
@@ -285,6 +292,17 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         workspaceDir,
       })
     : null;
+  using nativePlacement = runtime.pluginHarnessOwnsTransport
+    ? null
+    : await prepareSessionPlacementSandbox({
+        agentId: workspaceResolution.agentId,
+        config: params.config,
+        sessionId,
+        sessionKey: resolvedSessionKey,
+        workspaceDir,
+        nativeTools: true,
+      });
+  assertRequiredPlacementSandbox(sessionId, Boolean(nativePlacement?.sandbox));
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
   const continuationRetryCount = createAttemptContinuationRetryCount(
@@ -426,7 +444,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
     ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
@@ -451,6 +468,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     startedAtMs: runInput.startedAtMs,
     contextEngineAgentId: runInput.contextEngineAgentId,
     ...(runtime.pluginHarnessOwnsTransport ? { sandbox: pluginSandbox } : {}),
+    ...(nativePlacement?.sandbox ? { nativePlacementSandbox: nativePlacement.sandbox } : {}),
     operation: "attempt",
     sessionId,
     sessionKey: resolvedSessionKey,
@@ -473,13 +491,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: memoryScribe
-      ? {
-          ...params.toolBindings,
-          knowledge_memory_import_progress: memoryScribe.observe,
-          knowledge_memory_import_report: memoryScribe.formatReport,
-        }
-      : params.toolBindings,
+    toolBindings: params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -566,6 +578,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessId: runtime.agentHarness.id,
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
+    modelFallbacksOverride: params.modelFallbacksOverride,
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
@@ -695,6 +708,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.oneShotCliRun,
     disableMessageTool: params.disableMessageTool,
+    progressCardVisibleInChat: params.progressCardVisibleInChat,
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
     codeModeOverride: params.codeModeOverride,
@@ -768,6 +782,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     rawAttempt = await withPreparedEmbeddedGatewayTools(attemptParams, () => {
       assertActiveRun();
       placement?.assertCurrent();
+      nativePlacement?.assertCurrent();
       return runEmbeddedAttemptWithBackend(attemptParams, nativeSessionRuntime, params.media);
     });
   } finally {
@@ -819,6 +834,17 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   if (pluginWorkspace?.sandboxRuntime) {
     rawAttempt.sandboxRuntime = pluginWorkspace.sandboxRuntime;
   }
+  await preparePlacementReplyMedia({
+    attempt: attemptParams,
+    config: params.config,
+    result: rawAttempt,
+    sandbox: nativePlacement?.sandbox,
+    assertCurrent: () => {
+      assertActiveRun();
+      nativePlacement?.assertCurrent();
+    },
+    signal: params.abortSignal ?? new AbortController().signal,
+  });
   continuationRetryCount.applyTo(rawAttempt);
   return {
     dispatchedAttempt: { rawAttempt, preparedAttempt: attemptParams },

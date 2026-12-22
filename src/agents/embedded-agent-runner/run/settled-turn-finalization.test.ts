@@ -5,6 +5,7 @@ import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import * as modelsConfig from "../../models-config-state.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../reply-completion.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createUncheckedFileChanges } from "../../unchecked-file-changes.js";
 import type { NormalizedUsage } from "../../usage.js";
@@ -13,7 +14,6 @@ import {
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
-import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "./lane-runtime.js";
 import { buildTraceToolSummary } from "./run-attempt-result.js";
 import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";

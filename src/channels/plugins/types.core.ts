@@ -531,6 +531,7 @@ export type ChannelMessagingAdapter = {
     accountId?: string | null;
     target: string;
     deliveryPurpose?: "heartbeat-owner";
+    requireExactSession?: boolean;
     currentSessionKey?: string;
     resolvedTarget?: {
       to: string;

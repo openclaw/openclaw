@@ -21,7 +21,7 @@ scenario:
     - The source turn settles with a durably recorded successful message-tool result.
   docsRefs:
     - docs/channels/groups.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - extensions/qa-channel/src/outbound.ts

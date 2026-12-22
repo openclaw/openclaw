@@ -186,6 +186,7 @@ suite.define(() => {
           ...startupResponses(sessionKey),
           "sessions.describe": { session },
           "chat.history": {
+            sessionId: `session:${sessionKey}`,
             messages: [],
             sessionInfo: { ...session, hasActiveRun: false, status: "done" },
           },
@@ -360,7 +361,12 @@ suite.define(() => {
             text: "Initial turn finished.",
           });
           const follower = await gateway.waitForRequest("chat.send", { after: 1 });
-          expect(follower.params).toMatchObject({ sessionKey, message: "later ordinary turn" });
+          expect(follower.params).toMatchObject({
+            sessionKey,
+            sessionId: `session:${sessionKey}`,
+            expectedSessionId: `session:${sessionKey}`,
+            message: "later ordinary turn",
+          });
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else {
           expect(await gateway.getRequests("chat.send")).toHaveLength(1);

@@ -676,6 +676,25 @@ describe("renderModelProviders", () => {
     expect(text(later)).toContain(t("modelProviders.catalog.title"));
     const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
     expect(text(openaiRow ?? null)).toContain("Connected");
+
+    const other = { profileId: "openai:other", type: "api_key", status: "static" } as const;
+    const showAccounts = (kind: "missing" | "api-key", status: "missing" | "static") => {
+      const provider = card({
+        auth: { kind },
+        profiles: [other, { ...other, profileId: "openai:key", status }],
+        catalogStatus: "auth-rejected",
+      });
+      mount(props({ catalogProviders: [openai], cards: [provider] }), container);
+    };
+    const summary = () =>
+      text(container.querySelector('[data-models-catalog-provider="openai"] p'));
+    showAccounts("missing", "missing");
+    expect(summary()).not.toContain("Connected");
+    expect(text(container.querySelector('[data-provider-id="openai"]'))).toContain("Test access");
+    showAccounts("api-key", "missing");
+    expect(summary()).toContain("Connected");
+    showAccounts("missing", "static");
+    expect(summary()).toContain("Connected");
   });
 
   it.each([true])(

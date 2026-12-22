@@ -7,7 +7,6 @@ import type {
   SqliteWalCheckpointSnapshot,
   SqliteWalHealth,
 } from "../../infra/sqlite-wal-checkpoint.js";
-import type { SqliteWalReclamationResult } from "../../infra/sqlite-wal-reclamation.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import {
   measureSessionPhysicalDiskUsage,
@@ -15,7 +14,10 @@ import {
   type SessionPhysicalDiskUsage,
 } from "./disk-budget.js";
 import type { SqliteSessionArchivePruningDiagnostics } from "./session-accessor.sqlite-contract.js";
-import { withSqliteSessionPageReclamation } from "./session-accessor.sqlite-page-reclamation.js";
+import {
+  type SqliteSessionPageReclaimer,
+  withSqliteSessionPageReclamation,
+} from "./session-accessor.sqlite-page-reclamation.js";
 import {
   observeSessionArchivePruning,
   timeArchivePruningAsync,
@@ -26,7 +28,7 @@ import type { SessionHistoryCheckpointGate } from "./session-history-budget-stat
 const CHECKPOINT_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
 
 type PageReclamation = {
-  reclaimPages?: (maxPages?: number) => Promise<SqliteWalReclamationResult>;
+  reclaimPages?: SqliteSessionPageReclaimer;
   onCheckpointIncomplete?: (checkpoint: SqliteWalCheckpointSnapshot | undefined) => void;
   assertCurrent?: () => void;
   checkpointGate?: SessionHistoryCheckpointGate;
@@ -90,7 +92,7 @@ export async function reclaimSqliteFreePages(
     if (pass > 0 && deadline !== undefined && performance.now() >= deadline) {
       break;
     }
-    const result = await reclaimPages(remaining);
+    const result = await reclaimPages(remaining, deadline);
     if (result.vacuumPasses > 0) {
       gate.afterNs = result.checkpoint?.observedAtNs ?? process.hrtime.bigint();
     }

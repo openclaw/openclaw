@@ -19,9 +19,11 @@ export type ChatModelPickerOption = {
   unavailableReason?: ModelCatalogEntry["unavailableReason"];
   unavailableUntil?: number;
   isDefault: boolean;
+  resetsHiddenModel?: boolean;
   label: string;
   provider: string;
   recommended?: boolean;
+  supportsAudio?: boolean;
   supportsTools?: boolean;
   value: string;
 };

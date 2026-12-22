@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
@@ -36,9 +36,7 @@ function createReferenceState(
 }
 
 function missingFileError() {
-  return new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: "session file not found",
+  return gatewayRequestError("INVALID_REQUEST", "session file not found", {
     details: { type: "session_file_not_found" },
   });
 }
@@ -249,9 +247,7 @@ describe("session workspace file reference resolution", () => {
     const nestedPath = "labs/output/REPORT.md";
     const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
       if (path === `/workspace/${nestedPath}`) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "session file too large",
+        throw gatewayRequestError("INVALID_REQUEST", "session file too large", {
           details: { type: "session_file_too_large", size: 4096 },
         });
       }
@@ -297,9 +293,7 @@ describe("session workspace file reference resolution", () => {
             };
           }
           if (path === requestPath) {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "session file is too large to preview",
+            throw gatewayRequestError("INVALID_REQUEST", "session file is too large to preview", {
               details: {
                 type: "session_file_too_large",
                 path: "docs/run.log",

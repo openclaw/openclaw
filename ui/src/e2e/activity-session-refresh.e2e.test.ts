@@ -125,7 +125,7 @@ suite.define(() => {
         const historyReads = async () =>
           (await gateway.getRequests("sessions.list", { includePeople: true })).length;
         await expectText(note.getByRole("alert")).toBe("Running sessions unavailable");
-        expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
+        expect(await page.locator(".activity-feed__empty").count()).toBe(0);
         expect(await page.locator(".activity-feed__feedback [role='alert']").count()).toBe(0);
         await captureUiProof(suite, page, "running-unavailable", "failed.png");
 
@@ -171,7 +171,9 @@ suite.define(() => {
         await expect.poll(runningReads).toBe(before + 1);
         await expectCount(row).toBe(0);
         await expectCount(note).toBe(0);
-        await expectCount(page.getByText("No sessions match these filters.")).toBe(1);
+        await expectText(page.locator(".activity-feed__empty")).toBe(
+          "No sessions in the last 7 days. Choose a longer period to see older sessions.",
+        );
         expect(await historyReads()).toBe(afterRefresh);
       },
     );
@@ -229,7 +231,7 @@ suite.define(() => {
         await expectCount(row).toBe(1);
         await expectText(groups.first().locator("h3")).toBe("Running");
         expect(await page.locator(".activity-feed__loading[aria-busy='true']").count()).toBe(1);
-        expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
+        expect(await page.locator(".activity-feed__empty").count()).toBe(0);
         await captureUiProof(suite, page, "running-first", "recent-pending.png");
 
         state.history.open({ __mockError: { code: "UNAVAILABLE", message: "Request timed out" } });
@@ -237,7 +239,7 @@ suite.define(() => {
         await expectCount(feedback.getByRole("alert")).toBe(1);
         await expectCount(page.locator(".activity-feed__loading")).toBe(0);
         expect(await row.count()).toBe(1);
-        expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
+        expect(await page.locator(".activity-feed__empty").count()).toBe(0);
         await captureUiProof(suite, page, "running-first", "recent-failed.png");
 
         state.history = gate();

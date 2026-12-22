@@ -22,6 +22,7 @@ import { readSessionTranscriptBoundedActiveContextCore } from "./session-accesso
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptModelContext,
+  validateSessionTranscriptContextVersion,
 } from "./session-accessor.sqlite-model-context.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import {
@@ -456,4 +457,82 @@ it("reuses fixed prepared SQL across varying model-context batch sizes and tool-
     } finally {
       sql.restore();
     }
+  }));
+
+it("validates linear active suffix appends without scanning the full transcript history", () =>
+  withOpenClawTestState({ label: "fast-prefix-context-validation" }, async (state) => {
+    const scope = await seedScope(state, "fast-prefix-session");
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      {
+        type: "message",
+        id: "m1",
+        parentId: null,
+        message: { role: "user", content: "first", timestamp: 1 },
+      },
+      {
+        type: "message",
+        id: "m2",
+        parentId: "m1",
+        message: makeAgentAssistantMessage({
+          content: [{ type: "text", text: "second" }],
+          timestamp: 2,
+        }),
+      },
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+
+    const beforeAppend = readSessionTranscriptModelContext(scope).version;
+    await appendTranscriptMessage(scope, {
+      eventId: "m3",
+      parentId: "m2",
+      message: { role: "user", content: "third", timestamp: 3 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+
+    const isUnboundedTranscriptScan = (query: string) =>
+      query.includes('from "transcript_events"') &&
+      query.includes('order by "seq" asc') &&
+      !query.includes('"seq" > ?');
+
+    const linearSql = observeHostDataSql();
+    try {
+      expect(() => validateSessionTranscriptContextVersion(scope, beforeAppend)).not.toThrow();
+      expect(linearSql.queries.some(isUnboundedTranscriptScan)).toBe(false);
+    } finally {
+      linearSql.restore();
+    }
+
+    const beforeCompaction = readSessionTranscriptModelContext(scope).version;
+    await appendTranscriptEvent(scope, {
+      type: "compaction",
+      id: "c1",
+      parentId: "m3",
+      firstKeptEntryId: "m3",
+      summary: "summary",
+      tokensBefore: 100,
+    });
+    await waitForSessionTranscriptProjection(scope);
+
+    const compactionSql = observeHostDataSql();
+    try {
+      expect(() => validateSessionTranscriptContextVersion(scope, beforeCompaction)).toThrow(
+        /Session transcript changed/u,
+      );
+      expect(compactionSql.queries.some(isUnboundedTranscriptScan)).toBe(false);
+    } finally {
+      compactionSql.restore();
+    }
+
+    const beforeBranch = readSessionTranscriptModelContext(scope).version;
+    await appendTranscriptMessage(scope, {
+      eventId: "m4-branch",
+      parentId: "m1",
+      message: { role: "user", content: "branched", timestamp: 4 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+
+    expect(() => validateSessionTranscriptContextVersion(scope, beforeBranch)).toThrow(
+      /Session transcript changed/u,
+    );
   }));

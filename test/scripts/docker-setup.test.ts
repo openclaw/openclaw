@@ -70,6 +70,10 @@ if [[ "\${1:-}" == "run" ]]; then
 fi
 if [[ "\${1:-}" == "compose" ]]; then
   echo "compose $*" >>"$log"
+  if [[ -n "\${DOCKER_STUB_HEALTH_PROBE_STDIN_LOG:-}" &&
+    "$*" == *" exec -T openclaw-gateway node dist/docker-healthcheck.js" ]]; then
+    exec cat >"$DOCKER_STUB_HEALTH_PROBE_STDIN_LOG"
+  fi
   empty_json='{}'
   case "$*" in
     *"config get agents.defaults.sandbox.mode"*) printf '%s\n' "\${DOCKER_STUB_SANDBOX_MODE:-}"; exit 0 ;;
@@ -197,6 +201,7 @@ function runDockerSetup(
   sandbox: DockerSetupSandbox,
   overrides: Record<string, string | undefined> = {},
   args: string[] = [],
+  input?: string,
 ) {
   return spawnSync("bash", [sandbox.scriptPath, ...args], {
     cwd: sandbox.rootDir,
@@ -215,7 +220,8 @@ function runDockerSetup(
     },
     encoding: "utf8",
     maxBuffer: 4 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
+    input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
 }
 
@@ -689,6 +695,22 @@ describe("scripts/docker/setup.sh", () => {
     expect(gatewayStart).toBeGreaterThanOrEqual(0);
     expect(healthWait).toBeGreaterThan(gatewayStart);
     expect(firstRuntimeWrite).toBeGreaterThan(healthWait);
+  });
+
+  it("does not pass setup stdin to the Gateway health probe", async () => {
+    const probeStdinLog = "health-probe-stdin.log";
+    const result = runDockerSetup(
+      sandbox,
+      {
+        DOCKER_STUB_HEALTH_PROBE_STDIN_LOG: path(probeStdinLog),
+        OPENCLAW_SKIP_ONBOARDING: "1",
+      },
+      ["--offline"],
+      "probe-stdin-sentinel\n",
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(await read(probeStdinLog), "Gateway health probe read setup stdin").toBe("");
   });
 
   it("resets stale sandbox mode and overlay when sandbox is not active", async () => {

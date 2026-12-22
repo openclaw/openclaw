@@ -8,9 +8,11 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import {
   describeSessionsSendTool,
   SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
+  SESSIONS_SEND_RESULT_GUIDANCE,
 } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
+import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import {
   PlacedSessionsSendSchema,
   PLACED_SESSIONS_SEND_DESCRIPTION,
@@ -24,12 +26,18 @@ import {
   readSessionsSendTimeout,
   readSessionsSendTarget,
 } from "./sessions-send-tool.input.js";
-import { SessionsSendToolSchema, SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
+import {
+  SessionsSendToolSchema,
+  SessionsSendOutputSchema,
+  WorkerReviewSendSchema,
+} from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
+  const ownerMode =
+    opts?.agentId && getInProcessGatewayToolContext()?.startupRequiredAgentId === opts.agentId;
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
@@ -39,11 +47,17 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
-      : describeSessionsSendTool({
-          allowThreadTargets:
-            (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
-        }),
-    parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
+      : ownerMode
+        ? `Send as the owner to an existing independent worker by sessionKey or label. Use followup for a separate turn or steer for an active turn. Set timeoutSeconds above zero to wait for a reply. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        : describeSessionsSendTool({
+            allowThreadTargets:
+              (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
+          }),
+    parameters: opts?.workerPlacement
+      ? PlacedSessionsSendSchema
+      : ownerMode
+        ? WorkerReviewSendSchema
+        : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
       executeSessionsSendWithDeadline(opts, toolCallId, args, retain),

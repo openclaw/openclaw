@@ -25,7 +25,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.entry.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
-import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcript-worker.test-support.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withTimeout } from "../infra/fs-safe.js";

@@ -18,6 +18,7 @@ import { runClientCredentialOperationAsync } from "./client-credential-async.js"
 import { requestClientCredentialsFromApp } from "./client-credential-ipc.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
+  ClientCredentialBusyError,
   runClientCredentialOperation,
   type ClientCredentialOperation,
 } from "./client-credential-store.js";
@@ -235,6 +236,23 @@ it("waits for a short-lived offline owner when no app endpoint exists", async ()
     await (released ?? releaseStore(child));
   }
 });
+
+it("classifies startup preparation contention as a typed busy error", async () => {
+  const { env } = fixture();
+  const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+  await runClientCredentialOperationAsync(env, { kind: "identity.create", identity });
+  const child = await holdStore(env);
+  try {
+    const preparation = prepareStartupClientCredentials({ env });
+    await expect(preparation).rejects.toBeInstanceOf(ClientCredentialBusyError);
+    await expect(preparation).rejects.toMatchObject({
+      name: "ClientCredentialBusyError",
+      message: "Client credentials are busy; retry after the current owner finishes.",
+    });
+  } finally {
+    await releaseStore(child);
+  }
+}, 15_000);
 
 it("stores the default approval socket under an environment-only profile root", async () => {
   const home = dirs.make("cc-profile-");

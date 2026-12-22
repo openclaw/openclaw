@@ -163,6 +163,7 @@ function AttachmentTile(props: {
                 {
                   "chat-attachment-thumb--preparation": preparing(),
                   "chat-attachment-thumb--video": att().mimeType.startsWith("video/"),
+                  "chat-attachment-thumb--audio": att().mimeType.startsWith("audio/"),
                   "chat-attachment-thumb--file": !att().mimeType.startsWith("image/"),
                   "chat-attachment-thumb--error": failed(),
                 },
@@ -208,7 +209,24 @@ function AttachmentTile(props: {
                   controls={props.controls}
                 />
               ) : (
-                <CompactAttachmentFile attachment={att()} />
+                <Show
+                  when={att().mimeType.startsWith("audio/") && getChatAttachmentPreviewUrl(att())}
+                  fallback={<CompactAttachmentFile attachment={att()} />}
+                >
+                  {(source) => (
+                    <>
+                      <span class="chat-attachment-file__name" title={att().fileName}>
+                        {att().fileName || t("chat.attachments.audio")}
+                      </span>
+                      <audio
+                        controls
+                        preload="metadata"
+                        src={source()}
+                        aria-label={att().fileName || t("chat.attachments.audio")}
+                      />
+                    </>
+                  )}
+                </Show>
               )}
               <Show when={preparing() && failed()}>
                 <div class="chat-attachment-error" role="status">

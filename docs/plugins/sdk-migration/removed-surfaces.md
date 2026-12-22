@@ -8,11 +8,11 @@ title: "Removed surfaces and replacements"
 sidebarTitle: "Removed surfaces"
 ---
 
-What the July 2026 sweep removed, plus the per-API replacement mappings for removed surfaces and later-window deprecations. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
+Find the replacement for a removed or deprecated API. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
 
 ## Removed compatibility surfaces
 
-The July 2026 sweep removed the root SDK and compat barrels, the extension API bridge, expired subpath aliases, unused subpaths, and typed-public access to bundled-only modules. Private-local and production-private exports do not provide typed third-party SDK access.
+The July 2026 sweep removed the root SDK and compat barrels, the extension API bridge, expired subpath aliases, unused subpaths, and typed-public access to bundled-only modules. Upgrade affected plugins before you upgrade the host.
 
 ### Channel, config, and infrastructure compatibility facades
 
@@ -26,7 +26,7 @@ Some helpers and named types need caller changes, not only a new import path.
 
 ### Command, Discord, and Telegram account facades
 
-`command-auth`, `discord`, and `telegram-account` were removed on October 2, 2026. This breaks plugins that still import them, including older published `@openclaw/discord` packages; upgrade those plugins before the host. See the [per-surface mappings](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades).
+`command-auth`, `discord`, and `telegram-account` were removed on October 2, 2026. Older published `@openclaw/discord` packages still import them. See the [per-surface mappings](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades).
 
 ### Codex app-server extension factories
 
@@ -35,16 +35,16 @@ Some helpers and named types need caller changes, not only a new import path.
 | `api.registerCodexAppServerExtensionFactory(...)` | `api.registerAgentToolResultMiddleware(...)`                                                           |
 | `contracts.embeddedExtensionFactories`            | `contracts.agentToolResultMiddleware: ["codex"]` (middleware also supports `openclaw` and `agentsapi`) |
 
-`createCodexAppServerToolResultExtensionRunner` and its `CodexAppServer*` types stay in `agent-harness` and `agent-harness-runtime`, with no removal date, because published `@openclaw/codex@2026.10.4` still calls it. Omitting factories returns tool output unchanged.
+`createCodexAppServerToolResultExtensionRunner` and its `CodexAppServer*` types stay in `agent-harness` and `agent-harness-runtime`, with no removal date.
 
 ### Heartbeat executor and wake helpers
 
-Periodic heartbeat monitoring runs as ordinary Automations jobs. These surfaces were removed on October 3 and 12, 2026, with no compatibility window. Upgrade affected plugins before the host.
+Periodic heartbeat monitoring runs as ordinary Automations jobs. These surfaces were removed on October 3 and 12, 2026.
 
 | Removed surface                                                                                                                                                                    | Replacement                                                                                                                                                                                               |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `api.runtime.system.requestHeartbeat`, `requestHeartbeatNow`, and `runHeartbeatOnce`                                                                                               | For immediate work, use `captureSessionEventTarget` and `enqueueSessionEvent` on the same runtime namespace. For periodic work, create an ordinary automation job.                                        |
-| `openclaw/plugin-sdk/heartbeat-runtime`                                                                                                                                            | No replacement subpath. Use the runtime session-event methods for waking work; use `system-event-runtime` for passive event inspection and consumption. This subpath was private-local after July 2026.   |
+| `openclaw/plugin-sdk/heartbeat-runtime`                                                                                                                                            | No replacement subpath. Use the runtime session-event methods for waking work; use `system-event-runtime` for passive event inspection and consumption.                                                   |
 | `reply-runtime`: `HEARTBEAT_PROMPT`, `DEFAULT_HEARTBEAT_ACK_MAX_CHARS`, `resolveHeartbeatPromptCore`, `stripHeartbeatToken`, `resolveHeartbeatReplyPayload`, and `HEARTBEAT_TOKEN` | Remove executor-specific prompt and acknowledgment handling. Ordinary jobs use their own prompt, delivery policy, and terminal reply. `SILENT_REPLY_TOKEN` and ordinary silence parsing remain supported. |
 | `agent-harness-runtime`: `HeartbeatToolResponse`, `HEARTBEAT_RESPONSE_TOOL_NAME`, and `normalizeHeartbeatToolResponse`                                                             | Remove the `heartbeat_respond` tool and fallback. Publish the ordinary terminal reply through the harness completion contract.                                                                            |
 | Private `provider-model-shared`: `GPT5_HEARTBEAT_PROMPT_OVERLAY` and `GPT5_FRIENDLY_PROMPT_OVERLAY`                                                                                | Remove heartbeat overlays. `GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY` remains available to its existing consumers.                                                                                               |
@@ -56,11 +56,11 @@ removed. Use ordinary admitted turns and automation configuration instead.
 
 For async plugin work, capture the destination before awaiting, then pass the opaque target to `enqueueSessionEvent`. Check the receipt's `accepted` before committing bookkeeping and `settled` before reporting completion. Use passive `enqueueSystemEvent` when no immediate turn is wanted. See [runtime session events](/plugins/sdk-runtime/state-and-system#api-runtime-system).
 
-Doctor keeps the legacy config and task migration, including its once-only delivery notice. Historical transcript recognition, public hook trigger values, and v4 compatibility RPCs and events also stay. See [Heartbeat migration](/gateway/heartbeat).
+Doctor still migrates legacy heartbeat config and tasks. See [Heartbeat migration](/gateway/heartbeat).
 
 ### Hosted media, global transforms, and executor controllers
 
-Removed on October 19, 2026, with no deprecation window:
+Removed on October 19, 2026:
 
 | Removed method                             | Migration                                                                                                                                  |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -72,26 +72,18 @@ Removed on October 19, 2026, with no deprecation window:
 
 ### Retroactively recorded shipped exports
 
-These exports shipped in `v2026.9.8` and were removed without a compatibility window. `removeAfter` is the UTC day before the removal landed, not an offered window.
+These exports shipped in `v2026.9.8`. The `provider-auth` Copilot exports were removed on 2026-10-02 and the rest on 2026-10-05.
 
-| Removed export (`openclaw/plugin-sdk/` prefix)                 | Landed (UTC) | `removeAfter` | Replacement                                                                                           |
-| -------------------------------------------------------------- | ------------ | ------------- | ----------------------------------------------------------------------------------------------------- |
-| `allow-from.mapBasicAllowlistResolutionEntries`                | 2026-10-05   | 2026-10-04    | None; project `BasicAllowlistResolutionEntry` fields in the consuming plugin.                         |
-| `computer-use.compileComputerUseValidator`                     | 2026-10-05   | 2026-10-04    | `Compile(schema).Check` from `typebox/compile`, using the exported Computer Use schemas.              |
-| `extension-shared.runStoppablePassiveMonitor`                  | 2026-10-05   | 2026-10-04    | `channel-outbound.runPassiveAccountLifecycle` with `stop: (monitor) => monitor.stop()`.               |
-| `gateway-runtime.resolveAdvertisedLanHost`                     | 2026-10-05   | 2026-10-04    | None; advertised LAN host discovery is host-owned.                                                    |
-| `json-store.readJsonFileWithFallback`                          | 2026-10-05   | 2026-10-04    | None; own JSON artifact parsing, fallback, and file-existence handling in the plugin.                 |
-| `provider-auth.normalizeSecretInputModeInput`                  | 2026-10-05   | 2026-10-04    | None; validate plugin-owned input as the exported `SecretInputMode` values `plaintext` or `ref`.      |
-| `persistent-dedupe.PersistentDedupeLegacyJsonMigrationOptions` | 2026-10-05   | 2026-10-04    | None; the legacy JSON migration was retired.                                                          |
-| `persistent-dedupe.PersistentDedupeLegacyJsonMigrationResult`  | 2026-10-05   | 2026-10-04    | None; the legacy JSON migration was retired.                                                          |
-| `persistent-dedupe.listPersistentDedupeLegacyJsonFileEntries`  | 2026-10-05   | 2026-10-04    | None; the legacy JSON migration was retired.                                                          |
-| `persistent-dedupe.migratePersistentDedupeLegacyJsonFile`      | 2026-10-05   | 2026-10-04    | None; the legacy JSON migration was retired. Runtime dedupe continues through the SQLite-backed APIs. |
-| `provider-auth.CachedCopilotToken`                             | 2026-10-02   | 2026-10-01    | Provider-local GitHub Copilot auth APIs; none in the public SDK.                                      |
-| `provider-auth.DEFAULT_COPILOT_API_BASE_URL`                   | 2026-10-02   | 2026-10-01    | Provider-local GitHub Copilot auth APIs; none in the public SDK.                                      |
-| `provider-auth.deriveCopilotApiBaseUrlFromToken`               | 2026-10-02   | 2026-10-01    | Provider-local GitHub Copilot auth APIs; none in the public SDK.                                      |
-| `provider-auth.resolveCopilotApiToken`                         | 2026-10-02   | 2026-10-01    | Provider-local GitHub Copilot auth APIs; none in the public SDK.                                      |
-
-Third-party plugins must own Copilot token exchange and caching.
+| Removed export (`openclaw/plugin-sdk/` prefix)                                                                                                                                                       | Replacement                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `allow-from.mapBasicAllowlistResolutionEntries`                                                                                                                                                      | None; read `BasicAllowlistResolutionEntry` fields in your plugin.                        |
+| `computer-use.compileComputerUseValidator`                                                                                                                                                           | `Compile(schema).Check` from `typebox/compile`, using the exported Computer Use schemas. |
+| `extension-shared.runStoppablePassiveMonitor`                                                                                                                                                        | `channel-outbound.runPassiveAccountLifecycle` with `stop: (monitor) => monitor.stop()`.  |
+| `gateway-runtime.resolveAdvertisedLanHost`                                                                                                                                                           | None.                                                                                    |
+| `json-store.readJsonFileWithFallback`                                                                                                                                                                | None; handle JSON parsing, fallback, and missing files in your plugin.                   |
+| `provider-auth.normalizeSecretInputModeInput`                                                                                                                                                        | None; validate input as the exported `SecretInputMode` values `plaintext` or `ref`.      |
+| `persistent-dedupe`: `PersistentDedupeLegacyJsonMigrationOptions`, `PersistentDedupeLegacyJsonMigrationResult`, `listPersistentDedupeLegacyJsonFileEntries`, `migratePersistentDedupeLegacyJsonFile` | None; the legacy JSON migration was retired. Runtime dedupe APIs still work.             |
+| `provider-auth`: `CachedCopilotToken`, `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`, `resolveCopilotApiToken`                                                                  | None in the public SDK. Your plugin must do its own Copilot token exchange and caching.  |
 
 ### Reply silence parsing
 
@@ -104,11 +96,11 @@ Delivery plugins must forward prepared text without reclassifying it: a literal 
 
 ### Tool argument redaction
 
-`sanitizeToolArgs` was removed from `openclaw/plugin-sdk/agent-harness-runtime` on October 11, 2026, with automatic tool argument and result masking. Remove the import and pass arguments unchanged; there is no replacement. Logging and diagnostic redaction helpers remain.
+`sanitizeToolArgs` was removed from `openclaw/plugin-sdk/agent-harness-runtime`, together with automatic masking of tool arguments and results. Remove the import and pass arguments unchanged. Logging and diagnostic redaction helpers remain.
 
 ### Gateway tool call connection options
 
-`callGatewayTool` and `listNodes` in `openclaw/plugin-sdk/agent-harness-runtime` accept only `timeoutMs`; `gatewayUrl` and `gatewayToken` were removed. Calls use the hosting Gateway for an admitted run, otherwise `gateway.mode`, `gateway.remote.*`, and the Gateway environment variables. JavaScript callers that still pass the fields are ignored; TypeScript object literals get a type error. To reach another Gateway, configure `gateway.remote.url` and its credentials.
+`callGatewayTool` and `listNodes` in `openclaw/plugin-sdk/agent-harness-runtime` accept only `timeoutMs`. `gatewayUrl` and `gatewayToken` were removed and are ignored. To reach another Gateway, configure `gateway.remote.url` and its credentials.
 
 ### Process-global API-provider publication
 
@@ -133,27 +125,25 @@ api.on("gateway_stop", async (event, ctx) => {
 
 ### Skill Workshop proposal hooks
 
-The `skill_proposal_evaluate` and `skill_proposal_changed` hooks were removed with Skill Workshop proposals; Workshop applies each change immediately and keeps a restorable version. The hook runner methods `runSkillProposalEvaluate` and `runSkillProposalChanged` were removed, and `openclaw/plugin-sdk/plugin-entry` no longer exports
+The `skill_proposal_evaluate` and `skill_proposal_changed` hooks, their `runSkillProposal*` hook runner methods, and their event and result types were removed. Skill Workshop applies each change immediately. A handler for a removed hook never runs and logs an `unknown typed hook` warning.
+
+`openclaw/plugin-sdk/plugin-entry` no longer exports
 `PluginHookSkillProposalEvaluateEvent`, `PluginHookSkillProposalEvaluateResult`,
 `PluginHookSkillProposalEvaluationOutcome`, `PluginHookSkillProposalChangedEvent`,
 `PluginHookSkillProposalKind`, `PluginHookSkillEvaluationFinding`,
-`PluginHookSkillBundleFile`, or `PluginHookSkillBundleSnapshot`. The optional
-`proposal` field on `PluginHookSkillChangedEvent` was removed too.
+`PluginHookSkillBundleFile`, or `PluginHookSkillBundleSnapshot`.
+`PluginHookSkillChangedEvent` has no `proposal` field.
 
-To observe committed Workshop skill writes, register `skill_changed` and filter
-on `source: "workshop"`. There is no replacement for pre-apply evaluation.
-Registering a removed hook name logs an `unknown typed hook` warning and the
-handler never runs.
+To observe Workshop skill writes, register `skill_changed` and filter on
+`source: "workshop"`. There is no replacement for evaluation before a change.
 
 ### Private testing barrel
 
-`openclaw/plugin-sdk/testing` (repo-local, never shipped) was removed. Repository tests use focused subpaths such as `plugin-sdk/plugin-test-runtime`,
-`plugin-sdk/channel-test-helpers`,
-`plugin-sdk/test-env`, and `plugin-sdk/test-fixtures`.
+`openclaw/plugin-sdk/testing` was removed. Repository tests use focused subpaths such as `plugin-sdk/plugin-test-runtime`, `plugin-sdk/channel-test-helpers`, `plugin-sdk/test-env`, and `plugin-sdk/test-fixtures`.
 
 ### Credential prompt builder
 
-`buildCredentialSafetyPrompt` from `openclaw/plugin-sdk/agent-harness-runtime` is not deprecated. Pass `{ controlToolsAvailable }`, set from whether the `openclaw` and `gateway` tools are callable. The legacy string argument (deprecated 2026-09-09) is still accepted but ignored, so the helper returns only the private login-code handoff line. It stays supported past its 2026-11-30 review date until a published-plugin sweep finds no caller.
+`buildCredentialSafetyPrompt` from `openclaw/plugin-sdk/agent-harness-runtime` takes `{ controlToolsAvailable }`: whether the `openclaw` and `gateway` tools are callable. The legacy string argument (deprecated 2026-09-09) is accepted but ignored, so the helper then returns only the private login-code handoff line.
 
 ### Agent-core compaction summarizer
 
@@ -168,7 +158,7 @@ Compact through the Gateway `sessions.compact` method, or own compaction in a co
 
 ### Compaction providers
 
-`api.registerCompactionProvider(...)` was removed with the `agents.defaults.compaction.provider` setting. A plugin that still calls it fails registration with `api.registerCompactionProvider is not a function`, and none of its tools, hooks, or engines register. To own compaction, register a context engine with `api.registerContextEngine(...)`: OpenClaw calls its `compact()` for `/compact`, `sessions.compact`, and overflow recovery, and skips its own checkpoint when the engine sets `ownsCompaction`.
+`api.registerCompactionProvider(...)` was removed with the `agents.defaults.compaction.provider` setting. A plugin that still calls it fails to register with `api.registerCompactionProvider is not a function`. To own compaction, register a context engine with `api.registerContextEngine(...)`. OpenClaw calls its `compact()` for `/compact`, `sessions.compact`, and overflow recovery, and skips its own checkpoint when the engine sets `ownsCompaction`.
 
 `openclaw doctor --fix` deletes `compaction.provider` from existing configs. A
 `compaction.provider: "lossless-claw"` setting moves to the context-engine slot.
@@ -199,12 +189,8 @@ Mappings for removed surfaces and active deprecations. A mapping does not mean t
     `openclaw/plugin-sdk/channel-inbound` or
     `openclaw/plugin-sdk/channel-mention-gating`.
 
-    **New**: `resolveInboundMentionDecision({ facts, policy })` - one decision
-    object instead of two split call shapes.
-
-    Adopted across Discord, iMessage, Matrix, MS Teams, QQBot, Signal,
-    Telegram, WhatsApp, and Zalo. Slack's own `app_mention` event model does
-    not use this helper.
+    **New**: `resolveInboundMentionDecision({ facts, policy })`, which returns
+    one decision object.
 
   </Accordion>
 
@@ -214,10 +200,8 @@ Mappings for removed surfaces and active deprecations. A mapping does not mean t
     objects.
 
     The native message schema helpers in `openclaw/plugin-sdk/channel-actions`
-    were removed alongside raw "actions" channel exports. Expose capabilities
-    through the semantic `presentation` surface instead - channel plugins
-    declare what they render (cards, buttons, selects) rather than which raw
-    action names they accept.
+    were also removed. Declare what your channel renders (cards, buttons,
+    selects) through the semantic `presentation` surface instead.
 
   </Accordion>
 
@@ -229,14 +213,13 @@ Mappings for removed surfaces and active deprecations. A mapping does not mean t
   </Accordion>
 
   <Accordion title="Plaintext channel envelopes -> BodyForAgent">
-    **Old**: `api.runtime.channel.reply.formatInboundEnvelope(...)` (and the
-    `channelEnvelope` field on inbound message objects) to build a flat
-    plaintext prompt envelope from inbound channel messages.
+    **Old**: `api.runtime.channel.reply.formatInboundEnvelope(...)` and the
+    `channelEnvelope` field on inbound message objects.
 
     **New**: `BodyForAgent` plus structured user-context blocks. Attach routing metadata (thread, topic, reply-to, reactions) as typed fields. `formatAgentEnvelope(...)` stays supported for synthesized assistant-facing envelopes.
 
-    Affected areas: `inbound_claim`, `message_received`, and any custom
-    channel plugin that post-processed the old envelope text.
+    This affects `inbound_claim`, `message_received`, and any channel plugin that
+    parsed the old envelope text.
 
   </Accordion>
 
@@ -372,35 +355,33 @@ Mappings for removed surfaces and active deprecations. A mapping does not mean t
     | Memory sync inputs such as `sessionFiles` | Identity-backed transcript/session sources provided by the host; do not crawl active JSONL files for live sessions. |
     | Runtime options named `transcriptPath` or `sessionFile` for active sessions | `sessionTarget`/runtime target objects that carry storage-neutral session identity. |
 
-    JSONL transcript files stay valid for import, archive, export, and support, not as the runtime contract.
+    JSONL transcript files stay valid for import, archive, export, and support.
 
-    `@openclaw/codex` and `@openclaw/feishu` from `v2026.7.1-beta.5` import the retired bridge and are not supported. Upgrade affected plugins to versions that use the replacements before upgrading OpenClaw.
+    `@openclaw/codex` and `@openclaw/feishu` from `v2026.7.1-beta.5` are not supported. Upgrade them before you upgrade OpenClaw.
 
-    `openclaw/plugin-sdk/session-store-runtime` and `resolveStorePath(...)` stay supported. Pass `agentId` explicitly to scoped row operations; resolving a path no longer records an agent selection for a later whole-store call.
+    `openclaw/plugin-sdk/session-store-runtime` and `resolveStorePath(...)` stay supported. Pass `agentId` explicitly to scoped row operations.
 
     `openclaw plugins inspect --all --runtime` reports non-bundled plugins that still reference these APIs. Use `@openclaw/plugin-inspector` `0.3.17` or newer for external package scans.
 
   </Accordion>
 
   <Accordion title="Agent harness attempt params -> V2 host-capability contract">
-    New or updated harness plugins should implement `AgentHarnessV2` and use
+    Harness plugins should implement `AgentHarnessV2` and use
     `AgentHarnessAttemptParamsV2`, `EmbeddedRunAttemptParamsV2`, or
-    `AgentHarnessSideQuestionParamsV2`. The V2 parameter types require
-    `hostCapabilities`, matching what core supplies at the selected-harness
-    boundary. Plugins that adopt V2 must declare `openclaw.compat.pluginApi: ">=2026.8.1"` (or newer) in the package manifest.
+    `AgentHarnessSideQuestionParamsV2`. These types require `hostCapabilities`.
+    Declare `openclaw.compat.pluginApi: ">=2026.8.1"` (or newer) in the package manifest.
 
-    The legacy `AgentHarness`, `AgentHarnessAttemptParams`, `EmbeddedRunAttemptParams`, and `AgentHarnessSideQuestionParams` kept the field optional through 2026-10-12 for source compatibility only; there is no capability-free runtime path. Change the imported type name and bind tool or native-action surfaces through `params.hostCapabilities`.
+    To move from `AgentHarness`, `AgentHarnessAttemptParams`, `EmbeddedRunAttemptParams`, or `AgentHarnessSideQuestionParams`, change the imported type name and bind tool or native-action surfaces through `params.hostCapabilities`.
 
   </Accordion>
 
   <Accordion title="Tasks and TaskFlow APIs removed">
-    The Tasks registry and TaskFlow orchestration APIs have been removed,
-    including `api.runtime.tasks`, `registerDetachedTaskRuntime`, and the
-    `agent-harness-task-runtime` SDK subpath. No compatibility facade remains.
-    Use native subagent launch/wait/history APIs, cron run history, and the
-    ordinary Lobster runner for their respective operations. Harness completion
-    routing uses the completion-only `agent-harness-completion` subpath.
-    Database schemas are unchanged: `task_runs`, `task_delivery_state`, and `flow_runs` remain, and cron uses only `runtime = 'cron'` rows in `task_runs`. The Codex plugin's [Doctor migration](/gateway/doctor/config-migrations#native-codex-recovery-after-tasks-removal) keeps native recovery facts. See the [versioning contract](/reference/database-schemas/versioning).
+    The Tasks registry and TaskFlow orchestration APIs were removed, including
+    `api.runtime.tasks`, `registerDetachedTaskRuntime`, and the
+    `agent-harness-task-runtime` SDK subpath. Use native subagent
+    launch/wait/history APIs, cron run history, and the ordinary Lobster runner
+    instead. Harness completion routing uses the `agent-harness-completion`
+    subpath. The Codex plugin's [Doctor migration](/gateway/doctor/config-migrations#native-codex-recovery-after-tasks-removal) keeps native recovery facts.
   </Accordion>
 
   <Accordion title="Embedded extension factories -> agent tool-result middleware">
@@ -420,7 +401,3 @@ Mappings for removed surfaces and active deprecations. A mapping does not mean t
 
   </Accordion>
 </AccordionGroup>
-
-<Note>
-Deprecations inside bundled plugins are tracked in their own `api.ts` and `runtime-api.ts` barrels and do not affect third-party contracts.
-</Note>

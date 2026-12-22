@@ -8,7 +8,7 @@
 - Spawn/session/requester-origin normalization: deterministic, runtime-free; test channel-prefix parsing. Channel descriptors: [channels](../channels/AGENTS.md).
 - Model/tool selection: [availability and selection](../plugins/AGENTS.md#availability-and-selection).
 - Moving slow integration coverage: preserve + test exact production composition in named helper.
-- Module mocks: pass the real module through or explain [mock isolation](../../contributing/help/testing/fixtures.md#module-mocks-and-export-completeness). Reset only mutated state.
+- Module mocks: pass the real module through or annotate `// mock-isolation:` (`check:test-mock-exports`); reset only mutated state.
 - Append transcript messages only through awaited `SessionManager.appendMessageAsync`; it assigns `parentId` and persists. Never write transcript rows directly.
 
 ## Client Capability Scope

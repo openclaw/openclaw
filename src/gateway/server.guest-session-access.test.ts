@@ -81,7 +81,7 @@ it("refreshes warmed activity lists on sharing commits without rebuilding the ro
         client.request("sessions.subscribe", {}, { signal }),
       ),
     );
-    await loadPublishedPreparedModelCatalog({ agentId: "main", readOnly: false });
+    await loadPublishedPreparedModelCatalog({ agentId: "main", refreshFullCatalog: "wait" });
     expect(await visible()).toEqual([true, false, false]);
     expect(await visible()).toEqual([true, false, false]);
     const warmMisses = partitionMisses();

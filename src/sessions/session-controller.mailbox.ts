@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
+import {
+  isFollowupRunAborted,
+  type FollowupRun,
+  type QueueSettings,
+} from "../auto-reply/reply/queue/types.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
@@ -24,6 +28,7 @@ import { notify } from "./session-controller.lifecycle-state.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
+  publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
 } from "./session-controller.mailbox-source.js";
@@ -39,6 +44,7 @@ import {
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
+import { rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -79,6 +85,7 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
+    personStreak: 0,
     wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
@@ -115,6 +122,26 @@ export function getExistingSessionControllerMailbox(key: string, target?: Sessio
     entry.mailbox ? [entry.mailbox] : [],
   );
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
+  const mailbox = getExistingSessionControllerMailbox(key, target);
+  return (
+    mailbox?.entries.some(
+      (input) =>
+        input.sourceAdapter?.projectSessionActive !== false &&
+        (input.phase === "claimed" ||
+          (input.phase === "waiting" && (input.task || input.ready || input.payload === "ready")) ||
+          (input.phase === "injecting" && input.payload === "ready")) &&
+        !input.retirementRequested &&
+        !input.abortSignal.aborted &&
+        !input.claim?.releaseRequested &&
+        !input.claim?.abortController.signal.aborted &&
+        (input.sourceSessionId ?? input.source?.run.sessionId ?? input.target?.incarnation) ===
+          target.incarnation &&
+        (!input.source || !isFollowupRunAborted(input.source)),
+    ) ?? false
+  );
 }
 
 export function* sessionControllerMailboxes() {
@@ -184,6 +211,7 @@ export function claimSessionControllerInput(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   const abort = () => retireSessionControllerInput(input);
   input.ready = (claim) => {
+    input.reject = undefined;
     signal?.removeEventListener("abort", abort);
     pending.resolve(claim);
   };
@@ -202,6 +230,7 @@ export function claimSessionControllerInput(
     notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
   }
   logSessionControllerSourceClaim(input, "waiting");
+  publishSessionControllerTurn(input);
   input.mailbox.wake();
   return pending.promise;
 }
@@ -517,6 +546,24 @@ export function retargetSessionControllerSource(
     previous.priority = undefined;
   }
   input.mailbox = next;
+  const previousSources = rpcSourcesByOwner.get(previous.owner);
+  if (previousSources) {
+    for (const [ref, runId] of previousSources) {
+      if (ref.input !== input) {
+        continue;
+      }
+      previousSources.delete(ref);
+      let nextSources = rpcSourcesByOwner.get(next.owner);
+      if (!nextSources) {
+        nextSources = new Map();
+        rpcSourcesByOwner.set(next.owner, nextSources);
+      }
+      nextSources.set(ref, runId);
+    }
+    if (previousSources.size === 0) {
+      rpcSourcesByOwner.delete(previous.owner);
+    }
+  }
   input.sequence = ++next.nextSequence;
   next.entries.push(input);
   if (input.policy.mode === "interrupt") {

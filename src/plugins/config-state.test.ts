@@ -431,7 +431,7 @@ describe("context engine ownership", () => {
     { id: owner, contextEngineIds: [engine, "second-engine"] },
     { id: "legacy-plugin" },
   ];
-  const engineConfig = (contextEngine = engine, policy: OpenClawConfig["plugins"] = {}) => ({
+  const engineConfig = (contextEngine: string, policy: OpenClawConfig["plugins"]) => ({
     plugins: { ...policy, slots: { contextEngine } },
   });
   const resolve = (policy: OpenClawConfig["plugins"] = {}, owners = records) =>
