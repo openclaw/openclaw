@@ -40,9 +40,9 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
+  reportReleaseCleanup,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -359,9 +359,7 @@ export async function prepareUpdate(params: {
       const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
         (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
       );
-      for (const warning of collected.warnings) {
-        createSubsystemLogger("update").warn(warning);
-      }
+      await reportReleaseCleanup(collected.warnings, params.runId, env);
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());

@@ -33,6 +33,11 @@ import {
 } from "./tui-command-rows.js";
 import { formatTuiErrorMessage } from "./tui-formatters.js";
 import {
+  toTuiChatAttachment,
+  toTuiImageSource,
+  type TuiPendingImageAttachment,
+} from "./tui-image-attachments.js";
+import {
   captureTuiSessionIncarnation,
   captureTuiSessionSelection,
   matchesTuiSessionSelection,
@@ -189,7 +194,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       ) {
         chatLog.addSystem("initial message not sent — retry it after the session is ready");
       } else {
-        await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
+        await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
       }
       tui.requestRender();
     };
@@ -555,6 +560,18 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }),
       );
     },
+    attach: async (args) => {
+      const rawPath = args.trim();
+      if (!rawPath) {
+        chatLog.addSystem("usage: /attach <image-path>");
+        return;
+      }
+      if (!context.attachImageFromPath) {
+        chatLog.addSystem("image attachments are not available in this session");
+        return;
+      }
+      await context.attachImageFromPath(rawPath);
+    },
     "browser-setup": async (args) => {
       if (!context.localCli) {
         chatLog.addSystem("browser setup: local CLI runner unavailable; message not sent");
@@ -638,7 +655,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           ["json", "Machine-readable context report"] as const,
         ].map(([value, description]) => ({ value, label: value, description }));
         const selector = createSearchableSelectList(items, 9);
-        openSelector(selector, (value) => sendMessage(`/context ${value}`), picker);
+        openSelector(
+          selector,
+          (value) => sendMessage(`/context ${value}`, opts.timeoutMs, undefined, []),
+          picker,
+        );
       } else {
         await sendCommand();
       }
@@ -655,7 +676,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           chatLog.addSystem(result.text);
           await refreshSessionInfo();
           if (result.continuationPrompt && isCurrent()) {
-            await sendMessage(result.continuationPrompt);
+            await sendMessage(result.continuationPrompt, opts.timeoutMs, undefined, []);
           }
         },
       );
@@ -851,7 +872,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
-    const sendCommand = () => sendMessage(raw, opts.timeoutMs, input);
+    const sendCommand = () =>
+      sendMessage(
+        raw,
+        opts.timeoutMs,
+        input,
+        descriptor && commandName !== "followup" ? [] : undefined,
+      );
     if (descriptor?.handler) {
       await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
     } else if (
@@ -865,7 +892,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+  const sendMessage = async (
+    text: string,
+    timeoutMs = opts.timeoutMs,
+    input?: TuiEditorSubmit,
+    explicitAttachments?: readonly TuiPendingImageAttachment[],
+  ) => {
     if (isAbortRequestText(text) && context.cancelQueuedStartupSubmit?.()) {
       tui.requestRender();
       return;
@@ -882,6 +914,14 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       await abortActive({ wholeSession: true });
       return;
     }
+    const pendingAttachments =
+      explicitAttachments !== undefined
+        ? [...explicitAttachments]
+        : isBtw
+          ? []
+          : (context.takePendingAttachments?.() ?? []);
+    const chatAttachments = pendingAttachments.map(toTuiChatAttachment);
+    const pendingImageSources = pendingAttachments.map(toTuiImageSource);
     const runId = randomUUID();
     const {
       selection: sendSelection,
@@ -902,12 +942,27 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (opts.local === true && state.activeChatRunId) {
           chatLog.reserveAssistantSlot(state.activeChatRunId);
         }
-        chatLog.addPendingUser(runId, text);
+        if (pendingImageSources.length > 0) {
+          chatLog.addPendingUser(runId, text, { images: pendingImageSources });
+        } else {
+          chatLog.addPendingUser(runId, text);
+        }
+        const pendingContent: Array<Record<string, unknown>> = [];
+        if (text) {
+          pendingContent.push({ type: "text", text });
+        }
+        for (const image of pendingAttachments) {
+          pendingContent.push({
+            type: "image",
+            data: image.content,
+            mimeType: image.mimeType,
+          });
+        }
         reduceTuiSessionProjection(state, {
           type: "sendPending",
           message: {
             role: "user",
-            content: [{ type: "text", text }],
+            content: pendingContent.length > 0 ? pendingContent : [{ type: "text", text }],
             __openclaw: { idempotencyKey: `${runId}:user` },
           },
           runId,
@@ -925,6 +980,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         ...sessionAgent(sendSelection),
         sessionId: sendSessionId,
         message: text,
+        ...(chatAttachments.length > 0 ? { attachments: chatAttachments } : {}),
         thinking: opts.thinking,
         deliver: deliverDefault,
         timeoutMs,
@@ -1054,6 +1110,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         clearPendingSubmit(state, runId);
         dropFailedSend(runId);
+        if (pendingAttachments.length > 0) {
+          context.restorePendingAttachments?.(pendingAttachments);
+        }
       }
       const canceled = isAbortError(err);
       chatLog.addSystem(

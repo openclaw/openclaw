@@ -117,6 +117,7 @@ export async function resolveSlackThreadContextData(params: {
   let threadStarterBody: string | undefined;
   let threadHistoryBody: string | undefined;
   let threadHistoryBodyForReusedSession: string | undefined;
+  let renderQueuedHistory: ((starter: string | null) => string | null) | undefined;
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
@@ -166,6 +167,7 @@ export async function resolveSlackThreadContextData(params: {
     threadStarterBody,
     threadHistoryBody,
     threadHistoryBodyForReusedSession,
+    renderQueuedHistory,
     threadHistoryMedia,
     shouldSeedInitialThreadContext,
     threadLabel,
@@ -435,15 +437,16 @@ export async function resolveSlackThreadContextData(params: {
         if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
           threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
         }
-        const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
-        const formatted = formatInboundEnvelope({
-          channel: "Slack",
-          from: `${msgSenderName} (${role})`,
-          timestamp: resolveSlackTimestampMs(historyMsg.ts),
-          body: msgWithId,
-          chatType: "channel",
-          envelope: params.envelopeOptions,
-        });
+        const format = (body: string) =>
+          formatInboundEnvelope({
+            channel: "Slack",
+            from: `${msgSenderName} (${role})`,
+            timestamp: resolveSlackTimestampMs(historyMsg.ts),
+            body: `${body}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`,
+            chatType: "channel",
+            envelope: params.envelopeOptions,
+          });
+        const formatted = format(historyBody(historyMsg));
         historyParts.push(formatted);
         if (
           (excludedBotRootTs === undefined || historyMsg.ts !== excludedBotRootTs) &&
@@ -451,7 +454,16 @@ export async function resolveSlackThreadContextData(params: {
             historyMsg.attachments?.length ||
             remainingMessageIds?.has(historyMsg.ts))
         ) {
-          reusedHistoryParts.push(formatted);
+          const index = reusedHistoryParts.push(formatted) - 1;
+          if (params.forceInitialHistory && historyMsg.ts === params.threadTs) {
+            renderQueuedHistory = (text) => {
+              const parts =
+                text === null
+                  ? reusedHistoryParts.toSpliced(index, 1)
+                  : reusedHistoryParts.with(index, format(text));
+              return parts.join("\n\n") || null;
+            };
+          }
         }
       }
       if (historyParts.length > 0) {
