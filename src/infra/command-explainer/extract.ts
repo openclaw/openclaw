@@ -1,4 +1,5 @@
 import type { Node as TreeSitterNode } from "web-tree-sitter";
+import { splitShellArgs } from "../../utils/shell-argv.js";
 import { isInterpreterLikeAllowlistPattern } from "../command-analysis/inline-eval.js";
 import {
   detectCarriedShellBuiltinArgv,
@@ -311,6 +312,16 @@ function argvFromCommand(
     firstExpansion: expandingExecutable ? 0 : undefined,
     uncertain,
   };
+  if (executable === "[" && node.type === "test_command") {
+    const tail = node.text.slice(1);
+    const operands = /^[ \t]/u.test(tail) && splitShellArgs(tail, { rejectShellSyntax: true });
+    if (operands && operands.at(-1) === "]") {
+      parsed.argv.push(...operands);
+      return parsed;
+    }
+    parsed.uncertain = true;
+  }
+  let previousEnd = nameNode?.endIndex;
   const children =
     node.type === "command" ? node.childrenForFieldName("argument") : node.namedChildren;
   for (const child of children) {
@@ -322,6 +333,12 @@ function argvFromCommand(
       (node.type === "declaration_command" &&
         (child.type === "variable_assignment" || child.type === "variable_name"))
     ) {
+      if (node.type === "command") {
+        parsed.uncertain ||=
+          !COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
+          (previousEnd === child.startIndex && !/^[ \t\n]/u.test(child.text));
+        previousEnd = child.endIndex;
+      }
       appendCommandArgument(child, parsed, state);
     }
   }
@@ -351,30 +368,6 @@ function appendTestCommandArguments(
 const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
 const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
 
-function hasIncompleteShellWords(
-  source: string,
-  node: TreeSitterNode,
-  name: TreeSitterNode | null,
-  parsed: CommandArgv,
-): boolean {
-  const predicate = node.type === "test_command" && parsed.argv[0] === "[";
-  if (!name && !predicate) {
-    return false;
-  }
-  let end = name?.endIndex ?? node.startIndex + 1;
-  for (const { node: word, text } of parsed.arguments) {
-    if (
-      (word.startIndex === end && !/^[ \t\n]/u.test(text)) ||
-      (predicate && !COMMAND_TOKEN_SEPARATOR.test(source.slice(end, word.startIndex))) ||
-      (!COMMAND_ARGUMENT_NODE_TYPES.has(word.type) && (!predicate || /[\r\n;&|()<>]/u.test(text)))
-    ) {
-      return true;
-    }
-    end = word.endIndex;
-  }
-  return predicate && !COMMAND_TOKEN_SEPARATOR.test(source.slice(end, node.endIndex - 1));
-}
-
 function hasAmbiguousTokens(node: TreeSitterNode, source: string): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
   if (node.type === "string") {
@@ -391,7 +384,8 @@ function hasAmbiguousTokens(node: TreeSitterNode, source: string): boolean {
   for (const child of node.children) {
     if (
       node.type === "concatenation" &&
-      (!COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
+      (child.startIndex !== gapStart ||
+        !COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
         (child.type === "$" && (child.endIndex !== node.endIndex || child.text !== "$")))
     ) {
       return true;
@@ -1252,10 +1246,13 @@ function visitNode(
       });
     }
     if (parsed) {
-      if (parsed.uncertain || hasIncompleteShellWords(source, node, nameNode, parsed)) {
+      if (parsed.uncertain) {
         output.risks.push({ kind: "ambiguous-token-separator", span });
       }
       const commandId = `command-${output.commands.length}`;
+      const executableNode =
+        nameNode ??
+        (node.type === "test_command" && parsed.argv[0] === "[" ? node.firstChild : null);
       const step: RecordedCommandStep = {
         id: commandId,
         context,
@@ -1264,8 +1261,8 @@ function visitNode(
         text: node.text,
         span,
         executableSpan:
-          nameNode !== null
-            ? spanFromNode(nameNode, state.spanBase)
+          executableNode !== null
+            ? spanFromNode(executableNode, state.spanBase)
             : (parsed.arguments[0]?.span ?? span),
       };
       if (node.parent?.type === "pipeline" && node.previousNamedSibling) {

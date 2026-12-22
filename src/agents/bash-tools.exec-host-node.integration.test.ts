@@ -918,6 +918,7 @@ it.each(["canonical", "legacy"])(
     if (!invoke) {
       throw new Error("missing node transport fixture");
     }
+    let partial = false;
     rpc.mockImplementation(async (method, options, params) => {
       if (method === "node.invoke" && params.command === "system.run.prepare") {
         return {
@@ -929,6 +930,10 @@ it.each(["canonical", "legacy"])(
                 form === "legacy"
                   ? params.params.rawCommand
                   : formatExecCommand(params.params.command),
+            },
+            allowAlwaysCoverage: {
+              complete: false,
+              patterns: partial ? [{ pattern: "/unrelated", argPattern: "other" }] : [],
             },
             execPolicy: { security: "full", ask: "off" },
           },
@@ -946,6 +951,15 @@ it.each(["canonical", "legacy"])(
     for (const program of ["~/tool", "./link/../tool", cwd + "/link/../tool", alias]) {
       await expect(run(program)).rejects.toThrow("allowlist miss");
     }
+    for (const option of ["--", "-e"]) {
+      await expect(
+        execute({
+          security: "allowlist",
+          command: `bash -c ${option} '"$0" "$@"' ${quoteCliArg(printfRealPath)} hello`,
+        }),
+      ).rejects.toThrow("allowlist miss");
+    }
+    partial = true;
     expect(invokeCount).toBe(0);
     expect((await run(printfRealPath)).details).toMatchObject({
       status: "completed",

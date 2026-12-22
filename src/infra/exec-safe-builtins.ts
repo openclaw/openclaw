@@ -45,10 +45,8 @@ function isSafePredicateBuiltinArgv(
   argv: ReadonlyArray<string | undefined>,
   params: { requiresClosingBracket?: boolean; fallbackRawCheck: string; head: "test" | "[" },
 ): boolean {
-  if (params.requiresClosingBracket) {
-    if (argv.at(-1) !== "]" && !params.fallbackRawCheck.trim().endsWith("]")) {
-      return false;
-    }
+  if (params.requiresClosingBracket && argv.at(-1) !== "]") {
+    return false;
   }
   if (argv.some((token) => UNSAFE_PREDICATE_BUILTIN_OPERANDS.has(token?.trim() ?? ""))) {
     return false;

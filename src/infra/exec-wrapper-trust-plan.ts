@@ -9,7 +9,7 @@ import {
   extractBindableShellWrapperInlineCommand,
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
-  isShellWrapperExecutable,
+  isLiteralShellWrapperExecutable,
   unwrapKnownShellMultiplexerInvocation,
 } from "./shell-wrapper-resolution.js";
 
@@ -55,7 +55,7 @@ function unwrapTransparentShellArgvCarrierInvocation(
   if (platform === "win32") {
     return { kind: "not-wrapper" };
   }
-  const token0 = argv[0]?.trim();
+  const token0 = argv[0];
   if (!token0) {
     return { kind: "not-wrapper" };
   }
@@ -159,9 +159,8 @@ export function resolveExecWrapperTrustPlan(
     }
   }
 
-  const rawExecutable = current[0]?.trim() ?? "";
-  const shellWrapperExecutable =
-    rawExecutable.length > 0 && isShellWrapperExecutable(rawExecutable);
+  const rawExecutable = current[0] ?? "";
+  const shellWrapperExecutable = isLiteralShellWrapperExecutable(rawExecutable, platform);
   return {
     dispatchChain:
       dispatchChainComplete &&

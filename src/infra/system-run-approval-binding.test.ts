@@ -1040,6 +1040,27 @@ describe("mutable file operand binding", () => {
     });
   });
   it.runIf(process.platform !== "win32")(
+    "binds the script forwarded to a protected interpreter",
+    async () => {
+      await withTempDir("forwarded-script-", async (dir) => {
+        const cwd = await fsp.realpath(dir);
+        const script = path.join(cwd, "job.py");
+        await fsp.writeFile(script, "first");
+        vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+        const shellCommand = '"$0" "$@"';
+        const argv = ["/bin/sh", "-c", shellCommand, "/usr/bin/python3", "./job.py"];
+        const binding = await bind({ kind: "argv", argv, shellCommand }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(script, "changed");
+        await expectRevalidation(binding, cwd, false);
+        await fsp.writeFile(script, "first");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "keeps a protected positional executable eligible through a shell wrapper",
     async () => {
       vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);

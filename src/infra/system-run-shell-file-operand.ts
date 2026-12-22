@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
+import { resolveExecutablePathAsync, resolveExecFilePath } from "./executable-path.js";
 import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
@@ -12,6 +13,8 @@ import {
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
+  resolveShellPositionalTarget,
+  resolvePosixInlineCommand,
 } from "./shell-inline-command.js";
 import {
   POSIX_SHELL_WRAPPERS,
@@ -110,6 +113,30 @@ export async function isAmbiguousShellScriptPath(token: string, cwd?: string): P
   const raw = path.isAbsolute(token) ? token : `${cwd ?? process.cwd()}/${token}`;
   const physical = await resolveExecutableRealPath(raw);
   return !physical || physical !== (await resolveExecutableRealPath(path.resolve(raw)));
+}
+
+export async function resolvePosixShellFileBinding(
+  argv: string[],
+  executable: string,
+  cwd?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<ShellFileOperand | { argvIndex: number; filePath: string; exactTail: boolean }> {
+  const operand = resolvePosixShellOperand(argv, executable);
+  if (!operand) {
+    return null;
+  }
+  if (!operand.inline) {
+    return { argvIndex: operand.index };
+  }
+  const selection = resolveShellPositionalTarget(argv, resolvePosixInlineCommand(argv));
+  if (!selection || selection === "unstable") {
+    return selection;
+  }
+  const target = argv[selection.argvIndex] ?? "";
+  const filePath = target.includes("/")
+    ? resolveExecFilePath(target, cwd)
+    : await resolveExecutablePathAsync(target, { cwd, env, literalArgv: true, useCache: false });
+  return filePath ? { ...selection, filePath } : "unstable";
 }
 
 export function resolvePosixShellScriptOperand(

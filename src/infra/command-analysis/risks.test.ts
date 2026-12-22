@@ -79,6 +79,8 @@ describe("command-analysis risks", () => {
     expectNoInlineEval(["sh", "-lc", 'echo "$0"; "$@"', "find", ".", "-exec"]);
     expectNoInlineEval(["sh", "-lc", '$0 "$1"', "find", ".", "-exec", "id", "{}", ";"]);
     expectNoInlineEval(["sh", "-lc", '$0 "$*"', "find", ".", "-exec", "id", "{}", ";"]);
+    expectInlineEval(["sh", "-c", '"$0" $*', "python3", "-c", "pass"], "-c");
+    expectInlineEval(["sh", "-c", '"$0" $*', "python3", "-c pass"], "-c");
   });
 
   it.each([

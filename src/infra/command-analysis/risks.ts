@@ -112,19 +112,24 @@ function detectShellPositionalCarrierInlineEvalArgvInternal(
   const positionalArgv = executableArgv.slice(inlineMatch.valueTokenIndex + 1);
   const carriedArgv: string[] = [];
   for (const slot of slots) {
-    if (slot.position === "*") {
-      return null;
-    }
-    if (slot.position === "@") {
-      const tail = positionalArgv.slice(1);
-      return detectInlineEvalArgvInternal(
-        carriedArgv.concat(slot.quoted ? tail : tail.filter((word) => word.trim())),
-        seenArgv,
-      );
-    }
-    const word = positionalArgv[Number(slot.position)] ?? "";
-    if (slot.quoted || word.trim()) {
-      carriedArgv.push(word);
+    const tail =
+      slot.position === "*" || slot.position === "@"
+        ? positionalArgv.slice(1)
+        : [positionalArgv[Number(slot.position)] ?? ""];
+    if (slot.quoted) {
+      carriedArgv.push(...(slot.position === "*" ? [tail.join(" ")] : tail));
+    } else {
+      for (const word of tail) {
+        if (/[*?[]/u.test(word)) {
+          return {
+            executable: executableArgv[0] ?? executable,
+            normalizedExecutable: executable,
+            flag: "$" + slot.position,
+            argv: executableArgv,
+          };
+        }
+        carriedArgv.push(...word.split(/[ \t\n]+/u).filter(Boolean));
+      }
     }
   }
   return detectInlineEvalArgvInternal(carriedArgv, seenArgv);

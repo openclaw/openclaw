@@ -475,6 +475,9 @@ export async function analyzeNodeApprovalRequirement(params: {
       unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
       remotePaths,
+      preparedPatterns: params.prepared.allowAlwaysCoverage?.complete
+        ? params.prepared.allowAlwaysCoverage.patterns
+        : undefined,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);

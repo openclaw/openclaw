@@ -119,7 +119,29 @@ describe("command explainer tree-sitter runtime", () => {
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
     const source = `${bracket} -f package.json ${bracket === "[" ? "]" : "]]"}`;
     const explanation = await explainShellCommand(source);
-    expectCommand(explanation.topLevelCommands, [bracket, "-f", "package.json"]);
+    expectCommand(explanation.topLevelCommands, [
+      bracket,
+      "-f",
+      "package.json",
+      ...(bracket === "[" ? ["]"] : []),
+    ]);
+  });
+
+  it("uses the bracket opener and retains the actual operator and closing word", async () => {
+    const source = "  [ 'two words' != '' ]";
+    const result = await explainShellCommand(source);
+    expectCommand(result.topLevelCommands, ["[", "two words", "!=", "", "]"]);
+    expect(result.topLevelCommands[0]?.executableSpan).toMatchObject({
+      startIndex: 2,
+      endIndex: 3,
+    });
+    expectRisk((await explainShellCommand("[ x || true ]")).risks, {
+      kind: "ambiguous-token-separator",
+    });
+    expectRisk((await explainShellCommand("sh -c '[ x || true ]'")).risks, {
+      kind: "ambiguous-token-separator",
+      inWrapperPayload: true,
+    });
   });
 
   it("projects declaration arguments, substitutions, and dynamic argument spans", async () => {

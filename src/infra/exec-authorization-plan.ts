@@ -404,7 +404,9 @@ function canUseWrapperShellInvocation(
   ) {
     return false;
   }
-  return isShellExecutable(argv) && !resolvePosixInlineCommand(argv).startup;
+  return (
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(argv[0] ?? "") && !resolvePosixInlineCommand(argv).startup
+  );
 }
 
 function wrapperPrefixForStep(step: CommandStep): string {

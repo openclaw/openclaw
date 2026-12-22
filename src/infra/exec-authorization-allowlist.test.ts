@@ -69,6 +69,46 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it("delegates script and payload grants only to the literal shell", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "job") }],
+    };
+    makeExecutable(cwd, "sh");
+    makeExecutable(cwd, "sh ");
+    expect((await evaluate("sh ./job", options)).allowlistSatisfied).toBe(true);
+    for (const command of ["'sh ' ./job", "'sh ' -c true", "'sh ' -c '\"$0\" \"$@\"' ./job"]) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
+    }
+  });
+
+  it("keeps remote file grants independent of caller aliases", async () => {
+    const cwd = fs.realpathSync(makeExecApprovalsTempDir());
+    const file = makeExecutable(cwd, "tool");
+    fs.mkdirSync(path.join(cwd, "sub"));
+    fs.symlinkSync("sub", path.join(cwd, "link"), "dir");
+    const alias = cwd + "/link/../tool";
+    const options = { cwd, allowlist: [{ pattern: file }] };
+    for (const command of [alias, "sh " + alias]) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(true);
+      for (const remotePaths of ["caller", "node"] as const) {
+        expect((await evaluate(command, { ...options, remotePaths })).allowlistSatisfied).toBe(
+          false,
+        );
+      }
+    }
+    const only = "/synthetic-node-only/tool";
+    const command = 'bash -c \'"$0" "$@"\' ' + only + " hello";
+    for (const pattern of [only, file]) {
+      expect(
+        (await evaluate(command, { cwd, allowlist: [{ pattern }], remotePaths: "caller" }))
+          .allowlistSatisfied,
+      ).toBe(pattern === only);
+    }
+  });
+
   it("matches argPattern only against complete shell words", async () => {
     const cwd = makeExecApprovalsTempDir();
     const options = {
@@ -913,6 +953,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["tool -s \\ #;touch x", separatorReason],
     ["tool -s \\\t#;touch x", separatorReason],
     ["\v#;touch x", controlReason],
+    ["[ x || true ]", separatorReason],
     ["tool -s ==\ntouch x", separatorReason],
     ["tool -s ==\r\ntouch x", controlReason],
     ["tool -s =~\ntouch x", separatorReason],

@@ -282,7 +282,7 @@ export const SAFE_BIN_PROFILES: Record<string, SafeBinProfile> =
   compileSafeBinProfiles(SAFE_BIN_PROFILE_FIXTURES);
 
 function normalizeSafeBinProfileName(raw: string): string | null {
-  const name = normalizeLowercaseStringOrEmpty(raw);
+  const name = process.platform === "win32" ? normalizeLowercaseStringOrEmpty(raw) : raw.trim();
   return name.length > 0 ? name : null;
 }
 

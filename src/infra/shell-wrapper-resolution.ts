@@ -1,3 +1,4 @@
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
@@ -171,6 +172,17 @@ function resolveShellWrapperPayload(
   }
 
   return { ...candidate, wrapper, payload, startup, baseExecutable };
+}
+
+export function isLiteralShellWrapperExecutable(
+  token: string,
+  platform: string = process.platform,
+): boolean {
+  const name = normalizeExecutableToken(token);
+  if (platform !== "win32" && POSIX_SHELL_WRAPPER_CANONICAL.has(name)) {
+    return POSIX_SHELL_WRAPPERS.has(path.posix.basename(token));
+  }
+  return SHELL_WRAPPER_CANONICAL.has(name);
 }
 
 export function isShellWrapperExecutable(token: string): boolean {
@@ -396,7 +408,7 @@ export function extractShellWrapperCommand(
 ): ShellWrapperCommand {
   const rawCommand = rawCommandInput?.trim() || null;
   const candidate = resolveShellWrapperPayload(argv);
-  if (!candidate) {
+  if (!candidate || !isLiteralShellWrapperExecutable(candidate.argv[0] ?? "")) {
     return { isWrapper: false, command: null };
   }
   const { baseExecutable, startup, payload } = candidate;

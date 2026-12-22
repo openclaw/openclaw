@@ -270,7 +270,12 @@ function scanInlineCommand(
     stopAtFirstNonOption?: boolean;
     valueOptions?: ReadonlySet<string>;
   } = {},
-): { command: string | null; valueTokenIndex: number | null; startup: PosixStartup } {
+): {
+  command: string | null;
+  valueTokenIndex: number | null;
+  startup: PosixStartup;
+  postCommandOptions?: boolean;
+} {
   let startup: PosixStartup = null;
   const noteStartup = (token: string) => {
     if (token === "--interactive" || isPosixShortOption(token, "i")) {
@@ -310,7 +315,8 @@ function scanInlineCommand(
           startup,
         };
       }
-      let commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
+      const firstValue = i + 1 + (combined?.separateValueCount ?? 0);
+      let commandIndex = firstValue;
       if (scanAfterC) {
         while (commandIndex < argv.length) {
           const next = scan(commandIndex);
@@ -335,7 +341,12 @@ function scanInlineCommand(
           : options.allowCombinedC
             ? trimShellBoundaryWhitespace(argv[commandIndex] ?? "")
             : argv[commandIndex]?.trim();
-      return { command: command || null, valueTokenIndex, startup };
+      return {
+        command: command || null,
+        valueTokenIndex,
+        startup,
+        postCommandOptions: commandIndex !== firstValue,
+      };
     }
     if (terminator) {
       break;
@@ -381,11 +392,11 @@ export function parseShellPositionalCarrier(command: string) {
   return slots.length ? slots : null;
 }
 
-export function resolveShellPositionalTargetIndex(
+export function resolveShellPositionalTarget(
   argv: readonly string[],
   inline: { command: string | null; valueTokenIndex: number | null },
   slots = inline.command ? parseShellPositionalCarrier(inline.command) : null,
-): number | "unstable" | null {
+): { argvIndex: number; exactTail: boolean } | "unstable" | null {
   if (!slots || inline.valueTokenIndex === null) {
     return null;
   }
@@ -394,7 +405,11 @@ export function resolveShellPositionalTargetIndex(
   if (!token || (!slots[0]?.quoted && /[\s*?[]/u.test(token))) {
     return "unstable";
   }
-  return index;
+  const exactTail =
+    index + 1 === argv.length
+      ? slots.length === 1
+      : slots.length === 2 && slots[1]?.position === "@" && slots[1].quoted;
+  return { argvIndex: index, exactTail };
 }
 
 export function resolvePowerShellInlineCommandMatch(argv: string[]): {
