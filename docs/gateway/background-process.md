@@ -131,9 +131,9 @@ automatic model call without disabling `background: true` or the `process` tool.
 For an active process, a successful `process kill` result acknowledges the cancellation request. Its
 `cancellationRequested: true` and `terminationConfirmed: false` fields mean that
 exit and backend cleanup still need confirmation. Use `process poll` until the
-terminal result arrives, and report any cleanup failure. `process remove` also
-hides the process record immediately, so use `kill` followed by `poll` when you
-need to verify a stop. Stopping a saved automation does not cancel separate
+terminal result arrives, and report any cleanup failure. `process clear` and
+`process remove` refuse running sessions and never request termination.
+Stopping a saved automation does not cancel separate
 ordinary processes created while preparing it; stop related process IDs too,
 while leaving unrelated work running.
 
@@ -428,7 +428,7 @@ Actions:
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
 | `clear`     | Remove a finished retained session, including its durable record and log.     |
-| `remove`    | Kill if running, otherwise clear if finished.                                 |
+| `remove`    | Alias for `clear`; never stops a command.                                     |
 
 Notes:
 
@@ -436,7 +436,6 @@ Notes:
 - Graceful Gateway shutdown stops ordinary supervised process trees and waits for their cleanup; durable processes keep running under the systemd user manager (Linux) or launchd (macOS). Restart interruption signals active requests' ordinary commands after saving restart markers, so their cleanup grace overlaps request draining. Accepted finalizers still finish before database sealing. If earlier Gateway cleanup fails, the spawn broker remains available while command results, output, and process-tree cleanup settle. The shutdown caller still obeys its existing deadline and reports incomplete cleanup. After an abrupt crash, ordinary service-managed child processes have parent-loss cleanup; raw detached processes and native PTY descendants may survive. A lost handle does not establish that the process stopped.
 - Resetting, starting a new, or deleting a session stops everything that session still runs: in-flight commands, `background: true` services and processes its commands left running (SIGTERM, then SIGKILL, by process identity). It also clears the session's completed records. Durable processes, other sessions and explicit shared scopes are not affected. Processes that OpenClaw never tracked, such as a daemon that left the process group on macOS, keep running.
 - A live ordinary background session blocks cooperative host suspension and safe Gateway restart until the process owner confirms its actual exit. Durable processes do not block either operation.
-- `process remove` can hide a running session immediately after requesting termination; ordinary processes keep suspension and restart blocked until exit confirmation.
 - Process output enters chat history only when a `process poll`/`log` result is recorded. Durable commands also retain their local log artifact until the process record is retired.
 - `process` sees its own session’s processes and processes started by ancestor sessions belonging to the same agent. It cannot access sibling sessions, unrelated session trees, or another agent’s processes. Visibility follows the recorded session tree; handles do not need to be copied.
 - After an explicit `kill` or task cancellation, `list`, `poll`, `log`, and a repeated `kill` report a confirmed requested stop as a completed observation, retaining the process's signal and cancellation reason. Unexpected termination, timeouts, and cleanup failures remain errors; `finalizationFailed: true` identifies cleanup failure.

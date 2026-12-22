@@ -385,18 +385,28 @@ function managedSession(managed = true) {
   return fixture;
 }
 
-test("remove hides a running session without releasing its active-process count", async () => {
+test.each(["clear", "remove"])("%s keeps live records and durable jobs running", async (action) => {
   const { session, call } = managedSession();
-  expect((await call("remove")).content[0]).toMatchObject({
-    text: "Removed session session from the process list. Termination was requested but is not yet confirmed.",
-  });
-  expect(cancel).toHaveBeenCalledExactlyOnceWith(session.id, "manual-cancel");
-  expect(getSession(session.id)).toBeUndefined();
-  expect(getFinishedSession(session.id)).toBeUndefined();
-  expect(getActiveBackgroundExecSessionCount()).toBe(1);
-  markExited(session, null, "SIGTERM", "failed", "manual-cancel");
-  expect(getActiveBackgroundExecSessionCount()).toBe(0);
-  expect(getFinishedSession(session.id)).toBeUndefined();
+  const durable = {
+    observe: vi.fn(async () => {}),
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: async () => {},
+    drain: async () => {},
+  };
+  for (const backend of [undefined, durable]) {
+    session.durable = backend;
+    check(await call(action), { status: "failed" }, ["still running", "use kill"]);
+    expect(getSession(session.id)).toBe(session);
+    expect(getFinishedSession(session.id)).toBeUndefined();
+    expect(session.backgrounded).toBe(true);
+    expect(getActiveBackgroundExecSessionCount()).toBe(backend ? 0 : 1);
+  }
+  expect(durable.observe).toHaveBeenCalledOnce();
+  expect(durable.cancel).not.toHaveBeenCalled();
+  expect(durable.remove).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(killTree).not.toHaveBeenCalled();
 });
 
 test("removes a retained completed session and its logs", async () => {
@@ -437,7 +447,6 @@ test("keeps terminal observations scoped when a cleared process id is reused", a
 
 test.each([
   ["kill", false],
-  ["remove", false],
   ["kill", true],
   ["remove", true],
 ] as const)(

@@ -643,35 +643,32 @@ export function createProcessTool(
         case "remove": {
           return await runWithAgentToolSourceExecutionScope(assertSourceCurrent, async () => {
             assertCurrent();
-            if (params.action !== "clear" && scopedSession) {
+            if (scopedSession) {
               const controlError = sessionControlError(scopedSession);
               if (controlError) {
                 return failText(controlError);
               }
-              const removing = params.action === "remove";
+              if (params.action !== "kill") {
+                return failText(
+                  `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill to stop it.`,
+                );
+              }
               if (!cancelBackgroundExecSession(scopedSession.id)) {
                 return failText(
-                  `Unable to ${removing ? "remove" : "terminate"} session ${sessionId}: no active supervisor cancellation handle. Use process poll to check whether it is already exiting.`,
+                  `Unable to terminate session ${sessionId}: no active supervisor cancellation handle. Use process poll to check whether it is already exiting.`,
                 );
               }
               assertSelectedCurrent(scopedSession);
-              if (removing) {
-                // Hide the record now; the supervisor still owns process settlement.
-                scopedSession.backgrounded = false;
-                deleteSession(sessionId);
-              }
               resetPollRetrySuggestion(sessionId);
               return textResult(
-                removing
-                  ? `Removed session ${sessionId} from the process list. Termination was requested but is not yet confirmed.`
-                  : `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+                `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
                 {
                   status: "completed",
                   sessionId,
                   name: deriveSessionName(scopedSession.command),
                   cancellationRequested: true,
                   terminationConfirmed: false,
-                  ...(!removing ? { followUp: { action: "poll", sessionId } } : {}),
+                  followUp: { action: "poll", sessionId },
                 },
               );
             }
