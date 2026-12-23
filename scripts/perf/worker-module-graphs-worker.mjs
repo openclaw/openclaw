@@ -93,7 +93,9 @@ if (!isMainThread) {
   const startup = {
     elapsedMs: performance.now() - importStarted,
     cpuMs: (startupCpu.user + startupCpu.system) / 1000,
-    allocatedBytes: getHeapStatistics().total_allocated_bytes - importAllocation,
+    allocatedBytes: Number.isFinite(importAllocation)
+      ? getHeapStatistics().total_allocated_bytes - importAllocation
+      : null,
   };
   port.on("message", async ({ id, operation, snapshot }) => {
     try {
@@ -116,7 +118,7 @@ if (!isMainThread) {
         cpuStart = process.threadCpuUsage();
         allocationStart = getHeapStatistics().total_allocated_bytes;
         spaceStart = workerData.gcDetails ? getHeapSpaceStatistics() : undefined;
-        if (!Number.isFinite(allocationStart)) {
+        if (!Number.isFinite(allocationStart) && !workerData.allowMissingAllocation) {
           throw new Error("Allocation measurement requires V8 total_allocated_bytes (Node 26.12+)");
         }
         if (workerData.sampleAllocation) {
@@ -142,7 +144,9 @@ if (!isMainThread) {
         }
         fs.writeSync(1, `WORKER_GC_END ${workerData.name}\n`);
         const cpu = process.threadCpuUsage(cpuStart);
-        const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocationStart;
+        const allocatedBytes = Number.isFinite(allocationStart)
+          ? getHeapStatistics().total_allocated_bytes - allocationStart
+          : null;
         const spaceEnd = workerData.gcDetails ? getHeapSpaceStatistics() : undefined;
         const gcProfile = gcProfiler?.stop();
         if (workerData.gcDetails) {
