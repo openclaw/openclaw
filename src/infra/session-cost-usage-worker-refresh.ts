@@ -610,12 +610,6 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
           after,
           endSeq,
           (seq, event, usage, rawAnchor, size) => {
-            if (
-              params.maxReplayBytes !== undefined &&
-              scannedRawBytes + (size ?? 0) > params.maxReplayBytes
-            ) {
-              throw new UsageReplayBudgetDeferredError();
-            }
             selection.append(seq, event, usage);
             scannedEvents += 1;
             scannedRawBytes += size ?? 0;

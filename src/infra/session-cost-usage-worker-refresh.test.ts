@@ -791,29 +791,6 @@ it("replays a rewrite at an unchanged maxSeq and computes exact counts when stat
       file: { ...rewrittenFile, generation: "gen-1", rewriteUpdatedAtMs: undefined },
     }),
   ).toBe(true);
-  const { UsageReplayBudgetDeferredError } = await import("./session-cost-usage-worker-refresh.js");
-  await expect(
-    scanUsageCostRollupInWorker({
-      file: rewrittenFile,
-      previous: baseline,
-      pricingFingerprint: "test",
-      resolveCosts: async (pairs) => pairs.map(() => undefined),
-      sqliteRollup: { kind: "quarters" },
-      readGeneration: async () => "gen-2",
-      maxReplayBytes: 10,
-      readRows: async (_marker, afterSeq, throughSeq, consume) => {
-        let last = afterSeq;
-        for (const row of rewrittenRows) {
-          if (row.seq > afterSeq && row.seq <= throughSeq) {
-            const json = JSON.stringify(row.event);
-            consume(row.seq, row.event, undefined, undefined, Buffer.byteLength(json));
-            last = row.seq;
-          }
-        }
-        return last;
-      },
-    }),
-  ).rejects.toThrow(UsageReplayBudgetDeferredError);
   const replayed = await scanUsageCostRollupInWorker({
     file: rewrittenFile,
     previous: baseline,
@@ -844,4 +821,80 @@ it("replays a rewrite at an unchanged maxSeq and computes exact counts when stat
     expect(replayed.checkpoint.eventCount).toBe(2);
     expect(replayed.checkpoint.size).toBe(expectedSize);
   }
+});
+
+it("defers an over-budget row in createUsageCostTranscriptReader before decoding while preserving pacing", async () => {
+  const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+  const { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction } =
+    await import("../state/openclaw-agent-db.js");
+  const { UsageReplayBudgetDeferredError } = await import("./session-cost-usage-worker-refresh.js");
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "replay-budget-reader";
+    const sessionId = "s-replay-budget";
+    const opened = openOpenClawAgentDatabase({ agentId, env: state.env });
+    const row0Json = JSON.stringify(stamp(makeRow(0, "a0", null, 10).event, 0));
+    const row1Json = JSON.stringify({
+      ...stamp(makeRow(1, "a1", "a0", 20).event, 1),
+      pad: "x".repeat(2048),
+    });
+    const row0Bytes = Buffer.byteLength(row0Json, "utf8");
+    const row1Bytes = Buffer.byteLength(row1Json, "utf8");
+    runOpenClawAgentWriteTransaction(
+      (owner) => {
+        const now = Date.now();
+        owner.db
+          .prepare(
+            "INSERT INTO session_nodes (session_key, current_session_id, updated_at, entry_json, entry_valid) VALUES (?, ?, ?, ?, 1)",
+          )
+          .run(
+            `agent:${agentId}:main`,
+            sessionId,
+            now,
+            JSON.stringify({ sessionId, updatedAt: now }),
+          );
+        owner.db
+          .prepare(
+            "INSERT INTO session_windows (session_key, session_id, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+          )
+          .run(`agent:${agentId}:main`, sessionId, now, now, now);
+        const ins = owner.db.prepare(
+          "INSERT INTO transcript_events (session_id, seq, created_at, event_json, event_utf8_bytes) VALUES (?, ?, ?, ?, ?)",
+        );
+        ins.run(sessionId, 0, now, row0Json, row0Bytes);
+        ins.run(sessionId, 1, now, row1Json, row1Bytes);
+      },
+      { agentId, path: opened.path },
+    );
+    const signal = new AbortController().signal;
+    const sleep = vi.mocked(delay);
+    const immediate = vi.mocked(yieldImmediate);
+    sleep.mockClear();
+    immediate.mockClear();
+    const reader = createUsageCostTranscriptReader({
+      target: () => ({ agentId, path: opened.path }),
+      readStore: async (_a, _s, read) => read(),
+      readFacts: () => ({ cold: false }),
+      control: {
+        signal,
+        throwIfCancelled: () => signal.throwIfAborted(),
+        runNativeSection: async (run) => run(),
+      },
+      env: state.env,
+      cooperativePacing: true,
+    });
+    const consumed: number[] = [];
+    await expect(
+      reader.readRows(
+        { agentId, storePath: opened.path, sessionId },
+        -1,
+        1,
+        (seq) => {
+          consumed.push(seq);
+        },
+        row0Bytes + 10,
+      ),
+    ).rejects.toThrow(UsageReplayBudgetDeferredError);
+    expect(consumed).toEqual([0]);
+    expect(sleep.mock.calls.length + immediate.mock.calls.length).toBeGreaterThan(0);
+  });
 });
