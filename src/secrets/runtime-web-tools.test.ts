@@ -316,7 +316,7 @@ describe("runtime web tools resolution", () => {
     expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "inspection" }));
   });
 
-  it("uses the independent loader for web-provider contracts during inspection", async () => {
+  it("uses bundled web-provider artifacts before the independent loader during inspection", async () => {
     const result = await runRuntimeWebTools({
       config: firecrawlConfig(envRef("FIRECRAWL_API_KEY"), { provider: "firecrawl" }),
       env: {
@@ -326,8 +326,10 @@ describe("runtime web tools resolution", () => {
     });
 
     expect(result.metadata.fetch.selectedProvider).toBe("firecrawl");
-    expect(explicitFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).toHaveBeenCalledWith(expect.objectContaining({ mode: "inspection" }));
+    expect(explicitFetch).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: ["firecrawl"] }),
+    );
+    expect(fallbackFetch).not.toHaveBeenCalled();
   });
 
   it("does not auto-select a keyless provider when no credentials are configured", async () => {
