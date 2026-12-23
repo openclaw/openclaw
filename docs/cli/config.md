@@ -380,6 +380,15 @@ After a write, the CLI says what happens next:
 
 When the saved Gateway port changes, `Restart the gateway to apply.` is followed by an `openclaw gateway install --force --port <port>` command with the new port (the default one after `config unset`) and any `--profile` or `--container` you use. Run it instead if OpenClaw installed this Gateway as a service; the service keeps its old port until you reinstall it. Run it with the same environment variables as the `config` command, or it can rewrite a different service.
 
+`OPENCLAW_GATEWAY_PORT` overrides the saved port, and `--profile dev` sets it to `19001` when it is unset. If it differs from the new port, the message also tells you to change it:
+
+- Set it where you run CLI commands. Local commands without a Gateway URL use it to connect.
+- If you start the Gateway yourself, stop it, set the variable, and start it again.
+- With `--profile dev`, set it in your shell. A value in `.env` is not used. The variable applies to every profile you use in that shell.
+- With `--container`, set it in the container's own environment. The host value is not passed in.
+
+If you start the Gateway with `--port`, change that option too. It takes precedence over the variable and the saved port.
+
 See [Config hot reload](/gateway/configuration/hot-reload).
 
 If a change moves a model to another way of paying, for example from a subscription to an API key, the CLI prints a warning with the old and new route. The Gateway methods return it as `billingRouteWarnings`.
