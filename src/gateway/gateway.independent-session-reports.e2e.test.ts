@@ -43,59 +43,12 @@ it("keeps the agent named by the worker-messages startup option", async () => {
   expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
 });
 
-it("keeps only contained creation available after steering", async ({ signal }) => {
-  const marker = "PROVENANCE_SOURCE_steered_creation";
-  const sessionKey = "agent:research:dashboard:steered-creation";
-  const guidance = `${marker}_guidance`;
-  using steering = await observeProofSteeringAdmission(guidance);
-  const outputs: unknown[] = [];
-  registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
-    if (!tools.length) {
-      return { text: "Session" };
-    }
-    if (!prompt.includes(guidance)) {
-      await gateway.client.request("chat.send", {
-        sessionKey,
-        message: guidance,
-        queueMode: "steer",
-        idempotencyKey: randomUUID(),
-      });
-      await steering.waitForAdmission(run, signal);
-      return { text: "Received" };
-    }
-    if (output !== undefined) {
-      outputs.push(result ?? output);
-    }
-    if (outputs.length === 0) {
-      return { tool: { name: "sessions_create", args: {} } };
-    }
-    if (outputs.length === 1) {
-      return { tool: { name: "sessions_create", args: { asUser: true } } };
-    }
-    return { text: "Done" };
-  });
-  const run = start(sessionKey, marker);
-  await run;
-  const [ordinary, required] = outputs;
-  assert(isRecord(ordinary) && typeof ordinary.sessionKey === "string", JSON.stringify(ordinary));
-  const child = loadSessionEntry({ agentId: "research", sessionKey: ordinary.sessionKey });
-  expect(child).toMatchObject({ createdVia: "spawn", parentSessionKey: sessionKey });
-  expect(JSON.stringify(required)).toContain(
-    "Ask for a child session using normal delegation rules",
-  );
-}, 60_000);
-
-it.each([
-  [true, "before"],
-  [false, "before"],
-  [true, "after"],
-  [false, "after"],
-] as const)(
-  "keeps the saved chat on Stop (asUser=%s, %s input acceptance)",
-  async (asUser, when) => {
-    const marker = `PROVENANCE_SOURCE_stop_${asUser}_${when}`;
-    const sessionKey = `agent:research:dashboard:stop-${asUser}-${when}`;
-    const agentId = asUser ? "main" : "research";
+it.each(["before", "after"])(
+  "keeps the saved chat on Stop (%s input acceptance)",
+  async (when) => {
+    const marker = `PROVENANCE_SOURCE_stop_${when}`;
+    const sessionKey = `agent:research:dashboard:stop-${when}`;
+    const agentId = "main";
     const brief = `${marker}_BRIEF`;
     const reply = `${marker}_REPLY`;
     const stop = Promise.withResolvers<void>();
@@ -107,7 +60,7 @@ it.each([
         await stop.promise;
         return { text: reply };
       }
-      return { tool: { name: "sessions_create", args: { asUser, agentId, message: brief } } };
+      return { tool: { name: "sessions_create", args: { agentId, message: brief } } };
     });
     await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
     const tools = await import("../agents/tools/in-process-gateway.js");
@@ -147,7 +100,7 @@ it.each([
     assert(isRecord(saved) && typeof saved.key === "string");
     expect(loadSessionEntry({ agentId, sessionKey: saved.key })).toMatchObject({
       sessionId: saved.sessionId,
-      createdVia: asUser ? "operator" : "spawn",
+      createdVia: "operator",
     });
     expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(when === "after");
     if (when === "after") {
@@ -235,7 +188,7 @@ it.each(["opening", "followup"])(
   },
 );
 
-it("limits owner attribution to direct assignments and reviews of the same worker", async ({
+it("lets the trusted agent create and message workers as the owner however its turn starts", async ({
   signal,
 }) => {
   const marker = "PROVENANCE_SOURCE_orchestrator";
@@ -244,12 +197,13 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   const issued = new Set<string>();
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
+  const parameters = new Map<string, Record<string, unknown>>();
   const prompts = new Map<string, string>();
-  let reviewStep = 0;
+  let wakeStep = 0;
   const guidance = `${marker}_GUIDANCE`;
   registerProofModelScript(
     marker,
-    async ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
+    async ({ prompt, modelInput, result, output, tools: available, toolParameters }) => {
       if (!available.length) {
         return { text: "Worker session" };
       }
@@ -257,9 +211,10 @@ it("limits owner attribution to direct assignments and reviews of the same worke
       tools.set(step, available);
       prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
-        expect(sessionCreateParameters).toHaveProperty("properties.asUser");
-      } else if (step === "RESTRICTED") {
-        expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+        expect(toolParameters.sessions_create).not.toHaveProperty("properties.asUser");
+      }
+      if (step === "CREATE" || step === "RELAY") {
+        parameters.set(step, toolParameters);
       }
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
@@ -295,20 +250,29 @@ it("limits owner attribution to direct assignments and reviews of the same worke
           "UNRELATED",
           "GUIDANCE",
           "REVISION",
-          "ORDINARY",
           "OTHERWORKER",
-          "STALE",
           "AMEND",
+          "WOKEN",
+          "NEXT",
         ].includes(step)
       ) {
         return { text: "Worker ready" };
       }
-      if (step === "REVIEW" || step === "CREATEREVIEW") {
-        const opening = step === "CREATEREVIEW";
-        const actions = opening ? ["AMEND"] : ["ORDINARY", "OTHERWORKER", "REVISION", "STALE"];
-        const action = actions[reviewStep++];
+      if (step === "WAKE") {
+        if (wakeStep > 0) {
+          results.set(`WAKE${wakeStep}`, result ?? { error: output });
+        }
+        const action = ["REVISION", "OTHERWORKER", "AMEND", "SPAWN"][wakeStep++];
         if (!action) {
           return { text: "Done" };
+        }
+        if (action === "SPAWN") {
+          return {
+            tool: {
+              name: "sessions_create",
+              args: { agentId: "main", message: `${marker}_WOKEN` },
+            },
+          };
         }
         return {
           tool: {
@@ -317,9 +281,6 @@ it("limits owner attribution to direct assignments and reviews of the same worke
               sessionKey: results.get(action === "OTHERWORKER" ? "EMPTY" : "CREATE")?.sessionKey,
               mode: "followup",
               message: `${marker}_${action}`,
-              ...(action !== "ORDINARY" && {
-                revisionOf: results.get(opening ? "CREATE" : "SEND")?.runId,
-              }),
             },
           },
         };
@@ -329,6 +290,15 @@ it("limits owner attribution to direct assignments and reviews of the same worke
         return { text: "Done" };
       }
       issued.add(step);
+      if (step === "LOOP") {
+        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_REPORT`, "followup");
+      }
+      if (step === "REPORT") {
+        return proofSend(orchestrator, `${marker}_REPORTED`, "followup");
+      }
+      if (step === "REPORTED") {
+        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_NEXT`, "followup");
+      }
       if (step === "CHANGE") {
         return proofSend(results.get("CREATE")?.sessionKey, `${marker}_CORRECTED`, "followup");
       }
@@ -355,9 +325,6 @@ it("limits owner attribution to direct assignments and reviews of the same worke
           "followup",
         );
       }
-      if (step === "REPLAY") {
-        return { text: "Done" };
-      }
       if (step === "SEND" || step === "RELAY") {
         const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;
         const message = step === "SEND" ? `${marker}_CHECK` : `${marker}_PEER`;
@@ -369,8 +336,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
         tool: {
           name: "sessions_create",
           args: {
-            ...(step === "CREATE" ? {} : { asUser: true }),
-            agentId: step === "RESTRICTED" ? "research" : "main",
+            agentId: "main",
             message: `${marker}_OPEN`,
           },
         },
@@ -416,10 +382,6 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
-  const resultId = results.get("SEND")?.runId;
-  assert(typeof created?.runId === "string");
-  const openingId = created.runId;
-  assert(typeof resultId === "string");
   await withPluginRuntimeGatewayRequestScope(
     {
       pluginId: "provenance-sink",
@@ -428,29 +390,47 @@ it("limits owner attribution to direct assignments and reviews of the same worke
     },
     async () => {
       const enqueue = createSessionEventEnqueuer(enqueueSessionEventForHost);
-      for (const step of ["CREATEREVIEW", "REVIEW", "REPLAY"]) {
-        reviewStep = 0;
-        const receipt = enqueue(`${marker}_${step}`, {
-          agentId: "research",
-          sessionKey: orchestrator,
-          expectedTarget: await captureSessionEventTarget("research", orchestrator),
-          presentation: "internal",
-          idempotencyKey: step,
-          workerRevisionAsUser: step === "CREATEREVIEW" ? openingId : resultId,
-        });
-        expect(await receipt.settled).toMatchObject({ status: "completed" });
-        await expectProofIdle();
-      }
+      const receipt = enqueue(`${marker}_WAKE`, {
+        agentId: "research",
+        sessionKey: orchestrator,
+        expectedTarget: await captureSessionEventTarget("research", orchestrator),
+        presentation: "internal",
+        idempotencyKey: "WAKE",
+      });
+      expect(await receipt.settled).toMatchObject({ status: "completed" });
+      await expectProofIdle();
     },
   );
-  for (const step of ["ORDINARY", "OTHERWORKER", "STALE"]) {
-    expect(prompts.get(step), step).toContain("[Inter-session message]");
+  for (const step of [1, 2, 3]) {
+    expect(results.get(`WAKE${step}`), `WAKE${step}`).toMatchObject({ status: "accepted" });
   }
-  expect(prompts.get("CREATEREVIEW")).toContain(`revisionOf="${openingId}"`);
-  expect(prompts.get("REVIEW")).toContain(`revisionOf="${resultId}"`);
-  expect(prompts.get("REPLAY")).not.toContain("revisionOf=");
-  await start(restricted, `${marker}_RESTRICTED`);
+  const woken = results.get("WAKE4");
+  expect(woken).toMatchObject({ runStarted: true });
+  assert(typeof woken?.sessionKey === "string");
+  expect(await waitForProofRun(woken.runId)).toMatchObject({ status: "ok" });
+  const wokenWorker = loadSessionEntry({ sessionKey: woken.sessionKey, agentId: "main" });
+  expect(wokenWorker).toMatchObject({ createdVia: "operator", createdActor: owner });
+  expect(wokenWorker?.parentSessionKey).toBeUndefined();
+  await start(orchestrator, `${marker}_LOOP`);
+  await vi.waitFor(() => expect(results.get("REPORTED")).toBeDefined(), { timeout: 20_000 });
+  expect(results.get("REPORTED")).toMatchObject({ status: "accepted", sessionKey });
+  await vi.waitFor(() => expect(prompts.has("NEXT")).toBe(true), { timeout: 20_000 });
+  await expectProofIdle();
   await start(restricted, `${marker}_RELAY`);
+  const coordinator = parameters.get("CREATE");
+  const peer = parameters.get("RELAY");
+  expect(coordinator).toHaveProperty("sessions_send.properties.mode");
+  expect(coordinator).toHaveProperty("sessions_yield.properties.message");
+  for (const field of [
+    "sessions_create.properties.message",
+    "sessions_send.properties.timeoutSeconds",
+    "sessions_send.properties.label",
+    "sessions_send.properties.agentId",
+    "sessions_yield.properties.waitFor",
+  ]) {
+    expect(coordinator).not.toHaveProperty(field);
+    expect(peer).toHaveProperty(field);
+  }
   const correct = start(orchestrator, `${marker}_CORRECT`);
   await correct;
   expect(results.get("CHANGE")).toMatchObject({
@@ -470,9 +450,18 @@ it("limits owner attribution to direct assignments and reviews of the same worke
     delivery: { status: "skipped" },
   });
   await start(orchestrator, `${marker}_OTHER`);
-  expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
+  expect(prompts.has("UNRELATED")).toBe(false);
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
-  for (const step of ["OPEN", "CHECK", "CORRECTED", "BRIEF", "GUIDANCE", "REVISION", "AMEND"]) {
+  for (const step of [
+    "OPEN",
+    "CHECK",
+    "CORRECTED",
+    "BRIEF",
+    "GUIDANCE",
+    "REVISION",
+    "AMEND",
+    "NEXT",
+  ]) {
     expect.soft(prompts.get(step), step).toContain(`${marker}_${step}`);
     expect.soft(prompts.get(step), step).not.toContain("[Owner-delegated request]");
     expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
@@ -484,7 +473,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
     sessionKey,
   });
-  for (const step of ["OPEN", "CHECK", "CORRECTED", "GUIDANCE", "REVISION", "AMEND"]) {
+  for (const step of ["OPEN", "CHECK", "CORRECTED", "GUIDANCE", "REVISION", "AMEND", "NEXT"]) {
     const entry = history.messages.find(
       (message) =>
         isRecord(message) &&
@@ -504,13 +493,10 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   }
   await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
   await start(orchestrator, `${marker}_REPLACED`);
-  for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {
-    const refusal = results.get(step);
-    expect(refusal, step).toMatchObject({
-      error: expect.stringContaining("Ask for a child session using normal delegation rules"),
-    });
-    expect(refusal).not.toHaveProperty("sessionKey");
-  }
+  expect(results.get("PEER")).toMatchObject({ runStarted: true });
+  const refusal = results.get("REPLACED");
+  expect(refusal).toMatchObject({ error: expect.stringContaining("trusted agent") });
+  expect(refusal).not.toHaveProperty("sessionKey");
 }, 60_000);
 
 it("shows independent session reports while keeping supervised coordination private", async () => {

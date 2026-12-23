@@ -2,13 +2,14 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { applyChannelAccountRemoval } from "../../channels/plugins/account-config-mutation.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import {
+  formatChannelPluginNotInstalledMessage,
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
-import { isValidProfileName } from "../../cli/profile-utils.js";
+import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { callGateway } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -74,13 +75,7 @@ export async function channelsRemoveCommand(
         const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,
         });
-        const cli = formatCliCommand("openclaw");
-        const profile = normalizeOptionalString(process.env.OPENCLAW_PROFILE);
-        const target =
-          cli === "openclaw" && profile && isValidProfileName(profile)
-            ? `openclaw --profile ${profile}`
-            : cli;
-        const inspect = `Run ${target} channels list to check this profile.`;
+        const inspect = `Run ${formatRecoveryCommand("openclaw channels list")} to check this profile.`;
         if (readOnlyPlugins.length === 0) {
           await prompter.outro(`No channels available to remove. ${inspect}`);
           return;
@@ -145,13 +140,21 @@ export async function channelsRemoveCommand(
       if (!plugin) {
         runtime.error(
           resolvedPluginState?.catalogEntry
-            ? `Channel plugin "${resolvedPluginState.catalogEntry.id}" is not installed. Run ${formatCliCommand(`openclaw channels add --channel ${resolvedPluginState.catalogEntry.id}`)} first.`
+            ? formatChannelPluginNotInstalledMessage({ id: resolvedPluginState.catalogEntry.id })
             : formatUnknownChannelMessage({ channel: resolvedChannel }),
         );
         runtime.exit(1);
         return;
       }
       if (useWizard || !deleteConfig) {
+        if (!useWizard && !isTerminalInteractive()) {
+          const agentFlag = opts.agent ? ` --agent ${opts.agent}` : "";
+          runtime.error(
+            `Disabling ${channelLabel(resolvedChannel)} account "${accountId}" needs a TTY to confirm. Re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel ${resolvedChannel} --account ${accountId}`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config non-interactively.`,
+          );
+          runtime.exit(1);
+          return;
+        }
         const confirm = prompter ?? createClackPrompter();
         const ok = await confirm.confirm({
           message: `Disable ${channelLabel(resolvedChannel)} account "${accountId}"? (keeps config)`,

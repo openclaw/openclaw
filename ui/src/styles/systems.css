@@ -269,17 +269,11 @@ button.systems-card:hover {
 .systems-card__foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+  gap: 8px;
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
   color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-}
-.systems-abilities {
-  display: inline-flex;
-  gap: 8px;
 
   & svg {
     width: 13px;
@@ -306,80 +300,20 @@ button.systems-card:hover {
   }
 }
 
-/* Overview: lower panels */
-.systems-lower {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: var(--space-3);
-  align-items: start;
-}
-.systems-lower > :only-child {
-  grid-column: 1 / -1;
-}
-.systems-session-list,
 .systems-offline-list {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-.systems-session-list li {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-3);
-  min-height: 30px;
-}
-.systems-session-list li + li {
-  border-top: 1px solid var(--border);
-}
-.systems-session-list--compact li {
-  grid-template-columns: minmax(0, 1fr);
-}
-.systems-session-list__machine {
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-}
-.systems-list-more,
-.systems-offline-list button {
-  width: 100%;
-  min-height: 30px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: var(--cursor-action, pointer);
-}
-.systems-list-more {
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-}
-.systems-list-more:hover {
-  color: var(--text);
-}
-.systems-session-link {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: 6px 0;
-  color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  text-decoration: none;
 
-  & > .muted {
-    flex: 0 0 auto;
-    font-size: var(--control-ui-text-xs);
-  }
-}
-.systems-session-link:hover .systems-session-link__title {
-  color: var(--text-strong);
-  text-decoration: underline;
-}
-.systems-offline-list {
   & button {
+    width: 100%;
+    min-height: 30px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+    cursor: var(--cursor-action, pointer);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -547,11 +481,14 @@ button.systems-card:hover {
 
 /* Right rail */
 .systems-rail {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-3);
-  align-items: start;
   min-width: 0;
+
+  & > .systems-panel {
+    flex: 1 1 250px;
+  }
 }
 .systems-screen__state {
   display: flex;
@@ -748,11 +685,6 @@ button.systems-card:hover {
   transform: rotate(90deg);
 }
 
-@media (max-width: 900px) {
-  .systems-lower {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 @media (max-width: 640px) {
   .systems-workspace {
     padding-inline: 16px;

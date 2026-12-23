@@ -1,7 +1,7 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
-import { isSessionRouteId } from "../app-route-paths.ts";
+import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
@@ -544,9 +544,12 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
-    this.context?.sessions.setNavigationRosterVisible(
-      !usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden,
-    );
+    if (this.routeState.routeId !== undefined) {
+      this.context?.sessions.setNavigationRosterVisible(
+        navigationUsesSessionRoster(state.activeRoute) &&
+          (!usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden),
+      );
+    }
     this.mobileGatewayStatus = state.mobileGatewayStatus;
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;
     syncControlUiSystemChrome(false, {

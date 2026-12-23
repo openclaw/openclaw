@@ -75,13 +75,18 @@ it.each(["save", "enable"])(
       if (argv[0] === "git") {
         const transport =
           argv.includes("push") || argv.includes("ls-remote") || argv.includes("fetch");
+        if (transport) {
+          expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+        }
         const result = await command(
           transport
             ? argv.map((arg) =>
                 arg === "https://github.com/fixture-org/fixture-repo.git" ? bare : arg,
               )
             : argv,
-          options,
+          transport
+            ? { ...options, env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" } }
+            : options,
         );
         if (argv.includes("push") && result.code === 0) {
           branch = expectDefined(argv.at(-1)?.split(":refs/heads/")[1], "published branch");
