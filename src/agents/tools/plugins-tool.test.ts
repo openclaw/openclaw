@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
@@ -54,9 +55,24 @@ it.each([
 ])(
   "hands legacy install requests to the user without calling the Gateway: %j",
   async (request, ref) => {
-    await expect(execute({ action: "install", ...request })).rejects.toThrow(
-      `Only the user can install ${ref}`,
-    );
+    const args = { action: "install", ...request };
+    expect(
+      prepareResolvedToolCall(createPluginsTool(), {
+        type: "toolCall",
+        id: "saved",
+        name: "plugins",
+        arguments: args,
+      }),
+    ).toMatchObject({
+      kind: "immediate",
+      isError: true,
+      result: {
+        content: [
+          { type: "text", text: expect.stringContaining(`Only the user can install ${ref}`) },
+        ],
+      },
+    });
+    await expect(execute(args)).rejects.toThrow(`Only the user can install ${ref}`);
     expect(callGateway).not.toHaveBeenCalled();
   },
 );

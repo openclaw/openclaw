@@ -128,8 +128,9 @@ Linking does not grant trust for hook agent turns or Gateway scope elevation.
 
 When you ask to install a plugin, the agent shows a [card in Control UI chat](/web/control-ui/chat#clawhub-recommendation-cards).
 In Telegram and other channels, it links to the plugin in the Control UI. If there is no public
-Control UI address, open **Plugins** and look up the package there. Review the source and
-capabilities before installing. Conversation access is a separate setting.
+Control UI address, open **Plugins** and look up the package there. If the Control UI is disabled,
+an operator can run `openclaw plugins install clawhub:@scope/name` with the exact package.
+Review the source and capabilities before installing. Conversation access is a separate setting.
 
 The optional `/plugins` commands are separate from asking your agent. If enabled and authorized,
 review the command's reply before rerunning it with the consent flag:

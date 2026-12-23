@@ -182,6 +182,26 @@ it("does not declare the official catalog exhausted when the search is bounded",
   expect(reply?.text).toContain("first 20 results");
 });
 
+it("qualifies the community fallback when the official app search filled its window", async () => {
+  registry.plugins.mockImplementation(async ({ intent, limit }) => ({
+    items:
+      intent === "official"
+        ? Array.from({ length: limit }, (_, i) => ({ ...remotePlugin, packageName: `other-${i}` }))
+        : [
+            {
+              ...remotePlugin,
+              displayName: "Gmail Helper",
+              packageName: "gmail-helper",
+              isOfficial: false,
+            },
+          ],
+  }));
+  const { reply, recommendations } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations).toMatchObject([{ name: "Gmail Helper", official: false }]);
+  expect(reply?.text).toContain("first 20 official results");
+  expect(reply?.text).toContain("Review a community package");
+});
+
 it("offers official matches only, and community ones when nothing official matches", async () => {
   const community = { ...remotePlugin, packageName: "whatsapp-themes", isOfficial: false };
   registry.plugins.mockImplementation(async ({ intent }: { intent: string }) => ({

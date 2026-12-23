@@ -182,25 +182,46 @@ describe("runMessageAction plugin dispatch", () => {
         },
       };
       setTestPlugin(plugin, "linkchat");
-      const result = await runMessageAction({
-        cfg: { gateway: { publicOrigin: "https://claw.example", controlUi: { basePath: "/ui" } } },
-        action: "send",
-        dryRun: false,
-        agentId: "research",
-        toolContext: { currentChannelProvider: "linkchat", currentChannelId: "channel:123" },
-        params: {
-          channel: "linkchat",
-          target: "channel:123",
-          message: "Here it is.",
-          clawhub: offer,
-        },
+      const send = (enabled: boolean) =>
+        runMessageAction({
+          cfg: {
+            gateway: {
+              publicOrigin: "https://claw.example",
+              controlUi: { enabled, basePath: "/ui" },
+            },
+          },
+          action: "send",
+          dryRun: false,
+          agentId: "research",
+          toolContext: { currentChannelProvider: "linkchat", currentChannelId: "channel:123" },
+          params: {
+            channel: "linkchat",
+            target: "channel:123",
+            ...(enabled
+              ? { caption: "Here it is.", media: "https://example.com/info.png" }
+              : { message: "Details" }),
+            clawhub: offer,
+          },
+        });
+      const result = await send(true);
+      const lookup = "plugin" in offer ? clawhub.detail : clawhub.skill;
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ skipAuth: true }));
+      expect(result.payload).toMatchObject({
+        clawhub: null,
+        message: `Here it is.\n\nInstall from the Control UI:\n${link}`,
       });
-      expect(result.payload).toEqual(
-        expect.objectContaining({
-          clawhub: null,
-          message: `Here it is.\n\nInstall from the Control UI:\n${link}`,
-        }),
-      );
+      const headless = await send(false);
+      const command =
+        "plugin" in offer
+          ? "openclaw plugins install clawhub:@tiny-fish/openclaw-plugin"
+          : "openclaw skills install @maker/calendar --agent research";
+      expect(headless.payload).toMatchObject({
+        clawhub: null,
+        message: expect.stringContaining(command),
+      });
+      expect(headless.payload).not.toMatchObject({
+        message: expect.stringContaining("open Plugins in the Control UI"),
+      });
       expect(clawhub.local).not.toHaveBeenCalled();
       expect(clawhub.workspace).not.toHaveBeenCalled();
     },

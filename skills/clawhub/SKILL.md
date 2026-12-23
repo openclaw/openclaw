@@ -28,8 +28,9 @@ openclaw plugins search "notion"
 ## Offer an install
 
 Never install a plugin or skill yourself, with a tool or a shell command. When
-the user requests a specific release or an external install-only reference,
-follow the exact handoff below instead of offering a latest-version card.
+the user requests a specific release, an external install-only reference, or a
+skill shared by all agents (even the latest version), follow the exact handoff
+below instead of offering a card for the current agent.
 Otherwise, offer it with the `message` tool and let them install it. Omit
 channel and target:
 
@@ -82,6 +83,9 @@ review and run **themselves**; never run it for them. For example:
 
 - After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
+- For all agents, use `--global` for both verification and the user-run install,
+  even without a version: `openclaw skills install @owner/my-skill --global`.
+  Never substitute an agent workspace for a shared request.
 - For an install-only source, keep the entire reference, e.g.
   `openclaw skills install skills-sh:owner/repo/slug --agent research`. Don't
   substitute a native skill. Use the requesting agent ID for both commands,
@@ -118,7 +122,9 @@ In Control UI chat, link the preview with the full package name encoded as one
 path segment, e.g. `[Peterbot](/templates/packages/%40steipete%2Fpeterbot)`.
 Include the configured Control UI base path. On other channels use the same path
 with the known user-facing Control UI origin. Never include credentials or guess
-a host. If the address is unknown, direct the user to **Customize → Templates**
+a host. If the Control UI is disabled, give the operator the exact published
+reference for `openclaw templates add @publisher/slug` to review and run themselves.
+If the address is unknown, direct the user to **Customize → Templates**
 with the package name. Ask them to review the files, integrations, automations
 and permissions and click **Add** themselves. If Templates are disabled, ask the
 administrator to enable them.

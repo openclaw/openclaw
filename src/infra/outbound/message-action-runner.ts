@@ -575,15 +575,14 @@ export async function runMessageAction(
   ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
+  let appendedReplyText: string | undefined;
   if (params.clawhub !== undefined) {
     const found = await resolveClawHubReply(
       { ...input, agentId: resolvedAgentId },
       params.clawhub,
       "links",
     );
-    params.message = [normalizeOptionalString(params.message), found.notice ?? found.text]
-      .filter(Boolean)
-      .join("\n\n");
+    appendedReplyText = found.notice ?? found.text;
     delete params.clawhub;
   }
 
@@ -758,7 +757,7 @@ export async function runMessageAction(
         }
       }
       if (action === "send") {
-        return executeMessageSend(context);
+        return executeMessageSend(context, appendedReplyText);
       }
       if (action === "poll") {
         return executeMessagePoll(context);

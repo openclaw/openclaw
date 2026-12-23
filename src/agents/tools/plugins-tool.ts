@@ -112,6 +112,25 @@ const PluginsToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
+function preparePluginArguments(args: unknown) {
+  const params = asNonArrayRecord(args);
+  if (params.action !== "install") {
+    return args;
+  }
+  const version = readToolStringParam(params, "version");
+  const target =
+    params.source === "clawhub"
+      ? `clawhub:${readToolStringParam(params, "packageName", { required: true })}${version ? `@${version}` : ""}`
+      : readToolStringParam(params, "pluginId", { required: true });
+  throw new ToolInputError(
+    `Only the user can install ${target}. ` +
+      (version
+        ? "Give them the exact pinned reference for the plugins install CLI. Do not substitute a latest-version card."
+        : "Offer the package with the message tool's clawhub field for the user to review in the Control UI.") +
+      " Never run the install yourself.",
+  );
+}
+
 export function createPluginsTool(options?: {
   sessionId?: string;
   runId?: string;
@@ -136,9 +155,10 @@ export function createPluginsTool(options?: {
     description:
       'Inspect, search, enable, disable, uninstall, or reload plugins. Installing is the user\'s action: offer the plugin with message(action="send", clawhub={plugin:"<package name>"}) and never install it through a shell. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.',
     parameters: PluginsToolSchema,
+    prepareArguments: preparePluginArguments,
     execute: async (_toolCallId, args, signal) => {
       runtimeRefresh.assertCurrent();
-      const params = asNonArrayRecord(args);
+      const params = asNonArrayRecord(preparePluginArguments(args));
       const action = readToolStringParam(params, "action", { required: true });
       const required = (key: string) => readToolStringParam(params, key, { required: true });
       const reviewToken = readToolStringParam(params, "reviewToken");
@@ -146,20 +166,6 @@ export function createPluginsTool(options?: {
       let method: string;
       let request: Record<string, unknown>;
       switch (action) {
-        case "install": {
-          const version = readToolStringParam(params, "version");
-          const target =
-            params.source === "clawhub"
-              ? `clawhub:${required("packageName")}${version ? `@${version}` : ""}`
-              : required("pluginId");
-          throw new ToolInputError(
-            `Only the user can install ${target}. ` +
-              (version
-                ? "Give them the exact pinned reference for the plugins install CLI. Do not substitute a latest-version card."
-                : "Offer the package with the message tool's clawhub field for the user to review in the Control UI.") +
-              " Never run the install yourself.",
-          );
-        }
         case "list":
           method = "plugins.list";
           request = {};

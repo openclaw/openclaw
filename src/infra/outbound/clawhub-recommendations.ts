@@ -3,7 +3,10 @@ import { z } from "zod";
 import { pluginCatalogRouteSuffix } from "../../../packages/plugin-package-contract/src/catalog-route.js";
 import { resolveControlUiLinkLocation } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { joinClawHubPluginCatalog } from "../../plugins/catalog-discovery.js";
+import {
+  joinClawHubPluginCatalog,
+  resolvePluginDiscoveryIdentity,
+} from "../../plugins/catalog-discovery.js";
 import {
   registerClawHubCatalogIconUrls,
   resolveClawHubCatalogIconUrl,
@@ -146,6 +149,7 @@ export async function resolveClawHubRecommendations(
   params: OfferContext & { request: unknown },
 ): Promise<ClawHubRecommendationResult> {
   const request = requestSchema.parse(params.request);
+  const access = params.delivery === "links" ? { skipAuth: true } : {};
   const inventory = () =>
     params.delivery === "cards"
       ? listManagedPlugins({ config: params.config })
@@ -159,7 +163,7 @@ export async function resolveClawHubRecommendations(
   if ("plugin" in request || "skill" in request) {
     if ("plugin" in request) {
       const found = await Promise.all([
-        fetchClawHubPluginDetail({ packageName: request.plugin }),
+        fetchClawHubPluginDetail({ ...access, packageName: request.plugin }),
         inventory(),
       ]).catch(missing);
       if (!found) {
@@ -170,7 +174,7 @@ export async function resolveClawHubRecommendations(
       }
     } else {
       const [ownerHandle = "", slug = ""] = request.skill.slice(1).split("/");
-      const found = await fetchClawHubSkillDetail({ slug, ownerHandle }).catch(missing);
+      const found = await fetchClawHubSkillDetail({ ...access, slug, ownerHandle }).catch(missing);
       if (!found) {
         return unavailable;
       }
@@ -199,9 +203,15 @@ export async function resolveClawHubRecommendations(
     const limit = app ? APP_TITLE_SEARCH_LIMIT : CLAWHUB_RECOMMENDATION_LIMIT;
     let appName: string | undefined;
     let bounded = false;
+    let officialBounded = false;
     const plugins = async (official: boolean) => {
       const found = await Promise.all([
-        fetchClawHubPluginCatalog({ query, intent: official ? "official" : "all", limit }),
+        fetchClawHubPluginCatalog({
+          ...access,
+          query,
+          intent: official ? "official" : "all",
+          limit,
+        }),
         inventory(),
       ]).catch(() => undefined);
       if (!found) {
@@ -211,6 +221,9 @@ export async function resolveClawHubRecommendations(
       if (app) {
         appName ??= catalog.connections?.[0]?.app.name ?? query;
         bounded ||= catalog.items.length >= limit;
+        if (official) {
+          officialBounded = bounded;
+        }
       }
       const title =
         appName &&
@@ -232,7 +245,7 @@ export async function resolveClawHubRecommendations(
       );
     };
     const skills = async (official: boolean) => {
-      const options = { query, limit: SKILL_SEARCH_LIMIT };
+      const options = { ...access, query, limit: SKILL_SEARCH_LIMIT };
       const remoteSkills = await (
         official
           ? fetchClawHubSkillCatalog({ ...options, officialOnly: true }).then(
@@ -280,9 +293,11 @@ export async function resolveClawHubRecommendations(
           cards.length === 1
             ? `there is a community ${card?.kind}`
             : `there are community ${card?.kind}s`;
-        notice = `There is no official ${wanted} ${
-          appName ? `with “${appName}” in its title` : `for “${query}”`
-        }, but ${found}. Review a community package before you install it.`;
+        const subject = appName ? `with “${appName}” in its title` : `for “${query}”`;
+        const absent = officialBounded
+          ? `No plugin ${subject} appeared in the first ${APP_TITLE_SEARCH_LIMIT} official results`
+          : `There is no official ${wanted} ${subject}`;
+        notice = `${absent}, but ${found}. Review a community package before you install it.`;
       }
       break;
     }
@@ -321,8 +336,23 @@ function linkClawHubRecommendations(
   { config, agentId }: OfferContext,
   notice?: string,
 ): string {
+  const disabled = config.gateway?.controlUi?.enabled === false;
   const location = resolveControlUiLinkLocation(config);
   const links = cards.map((card) => {
+    const ref =
+      card.kind === "plugin" ? resolvePluginDiscoveryIdentity(card.id)?.identity : card.skillRef;
+    if (disabled) {
+      if (
+        !ref ||
+        !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/iu.test(ref) ||
+        (card.kind === "skill" && !/^[a-z0-9][a-z0-9_-]*$/iu.test(agentId))
+      ) {
+        return `${card.name}: ask the operator to verify the package and install it with the CLI.`;
+      }
+      return card.kind === "plugin"
+        ? `openclaw plugins install clawhub:${ref}`
+        : `openclaw skills install ${ref} --agent ${agentId}`;
+    }
     const path =
       card.kind === "plugin"
         ? `/plugins/${pluginCatalogRouteSuffix(card.id)}`
@@ -330,9 +360,12 @@ function linkClawHubRecommendations(
     const where = location
       ? `${location.origin}${location.basePath}${path}`
       : card.kind === "plugin"
-        ? "open Plugins in the Control UI"
+        ? `open Plugins in the Control UI and find ${ref ?? card.name}`
         : `open Skills for ${agentId} in the Control UI and find ${card.skillRef}`;
     return `${card.name}: ${where}`;
   });
-  return [notice, "Install from the Control UI:", ...links].filter(Boolean).join("\n");
+  const instruction = disabled
+    ? "The Control UI is disabled. An operator can review and run:"
+    : "Install from the Control UI:";
+  return [notice, instruction, ...links].filter(Boolean).join("\n");
 }

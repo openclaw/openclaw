@@ -370,7 +370,10 @@ export async function buildMessagePayload(params: {
 
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
-export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
+export async function executeMessageSend(
+  ctx: ResolvedActionContext,
+  appendedReplyText?: string,
+): Promise<MessageActionResult> {
   const {
     cfg,
     params,
@@ -389,6 +392,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   const to = readToolStringParam(params, "to", { required: true });
   let sendPayload = await buildMessagePayload({
     actionParams: params,
+    appendedReplyText,
     input,
     channel,
     target: to,
