@@ -4,9 +4,11 @@ import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-age
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { defaultRuntime } from "../runtime.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isMirroredAssistantTranscriptMessage } from "../sessions/transcript-delivery-mirror.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
+
+const log = createSubsystemLogger("state/late-subagent-bracket");
 
 export const SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER =
   "committed continuation delegate bracket requires custody";
@@ -150,7 +152,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
   } catch (err) {
     onBeforeThrow?.();
     const msg = String(err);
-    defaultRuntime.log(`[warn] Failed to open state DB for subagent_runs check: ${msg}`);
+    log.warn(`Failed to open state DB for subagent_runs check: ${msg}`);
     throw new Error(`Cannot verify subagent_runs cleanup state: ${msg}`, { cause: err });
   }
   const runChecksOn = (db: ReturnType<typeof openOpenClawStateDatabase>["db"]): T => {
@@ -161,9 +163,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
       } catch (err) {
         onBeforeThrow?.();
         const msg = String(err);
-        defaultRuntime.log(
-          `[warn] Failed to check subagent_runs cleanup state for ${runId}: ${msg}`,
-        );
+        log.warn(`Failed to check subagent_runs cleanup state for ${runId}: ${msg}`);
         throw new Error(
           `Cannot verify subagent_runs cleanup state for subagent run ${runId}: ${msg}`,
           { cause: err },
@@ -171,8 +171,8 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
       }
       if (completed) {
         onBeforeThrow?.();
-        defaultRuntime.log(
-          `[warn] Refusing late continuation delegate bracket append to completed subagent run ${runId}`,
+        log.warn(
+          `Refusing late continuation delegate bracket append to completed subagent run ${runId}`,
         );
         throw new Error(
           `Cannot append continuation delegate bracket to completed subagent run ${runId}`,

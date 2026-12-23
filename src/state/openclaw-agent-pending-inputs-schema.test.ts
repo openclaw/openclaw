@@ -21,6 +21,7 @@ import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.j
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { canonicalSessionValidationSchemaSql } from "./openclaw-agent-canonical-validation-schema.js";
+import { AGENT_CONTINUATION_LINEAGE_TABLES } from "./openclaw-agent-continuation-lineage-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "./openclaw-agent-db-maintenance.js";
@@ -65,7 +66,11 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
     if (tableHasColumn(database, "schema_meta", "min_reader")) {
       database.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
     }
+    for (const table of AGENT_CONTINUATION_LINEAGE_TABLES.toReversed()) {
+      database.exec(`DROP TABLE ${table}`);
+    }
     database.exec(`
+      ALTER TABLE session_nodes DROP COLUMN owner_lineage_id;
       DROP TABLE session_recipient_authority;
       ALTER TABLE session_members DROP COLUMN access;
       ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
