@@ -22,7 +22,7 @@ type RequestStart = {
   expiresAt: number;
   preparation: boolean;
   independentRead: boolean;
-  lifecycle: boolean;
+  priority: boolean;
   settled: Promise<void>;
   signal?: AbortSignal;
   budget: StartBudget;
@@ -144,15 +144,17 @@ export function scheduleGatewayRequestStart(
       request.method === "models.list" ||
       (request.method === "sessions.messages.subscribe" &&
         (params?.includeApprovals === true || params?.initialHistory !== undefined));
-    const lifecycle =
-      frameBytes <= MAX_CONTROL_FRAME_BYTES &&
-      (request.method === "gateway.suspend.prepare" ||
-        request.method === "gateway.suspend.status" ||
-        request.method === "gateway.suspend.resume" ||
-        request.method === "gateway.suspend.handoff" ||
-        request.method === "gateway.restart.request" ||
-        request.method === "update.status" ||
-        request.method === "update.run");
+    const interrupt = frameBytes <= MAX_CONTROL_FRAME_BYTES && request.method === "sessions.abort";
+    const priority =
+      interrupt ||
+      (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
+        (request.method === "gateway.suspend.prepare" ||
+          request.method === "gateway.suspend.status" ||
+          request.method === "gateway.suspend.resume" ||
+          request.method === "gateway.suspend.handoff" ||
+          request.method === "gateway.restart.request" ||
+          request.method === "update.status" ||
+          request.method === "update.run"));
     const independentRead =
       (request.method === "health" && params?.probe !== true) ||
       request.method === "models.list" ||
@@ -177,7 +179,7 @@ export function scheduleGatewayRequestStart(
       request.method === "gateway.suspend.status" ||
       request.method === "update.status";
     const control =
-      lifecycle ||
+      priority ||
       (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
         (request.method === "sessions.messages.unsubscribe" ||
           (request.method === "sessions.messages.subscribe" &&
@@ -198,9 +200,13 @@ export function scheduleGatewayRequestStart(
     budget.bytes += frameBytes;
     queuedConnection.count++;
     budget.connections.set(connId, queuedConnection);
-    const insertion = lifecycle
+    const insertion = priority
       ? pending.findLastIndex(
-          (work) => work.lifecycle || (!independentRead && work.connection.id === connId),
+          (work) =>
+            work.priority ||
+            (!independentRead &&
+              work.connection.id === connId &&
+              !(interrupt && (work.preparation || work.independentRead))),
         ) + 1
       : pending.length;
     pending.splice(insertion, 0, {
@@ -209,7 +215,7 @@ export function scheduleGatewayRequestStart(
       expiresAt: performance.now() + MAX_QUEUE_WAIT_MS,
       preparation,
       independentRead,
-      lifecycle,
+      priority,
       settled,
       signal,
       budget,

@@ -17,9 +17,12 @@ import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/ses
 import type { SessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
 import {
   captureSessionStoreEnvironment,
-  captureSessionStoreInventoryRouting,
+  captureSessionStoreTargetInventory,
 } from "../config/sessions/session-store-target-routing.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
@@ -90,7 +93,11 @@ export async function prepareSessionMutationFacts(
   const environment = captureSessionStoreEnvironment(params.cfg);
   const parsedAgent = parseAgentSessionKey(params.sessionKey)?.agentId;
   const agentIds = [agentId, ...(parsedAgent ? [parsedAgent] : [])];
-  const routing = captureSessionStoreInventoryRouting(environment, agentIds);
+  const capturedInventory = captureSessionStoreTargetInventory(
+    environment.config,
+    agentIds,
+    environment.serialized,
+  );
   const admitted = new Map<string, DatabasePathIdentity>();
   let initialDiscovery = true;
 
@@ -290,7 +297,7 @@ export async function prepareSessionMutationFacts(
   );
   try {
     const originalCandidates: readonly SessionStoreReadCandidate[] = [
-      ...[...routing.logicalPaths].map((storePath) => {
+      ...capturedInventory.logicalPaths.map((storePath) => {
         const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
         return Object.assign(
           { path: target.path, physicalPath: target.path },
@@ -350,18 +357,13 @@ export async function prepareSessionMutationFacts(
       environment.env,
       () => (facts?.target === null ? missingDatabaseIdentity : undefined),
     );
-    const preparedInventory = await prepareSessionStoreCandidatesInWorker(
-      {
-        config: environment.config,
-        agentIds,
-        env: environment.serialized,
-      },
-      true,
-    );
+    const preparedInventory = await prepareSessionStorePointInventory(capturedInventory, {
+      pointRead: true,
+    });
     assertActive();
     assertRoutingCurrent(params.cfg);
     const discoveryInventory = {
-      ...preparedInventory.inventory!,
+      ...preparedInventory,
       config: environment.config,
       env: environment.env,
       ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),

@@ -18,7 +18,11 @@ import type {
 } from "../config/sessions/session-entry-read-source.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { assertSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
+import { captureSessionStoreTargetInventory } from "../config/sessions/session-store-target-routing.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import { isConfiguredSessionStoreAgentId } from "../config/sessions/targets-configured-agents.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -188,18 +192,14 @@ async function prepareGatewaySessionStoreReadInWorker(
     ...(parsedAgent && parsedAgent !== agentId ? [parsedAgent] : []),
   ];
   const { candidates, ...inventory } = {
-    ...(
-      await prepareSessionStoreCandidatesInWorker(
-        {
-          config: params.cfg,
-          agentIds,
-          env: { ...(params.env ?? process.env) },
-          captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
-        },
-        params.pointRead,
-        params.signal,
-      )
-    ).inventory!,
+    ...(await prepareSessionStorePointInventory(
+      captureSessionStoreTargetInventory(params.cfg, agentIds, params.env),
+      {
+        captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
+        pointRead: params.pointRead,
+        signal: params.signal,
+      },
+    )),
     ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
   };
   const readCustody = retainPlan

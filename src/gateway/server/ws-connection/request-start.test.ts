@@ -193,6 +193,7 @@ describe("Gateway request start fairness", () => {
     await startHeld();
     const parked = start("sessions.subscribe", "blocked", { limit: 100 });
     const mutation = start("chat.send", "blocked");
+    const stop = start("sessions.abort", "blocked", { key: "main", userInitiated: true });
     const resume = start("gateway.suspend.resume", "blocked");
     const ordinary = start("chat.send", "ordinary");
     const status = start("gateway.suspend.status", "blocked");
@@ -206,10 +207,11 @@ describe("Gateway request start fairness", () => {
       "ordinary:chat.send",
     ]);
     held[0]!.resolve();
-    await Promise.all([parked, mutation, resume, status, update, handoff, ordinary]);
+    await Promise.all([parked, mutation, stop, resume, status, update, handoff, ordinary]);
     expect(events.slice(4)).toEqual([
       "blocked:sessions.subscribe",
       "blocked:chat.send",
+      "blocked:sessions.abort",
       "blocked:gateway.suspend.resume",
     ]);
   });

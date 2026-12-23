@@ -8,8 +8,10 @@ import { SessionEntryChangedDuringReadError } from "../config/sessions/session-e
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionMember } from "../config/sessions/session-membership-facts.types.js";
 import { captureSessionStoreTargetInventory } from "../config/sessions/session-store-target-routing.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
-import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import type { ExistingAgentSessionStoreTargetResolver } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -352,16 +354,8 @@ export async function withGatewaySessionStoreTarget<T>(
     ],
     params.env,
   );
-  const preparedInventory = await prepareSessionStoreCandidatesInWorker({
-    inventory: true,
-    captureIdentity: false,
-    ...capturedInventory,
-  });
-  if (!preparedInventory.inventory) {
-    throw new Error("Session discovery worker did not return its prepared inventory");
-  }
   const inventory = {
-    ...preparedInventory.inventory,
+    ...(await prepareSessionStorePointInventory(capturedInventory, { captureIdentity: false })),
     config: capturedInventory.config,
     env: capturedInventory.env,
   };
