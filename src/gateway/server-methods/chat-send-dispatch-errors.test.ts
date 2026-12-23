@@ -7,7 +7,10 @@ import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-pro
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
 import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
@@ -685,18 +688,20 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     },
   );
 
-  it.each([false, true])(
-    "classifies dispatch authority failure from typed restart=%s",
-    async (restart) => {
+  it.each([
+    { reason: new Error("restart interrupted dispatch"), stopReason: undefined },
+    { reason: createAgentRunRestartAbortError(), stopReason: "restart" },
+    { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted" },
+  ])(
+    "classifies dispatch rejection from typed cancellation: $stopReason",
+    async ({ reason, stopReason }) => {
       const registration = registerRpcSourceForTest({
         runId: "signal-only-dispatch-rejection",
         sessionId: "sess-main",
         sessionKey: "agent:main:main",
         agentId: "main",
       });
-      registration.controller.abort(
-        restart ? createAgentRunRestartAbortError() : new Error("restart interrupted dispatch"),
-      );
+      registration.controller.abort(reason);
       const chatRunState = createChatRunState();
       const dedupe = new Map();
       const broadcast = vi.fn();
@@ -735,14 +740,19 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       await lifecycle.finalize();
 
       expect(dedupe.get("chat:signal-only-dispatch-rejection")).toMatchObject({
-        ok: restart,
-        payload: { runId: "signal-only-dispatch-rejection", status: restart ? "timeout" : "error" },
+        ok: stopReason !== undefined,
+        payload: {
+          runId: "signal-only-dispatch-rejection",
+          ...(stopReason
+            ? { status: "timeout", summary: "aborted", stopReason }
+            : { status: "error" }),
+        },
       });
       expect(broadcast).toHaveBeenCalledWith(
         "chat",
         expect.objectContaining({
           runId: "signal-only-dispatch-rejection",
-          state: restart ? "aborted" : "error",
+          ...(stopReason ? { state: "aborted", stopReason } : { state: "error" }),
         }),
         { sessionKeys: ["agent:main:main"] },
       );

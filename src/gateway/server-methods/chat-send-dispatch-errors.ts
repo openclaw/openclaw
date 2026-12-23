@@ -8,7 +8,10 @@ import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-ou
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
-import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  resolveAgentRunErrorLifecycleFields,
+} from "../../agents/run-termination.js";
 import { isReplyPayloadStatusNotice, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { COLLABORATIVE_STEERING_DISABLED_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
@@ -439,6 +442,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       Parameters<typeof broadcastChatError>[0],
       "errorMessage" | "errorDetail" | "errorKind" | "stopReason"
     >,
+    cancelled = error.stopReason === "restart",
   ) => {
     if (
       !hidden &&
@@ -446,7 +450,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
         activeRunAbort.entry.adapter.chatErrorDispatchOwned === true ||
         activeRunAbort.entry.adapter.terminalOutcomeObserved !== true)
     ) {
-      if (error.stopReason === "restart") {
+      if (cancelled) {
         broadcastChatTerminal({
           terminalEntry: activeRunAbort.entry,
           context,
@@ -454,7 +458,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           sessionKey,
           agentId,
           state: "aborted",
-          stopReason: "restart",
+          stopReason: error.stopReason,
         });
       } else {
         broadcastChatError({
@@ -573,8 +577,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
       params.isReplyDispatchRun?.() ||
       activeRunAbort.entry.adapter.chatErrorDispatchOwned === true
     ) {
-      const restart = terminationFields.stopReason === "restart";
-      if (agentTerminalOwnedAtDispatchReject && !restart && !terminationFields.aborted) {
+      const cancelled =
+        terminationFields.stopReason === "restart" ||
+        isAgentRunResetAbortReason(
+          signalTermination.stopReason ? activeRunAbort.controller.signal.reason : err,
+        );
+      if (agentTerminalOwnedAtDispatchReject && !cancelled && !terminationFields.aborted) {
         await recordCommittedFailure();
       }
       const publish = () => {
@@ -588,11 +596,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
           session: captureJobSession(),
           entry: {
             ts: Date.now(),
-            ok: restart,
-            payload: restart
+            ok: cancelled,
+            payload: cancelled
               ? buildAbortedChatSendPayload({
                   runId: clientRunId,
-                  stopReason: "restart",
+                  stopReason: terminationFields.stopReason,
                   endedAt: pendingDispatchLifecycleError?.endedAt ?? Date.now(),
                 })
               : {
@@ -601,10 +609,13 @@ export function createChatSendDispatchErrorLifecycle(params: {
                   summary: errorMessage,
                   ...terminationFields,
                 },
-            ...(restart ? {} : { error }),
+            ...(cancelled ? {} : { error }),
           },
         });
-        broadcastError({ errorMessage, errorKind, stopReason: terminationFields.stopReason });
+        broadcastError(
+          { errorMessage, errorKind, stopReason: terminationFields.stopReason },
+          cancelled,
+        );
       };
       if (pendingDispatchLifecycleError || params.isReplyDispatchRun?.()) {
         publishDispatchError = publish;
