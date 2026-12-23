@@ -123,6 +123,18 @@ export function endsInToolNarration(
   );
 }
 
+/**
+ * Speech the message also showed as text. [[tts:words]] and [[tts]]words[[/tts]] leave their words
+ * in the message (#137329), while [[tts:text]] removes them.
+ */
+export function readVisibleSpeech(message: AssistantHistoryMessage): string | undefined {
+  const spoken = message.openclawDelivery?.tts?.text?.trim();
+  return spoken &&
+    message.content.some((block) => block.type === "text" && block.text.includes(spoken))
+    ? spoken
+    : undefined;
+}
+
 export class EmbeddedAgentSubscribeState {
   assistantTexts: string[] = [];
   answerSegments: AnswerSegment[] = [];

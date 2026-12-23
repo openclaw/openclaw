@@ -185,11 +185,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         ...(shouldAttachDeferredText ? { deferredTtsText: deferredTtsTextPending } : {}),
       });
       const metadata = getReplyPayloadMetadata(reply);
-      if (
-        terminal &&
-        !metadata?.precedingInputAnswer &&
-        (metadata?.tts ?? extractTtsDirectiveFacts(reply.text ?? "").facts)
-      ) {
+      const speech = metadata?.tts ?? extractTtsDirectiveFacts(reply.text ?? "").facts;
+      // An earlier answer leaves the current one's speech pending, unless it just spoke it.
+      const spokePending =
+        !metadata?.precedingInputAnswer ||
+        (!deferFinalTtsText &&
+          speech?.text !== undefined &&
+          speech.text === extractTtsDirectiveFacts(deferredTtsTextPending).facts?.text);
+      if (terminal && speech && spokePending) {
         deferredTtsTextPending = "";
       }
       state.observeDeliveryProgress(finalReply.dispatcherOutcome, "reply:final_delivered");

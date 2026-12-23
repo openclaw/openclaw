@@ -31,7 +31,7 @@ import type {
   AssistantStreamData,
   EmbeddedAgentSubscribeContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
-import { endsInToolNarration } from "./embedded-agent-subscribe.run-state.js";
+import { endsInToolNarration, readVisibleSpeech } from "./embedded-agent-subscribe.run-state.js";
 import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import type { AgentMessage } from "./runtime/index.js";
@@ -553,7 +553,9 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         // One message can span several replies, so its merged speech goes out with the first.
         const speech =
           narration && !spokenSegments.has(narration)
-            ? formatTtsSpeechDirectives(narration.lastAssistant.openclawDelivery?.tts)
+            ? formatTtsSpeechDirectives(narration.lastAssistant.openclawDelivery?.tts, {
+                visible: Boolean(readVisibleSpeech(narration.lastAssistant)),
+              })
             : undefined;
         if (narration) {
           spokenSegments.add(narration);

@@ -111,9 +111,10 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   return parts;
 }
 
-/** Writes authored speech back as directives, without the visible text around it. */
+/** Writes authored speech back as directives, without the other text around it. */
 export function formatTtsSpeechDirectives(
   facts: AssistantDeliveryTtsFacts | undefined,
+  options?: { visible?: boolean },
 ): string | undefined {
   const text = facts?.text?.trim();
   if (!text) {
@@ -123,7 +124,9 @@ export function formatTtsSpeechDirectives(
     const pairs = Object.entries({ ...(provider ? { provider } : {}), ...values });
     return `[[tts:${pairs.map(([key, value]) => `${key}=${value}`).join(" ")}]]`;
   });
-  return `${settings.join("")}[[tts:text]]${text}[[/tts:text]]`;
+  // [[tts]] also shows its text; [[tts:text]] is only spoken.
+  const tag = options?.visible ? "tts" : "tts:text";
+  return `${settings.join("")}[[${tag}]]${text}[[/${tag}]]`;
 }
 
 type TtsDirectiveTextStreamCleaner = {

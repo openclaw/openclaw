@@ -106,6 +106,34 @@ it.each([
   },
 );
 
+it.each([
+  { name: "once when both hold the same speech", block: speech, spoken: [speech] },
+  { name: "separately when they differ", block: "Current.", spoken: [speech, "Current."] },
+])("speaks an earlier answer and streamed blocks $name", async ({ block, spoken }) => {
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "tagged", provider: "openai" } },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.({ text: `[[tts:text]]${block}[[/tts:text]]` });
+      return [
+        setReplyPayloadMetadata(
+          {},
+          { precedingInputAnswer: true, tts: { tagged: true, text: speech } },
+        ),
+        { text: "See you tomorrow." },
+      ];
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(
+    vi.mocked(ttsSynthesis.textToSpeechCore).mock.calls.map(([request]) => request.text),
+  ).toEqual(spoken);
+  expect(delivered.filter((payload) => payload.mediaUrl)).toHaveLength(spoken.length);
+});
+
 it.each([true, false])(
   "does not replay all-mode block speech (directive parsing: %s)",
   async (enabled) => {

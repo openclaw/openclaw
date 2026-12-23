@@ -248,9 +248,15 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
   );
 
   it.each([
-    { name: "speech only", text: "" },
-    { name: "speech beside a caption", text: "Checking the first file." },
-  ])("keeps authored speech from a steered tool call ($name)", ({ text }) => {
+    { name: "speech only", text: "", shown: undefined },
+    { name: "speech beside a caption", text: "Checking the first file.", shown: undefined },
+    { name: "speech shown as text", text: "Spoken answer.", shown: "Spoken answer." },
+    {
+      name: "speech shown as text beside a caption",
+      text: "Checking the first file. Spoken answer.",
+      shown: "Spoken answer.",
+    },
+  ])("keeps authored speech from a steered tool call ($name)", ({ text, shown }) => {
     const tts = { tagged: true as const, text: "Spoken answer." };
     const beforeTool: AssistantMessage = {
       ...makeAgentAssistantMessage({
@@ -278,7 +284,7 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     expect(
       payloads.map((payload) => [payload.text || undefined, getReplyPayloadMetadata(payload)?.tts]),
     ).toEqual([
-      [undefined, tts],
+      [shown, tts],
       ["Both files are fine.", undefined],
     ]);
   });
