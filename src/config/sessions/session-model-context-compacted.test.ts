@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import { SessionManagerNavigation } from "../../agents/sessions/session-manager-navigation.js";
 import {
   executeSqliteQuerySync,
@@ -91,6 +92,7 @@ async function readWorker(
   );
   trackSqliteDatabaseAdmissionWorker(worker);
   const exited = once(worker, "exit");
+  exited.catch(() => {});
   try {
     const results: CompactedContextWorkerResult = [];
     for (let index = 0; index < input.requests.length; index++) {
@@ -130,10 +132,18 @@ const cases = [
   "sibling-rewrite",
   "prior-reset",
   "reset",
+  "reset-in-place",
+  "reset-placed",
+  "reset-side-thinking",
+  "reset-order",
+  "reset-identity-gap",
+  "reset-malformed-prefix",
+  "reset-malformed-window",
   "branch",
   "pending",
   "placed",
   "restart",
+  "projection",
   "missing-facts",
   "excluded-prefix",
   "stale",
@@ -141,6 +151,7 @@ const cases = [
   "legacy-artifact-model",
   ...importedCases,
   "fence",
+  "fence-reset",
   "fence-forward",
   "fence-leaf",
   "fence-order",
@@ -163,6 +174,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
+    const malformed = kind.startsWith("reset-malformed");
     const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
         {
@@ -284,7 +296,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
+              if (turn === 1 && (kind === "pending" || kind.endsWith("placed") || rewritePrefix)) {
                 message("pending-result", {
                   role: "assistant",
                   provider: "openclaw",
@@ -340,6 +352,43 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 message("ordinary-p", { role: "user", content: "Ordinary", timestamp: 77 });
                 parentId = "side-p";
               }
+              if (kind === "projection" && (turn === 70 || turn === 78)) {
+                const change = { set: [], remove: [] };
+                const pruned = { key: `call-${turn}`, mode: "soft" };
+                add(`projection-${turn}`, {
+                  type: "custom",
+                  customType: "openclaw.cache-ttl",
+                  data:
+                    turn === 70
+                      ? { prunedToolResults: [pruned] }
+                      : {
+                          cacheTtlDelta: {
+                            prunedToolResults: { ...change, set: [pruned] },
+                            ambiguousToolResultBaseKeys: change,
+                            frozenToolResults: change,
+                          },
+                        },
+                });
+              }
+              if (turn === 30 && kind === "reset-side-thinking") {
+                append({
+                  type: "thinking_level_change",
+                  id: "side-thinking",
+                  parentId: "later-thinking",
+                  appendMode: "side",
+                  timestamp,
+                  thinkingLevel: "low",
+                });
+                add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
+                parentId = "side-thinking";
+              }
+              if (malformed && turn === (kind.endsWith("window") ? 78 : 40)) {
+                add("malformed", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  data: { afterEntryId: null, resultEntryIds: [] },
+                });
+              }
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
@@ -382,16 +431,59 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 content: "After summary",
                 timestamp: 99,
               });
+            } else if (kind === "reset-order") {
+              message("order-user", { role: "user", content: "Kept question", timestamp: 98 });
+              append({
+                type: "compaction",
+                id: "order-compaction",
+                parentId: "order-reset",
+                appendMode: "side",
+                timestamp,
+                summary: "Later summary",
+                firstKeptEntryId: "order-user",
+                tokensBefore: 10000,
+              });
+              append({
+                type: "message",
+                id: "order-abandoned",
+                parentId: "order-user",
+                timestamp,
+                message: { role: "user", content: "Abandoned", timestamp: 98 },
+              });
+              parentId = "order-compaction";
+              message("order-reply", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "After summary",
+                timestamp: 99,
+              });
+              append({
+                type: "reset",
+                id: "order-reset",
+                parentId: "order-user",
+                appendMode: "side",
+                timestamp,
+                reason: "new",
+              });
             } else if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" || forward ? "reset" : "compaction",
-                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
+                type:
+                  kind.startsWith("reset") || kind === "fence-reset" || forward
+                    ? "reset"
+                    : "compaction",
+                firstKeptEntryId:
+                  kind === "reset-in-place"
+                    ? undefined
+                    : kind === "prefix-model"
+                      ? "boundary"
+                      : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
               });
             }
-            if (kind === "placed") {
+            if (kind.endsWith("placed")) {
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
@@ -404,6 +496,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 provider: "openclaw",
                 model: "automation-result",
                 content: [{ type: "text", text: "A completed local task" }],
+                timestamp: 99,
+              });
+            }
+            if (kind === "reset-in-place") {
+              message("after-reset", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "Reply after reset",
                 timestamp: 99,
               });
             }
@@ -437,7 +538,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 timestamp,
               });
             }
-            if (kind === "fence" || kind === "fence-leaf") {
+            if (kind === "fence" || kind === "fence-reset" || kind === "fence-leaf") {
               message("reply", { role: "assistant", content: "Working", timestamp: 101 });
             }
           },
@@ -454,6 +555,16 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             kind === "stale"
               ? "UPDATE session_transcript_index_state SET needs_rebuild=1 WHERE session_id=?"
               : "DELETE FROM session_transcript_active_event_facts WHERE session_id=? AND seq=3",
+          ).run(kind);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+    }
+    if (kind === "reset-identity-gap") {
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          db.prepare(
+            "DELETE FROM transcript_event_identities WHERE session_id=? AND event_id='assistant-10'",
           ).run(kind);
         },
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
@@ -527,17 +638,34 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(reference.events.length).toBeLessThan(limits.maxEvents);
       return reference;
     };
+    if (malformed) {
+      const invalid = /resultEntryIds is not a non-empty list of ids/;
+      expect(() => read(requests[0]!)).toThrow(invalid);
+      for (const request of [requests[0]!, { forkWindow: { maxEvents: 100, maxBytes: 256_000 } }]) {
+        await expect(readWorker({ scope, requests: [request] })).rejects.toThrow(invalid);
+      }
+      return;
+    }
     const cold = forward ? fresh(0) : undefined;
     const expected = cold ? [cold, cold] : requests.map(read);
     if (kind === "anchor") {
       const request = requests[0]!;
       requests.push(request, { ...request, through: undefined });
     }
-    const boundedFork = ["compaction", "prior-reset", "pending", "placed", "branch", "anchor"].some(
-      (scenario) => scenario === kind,
-    );
-    const testFork =
-      boundedFork || kind === "reset" || kind === "no-boundary" || kind === "prefix-model";
+    const boundedFork = [
+      "compaction",
+      "prior-reset",
+      "reset",
+      "reset-in-place",
+      "reset-placed",
+      "reset-side-thinking",
+      "pending",
+      "placed",
+      "projection",
+      "branch",
+      "anchor",
+    ].some((scenario) => scenario === kind);
+    const testFork = boundedFork || kind === "no-boundary" || kind === "prefix-model";
     const forkRequest = { through: anchor, forkWindow: { maxEvents: 100, maxBytes: 256_000 } };
     if (testFork) {
       requests.push(forkRequest);
@@ -643,6 +771,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         expect(JSON.stringify(buildSessionContext(branch(candidate)))).toBe(
           JSON.stringify(buildSessionContext(reference)),
         );
+        expect(readCacheTtlCheckpoint(branch(candidate))).toEqual(
+          readCacheTtlCheckpoint(reference),
+        );
         expect(candidate.version).toEqual(full.version);
         expect(measured.navigationRows).toBeLessThan(20);
       } else {
@@ -714,13 +845,27 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
     }
-    if (kind === "fence-forward" || kind === "fence-leaf" || kind === "fence-order") {
+    if (kind === "reset-order") {
+      expect(actual[0]!.json).toContain("Kept question");
+    }
+    if (
+      kind === "fence-forward" ||
+      kind === "fence-leaf" ||
+      kind === "fence-order" ||
+      kind === "reset-order" ||
+      kind === "reset-identity-gap"
+    ) {
       expect(actual[0]!.navigationRows).toBeGreaterThan(200);
     }
     if (
       [
         "compaction",
+        "reset",
+        "reset-in-place",
+        "reset-placed",
+        "reset-side-thinking",
         "fence",
+        "fence-reset",
         "anchor",
         "branch",
         "prior-reset",

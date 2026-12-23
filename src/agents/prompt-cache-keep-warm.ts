@@ -496,7 +496,7 @@ async function readPlan(
   let view = await nextView(contextMessages);
   if (!view && (copiedChat || (!interactive && summaryCandidate))) {
     sourceMessages = (
-      await SessionManager.openModelContextAsync(scope, { signal })
+      await SessionManager.openModelContextAsync(scope, { signal, forkRead: "retained" })
     ).buildSessionContext().messages;
     view = await nextView(sourceMessages);
   }
@@ -717,7 +717,11 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  const manager = await SessionManager.openModelContextAsync(source, {
+    through: source,
+    signal,
+    forkRead: "retained",
+  });
   const limits = resolveEmbeddedSessionContextLimits({
     contextTokenBudget: compaction.contextWindow,
   });
@@ -1053,8 +1057,9 @@ async function processCandidate(
     foreignHeld &&
     series.compaction &&
     !(await series.nextView(
-      (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
-        .messages,
+      (
+        await SessionManager.openModelContextAsync(target, { signal, forkRead: "retained" })
+      ).buildSessionContext().messages,
     ))
   ) {
     state.held.discard(key, held);

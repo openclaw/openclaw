@@ -377,6 +377,7 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
       { role: "compactionSummary", summary: "Earlier conversation summarized" },
       { role: "user", content: "Kept question" },
     ]);
+    expect(JSON.stringify(contexts[2])).not.toContain("Discarded conversation");
     await forkSessionLatestTurn({ ...input, entryId: keptId!, runId: "historical-note-fork-run" });
     expect(spy.mock.calls[1]?.[0]?.sessionManager?.buildSessionContext().messages).toMatchObject([
       { role: "user", content: "Discarded conversation" },

@@ -33,6 +33,7 @@ const { values } = parseArgs({
     sessions: { type: "string", default: "16" },
     turns: { type: "string", default: "64" },
     "compacted-prefix-turns": { type: "string", default: "0" },
+    boundary: { type: "string", default: "compaction" },
     "result-bytes": { type: "string" },
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
@@ -42,12 +43,17 @@ const { values } = parseArgs({
 assert(values.output, "--output is required and must be a new directory");
 assert(values.mode === "timing" || values.mode === "allocation", "Invalid --mode");
 const { reader } = values;
-assert(reader === "model" || reader === "messages" || reader === "seed", "Invalid --reader");
+assert(
+  reader === "model" || reader === "fork" || reader === "messages" || reader === "seed",
+  "Invalid --reader",
+);
+const { boundary } = values;
+assert(boundary === "compaction" || boundary === "reset", "Invalid --boundary");
 const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
-if (reader !== "model" && prefixTurns > 0) {
+if ((reader === "messages" || reader === "seed") && prefixTurns > 0) {
   assert.equal(
     Boolean(values["owner-file"]),
     Boolean(values["navigation-file"]),
@@ -206,21 +212,26 @@ function events(sessionId: string): TranscriptEvent[] {
     }
     if (turn + 1 === prefixTurns) {
       const id = `entry-${result.length}`;
-      result.push({
-        type: "compaction",
-        id,
-        parentId,
-        timestamp,
-        summary: "Synthetic compaction",
-        firstKeptEntryId: firstTurnId,
-        tokensBefore: 100000,
-      });
+      result.push(
+        boundary === "reset"
+          ? { type: "reset", id, parentId, timestamp, reason: "new" }
+          : {
+              type: "compaction",
+              id,
+              parentId,
+              timestamp,
+              summary: "Synthetic compaction",
+              firstKeptEntryId: firstTurnId,
+              tokensBefore: 100000,
+            },
+      );
       parentId = id;
     }
   }
   return result;
 }
 const limits = { maxBytes: 1024 * 1024, maxEvents: 128 };
+const forkWindow = { maxBytes: 16 * 1024 * 1024, maxEvents: 10_000 };
 const seed = {
   maxBytes: limits.maxBytes,
   tokenBudget: 32000,
@@ -233,6 +244,9 @@ function read(scope: (typeof scopes)[number]) {
   }
   if (reader === "seed") {
     return readSessionTranscriptContextSeed(scope, seed).messages;
+  }
+  if (reader === "fork") {
+    return readSessionTranscriptModelContext(scope, undefined, undefined, forkWindow).events;
   }
   return readSessionTranscriptModelContext(scope, undefined, limits).events;
 }
@@ -365,6 +379,7 @@ try {
         sessions,
         turns,
         prefixTurns,
+        boundary,
         resultBytes,
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,

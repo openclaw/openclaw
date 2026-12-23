@@ -267,6 +267,7 @@ export function readModelContextNavigationPages(params: {
     | {
         rows: Map<number, ModelContextNavigationRow>;
         entries: ContextEntry[];
+        appendParentId?: string;
         observedSeqs: number[];
         boundaryCount?: number;
       }
@@ -413,7 +414,7 @@ export function readModelContextNavigationPages(params: {
   if (compacted) {
     entries = compacted.entries;
     leafId = entries.at(-1)?.id ?? null;
-    appendParentId = leafId;
+    appendParentId = compacted.appendParentId ?? leafId;
     anchorFound = true;
   } else {
     for (const row of readRows(-1, through)) {
