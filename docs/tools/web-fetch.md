@@ -120,6 +120,8 @@ needs JavaScript. Use the [browser tool](/tools/browser) for those pages.
 This retry is skipped when you set [custom request headers](#custom-request-headers),
 because a provider cannot send them.
 
+<a id="firecrawl-fallback" />
+
 ## Provider fallback
 
 A selected provider can retry eligible public URLs when direct extraction is insufficient. Providers have their own credentials, limits and configuration; see [Firecrawl](/tools/firecrawl) and [TinyFish](/tools/tinyfish#use-an-api-key) for examples.

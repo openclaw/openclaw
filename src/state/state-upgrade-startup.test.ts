@@ -15,8 +15,10 @@ import { openClientCredentialCustody } from "../infra/client-credential-store.js
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import * as webFetchProviders from "../plugins/web-fetch-providers.runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
@@ -67,6 +69,42 @@ const startupPrimaryConfig: OpenClawConfig = {
     },
   },
 };
+
+it("warns about ambiguous fetch providers using the prior shared-state version without rewriting an unstamped config", async () => {
+  await withOpenClawTestState({ label: "boot-ambiguous-fetch" }, async (state) => {
+    await state.writeConfig({ gateway: { mode: "local" } });
+    const database = openOpenClawStateDatabase({ env: state.env });
+    database.db
+      .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
+      .run("2026.12.1");
+    await closeOpenClawStateDatabaseAsync();
+    const input = JSON.stringify({ gateway: { mode: "local" } }, null, 2);
+    fs.writeFileSync(state.configPath, input);
+    vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
+      ["first", "second"].map((id) =>
+        createWebFetchTestProvider({
+          id,
+          pluginId: id,
+          credentialPath: `plugins.entries.${id}.config.webFetch.apiKey`,
+          getConfiguredCredentialValue: () => "credential-fixture",
+        }),
+      ),
+    );
+    const warn = vi.fn();
+    await withUpgradeLock(state.env, async (lock) => {
+      const result = await lock.run(() =>
+        upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
+      );
+      expect(result.status).not.toBe("refused");
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second",
+      ),
+    );
+    expect(fs.readFileSync(state.configPath, "utf8")).toBe(input);
+  });
+});
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {

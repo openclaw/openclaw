@@ -155,14 +155,18 @@ async function planConfigRepair(
     : { config: primary.config, changes: [] };
   const fetch = pluginContracts
     ? await preserveLegacyWebFetchProvider(googleAdaptive.config, env, stateAppVersion)
-    : { config: googleAdaptive.config, changes: [] };
+    : { config: googleAdaptive.config, changes: [], warnings: [] };
+  const migrationWarnings = [
+    ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
+    ...(fetch.warnings ?? []).map((message) => ({ path: "tools.web.fetch.provider", message })),
+  ];
   const config = backupDiscovery ? tryProjectRetiredHeartbeatConfig(fetch.config) : fetch.config;
   if (!config) {
     return null;
   }
   if (
     !additionalMigration?.pendingStateMigration &&
-    !migration.warnings?.length &&
+    !migrationWarnings.length &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
     return null;
@@ -233,10 +237,7 @@ async function planConfigRepair(
       resolved: config,
       runtimeConfig,
       config: runtimeConfig,
-      warnings: [
-        ...validation.warnings,
-        ...(migration.warnings ?? []).map((message) => ({ path: "", message })),
-      ],
+      warnings: [...validation.warnings, ...migrationWarnings],
       valid: true,
       issues: [],
       legacyIssues: [],
