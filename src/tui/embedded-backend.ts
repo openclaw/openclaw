@@ -22,7 +22,11 @@ import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
+import {
+  isCliProvider,
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveThinkingDefault,
+} from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
   readPreparedModelCatalog,
@@ -599,7 +603,11 @@ export class EmbeddedTuiBackend implements TuiBackend {
           return projected;
         }
         const provider = resolveSessionModelRef(cfg, projected.entry, target.agentId)?.provider;
-        if (provider && !isKnownModelSelectionProvider({ cfg, provider, catalog })) {
+        if (
+          provider &&
+          !isKnownModelSelectionProvider({ cfg, provider, catalog }) &&
+          !isCliProvider(provider, cfg)
+        ) {
           return {
             ok: false,
             error: errorShape(

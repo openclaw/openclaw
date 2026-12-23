@@ -14,6 +14,8 @@ import {
   clearEmbeddedQuestionBroker,
   getEmbeddedQuestionBroker,
 } from "../infra/embedded-question-broker.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
@@ -822,6 +824,7 @@ describe("EmbeddedTuiBackend", () => {
     { provider: "nosuch", source: "nowhere", accepted: false },
     { provider: "configured", source: "the config", accepted: true },
     { provider: "cataloged", source: "the model catalog", accepted: true },
+    { provider: "acme-cli", source: "a standalone CLI backend", accepted: true },
   ])("model choice with a provider from $source: accepted=$accepted", async (testCase) => {
     const { provider, accepted } = testCase;
     getRuntimeConfigMock.mockReturnValue({
@@ -842,10 +845,19 @@ describe("EmbeddedTuiBackend", () => {
         return { ok: true, entry };
       },
     );
-    const patched = new EmbeddedTuiBackend().patchSession({
-      key: "agent:main:main",
-      model: `${provider}/x`,
+    const registry = createEmptyPluginRegistry();
+    registry.cliBackends.push({
+      pluginId: "acme-cli",
+      pluginName: "Acme CLI",
+      backend: { id: "acme-cli", config: { command: "acme" } },
+      source: "test",
     });
+    const patched = withPluginRuntimeRegistryScope(registry, () =>
+      new EmbeddedTuiBackend().patchSession({
+        key: "agent:main:main",
+        model: `${provider}/x`,
+      }),
+    );
 
     if (accepted) {
       await expect(patched).resolves.toMatchObject({ ok: true, entry });
