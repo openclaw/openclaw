@@ -62,8 +62,8 @@ export async function rebuildPortedAgentMemory(params: {
         const registered = await inspectOpenClawRegisteredAgentDatabases({ env });
         const known = new Map(
           [
-            ...registered,
             ...targets,
+            ...registered,
             ...resolveConfiguredAgentDatabaseTargets(config, {
               env,
               registeredDatabases: registered,
@@ -79,14 +79,17 @@ export async function rebuildPortedAgentMemory(params: {
         const targetIds = getMemoryEmbeddingCommandSecretTargetIds(config);
         const secretTargets = discoverConfigSecretTargetsByIds(config, targetIds);
         const rebuild = async (target: MemoryRebuildTarget): Promise<MemoryRebuildResult> => {
-          if (
-            !configured.has(target.agentId) ||
-            path.resolve(target.path) !==
-              resolveOpenClawAgentSqlitePath({
-                agentId: target.agentId,
-                env,
-              })
-          ) {
+          const isCurrentStore =
+            path.resolve(target.path) ===
+            resolveOpenClawAgentSqlitePath({ agentId: target.agentId, env });
+          if (!isCurrentStore) {
+            return {
+              ...target,
+              status: "failed",
+              warning: `Store ${target.path} belongs to agent ${target.agentId}, but openclaw memory index cannot reach it, so it was not indexed.`,
+            };
+          }
+          if (!configured.has(target.agentId)) {
             return failed(
               target,
               "Retained store needs its original agent configuration before rebuilding.",

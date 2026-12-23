@@ -7,6 +7,11 @@ import { getScopedDatabaseEngineSelection } from "../infra/database-engine/conte
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import type { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
 import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
@@ -217,6 +222,33 @@ it("does not open unrelated, unconfigured, or retained custom-path memory stores
   await expect(
     fs.stat(path.join(state.agentDir("custom"), "openclaw-agent.sqlite")),
   ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("reports a retained sibling under its registered owner without an unreachable retry", async () => {
+  await state.writeConfig({ agents: { ownership: "explicit", entries: { scribe: {} } } });
+  const current = path.join(state.agentDir("scribe"), "openclaw-agent.sqlite");
+  const retained = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+  for (const store of [current, retained]) {
+    openOpenClawAgentDatabase({ agentId: "scribe", env: state.env, path: store });
+  }
+  closeOpenClawAgentDatabasesForTest();
+  closeOpenClawStateDatabaseForTest();
+  plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+
+  const results = await rebuildPortedAgentMemory({
+    stateDir: state.stateDir,
+    stores: [current, retained],
+  });
+
+  expect(plugin.open).toHaveBeenCalledTimes(1);
+  expect(results.find((result) => result.path === current)).toMatchObject({
+    agentId: "scribe",
+    status: "rebuilt",
+  });
+  const skipped = results.find((result) => result.path === retained);
+  expect(skipped).toMatchObject({ agentId: "scribe", status: "failed" });
+  expect(skipped?.warning).toContain(retained);
+  expect(skipped?.warning).not.toContain("openclaw memory index --agent");
 });
 
 it("resolves each agent's embedding SecretRef without a peer's missing key blocking it", async () => {
