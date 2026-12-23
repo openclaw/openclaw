@@ -104,7 +104,7 @@ describe("ClickClack discussion service", () => {
     await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
     const entered = createDeferred<void>();
     const release = createDeferred<ClickClackChannel>();
-    h.createChannel.mockImplementationOnce(async (_workspaceId, input) => {
+    h.createChannel.mockImplementationOnce(async (_workspaceId) => {
       entered.resolve();
       return await release.promise;
     });
@@ -125,6 +125,35 @@ describe("ClickClack discussion service", () => {
     release.resolve(discussionChannel(createInput));
     await expect(opening).resolves.toMatchObject({ state: "open" });
     await cleanup;
+  });
+
+  it("drains an admitted existing-binding rename before cancelling background work", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    await h.service.open(sessionKey);
+    h.setSessionEntry({ label: "Renamed" });
+    const entered = createDeferred<void>();
+    const release = createDeferred<ClickClackChannel>();
+    h.updateChannel.mockImplementationOnce(async (channelId, patch) => {
+      entered.resolve();
+      const response = await release.promise;
+      return { ...response, id: channelId, ...patch };
+    });
+
+    const opening = h.service.open(sessionKey);
+    await entered.promise;
+    let cleaned = false;
+    const cleanup = h.service.cleanup().then(() => {
+      cleaned = true;
+    });
+    await Promise.resolve();
+    expect(cleaned).toBe(false);
+
+    release.resolve(
+      discussionChannel({ id: "chn_discussion", route_id: "route_discussion", name: "renamed" }),
+    );
+    await expect(opening).resolves.toMatchObject({ state: "open" });
+    await cleanup;
+    expect(h.store.lookup(sessionKey)).toMatchObject({ label: "Renamed" });
   });
 
   it.each(["disabled", "retargeted", "revoked", "replaced"] as const)(

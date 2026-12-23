@@ -47,7 +47,10 @@ type OpenDiscussionParams = {
   runtime: PluginRuntime;
   store: ClickClackDiscussionBindingStore;
   account: ResolvedClickClackAccount;
-  clientFactory: (account: ResolvedClickClackAccount) => ClickClackClient;
+  clientFactory: (
+    account: ResolvedClickClackAccount,
+    signal?: AbortSignal | null,
+  ) => ClickClackClient;
   installationId: string;
   sessionKey: string;
   ensureTimer: () => Promise<void>;
@@ -350,6 +353,7 @@ export async function openClickClackDiscussionBinding(
         },
       });
       await params.ensureTimer();
+      const admittedClient = params.clientFactory(account, null);
       if (adopted) {
         const channelId = adopted.id;
         await withCurrentAuthority(() => revokeChannel(channelId));
@@ -359,8 +363,8 @@ export async function openClickClackDiscussionBinding(
         resolved = await withCurrentAuthority(() => {
           attempted = true;
           return adopted
-            ? client.updateChannel(adopted.id, fields)
-            : client.createChannel(workspace.id, { ...fields, kind: "public" });
+            ? admittedClient.updateChannel(adopted.id, fields)
+            : admittedClient.createChannel(workspace.id, { ...fields, kind: "public" });
         });
         if (!adopted) {
           await revokeChannel(resolved.id);
@@ -372,13 +376,13 @@ export async function openClickClackDiscussionBinding(
         }
         const nameConflict = isClickClackChannelNameConflict(error);
         if (nameConflict && attempt < CHANNEL_NAME_MUTATION_ATTEMPTS - 1) {
-          channels = await withCurrentAuthority(() => client.channels(workspace.id));
+          channels = await withCurrentAuthority(() => admittedClient.channels(workspace.id));
           assertManagedChannelListContract(channels);
           continue;
         }
         const definitiveNoCreate = isDefinitiveNoCreateHttpError(error);
         try {
-          const relisted = await withCurrentAuthority(() => client.channels(workspace.id));
+          const relisted = await withCurrentAuthority(() => admittedClient.channels(workspace.id));
           assertManagedChannelListContract(relisted);
           const recovered = relisted.find(
             (candidate) =>
@@ -387,7 +391,9 @@ export async function openClickClackDiscussionBinding(
           if (recovered) {
             adopted = recovered;
             await revokeChannel(recovered.id);
-            resolved = await withCurrentAuthority(() => client.updateChannel(recovered.id, fields));
+            resolved = await withCurrentAuthority(() =>
+              admittedClient.updateChannel(recovered.id, fields),
+            );
             break;
           }
           if (definitiveNoCreate) {
@@ -485,7 +491,10 @@ export async function openClickClackDiscussionBinding(
 export async function reconcilePendingDiscussionOpen(params: {
   runtime: PluginRuntime;
   store: ClickClackDiscussionBindingStore;
-  clientFactory: (account: ResolvedClickClackAccount) => ClickClackClient;
+  clientFactory: (
+    account: ResolvedClickClackAccount,
+    signal?: AbortSignal | null,
+  ) => ClickClackClient;
   pending: PendingDiscussionOpen;
   allowRetry?: boolean;
 }): Promise<boolean> {
