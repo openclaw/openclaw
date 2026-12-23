@@ -106,3 +106,62 @@ it("does not clear a prior account's saved draft by entering private mode while 
     await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
   }
 });
+
+it("cleans both verified destination stores when an unresolved owner is replaced by Incognito", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const database = new IDBFactory();
+  vi.stubGlobal("indexedDB", database);
+  const write = vi.spyOn(drafts, "writeDurableComposerDraft");
+  const client = createTestGatewayClient(async () => ({}));
+  const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("account-b");
+  const hint = vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue("account-b");
+  const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(true);
+  const htmlStyle = document.documentElement.style.cssText;
+  const { pane, state } = createTestChatPane({ client });
+  const owner = pane.chatState.composerPersistence;
+  try {
+    state.connected = true;
+    owner.start();
+    await owner.restoring;
+    state.handleChatDraftChange("destination saved before Incognito metadata");
+    owner.persistNow();
+    const destination = owner.durableScope!;
+    const tabKey = storageTargetForComposer(state).key;
+    await expect
+      .poll(() => drafts.readDurableComposerDraft(destination))
+      .toMatchObject({
+        status: "found",
+        draft: { text: "destination saved before Incognito metadata" },
+      });
+    expect(sessionStorage.getItem(tabKey)).toContain("destination saved before Incognito metadata");
+    account.mockReturnValue("account-a");
+    hint.mockReturnValue("account-a");
+    owner.persistChangedState();
+    await owner.restoring;
+    expect(state.chatMessage).toBe("");
+    ready.mockReturnValue(false);
+    state.handleChatDraftChange("unverified account-a text");
+    account.mockReturnValue("account-b");
+    hint.mockReturnValue("account-b");
+    ready.mockReturnValue(true);
+    state.selectedChatSessionIncognito = true;
+    owner.persistChangedState();
+    await owner.restoring;
+    expect(state.chatMessage).toBe("");
+    expect(sessionStorage.getItem(tabKey) ?? "").not.toContain(
+      "destination saved before Incognito metadata",
+    );
+    await expect
+      .poll(() => drafts.readDurableComposerDraft(destination))
+      .toMatchObject({
+        status: "not-found",
+      });
+    expect(write.mock.calls.some(([, draft]) => draft.text === "unverified account-a text")).toBe(
+      false,
+    );
+  } finally {
+    owner.stop();
+    document.documentElement.style.cssText = htmlStyle;
+    await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+  }
+});

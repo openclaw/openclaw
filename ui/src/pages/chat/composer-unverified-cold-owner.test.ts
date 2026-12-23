@@ -55,3 +55,83 @@ it("binds a cold edit only to the first verified account, not the offline hint",
     await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
   }
 });
+
+it.each([
+  ["empty", "account-a"],
+  ["empty", "account-b"],
+  ["saved", "account-b"],
+  ["pending", "account-b"],
+] as const)(
+  "resolves a cold offline hint with %s input when the first account is %s",
+  async (input, verified) => {
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const database = new IDBFactory();
+    vi.stubGlobal("indexedDB", database);
+    const write = vi.spyOn(drafts, "writeDurableComposerDraft");
+    const client = createTestGatewayClient(async () => ({}));
+    const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("");
+    vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue("account-a");
+    const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+    const htmlStyle = document.documentElement.style.cssText;
+    const { pane, state } = createTestChatPane({ client });
+    const owner = pane.chatState.composerPersistence;
+    try {
+      state.connected = false;
+      owner.start();
+      await owner.restoring;
+      const hinted = owner.durableScope!;
+      expect(hinted.recoveryScope).toBe("account-a");
+      if (input !== "empty") {
+        state.handleChatDraftChange("already owned offline input");
+        if (input === "saved") {
+          owner.persistNow();
+          await expect
+            .poll(() => drafts.readDurableComposerDraft(hinted))
+            .toMatchObject({
+              status: "found",
+              draft: { text: "already owned offline input" },
+            });
+        }
+      }
+      state.connected = true;
+      owner.persistChangedState();
+      state.handleChatDraftChange("edit during first initialization");
+      account.mockReturnValue(verified);
+      ready.mockReturnValue(true);
+      owner.persistChangedState();
+      await owner.restoring;
+      const target = owner.durableScope!;
+      expect(target.recoveryScope).toBe(verified);
+      if (input === "empty") {
+        expect(state.chatMessage).toBe("edit during first initialization");
+        expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft).toBe(
+          "edit during first initialization",
+        );
+        await expect
+          .poll(() => drafts.readDurableComposerDraft(target))
+          .toMatchObject({
+            status: "found",
+            draft: { text: "edit during first initialization" },
+          });
+      } else {
+        expect(state.chatMessage).toBe("");
+        expect(await drafts.readDurableComposerDraft(target)).toMatchObject({
+          status: "not-found",
+        });
+      }
+      if (verified !== "account-a") {
+        expect(
+          write.mock.calls.some(
+            ([scope, draft]) =>
+              scope.recoveryScope === "account-a" &&
+              draft.text === "edit during first initialization",
+          ),
+        ).toBe(false);
+      }
+    } finally {
+      owner.stop();
+      document.documentElement.style.cssText = htmlStyle;
+      await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+    }
+  },
+);

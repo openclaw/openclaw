@@ -61,6 +61,15 @@ function matchesStoredMetadata(
   );
 }
 
+function hasDraftInput(snapshot: ChatComposerDraftSnapshot | null) {
+  return Boolean(
+    snapshot?.chatMessage ||
+    snapshot?.goalMode ||
+    snapshot?.replyTarget ||
+    snapshot?.attachments.length,
+  );
+}
+
 function writeTabSnapshot(
   state: ChatComposerPersistenceState,
   snapshot: ChatComposerDraftSnapshot,
@@ -408,12 +417,7 @@ export class ChatComposerPersistence {
     let enforceExpectedRevision = false;
     if (!snapshot && this.#ready && this.#isUnchanged(state)) {
       const baseline = this.#lastPersisted!;
-      if (
-        !baseline.chatMessage &&
-        !baseline.goalMode &&
-        !baseline.replyTarget &&
-        baseline.attachments.length === 0
-      ) {
+      if (!hasDraftInput(baseline)) {
         this.#pending = null;
         this.#clearTimer();
         return { status: "persisted" };
@@ -588,8 +592,22 @@ export class ChatComposerPersistence {
   }
 
   #observeUnverifiedOwner(state: DurableChatComposerPersistenceState) {
-    if (state.connected && state.client && !state.client.recoveryScopeReady) {
-      this.#unverifiedOwner ??= captureChatComposerOwner(state);
+    if (
+      state.connected &&
+      state.client &&
+      !state.client.recoveryScopeReady &&
+      !this.#unverifiedOwner
+    ) {
+      if (
+        !state.client.recoveryScope &&
+        !this.#pending &&
+        !this.#lastPersisted?.draftRevision &&
+        !hasDraftInput(this.#lastPersisted)
+      ) {
+        this.#lastPersisted = null;
+        this.#durableOwner = null;
+      }
+      this.#unverifiedOwner = captureChatComposerOwner(state);
     }
     return this.#unverifiedOwner;
   }
@@ -704,6 +722,8 @@ export class ChatComposerPersistence {
       this.#lastPersisted = null;
       this.#durableRestoreProtected = false;
       if (incognito) {
+        loadCapturedChatComposerState(state, conversation);
+        this.#retireDurableScope(scope, this.#latestDraftRevision);
         this.#lastPersisted = this.#snapshot(state);
         this.#onRestored();
         return;
