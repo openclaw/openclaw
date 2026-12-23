@@ -89,13 +89,13 @@ In the Automations editor, **Prompt preview** renders the draft's Markdown. New 
 
 Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on who is asking:
 
-| You are                                                       | You can                                                                                                        |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                           |
-| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                           |
-| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own or created from any chat |
-| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                                         |
-| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                                   |
+| You are                                                       | You can                                                                                                          |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                             |
+| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                             |
+| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and manage automations you own or created from any chat |
+| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                                           |
+| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                                     |
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
@@ -106,7 +106,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 ### CLI management
 
-An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner or creator can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
+An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Its owner or creator can manage it from any chat. Changes to what it runs follow the [same requester-authority rules](#conversational-management).
 
 ```bash
 # List enabled jobs
