@@ -1452,6 +1452,34 @@ EOF
 
   defineInstallerNpmConfigContract(installerContract);
 
+  it.each([
+    { flags: "", destination: "checkout" },
+    { flags: "--git-dir '/explicit git target'", destination: "/explicit git target" },
+  ])("previews the effective Git destination: $destination", ({ flags, destination }) => {
+    const result = runInstallShell(
+      `source "${SCRIPT_PATH}"
+       curl() { exit 91; }
+       wget() { exit 91; }
+       install_openclaw_from_git() { exit 92; }
+       check_existing_openclaw() { return 1; }
+       parse_args --install-method git --dry-run --no-prompt ${flags}
+       main`,
+      {
+        OPENCLAW_GIT_DIR: undefined,
+        OPENCLAW_DRY_RUN: undefined,
+        OPENCLAW_INSTALL_METHOD: undefined,
+        TERM: "dumb",
+      },
+    );
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const output = stripVTControlCharacters(result.stdout);
+    expect(output).toContain(
+      `Git directory: ${destination === "checkout" ? process.cwd() : destination}\n`,
+    );
+    expect(output).toContain("Dry run complete (no changes made)");
+  });
+
   it("uses OPENCLAW_HOME for git defaults", () => {
     const tmp = tempDirs.make("openclaw-install-home-");
     const osHome = join(tmp, "os-home");
