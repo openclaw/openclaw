@@ -5,6 +5,7 @@ import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-questi
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   clearEmbeddedPluginApprovalBroker,
@@ -858,17 +859,64 @@ describe("EmbeddedTuiBackend", () => {
       backend: { id: "acme-cli", modelProvider: "acme", config: { command: "acme" } },
       source: "test",
     });
+    const key = "agent:main:main";
+    const savedEntry = { ...entry, providerOverride: "configured", modelOverride: "original" };
+    const store: Record<string, SessionEntry> = { [key]: structuredClone(savedEntry) };
+    const commit = vi.fn((next: SessionEntry) => {
+      store[key] = structuredClone(next);
+    });
+    applySessionPatchProjectionMock.mockImplementation(
+      async (
+        params: Parameters<
+          typeof import("../config/sessions/session-accessor.js").applySessionPatchProjection
+        >[0],
+      ) => {
+        const target = params.resolveTarget({ store });
+        const projected = await params.project({
+          ...target,
+          store,
+          existingEntry: store[key],
+          isLabelInUse: () => false,
+        });
+        if (projected.ok) {
+          commit(projected.entry);
+        }
+        return projected;
+      },
+    );
+    const backend = new EmbeddedTuiBackend();
     const patched = withPluginRuntimeRegistryScope(registry, () =>
-      new EmbeddedTuiBackend().patchSession({
-        key: "agent:main:main",
-        model: `${provider}/${model}`,
-      }),
+      backend.patchSession({ key, model: `${provider}/${model}` }),
     );
 
     if (accepted) {
       await expect(patched).resolves.toMatchObject({ ok: true, entry });
+      expect(commit).toHaveBeenCalledExactlyOnceWith(entry);
+      expect(store[key]).toEqual(entry);
     } else {
       await expect(patched).rejects.toThrow(`Unknown provider "${provider}"`);
+      expect(commit).not.toHaveBeenCalled();
+      expect(store[key]).toEqual(savedEntry);
+
+      const recoveredEntry = { ...savedEntry, modelOverride: "recovered" };
+      projectSessionsPatchEntryMock.mockResolvedValueOnce({ ok: true, entry: recoveredEntry });
+      await expect(
+        backend.patchSession({ key, model: "configured/recovered" }),
+      ).resolves.toMatchObject({
+        ok: true,
+        entry: recoveredEntry,
+      });
+      expect(commit).toHaveBeenCalledExactlyOnceWith(recoveredEntry);
+      expect(store[key]).toEqual(recoveredEntry);
+
+      const resetEntry = { sessionId: entry.sessionId, updatedAt: entry.updatedAt };
+      projectSessionsPatchEntryMock.mockResolvedValueOnce({ ok: true, entry: resetEntry });
+      await expect(backend.patchSession({ key, model: null })).resolves.toMatchObject({
+        ok: true,
+        entry: resetEntry,
+      });
+      expect(commit).toHaveBeenCalledTimes(2);
+      expect(store[key]).toEqual(resetEntry);
     }
   });
 
