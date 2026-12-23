@@ -49,6 +49,16 @@ describeNonWin("carryShellScript", () => {
     expect(run.stdout).toBe("0\n");
   });
 
+  it("starts the command with zero positional arguments", () => {
+    const { run } = runCarried('printf "%s\\n" "$#"; exit 0');
+    expect(run.stdout).toBe("0\n");
+  });
+
+  it("does not pass the script via positional arguments to the command", () => {
+    const { run } = runCarried('printf "%s\\n" "$1"; exit 0');
+    expect(run.stdout).toBe("\n");
+  });
+
   it("preserves a caller's OPENCLAW_EXEC_SCRIPT_CARRIER value", () => {
     const env: Record<string, string | undefined> = {
       PATH: process.env.PATH,
