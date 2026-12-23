@@ -15,17 +15,27 @@ export function projectRealtimeTalkConversation(
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const entries = createParkedProjection(
-    () =>
-      (props.readRealtimeTalkConversation?.() ?? []).filter((entry) => {
-        if (!entry.transcriptId) {
-          return true;
+    () => {
+      // Live captions that follow a saved turn move below its message, so the saved
+      // turn does not land under captions that were spoken after it.
+      let saved: { from: string | null | undefined; to: string } | undefined;
+      return (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) => {
+        if (
+          entry.transcriptId &&
+          persistedMessageIds(
+            props.messages,
+            [],
+            () => new Set(props.messages.map(persistedMessageEntryId)),
+          ).has(entry.transcriptId)
+        ) {
+          saved = { from: entry.afterMessageId, to: entry.transcriptId };
+          return [];
         }
-        return !persistedMessageIds(
-          props.messages,
-          [],
-          () => new Set(props.messages.map(persistedMessageEntryId)),
-        ).has(entry.transcriptId);
-      }),
+        return saved && entry.afterMessageId !== undefined && saved.from === entry.afterMessageId
+          ? [{ ...entry, afterMessageId: saved.to }]
+          : [entry];
+      });
+    },
     () => presentation().read(),
   );
   const anchors = createMemo(() => [...new Set(entries().map((entry) => entry.afterMessageId))], {
