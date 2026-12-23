@@ -391,7 +391,7 @@ describe("bootstrapApplication", () => {
     expect(runtime.router.getState().matches[0]?.routeId).toBe("new-session");
     expect(runtime.router.getState().resolvedLocation?.pathname).toBe("/new");
     expect(window.location.pathname).toBe("/new");
-    expect(pushState).toHaveBeenCalledWith({ openclawEntry: expect.any(String) }, "", "/new");
+    expect(pushState).toHaveBeenCalledWith({}, "", "/new");
   });
 
   it("replaces instead of pushing when re-navigating to the active location", async () => {
@@ -401,16 +401,14 @@ describe("bootstrapApplication", () => {
 
     await runtime.start();
     await runtime.context.navigateAndWait("about");
-    const entry: unknown = window.history.state;
-    expect(entry).toEqual({ openclawEntry: expect.any(String) });
-    expect(pushState).toHaveBeenCalledWith(entry, "", "/settings/about");
+    expect(pushState).toHaveBeenCalledWith({}, "", "/settings/about");
     pushState.mockClear();
     replaceState.mockClear();
 
     await runtime.context.navigateAndWait("about");
 
     expect(pushState).not.toHaveBeenCalled();
-    expect(replaceState).toHaveBeenCalledWith(entry, "", "/settings/about");
+    expect(replaceState).toHaveBeenCalledWith({}, "", "/settings/about");
   });
 
   it("consumes an unscoped initial-location abort after stop wins early startup", async () => {

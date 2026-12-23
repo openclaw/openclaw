@@ -588,6 +588,9 @@ export class ShellChromeOwner {
 
   private readonly handleAssistantToggleBeforeMount = (event: Event): void => {
     const host = this.host;
+    if (host.navDrawerOpen && document.documentElement.hasAttribute("data-ipad-browser")) {
+      host.closeNavDrawer({ restoreFocus: false });
+    }
     if (host.elements.assistantPanel?.isConnected) {
       return;
     }

@@ -79,7 +79,7 @@ function nextOccurrenceParentState(job: CronStoredJob, entry: SessionEntry | und
   if ("error" in principal || principal.kind !== "parent") {
     throw new Error("expected a parent-linked job");
   }
-  const state = classifyScheduledParent(parentRowFactsFromEntry(entry, false));
+  const state = classifyScheduledParent(parentRowFactsFromEntry(entry));
   return typeof state === "string" ? state : "current";
 }
 

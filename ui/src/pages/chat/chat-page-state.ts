@@ -77,7 +77,9 @@ export function createChatPageState(
     ];
   });
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
-  const mediaQuery = window.matchMedia("(max-width: 1099px)");
+  const mediaQuery = window.matchMedia(
+    document.documentElement.hasAttribute("data-ipad-browser") ? "all" : "(max-width: 1099px)",
+  );
   const mobileNavMediaQuery = window.matchMedia(mobileNavLayoutMediaQuery());
   const state: {
     splitLayout: ChatSplitLayout | undefined;

@@ -24,9 +24,7 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
-import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { findUiSessionRow } from "../../lib/sessions/route-navigation.ts";
 import {
   resolveStoredUiConversationIdentity,
   resolveUiConfiguredMainKey,
@@ -404,7 +402,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     );
     state.chatFollowUpMode =
       state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
-    const sourceKey = this.inputRegion === "page" && this.workContext?.sessionKey;
     const props: ChatProps = {
       ...pendingControls,
       applicationContext: this.context,
@@ -662,15 +659,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       },
       onScrollToBottom: state.scrollToBottom,
       ...this.chatState.attachmentInputProps(state),
-      pageReference: sourceKey
-        ? {
-            label: resolveSessionDisplayName(
-              sourceKey,
-              findUiSessionRow(this.context, sourceKey, this.workContext?.agentId),
-            ),
-            remove: () => this.context.assistantDock.pageSession?.removeReference(),
-          }
-        : undefined,
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,

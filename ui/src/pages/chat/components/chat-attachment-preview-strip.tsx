@@ -286,17 +286,6 @@ export function AttachmentPreviewStrip(props: {
   entries: readonly AttachmentPreviewEntry[];
   controls: ChatAttachmentControlsProps;
 }) {
-  const reference = (label: string, onRemove: () => void) => (
-    <AttachmentPreviewChip
-      label={label}
-      icon={<Icon name="panelsTopLeft" />}
-      removal={{
-        label: t("chat.composer.removeNamedAttachment", { name: label }),
-        disabled: Boolean(props.controls.disabled),
-        onRemove,
-      }}
-    />
-  );
   const entries = createMemo(() =>
     props.entries.filter(({ attachment }) => !attachment.selectionAnnotation),
   );
@@ -329,16 +318,23 @@ export function AttachmentPreviewStrip(props: {
       ref={useScrollState(true)}
     >
       <ChatSelectionAnnotations {...props.controls} />
-      <Show when={props.controls.pageReference?.label} keyed>
-        {(label) => reference(label, () => props.controls.pageReference?.remove())}
-      </Show>
       <For each={entries()} keyed={(entry) => entry.attachment.id}>
         {(entry, index) => (
           <Show
             when={!entry().attachment.workContext}
-            fallback={reference(entry().attachment.fileName ?? "", () =>
-              removeDraftAttachment(entry().attachment, props.controls),
-            )}
+            fallback={
+              <AttachmentPreviewChip
+                label={entry().attachment.fileName}
+                icon={<Icon name="panelsTopLeft" />}
+                removal={{
+                  label: t("chat.composer.removeNamedAttachment", {
+                    name: entry().attachment.fileName ?? "",
+                  }),
+                  disabled: Boolean(props.controls.disabled),
+                  onRemove: () => removeDraftAttachment(entry().attachment, props.controls),
+                }}
+              />
+            }
           >
             <AttachmentTile
               entry={entry()}

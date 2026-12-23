@@ -74,16 +74,9 @@ openclaw-assistant-panel {
   flex: none;
 }
 
-@media (max-width: 640px) {
-  :root {
-    --oc-assistant-sidebar-reserve-right: 0px;
-  }
-
-  .assistant-panel--right {
-    inset-inline: 0;
-    bottom: 0;
-    width: auto !important;
-  }
+.shell:not(.shell--nav-drawer-open):has(.assistant-panel--sheet:not([hidden]))
+  > :is(main, .shell-nav, openclaw-app-topbar, .shell-chrome-controls) {
+  visibility: hidden;
 }
 
 .assistant-panel-tab {

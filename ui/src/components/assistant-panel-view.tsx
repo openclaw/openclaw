@@ -39,7 +39,7 @@ export function AssistantPanelView(props: {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
   const frame = () => state().dockLayout.frame;
-  const dock = () => frame().dock;
+  const dock = () => (state().dockLayout.sheet ? "sheet" : frame().dock);
   const media = matchMedia("(max-width: 640px)");
   const [phone, setPhone] = createSignal(media.matches);
   onSettled(() => listen(media, "change", () => setPhone(media.matches)));
@@ -63,7 +63,15 @@ export function AssistantPanelView(props: {
     const destination = state().destination();
     return typeof destination === "string" ? destination : "session";
   };
-  const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
+  const style = () => {
+    if (dock() === "sheet") {
+      return "inset:0";
+    }
+    if (phone() && dock() === "right") {
+      return "inset-inline:0;bottom:0";
+    }
+    return `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
+  };
   return (
     <section
       class={[
@@ -77,7 +85,7 @@ export function AssistantPanelView(props: {
       onPointerDown={() => state().claimInput("dock")}
       onFocusIn={() => state().claimInput("dock")}
     >
-      <Show when={!(phone() && frame().rightOnly) && state().dockLayout.resizer}>
+      <Show when={state().dockLayout.resizer}>
         {(geometry) => (
           <resizable-divider
             class={["assistant-panel-resizer", `assistant-panel-resizer--${dock()}`]}
@@ -156,7 +164,7 @@ export function AssistantPanelView(props: {
           )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          <Show when={!frame().rightOnly}>
+          <Show when={dock() !== "sheet" && !frame().rightOnly}>
             <button
               class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
               type="button"

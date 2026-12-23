@@ -104,7 +104,7 @@ export function bindHarnessMedia(params: {
       assertActive();
       attempt.abortSignal?.throwIfAborted();
     };
-    if (params.inputAudio) {
+    if (params.inputAudio && !attempt.skipPreparedUserTurnMessage) {
       prepareInputAudio = async () => {
         assertCurrent();
         const { prepareHarnessInputAudio } = await import("./context-media-runtime.js");

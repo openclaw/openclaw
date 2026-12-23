@@ -1,4 +1,3 @@
-import type { ChatWorkContext } from "../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewaySessionRow } from "../api/types.ts";
@@ -24,12 +23,6 @@ export type AssistantDockOwner = {
   openSession: (params: SessionParams, activation: object) => void;
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
-  readonly pageSession?: {
-    paneKey: string;
-    params: SessionParams;
-    source?: ChatWorkContext;
-    removeReference(): void;
-  };
   readonly homeOpen?: boolean;
   resolveHomePageSelection?: (source: Node) => HomePageSelection | undefined;
   openHomePage: () => void;
@@ -79,10 +72,6 @@ export class AssistantDock {
 
   get openSessionKey(): string | null {
     return this.owner?.openSessionKey ?? null;
-  }
-
-  get pageSession() {
-    return this.owner?.pageSession;
   }
 
   get homeOpen(): boolean {

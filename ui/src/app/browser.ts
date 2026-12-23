@@ -1,4 +1,3 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
@@ -46,16 +45,15 @@ function writeLocation(location: RouteLocation) {
   return `${location.pathname}${location.search}${location.hash}`;
 }
 
-let entrySequence = 0;
-
-export function currentHistoryEntryKey(): string | undefined {
-  const key = asNullableRecord(window.history.state)?.openclawEntry;
-  return typeof key === "string" ? key : undefined;
-}
-
 function nativeEmbedHistoryDepth(): number {
-  const depth = asNullableRecord(window.history.state)?.openclawNativeEmbedDepth;
-  return typeof depth === "number" && Number.isSafeInteger(depth) && depth >= 0 ? depth : 0;
+  const state: unknown = window.history.state;
+  if (state && typeof state === "object" && "openclawNativeEmbedDepth" in state) {
+    const depth = state.openclawNativeEmbedDepth;
+    if (typeof depth === "number" && Number.isSafeInteger(depth) && depth >= 0) {
+      return depth;
+    }
+  }
+  return 0;
 }
 
 export function canGoBackInNativeEmbed(): boolean {
@@ -64,18 +62,23 @@ export function canGoBackInNativeEmbed(): boolean {
 
 export function createBrowserHistory(): RouterHistory {
   const embedded = isNativeEmbedHost();
-  const entryState = (push: boolean) => ({
-    openclawEntry: push ? `${performance.timeOrigin}:${++entrySequence}` : currentHistoryEntryKey(),
-    ...(embedded && { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() + Number(push) }),
-  });
   const listeners = new Set<(location: RouteLocation) => void>();
   let stopPopState: (() => void) | undefined;
 
   return {
     location: readLocation,
-    push: (location) => window.history.pushState(entryState(true), "", writeLocation(location)),
+    push: (location) =>
+      window.history.pushState(
+        embedded ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() + 1 } : {},
+        "",
+        writeLocation(location),
+      ),
     replace: (location) =>
-      window.history.replaceState(entryState(false), "", writeLocation(location)),
+      window.history.replaceState(
+        embedded ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() } : {},
+        "",
+        writeLocation(location),
+      ),
     listen: (listener) => {
       listeners.add(listener);
       if (!stopPopState) {

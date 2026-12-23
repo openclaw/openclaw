@@ -12,7 +12,6 @@ export type ChatAttachmentControlsProps = {
   commentsEditable?: boolean;
   attachmentReads?: ChatAttachmentReadLifecycle;
   attachments?: ChatAttachment[];
-  pageReference?: { label: string; remove: () => void };
   disabled?: boolean;
   cameraActive?: boolean;
   imagesOnly?: boolean;

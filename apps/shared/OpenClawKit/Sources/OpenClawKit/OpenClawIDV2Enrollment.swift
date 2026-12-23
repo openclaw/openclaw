@@ -156,7 +156,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
             throw OpenClawIDOwnerEnrollmentError.kitInvalid
         }
         let relay = OpenClawIDV2Relay(discovery: discovery, session: session, now: now, wait: wait)
-        let deadline = now() + 120_000
+        let deadline = now() + OpenClawIDV2Device.enrollmentWindowMs(askOwner: askOwner)
         let method = kit == nil ? "approval" : "kit"
         let path = try await relay.start(
             clawID: context.clawID,

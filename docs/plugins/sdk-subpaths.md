@@ -39,6 +39,7 @@ host and view types). The contract and Control UI subpaths are browser safe;
 
 ```typescript
 dock?: {
+  /** Open a conversation over the page on iPad or beside it on desktop. */
   openSession: (params: {
     sessionKey: string;
     agentId: string;
@@ -51,12 +52,11 @@ dock?: {
 };
 ```
 
-- Check for `host.dock` first. `label` names the dock tab.
-- In portrait chat windows wider than 640 px and narrower than 840 px, `openSession` opens a full page. While selected, `close()` returns to the original chat.
-- Otherwise, `openSession` replaces the docked conversation, including Home or Ask OpenClaw. `close()` closes the dock without restoring it.
-- The dock stays open across navigation. Chat and Dashboard hide it for the same session and agent. Full-screen Home hides it in either orientation.
-- `openSessionKey` is your plugin’s visible session key or `null`. Changes notify `host.subscribe(...)` listeners.
-- Session permissions still apply. Read-only viewers get a read-only composer. Inaccessible sessions show an error.
+- Check `host.dock` before presenting a dock action. `label` is the dock tab title.
+- `openSession` replaces Home, Ask OpenClaw, or a previously docked conversation. `close()` does not restore it.
+- Navigation keeps the dock open. Chat and Dashboard hide it temporarily when they show the same session and agent. On desktop, full-screen Home also hides it in chat windows wider than 640 px and narrower than 840 px.
+- `openSessionKey` is the session key your plugin opened, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
+- Docking grants no additional session access. Read-only viewers get the read-only composer, and a session the viewer cannot open shows an error.
 
 Attaching `context` leaves the cursor in place. For actions like **Answer in chat**,
 pass `focusComposer: true` alongside `context`. If you're editing another field
