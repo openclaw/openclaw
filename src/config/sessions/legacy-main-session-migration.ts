@@ -107,7 +107,7 @@ function resolvePhysicalStores(params: {
   const logicalTargets = [
     ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
       env: params.env,
-      recoverRegisteredDatabases: true,
+      recoverRegisteredDatabases: "migration",
       onRetainedStore: (file, logical) => legacyPaths.set(file, logical),
     }),
     ...resolveAgentSessionStoreTargetsSync(params.cfg, params.legacyAgentId, { env: params.env }),

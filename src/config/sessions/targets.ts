@@ -16,6 +16,7 @@ import {
 } from "../../routing/session-key.js";
 import { createAgentDatabaseOwnerLookup } from "../../state/agent-database-path-discovery.js";
 import { createRetainedAgentDatabaseMatcher } from "../../state/agent-deletion-discovery.js";
+import { inspectOpenClawAgentDatabaseOwner } from "../../state/openclaw-agent-db-owner-read.js";
 import {
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
@@ -166,7 +167,7 @@ export function resolveAllAgentSessionStoreTargetsSync(
 }
 
 type DatabaseRecoveryOptions = {
-  recoverRegisteredDatabases?: boolean;
+  recoverRegisteredDatabases?: true | "migration";
   includeDatabase?: (path: string) => boolean;
   onRetainedStore?: (databasePath: string, logicalPath: string) => void;
 };
@@ -269,7 +270,7 @@ function resolveAllAgentSessionStoreTargets(
           return [];
         }
         if (
-          (params.recoverRegisteredDatabases || params.fixedStoreAgentIds) &&
+          params.recoverRegisteredDatabases &&
           !nativeOwners.has(database.path) &&
           discovered.agentId !== LEGACY_IMPLICIT_AGENT_ID &&
           !isReservedSystemAgentId(discovered.agentId) &&
@@ -305,25 +306,30 @@ function resolveAllAgentSessionStoreTargets(
       }
       const owner = registeredOwner(file);
       if (owner && owner !== target.agentId && !isReservedSystemAgentId(owner)) {
-        if (params.recoverRegisteredDatabases) {
-          isHeld ??= createRetainedAgentDatabaseMatcher(env, () =>
-            resolveConfiguredAgentDatabaseTargets(cfg, { env, registeredDatabases: registry }),
-          );
-          if (isHeld(file, owner) || isHeld(file, target.agentId)) {
-            continue;
-          }
+        isHeld ??= createRetainedAgentDatabaseMatcher(env, () =>
+          resolveConfiguredAgentDatabaseTargets(cfg, { env, registeredDatabases: registry }),
+        );
+        if (isHeld(file, owner) || isHeld(file, target.agentId)) {
+          continue;
         }
         const retained = { agentId: owner, storePath: file };
         if (!params.excludeTarget?.(retained)) {
-          // A collision diagnostic alone would let migration mark an unread store complete.
-          const verified = resolveSqliteTargetFromSessionStorePath(file, {
-            agentId: owner,
-            env,
-            registeredDatabases: registry,
-            readCandidates: params.readCandidates,
-          });
+          const verified = inspectOpenClawAgentDatabaseOwner(file);
+          if (verified.status === "unowned" && params.recoverRegisteredDatabases === "migration") {
+            throw new Error(
+              `Registered session database ${file} has no recorded owner. Restore its ownership metadata from a verified backup before retrying session migration.`,
+            );
+          }
+          if (verified.status !== "owned") {
+            // Let the per-store scan diagnose schema and integrity failures, including
+            // stores that must be deferred until after entry preparation.
+            candidates.push(target);
+            continue;
+          }
           if (verified.agentId !== owner) {
-            throw new Error(`Cannot verify registered session database owner for ${file}`);
+            throw new Error(
+              `Cannot verify registered session database owner for ${file}. Check the database registration against the stored agent ID before retrying Doctor.`,
+            );
           }
           params.onRetainedStore?.(file, target.storePath);
           candidates.push(retained);
