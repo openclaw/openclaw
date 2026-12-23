@@ -76,6 +76,22 @@ it("keeps saved-install and earlier-publication facts when a later failure excee
 
 it.each([
   {
+    args: { action: "update", source: "clawhub", packageName: "local-tool", version: "1.0.1" },
+    method: "plugins.install",
+    params: {
+      source: "clawhub",
+      packageName: "local-tool",
+      version: "1.0.1",
+      expectedPluginId: "local-runtime",
+      mode: "update",
+    },
+  },
+  {
+    args: { action: "install", source: "official", pluginId: "local-tool" },
+    method: "plugins.install",
+    params: { source: "official", pluginId: "local-tool" },
+  },
+  {
     args: { action: "enable", pluginId: "local-tool" },
     method: "plugins.setEnabled",
     params: { pluginId: "local-tool", enabled: true },
@@ -104,7 +120,18 @@ it.each([
     callGateway.mockResolvedValue({ runtime, restartRequired: false });
     const signal = new AbortController().signal;
     await withConsumer(async (tool) => {
-      const result = await tool.execute("management", args, signal);
+      using _ = vi
+        .spyOn(installRecords, "loadInstalledPluginIndexInstallRecords")
+        .mockResolvedValue({
+          "local-runtime": { source: "clawhub", clawhubPackage: "local-tool" },
+        });
+      const validated = validateToolArguments(tool, {
+        type: "toolCall",
+        id: "management",
+        name: "plugins",
+        arguments: args,
+      });
+      const result = await tool.execute("management", validated, signal);
       expect(callGateway).toHaveBeenCalledExactlyOnceWith({
         method,
         params,
@@ -121,66 +148,36 @@ it.each([
   },
 );
 
-it.each([
-  {
-    args: { action: "update", source: "clawhub", packageName: "local-tool", version: "1.0.1" },
-    params: {
-      source: "clawhub",
-      packageName: "local-tool",
-      version: "1.0.1",
-      expectedPluginId: "local-runtime",
-      mode: "update",
-    },
-  },
-  {
-    args: { action: "install", source: "clawhub", packageName: "local-tool", version: "1.0.1" },
-    params: { source: "clawhub", packageName: "local-tool", version: "1.0.1" },
-  },
-  {
-    args: { action: "update", source: "official", pluginId: "local-tool" },
-    params: { source: "official", pluginId: "local-tool", mode: "update" },
-  },
-])(
-  "accepts $args.action from $args.source at the tool schema; only update replaces",
-  async ({ args, params }) => {
-    callGateway.mockResolvedValue({ runtime, restartRequired: false });
-    using _ = vi.spyOn(installRecords, "loadInstalledPluginIndexInstallRecords").mockResolvedValue({
-      "local-tool": { source: "clawhub" },
-      "local-runtime": { source: "clawhub", clawhubPackage: "local-tool" },
-    });
-    const tool = createPluginsTool();
-    const validated = validateToolArguments(tool, {
-      type: "toolCall",
-      id: "replace",
-      name: "plugins",
-      arguments: args,
-    });
-    await tool.execute("replace", validated);
-    expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ method: "plugins.install", params }),
-    );
-  },
-);
-
-it.each([
-  { source: "clawhub", packageName: "local-tool" },
-  { source: "official", pluginId: "local-tool" },
-])("refuses to update a plugin from $source that is not installed", async (args) => {
-  using _ = vi
-    .spyOn(installRecords, "loadInstalledPluginIndexInstallRecords")
-    .mockResolvedValue({ other: { source: "clawhub", clawhubPackage: "other" } });
-  await expect(execute({ action: "update", ...args })).rejects.toThrow(
-    'Plugin "local-tool" is not installed, so there is nothing to update.',
-  );
+it("rejects official updates even when the plugin has an install record", async () => {
+  using _ = vi.spyOn(installRecords, "loadInstalledPluginIndexInstallRecords").mockResolvedValue({
+    "local-tool": { source: "npm" },
+  });
+  await expect(
+    execute({ action: "update", source: "official", pluginId: "local-tool" }),
+  ).rejects.toThrow("Only installed ClawHub packages can be updated");
   expect(callGateway).not.toHaveBeenCalled();
 });
 
 it.each<{
+  scenario: string;
   records: Awaited<ReturnType<typeof installRecords.loadInstalledPluginIndexInstallRecords>>;
   args: { expectedPluginId?: string };
   error: string;
 }>([
   {
+    scenario: "missing",
+    records: {},
+    args: {},
+    error: "has no managed ClawHub install",
+  },
+  {
+    scenario: "unmanaged",
+    records: { local: { source: "path", clawhubPackage: "local-tool" } },
+    args: {},
+    error: "has no managed ClawHub install",
+  },
+  {
+    scenario: "ambiguous",
     records: {
       first: { source: "clawhub", clawhubPackage: "local-tool" },
       second: { source: "clawhub", clawhubPackage: "local-tool" },
@@ -189,11 +186,12 @@ it.each<{
     error: "matches several installed plugins (first, second)",
   },
   {
+    scenario: "conflicting ID",
     records: { "local-runtime": { source: "clawhub", clawhubPackage: "local-tool" } },
     args: { expectedPluginId: "other-runtime" },
     error: 'is installed as plugin "local-runtime", not "other-runtime"',
   },
-])("refuses a ClawHub update that does not name one installed plugin: $error", async (testCase) => {
+])("refuses a ClawHub update before dispatch: $scenario", async (testCase) => {
   using _ = vi
     .spyOn(installRecords, "loadInstalledPluginIndexInstallRecords")
     .mockResolvedValue(testCase.records);

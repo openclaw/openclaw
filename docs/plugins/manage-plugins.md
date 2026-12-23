@@ -226,17 +226,10 @@ the Gateway exits. Restart the Gateway if those leftovers cause problems.
 
 ## Manage plugins from an agent conversation
 
-The owner-only `plugins` tool can list, inspect, search, install, update, enable, disable,
-uninstall, and reload plugins. It installs and updates official catalog plugin IDs or ClawHub
-packages; `version` applies only to ClawHub packages. Installing from local, npm, Git, or archive
-sources needs the CLI.
+The owner-only `plugins` tool lists, inspects, searches, enables, disables, uninstalls, and reloads
+plugins. Install official IDs or ClawHub packages. Only ClawHub supports `version` and `update`
+for an installed package. Use the CLI for local, npm, Git, or archive installs.
 
-- `install` stops without changes when the plugin is already installed. `update` refuses a plugin
-  that is not installed and otherwise replaces that install from the requested source, for example
-  to move a ClawHub plugin to a newer version, like `/plugins install --force` in chat. A ClawHub
-  update must keep the installed plugin ID. It keeps plugin configuration and an authored
-  `plugins.entries.<id>.enabled: false`, and still applies capability consent and
-  `security.installPolicy`.
 - After editing an installed local TypeScript plugin, use `reload` with its plugin ID. When the
   current turn uses that plugin, use `reloadAndResume`: it ends the turn, reloads, then resumes the
   same conversation. Do not repeat a change that already completed.
