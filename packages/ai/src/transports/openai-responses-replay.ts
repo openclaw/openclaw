@@ -11,6 +11,19 @@ export function normalizeOpenAIResponsesReasoningReplayItem(
   if (api === "openai-chatgpt-responses") {
     return Array.isArray(item.summary) ? item : { ...item, summary: [] };
   }
+  // Keep the plaintext chain of thought only when the field itself is absent: an item that
+  // carries `encrypted_content` (even as null) keeps the ciphertext-backed shape, so native
+  // OpenAI transcripts are unchanged. Summaries are dropped either way — they cannot verify
+  // stateless reasoning on their own, and replaying them poisons the next cached continuation.
+  if (!("encrypted_content" in item)) {
+    return {
+      id: item.id,
+      type: "reasoning",
+      summary: [],
+      ...(Array.isArray(item.content) ? { content: item.content } : {}),
+      status: item.status,
+    };
+  }
   return {
     id: item.id,
     type: "reasoning",
