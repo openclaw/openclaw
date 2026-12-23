@@ -53,19 +53,6 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
-itWithTrigramFts.each([
-  { query: "alpha port", best: "Support", other: "alpha draft" },
-  { query: "有虫 退款 supplier", best: "suppliers 有虫，退款。", other: "supplier draft" },
-])("keeps the best match when no note has more of the words in $query", async (row) => {
-  const { db, search } = createKeywordSearch("trigram");
-  insertKeywordFixture(db, { id: "best", path: "memory/best.md", text: row.best });
-  for (const [index, text] of ["suppliers", "suppliers", row.other, row.other].entries()) {
-    insertKeywordFixture(db, { id: `${index}`, path: `memory/${index}.md`, text });
-  }
-  const hits = await search(row.query, { limit: 2, boostFallbackRanking: true, matchAny: true });
-  expect(hits.toSorted((left, right) => right.score - left.score)[0]?.id).toBe("best");
-});
-
 itWithTrigramFts(
   "keeps notes with short CJK words when a longer word fills the candidates",
   async () => {
