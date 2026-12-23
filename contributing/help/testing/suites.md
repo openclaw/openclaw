@@ -13,7 +13,7 @@ Select proof using the canonical
 Use the commands below for the suite you need:
 
 - Focused test: `pnpm test <file> --maxWorkers=1`
-- Failed PR CI tests: `pnpm test:ci-failed <pr>`; execute the selection with `--run`
+- Failed PR CI tests: `pnpm test:ci-failed <pr>` to classify failures
 - Watch loop: `pnpm test:watch`
 - Full suite: `pnpm test`; higher worker cap: `pnpm test:max`
 - Informational coverage: `pnpm test:coverage`
@@ -21,15 +21,43 @@ Use the commands below for the suite you need:
 - Docker QA site: `pnpm qa:lab:up`
 - Linux VM QA: `pnpm openclaw qa suite --runner multipass --scenario channel-chat-baseline`
 
+Forward native Vitest listing after the selected project and `--`. For example,
+`pnpm test test/vitest/vitest.unit-fast-isolated.config.ts -- list --filesOnly`
+lists that project's files without running its tests. The wrapper consumes the
+separator after the selected targets; a further `--` is preserved as Vitest's
+end-of-options marker.
+Paths before the separator select project scope; native filename filters after
+`list` narrow that scope without adding projects.
+These positional `list` commands do not update the execution durations used for shard scheduling.
+An empty changed selection produces `[]` for a JSON file or test inventory.
+With `--changed HEAD -- list <filter>`, the filter narrows the changed-file
+inventory; forwarded paths do not select additional projects.
+Use the project wrapper for discovery. The CI shard executor rejects `list` so
+inventory requests cannot change a test job into a partial or non-executing run.
+
+Plain-text `list --filesOnly` supports multiple projects. Native `--project`
+filters require one selected config; select that config before listing, because
+Vitest rejects a config with no matching project. For JSON output, run
+one command per project with distinct filenames: the wrapper forwards the same
+`--json` option to every selected config and rejects shared destinations before
+execution. Ordinary test-run JSON aggregation is unchanged. Relative destinations
+use the CLI `--root` or current directory for this check; use absolute paths when
+configs set different roots. JSON stdout, including `list --listTags=json`,
+requires one project invocation so the output remains one JSON value. These
+listing guarantees apply to the positional `list` command, not standalone
+`--listTags` discovery.
+Keep inventory files outside explicit coverage report directories.
+
+After updating Vitest, run `pnpm test:cli-options:gen`; use
+`pnpm test:cli-options:check` to verify the metadata without writing files. The
+tooling tests also verify that its definitions match the installed version while
+dependency bootstrap remains independent of Vitest.
+
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
 
-PR CI owns broad proof. After CI fails, run `pnpm test:ci-failed <pr>` and read
-the pre-existing/new/unknown classification. Fix new failures and investigate
-unknown ones, then use `pnpm test:ci-failed <pr> --run` until the selected tests
-pass locally and push once. Do not run the full local suite or use
-`gh run rerun` to chase green. Pre-existing failures follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
+PR CI owns broad proof. Follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+for permitted hosts, targeted reruns and pre-existing failures.
 See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for targets, classification, and command options.
 

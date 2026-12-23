@@ -223,6 +223,11 @@ it("keeps settled append bodies in receipts and storage without evicting navigat
         "slow SQLite transaction hold",
         expect.objectContaining({
           operation: "session.actor.appendTranscriptEvent",
+          statementTiming: expect.objectContaining({
+            statements: expect.arrayContaining([
+              expect.objectContaining({ id: expect.stringMatching(/^[0-9a-f]{16}$/) }),
+            ]),
+          }),
           context: {
             payloadBytes: Buffer.byteLength(JSON.stringify(event)),
             actorResident: index > 0,
@@ -453,7 +458,7 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
       }
     });
     try {
-      context.seed();
+      const before = context.seed();
       const row = readTranscriptEventRows(f.database, f.scope.sessionId)[1]!;
       const rewritten = correlation("next-run");
       const rewrite = (event = rewritten, expectedEventJson = row.eventJson) =>
@@ -468,13 +473,11 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
         }),
       ).toThrow("Synthetic rewrite rollback");
       expect(publications).toEqual([]);
-      expectInvalidated(context);
+      expect(context.read()?.snapshot.events).toEqual(transcript(f));
+      expectProjections(context);
       expect(readSessionTranscriptBoundedActiveContextCore(f.scope, limits).events).toEqual(
         transcript(f),
       );
-      const before = context.seed();
-      expect(context.read()?.snapshot.events).toEqual(transcript(f));
-
       runSqliteImmediateTransactionSync(f.database.db, () => rewrite());
       expect(publications).toHaveLength(1);
       expect(context.read()?.snapshot.events).toEqual([transcript(f)[0], rewritten, answer]);

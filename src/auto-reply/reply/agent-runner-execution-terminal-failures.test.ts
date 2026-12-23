@@ -1,15 +1,13 @@
 import { assert, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
 import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
 } from "../../agents/reply-completion.js";
@@ -32,7 +30,13 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { trackSteeredRecording } from "../../sessions/reply-operation-steered-input.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
@@ -149,6 +153,59 @@ it.each([
     ]);
   },
 );
+
+it.each([
+  ["internal_system", "session_state", false, "", true],
+  ["internal_system", "session_state", true, GENERIC_RUN_FAILURE_TEXT, undefined],
+  ["inter_session", "subagent_settle", false, "", undefined],
+] as const)(
+  "reports an optional %s %s failure (delivered: %s)",
+  async (kind, sourceTool, delivered, text, suppressed) => {
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("Backend unavailable"));
+    const { runId, outcome } = await runRawTurn({
+      followupRun: createFollowupRun({
+        inputProvenance: { kind, sourceTool },
+        terminalReplyExpectation: "optional",
+      }),
+      resolveVisibleReplyDelivery: async () => delivered,
+    });
+    expect(outcome).toMatchObject({ kind: "rejected", payload: { text, isError: true } });
+    const terminals = terminalEvents(runId);
+    expect(terminals).toMatchObject([{ data: { phase: "error" } }]);
+    expect(terminals[0]?.data.suppressErrorNotice).toBe(suppressed);
+  },
+);
+
+it("keeps the unfinished-work warning when a tool-free summary follows a length stop", async () => {
+  const notice = CUT_OFF_SUMMARY_NOTICE_TEXT;
+  const summary = "The first file was saved.";
+  state.runWithModelFallbackMock.mockResolvedValueOnce({
+    result: {
+      payloads: [{ text: summary }, { text: notice }],
+      meta: {
+        stopReason: "length",
+        error: { kind: "incomplete_turn", message: notice, fallbackSafe: false },
+        terminalReply: { disposition: "visible", text: summary },
+      },
+    },
+    provider: "openai",
+    model: "test-model",
+    attempts: [],
+  });
+
+  const result = await runRawTurn(createRunAgentTurnParams(createFollowupRun()));
+  expect(terminalEvents(result.runId)).toMatchObject([
+    {
+      data: {
+        phase: "error",
+        stopReason: "length",
+        error: notice,
+        errorNotice: notice,
+        summaryAsTitle: true,
+      },
+    },
+  ]);
+});
 
 it("records a started harness failure's own explanation in chat history", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -536,10 +593,70 @@ it.each([
   },
 );
 
+it.each([
+  { reason: "user", steered: false, confirmed: false },
+  { reason: "user", steered: false, confirmed: true },
+  { reason: "user", steered: true, confirmed: false },
+  { reason: "user", steered: true, confirmed: true },
+  { reason: "restart", steered: false, confirmed: false },
+  { reason: "restart", steered: true, confirmed: false },
+  { reason: "restart", steered: false, confirmed: true },
+])(
+  "settles a stopped recording without losing the clip ($reason, steered: $steered, confirmed: $confirmed)",
+  async ({ reason, steered, confirmed }) => {
+    await withOpenClawTestState({ label: "recording-stop" }, async ({ workspaceDir }) => {
+      const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
+      const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+      const recorder = createUserTurnTranscriptRecorder({
+        target: transcript,
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          idempotencyKey: "recording:stop",
+          __openclaw: { media, chatSendRuntime: { recordingRevision: "selected" } },
+        },
+      });
+      await recorder.persistApproved();
+      const replyOperation = runningOperation("main", transcript.sessionId);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+        if (steered) {
+          trackSteeredRecording(replyOperation, recorder);
+        }
+        if (confirmed) {
+          recorder.markSentToProvider?.();
+        }
+        if (reason === "restart") {
+          replyOperation.abortForRestart();
+        } else {
+          replyOperation.abortByUser();
+        }
+        return { payloads: [], meta: { aborted: true } };
+      });
+      try {
+        const { outcome } = await runRawTurn({
+          replyOperation,
+          opts: steered ? {} : { userTurnTranscriptRecorder: recorder },
+        });
+        expect(outcome).toMatchObject({ kind: "aborted", reason });
+        expect(replyOperation.result).toEqual({
+          kind: "aborted",
+          code: reason === "restart" ? "aborted_for_restart" : "aborted_by_user",
+        });
+        const messages = await readTranscriptMessages(transcript);
+        expect(messages).toMatchObject([{ role: "user", __openclaw: { media } }]);
+        expect(messages[0]?.excludeFromContext).toBe(confirmed ? undefined : true);
+      } finally {
+        replyOperation.complete();
+      }
+    });
+  },
+);
+
 it.for([false, true])(
   "preserves the prior terminal row when cancellation precedes execution (started=%s)",
   async (started, { signal }) => {
-    const reachedBoundary = createDeferred();
+    const reachedBoundary = createTestCheckpoint();
     const release = createDeferred();
     const upstreamAbort = new AbortController();
     const replyOperation = createReplyOperation({
@@ -564,12 +681,9 @@ it.for([false, true])(
     });
     const pending = runRawTurn({ replyOperation, opts: { abortSignal: upstreamAbort.signal } });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reachedBoundary.promise,
-          pending,
-          "Candidate never reached cancellation boundary",
-        ),
+      await reachedBoundary.waitBefore(
+        pending,
+        "Candidate never reached cancellation boundary",
         signal,
       );
       upstreamAbort.abort(createAgentRunDirectAbortError("rpc"));

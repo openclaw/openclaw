@@ -18,6 +18,7 @@ import {
 } from "../../../infra/device-pairing-node.js";
 import { recordPairedDeviceAccess } from "../../../infra/device-pairing.js";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
+import { gatewaySubsystems } from "../../../infra/gateway-subsystems.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../../../infra/node-commands.js";
 import { commitPresence } from "../../../infra/system-presence.js";
 import { getGatewaySuspendAdmissionPhase } from "../../../process/gateway-work-admission.js";
@@ -70,6 +71,7 @@ import { formatForLog, logWs } from "../../ws-log.js";
 import { shouldScheduleBackgroundHealthRefresh } from "../health-refresh-admission.js";
 import { buildGatewaySnapshot, getHealthCache, getHealthVersion } from "../health-state.js";
 import { emitGatewayAuthSecurityEvent } from "./connect-auth-security.js";
+import { projectHelloFeatures } from "./hello-feature-catalog.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
@@ -216,7 +218,7 @@ export async function sendGatewayHello(
       controlUiBuildSource,
       connId,
     },
-    features: {
+    features: projectHelloFeatures(context.helloFeatureCatalogRevision, {
       methods: gatewayMethods.filter(
         (method) =>
           isOpenClawIdEnabled(context.configSnapshot.gateway?.openclawId) ||
@@ -255,34 +257,43 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.WORKTREES_RETIRE_SNAPSHOT_OWNER,
         GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
         GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_DEVICE_FOLDERS,
-        ...(context.configSnapshot.mcp?.apps?.enabled ? [NODE_MCP_ELICITATION_CAPABILITY] : []),
-        GATEWAY_SERVER_CAPS.NODE_PERMISSION_ERRORS,
-        GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_RETENTION,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_STATUS,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_PREFETCH,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_CAPTURED_EXEC_POLICY,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_EXEC_MEMORY_BOUNDARY,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_QUIESCENCE,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_RESULT,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_ENVIRONMENT_SESSION,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_HOST_DIAGNOSTICS,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_IDLE_RETENTION,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_LAUNCH_TOOL_NAMES,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_NATIVE_INFERENCE,
-        WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
-        GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC,
+        ...(gatewaySubsystems.nodes
+          ? [
+              GATEWAY_SERVER_CAPS.NODE_WORKER_DEVICE_FOLDERS,
+              ...(context.configSnapshot.mcp?.apps?.enabled
+                ? [NODE_MCP_ELICITATION_CAPABILITY]
+                : []),
+              GATEWAY_SERVER_CAPS.NODE_PERMISSION_ERRORS,
+              GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_RETENTION,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_STATUS,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_CAPTURED_EXEC_POLICY,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_EXEC_MEMORY_BOUNDARY,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_QUIESCENCE,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_RESULT,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_ENVIRONMENT_SESSION,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_HOST_DIAGNOSTICS,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_IDLE_RETENTION,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_LAUNCH_TOOL_NAMES,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_NATIVE_INFERENCE,
+              WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+              ...(gatewaySubsystems.portals ? [GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM] : []),
+              GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
+              GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC,
+            ]
+          : []),
+        ...(activityClient?.presenceDeferred !== undefined
+          ? [GATEWAY_SERVER_CAPS.PRESENCE_ON_DEMAND]
+          : []),
         GATEWAY_SERVER_CAPS.PROFILE_BINDING,
         GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
+        GATEWAY_SERVER_CAPS.SESSION_SIDE_CHAT,
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
           ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
           : []),
@@ -309,7 +320,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.TALK_SESSION_CLOSE_DISPOSITION,
         GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY,
       ],
-    },
+    }),
     snapshot,
     ...(controlUiLocation
       ? { controlUiUrl: `${controlUiLocation.origin}${controlUiLocation.basePath}` }

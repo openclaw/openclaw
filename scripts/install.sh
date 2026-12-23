@@ -565,9 +565,27 @@ show_install_plan() {
     fi
     if [[ "$DRY_RUN" == "1" ]]; then
         ui_kv "Dry run" "yes"
+        if command -v node >/dev/null 2>&1; then
+            ui_kv "Node.js" "on PATH; check compatibility ($NODE_SUPPORTED_VERSION_LABEL) and install if needed"
+        else
+            ui_kv "Node.js" "not on PATH; look for a compatible runtime or install one"
+        fi
+        if ! command -v git >/dev/null 2>&1; then
+            ui_kv "Git" "not on PATH; install Git"
+        fi
+        if [[ "$OS" == macos ]] && ! command -v brew >/dev/null 2>&1; then
+            ui_kv "Homebrew" "install if needed for Node.js or Git"
+        fi
+        if [[ "$INSTALL_METHOD" == git ]]; then
+            ui_kv "OpenClaw" "build from the Git checkout and install the CLI wrapper"
+        else
+            ui_kv "OpenClaw" "install globally with npm"
+        fi
     fi
     if [[ "$NO_ONBOARD" == "1" ]]; then
         ui_kv "Onboarding" "skipped"
+    elif [[ "$DRY_RUN" == "1" ]]; then
+        ui_kv "Onboarding" "start only if unconfigured and interactive"
     fi
 }
 
@@ -1387,6 +1405,7 @@ DRY_RUN=${OPENCLAW_DRY_RUN:-0}
 INSTALL_METHOD=${OPENCLAW_INSTALL_METHOD:-}
 INSTALL_RUNTIME=${OPENCLAW_RUNTIME:-node}
 BUN_PATH=${OPENCLAW_BUN_PATH:-}
+VERSION_EXPLICIT=${OPENCLAW_VERSION:+1}
 OPENCLAW_VERSION=${OPENCLAW_VERSION:-latest}
 USE_BETA=${OPENCLAW_BETA:-0}
 GIT_DIR=${OPENCLAW_GIT_DIR:-"$(resolve_openclaw_effective_home)/openclaw"}
@@ -1488,7 +1507,10 @@ parse_args() {
                 fi
                 case "$1" in
                     --install-method|--method) INSTALL_METHOD="$2" ;;
-                    --version) OPENCLAW_VERSION="$2" ;;
+                    --version)
+                        OPENCLAW_VERSION="$2"
+                        VERSION_EXPLICIT=${2:+1}
+                        ;;
                     --runtime) INSTALL_RUNTIME="$2" ;;
                     --bun-path) BUN_PATH="$2" ;;
                     --git-dir|--dir)
@@ -1520,6 +1542,15 @@ parse_args() {
                 ;;
         esac
     done
+    local number='(0|[1-9][0-9]*)'
+    local prerelease="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    local build='[0-9A-Za-z-]+'
+    local version_pattern="^v?${number}[.]${number}[.]$number(-$prerelease([.]$prerelease)*)?([+]$build([.]$build)*)?$"
+    if [[ "$USE_BETA" == 1 && -n "$VERSION_EXPLICIT" ]] &&
+        { [[ "$OPENCLAW_VERSION" =~ $version_pattern ]] || is_explicit_package_install_spec "$OPENCLAW_VERSION"; }; then
+        ui_info "Explicit version ${OPENCLAW_VERSION} takes precedence over --beta"
+        USE_BETA=0
+    fi
 }
 
 configure_verbose() {
@@ -1844,6 +1875,10 @@ ensure_node() {
             fi
         fi
         ensure_default_node_active_shell || return 1
+        if [[ "$INSTALL_METHOD" == npm ]] && ! command -v npm >/dev/null 2>&1; then
+            ui_error "The installer couldn’t find npm. Install npm for your version of Node.js, then run the installer again."
+            return 1
+        fi
     done
 }
 
@@ -2371,6 +2406,10 @@ install_node_with_user_prefix() {
     finish_linux_node_install
 }
 
+should_install_node_with_user_prefix() {
+    { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
+        node_version_is_supported && ! node_binary_has_safe_sqlite node
+}
 
 install_node() {
     if [[ "$OS" == "macos" ]]; then
@@ -2386,7 +2425,15 @@ install_node() {
         ui_success "Node.js installed"
         print_active_node_paths || true
     elif [[ "$OS" == "linux" ]]; then
-        require_sudo
+        if ! require_sudo suggest-install-cli &&
+            ! { command -v pacman &> /dev/null && is_arch_linux; } &&
+            ! { command -v apk &> /dev/null && is_alpine_linux; } &&
+            ! should_install_node_with_user_prefix; then
+            ui_error "Could not get administrator privileges with sudo"
+            echo "  Check your sudo access or re-run as root."
+            print_install_cli_hint
+            return 1
+        fi
 
         ui_info "Installing Linux build tools (make/g++/cmake/python3)"
         if install_build_tools_linux; then
@@ -2397,8 +2444,7 @@ install_node() {
 
 
 
-        if { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
-            node_version_is_supported && ! node_binary_has_safe_sqlite node; then
+        if should_install_node_with_user_prefix; then
             install_node_with_user_prefix
             return 0
         fi
@@ -2477,6 +2523,17 @@ check_git() {
     return 1
 }
 
+print_install_cli_hint() {
+    if command -v apk &> /dev/null; then
+        return 0
+    fi
+    echo "  If Git is already installed, you can install without administrator access:"
+    echo "    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash"
+    echo "  Without Git, ask an administrator to install it first."
+    echo "  By default, this installs the latest release under ~/.openclaw."
+    echo "  Other options: https://docs.openclaw.ai/install/installer#install-clish"
+}
+
 require_sudo() {
     if [[ "$OS" != "linux" ]]; then
         return 0
@@ -2487,12 +2544,13 @@ require_sudo() {
     if command -v sudo &> /dev/null; then
         if ! sudo -n true >/dev/null 2>&1; then
             ui_info "Administrator privileges required; enter your password"
-            sudo -v
+            sudo -v || return $?
         fi
         return 0
     fi
     ui_error "sudo is required for system installs on Linux"
     echo "  Install sudo or re-run as root."
+    [[ "${1:-}" != suggest-install-cli ]] || print_install_cli_hint
     exit 1
 }
 
@@ -2599,11 +2657,19 @@ ensure_openclaw_bin_link() {
 }
 
 
+is_wsl() {
+    [[ -n "${WSL_DISTRO_NAME:-}" ]] && return 0
+    grep -qi microsoft /proc/version 2>/dev/null
+}
+
 check_existing_openclaw() {
-    if [[ -n "$(type -P openclaw 2>/dev/null || true)" ]]; then
+    local candidate
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        [[ -f "$candidate.cmd" ]] && is_wsl && continue
         ui_info "Existing OpenClaw installation detected, upgrading"
         return 0
-    fi
+    done < <(type -aP openclaw 2>/dev/null || true)
     return 1
 }
 
@@ -2897,6 +2963,11 @@ warn_shell_path_missing_dir() {
             printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
             ;;
     esac
+    local shadowing_claw=""
+    shadowing_claw="$(PATH="$ORIGINAL_PATH" type -P openclaw 2>/dev/null || true)"
+    if [[ -n "$shadowing_claw" && -x "$dir/openclaw" && "$shadowing_claw" != "$dir/openclaw" ]]; then
+        echo "  Until then, openclaw in this shell runs a different install: ${shadowing_claw}"
+    fi
     echo "  For future shells, check your shell startup file."
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
@@ -3461,6 +3532,7 @@ install_openclaw() {
         ui_warn "npm install did not produce a usable OpenClaw package; retrying"
         if ! install_openclaw_npm "${install_spec}" || ! ensure_openclaw_bin_link; then
             ui_error "npm install did not produce a usable OpenClaw package"
+            ui_info "If the requested version is not published, or npm cannot reach the registry, run \`npm view openclaw dist-tags\` and retry with latest, beta, or an exact published version."
             restore_openclaw_bin_backup || ui_error "Could not restore the previous openclaw command"
             return 1
         fi
@@ -3548,7 +3620,7 @@ if ! declare -F extract_openclaw_semver >/dev/null 2>&1; then
 extract_openclaw_semver() {
     local raw="${1:-}"
     raw="${raw//$'\r'/}"
-    if [[ "$raw" =~ v?([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(\+[0-9A-Za-z.-]+)?) ]]; then
+    if [[ "$raw" =~ v?([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z.-]+)?) ]]; then
         printf '%s' "${BASH_REMATCH[1]}"
     fi
 }

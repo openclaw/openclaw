@@ -95,7 +95,6 @@ async function withCronHistory(
     unresolvedDefault?: boolean;
     agentId?: string;
     scheduled?: boolean;
-    humanOwned?: boolean;
   } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
@@ -143,18 +142,6 @@ async function withCronHistory(
           },
           options.scheduled
             ? {
-                ...(options.humanOwned
-                  ? {
-                      createdActor: {
-                        type: "human",
-                        source: "profile",
-                        id: expectDefined(
-                          (sessionKey === ownKey ? owner : foreign).authenticatedUserProfile,
-                          "human owner",
-                        ).profileId,
-                      } as const,
-                    }
-                  : {}),
                 scheduledToolPolicy: {
                   version: 1,
                   mode: "account",
@@ -523,6 +510,46 @@ describe("cron.runs session visibility", () => {
         }
       }),
   );
+
+  it("keeps the matching isolated receipt visible after its temporary run session is cleaned up", () =>
+    withCronHistory(async ({ jobId, owner, viewer, query, recordRun }) => {
+      const base = `agent:main:cron:${jobId}`;
+      const sessionId = "finished-session";
+      const sessionKey = `${base}:run:${sessionId}`;
+      const entry = makeRun(jobId, "finished-run", { sessionKey, sessionId });
+      recordRun(entry, "finished");
+      const inspect = async (visible: boolean) => {
+        for (const selector of [{ id: jobId }, { scope: "all" }]) {
+          expectVisibleRuns(
+            await query({ ...selector, view: "summary", runId: entry.runId }),
+            visible ? [entry.runId] : [],
+          );
+        }
+      };
+      await inspect(false);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: base },
+        {
+          sessionId,
+          createdVia: "cron",
+          updatedAt: Date.now(),
+          createdActor: {
+            type: "human",
+            source: "profile",
+            id: expectDefined(owner.authenticatedUserProfile, "fixture profile").profileId,
+          },
+        },
+      );
+      await inspect(true);
+      const stale = makeRun(jobId, "stale-run", {
+        sessionKey: `${base}:run:older`,
+        sessionId: "older",
+      });
+      recordRun(stale, "stale");
+      expectVisibleRuns(await query({ id: jobId, runId: stale.runId }), []);
+      await createOwnedSession("main", sessionKey, viewer);
+      await inspect(false);
+    }));
 
   it("refreshes run and job visibility after session creation and deletion", () =>
     withCronHistory(async ({ jobId, query, owner, rows, recordRun }) => {

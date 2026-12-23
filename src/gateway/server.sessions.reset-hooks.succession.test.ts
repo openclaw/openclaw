@@ -3,6 +3,7 @@ import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { writeSessionStore } from "./test-helpers.js";
 import {
   beforeResetHookMocks,
@@ -98,10 +99,7 @@ test.each([
     await createSessionStoreDir();
   }
   const result = await directSessionReq("sessions.create", { key: "child", ...params });
-  expect(result).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message: expect.stringMatching(message) },
-  });
+  expectRpcFailure(result, { code: "INVALID_REQUEST", message: expect.stringMatching(message) });
   expect(sessionLifecycleHookMocks.runSessionEnd).not.toHaveBeenCalled();
 });
 

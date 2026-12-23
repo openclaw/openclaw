@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import type { DebugProxySettings } from "./env.js";
 import {
   captureHttpExchange,
@@ -124,10 +125,7 @@ beforeEach(() => {
   fetchTarget.fetch = async () => new Response("{}", { status: 200 });
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 it.each([
   ["initialization", () => initializeDebugProxyCapture("test", undefined, deps)],

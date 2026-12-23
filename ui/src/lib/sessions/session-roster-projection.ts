@@ -75,12 +75,17 @@ export function createSessionRosterProjection(
       }
       let current = row;
       const primary = primaryRows.get(key);
-      if (primary && (!state.resultCached || rowRevision(primary) > 0)) {
+      const observed = observedRows.get(key);
+      if (
+        primary &&
+        (publishToPrimary || observed?.[0] !== primary) &&
+        (!state.resultCached || rowRevision(primary) > 0)
+      ) {
         current = publishToPrimary
           ? mergeRow(primary, current, agentId)
           : mergeRow(current, primary, agentId);
       }
-      for (const offered of observedRows.get(key) ?? []) {
+      for (const offered of observed ?? []) {
         current = mergeRow(current, offered, agentId);
       }
       return current.key === row.key ? current : inheritRow({ ...current, key: row.key }, current);

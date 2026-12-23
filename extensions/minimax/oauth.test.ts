@@ -203,7 +203,6 @@ describe("loginMiniMaxPortalOAuth", () => {
     const error = await loginMiniMax().catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toEqual(message);
-    expect((error as Error).message).not.toContain("tail");
     expect(tracked.wasCanceled()).toBe(true);
     expect(textSpy).not.toHaveBeenCalled();
   });

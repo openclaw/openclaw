@@ -10,11 +10,7 @@ import { isDirectRunPath, isDirectRunUrl } from "../../scripts/lib/direct-run.mj
 import * as managedChild from "../../scripts/lib/managed-child-process.mts";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { withinTest } from "../helpers/promise.js";
 import type { runNodeScript } from "../helpers/run-node-script.js";
@@ -53,20 +49,14 @@ function expectExit(result: Awaited<ReturnType<typeof runNodeScript>>, code: num
   expect(result.status, details).toBe(code);
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 async function implementationReadyBeforeSettlement(
   pidPath: string,
   operation: PromiseLike<unknown>,
 ): Promise<number> {
   const recorded = () => existsSync(pidPath) && readFileSync(pidPath, "utf8").trim() !== "";
-  await fixtureReadyBeforeSettlement(receipts, pidPath, operation, recorded);
+  await fixtureReadyBeforeSettlement(getReceipts(), pidPath, operation, recorded);
   return Number.parseInt(readFileSync(pidPath, "utf8"), 10);
 }
 
@@ -184,7 +174,7 @@ globalThis.setTimeout = (callback, delay, ...args) =>
         writeFileSync(
           implementationPath,
           `import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const keepAlive = setInterval(() => {}, 1000);
 process.once("SIGTERM", () => {
   setTimeout(() => {

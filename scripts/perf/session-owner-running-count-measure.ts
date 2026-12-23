@@ -61,6 +61,7 @@ if (!values.sample) {
   const depth = 100;
   const iterations = 500;
   const runs = new Map<string, SubagentRunReadRecord>();
+  const workerKeys = new Set<string>();
   const rows = new Map<string, EntryRow>();
   const storeTarget = { agentId: "synthetic", storePath: "/synthetic/owner-counts.sqlite" };
   const profiles = new Map<string, string>();
@@ -99,13 +100,17 @@ if (!values.sample) {
       addRow(key, parent);
       parent = key;
     }
+    workerKeys.add(parent);
   }
   while (rows.size < 10000) {
     addRow(`agent:synthetic:session-${rows.size}`);
   }
   let ordinal = 0;
   for (const key of rows.keys()) {
-    profiles.set(key, `profile-${ordinal++ % 70}`);
+    if (!workerKeys.has(key)) {
+      profiles.set(key, `profile-${ordinal % 70}`);
+    }
+    ordinal++;
   }
   const ownerSessionCounts = Array.from({ length: 70 }, (_, i) => ({
     profileId: `profile-${i}`,
@@ -214,7 +219,8 @@ if (!values.sample) {
     };
     const presentation: Parameters<typeof source.project>[2] = {
       rowContext: context,
-      executionCandidates: () => undefined,
+      workingCandidateSessionIdsOrKeys: () => undefined,
+      working: () => false,
       active: () => undefined,
     };
     return () => {

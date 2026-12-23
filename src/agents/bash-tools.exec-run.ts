@@ -28,6 +28,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
@@ -83,6 +84,7 @@ import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-se
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
+import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -215,6 +217,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
+      const sshNodes = defaults?.participationRoot
+        ? undefined
+        : resolveAgentSshNodes(defaults?.config, agentId);
       const required = params.awaitResults === true;
       const requestedYieldMs = required ? undefined : params.yieldMs;
       const explicitDetachedBackground =
@@ -539,6 +544,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               pty: params.pty,
               workdir,
               executionContext,
+              sshNodes,
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
@@ -729,7 +735,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
-        bindShellProcess(run.session, receipt);
+        bindShellProcess(run.session, receipt, {
+          recordBackgroundExit: host === "gateway" && !sandbox,
+        });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();
@@ -822,7 +830,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
-        return finish(
+        const toolResult =
           completed.status === "settled"
             ? buildExecForegroundResult({
                 outcome: completed.outcome,
@@ -830,9 +838,21 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 warningText: getWarningText(),
                 session: run.session,
               })
-            : buildExecRunningResult(run, requestedYieldMs, warnings),
-          run.session,
+            : buildExecRunningResult(run, requestedYieldMs, warnings);
+        await reportExecFileReads(
+          params.command,
+          toolResult.details,
+          sandbox ? containerWorkdir : run.session.cwd,
+          !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
+        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
+          toolResult.details.host = host;
+          const output = toolResult.content[0];
+          if (output?.type === "text") {
+            output.text = `Execution host: local (Gateway). No saved SSH machine was used.\n${output.text}`;
+          }
+        }
+        return finish(toolResult, run.session);
       } catch (error) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
