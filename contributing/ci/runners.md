@@ -536,8 +536,8 @@ selectors do not change that policy. Live transport placement remains separate.
 Ordinary iOS smoke CI builds the app and embedded Watch targets for the runner's
 architecture, using the same iPhone simulator for compilation and voice-cleanup
 tests. It omits compiler indexes, which CI does not consume. The simulator boots
-after compilation finishes, because the hosted macOS runner cannot compile the
-app while a simulator is running. Smoke retains complete test results
+after compilation finishes, because running both together can stall the hosted
+macOS runner. Smoke retains complete test results
 and logs but disables verbose system-diagnostic collection: Xcode 27 can spend
 600 seconds collecting it after passing tests. Full manual validation retains
 universal simulator compilation, verbose diagnostics, the Release device build,
