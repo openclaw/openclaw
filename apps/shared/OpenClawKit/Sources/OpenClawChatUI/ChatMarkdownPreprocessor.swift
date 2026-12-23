@@ -115,11 +115,13 @@ enum ChatMarkdownPreprocessor {
             if range.upperBound <= boundary, let inline = node as? any InlineMarkup { return inline.plainText }
             let visible = candidate[range.lowerBound..<boundary]
             if node is InlineCode { return String(visible.drop(while: { $0 == "`" })) }
-            if node is Markdown.Text {
+            if let text = node as? Markdown.Text {
+                if text.string.hasPrefix(visible) { return String(visible) }
                 let options = AttributedString
                     .MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
                 let decoded = try? AttributedString(markdown: String(visible), options: options)
-                return decoded.map { String($0.characters) } ?? String(visible)
+                guard let decoded, text.string.hasPrefix(String(decoded.characters)) else { return String(visible) }
+                return String(decoded.characters)
             }
             return node.children.map(visibleLabel).joined()
         }

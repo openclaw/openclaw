@@ -72,6 +72,9 @@ struct ChatUserMessageDisclosurePolicyTests {
     }
 
     @Test func `accessible labels clip inline code and encoded text at the source boundary`() {
+        let identifier = "[_config_local reference](https://example.org/)"
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt("[_config_", from: identifier) ==
+            "[\\_config\\_](<https://example.org/>)")
         let text = "[A &amp; Trail `openclaw doctor`](https://example.org/)"
         #expect(ChatMarkdownPreprocessor.accessibleExcerpt("[A &amp; Tr", from: text) ==
             "[A \\& Tr](<https://example.org/>)")
