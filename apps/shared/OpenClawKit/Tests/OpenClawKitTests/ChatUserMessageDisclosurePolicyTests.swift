@@ -127,6 +127,17 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(start + " " + link) == start)
     }
 
+    @Test func `partial labels do not show Markdown or activate code samples`() throws {
+        let start = String(repeating: "x", count: 1384)
+        let text = start + " [Regional trail conditions](https://example.org/)"
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == start)
+        let sample = "[`[demo](sample)`](https://example.org/" + String(repeating: "a", count: 2000) + ")"
+        let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(sample))
+        let rendered = ChatMarkdownInlineChips.inlineMarkdown(preview)
+        #expect(String(rendered.characters) == "[demo](sample)")
+        #expect(rendered.runs.allSatisfy { $0.link == nil })
+    }
+
     @Test func `literal link syntax in inline code does not shorten the candidate`() throws {
         let link = "[Trail](https://example.org/" + String(repeating: "x", count: 700) + ") "
         let text = link + "`[label](` " + String(repeating: "forecast ", count: 100)

@@ -112,7 +112,10 @@ enum ChatMarkdownPreprocessor {
                    let positions = node.range, let range = source.range(for: positions),
                    let inline = node as? any InlineMarkup
                 {
-                    return (range, inline.plainText)
+                    let label = inline.children.map { child in
+                        (child as? InlineCode)?.code ?? (child as? any InlineMarkup)?.plainText ?? ""
+                    }.joined()
+                    return (range, ChatMarkdownPreprocessor.markdownEscapedLiteral(label))
                 }
                 for child in node.children.reversed() {
                     if let link = last(child) { return link }
@@ -127,6 +130,9 @@ enum ChatMarkdownPreprocessor {
             for suffix in [")", "\")", "')", ">)"] {
                 if let link = parsed(excerpt + suffix), link.range.upperBound > excerpt.endIndex { return link }
             }
+        }
+        if tail.contains("["), let link = parsed(excerpt + "]()"), link.range.upperBound > excerpt.endIndex {
+            return link
         }
         return complete
     }
