@@ -119,7 +119,7 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
-    const summaryParams = {
+    const summaryParams: Parameters<typeof loadCostUsageSummaryCached>[0] = {
       startMs,
       endMs,
       dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
