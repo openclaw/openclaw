@@ -77,7 +77,7 @@ export function matchesInstalledClawHubRelease(params: InstalledPresentationInpu
   return Boolean(
     version &&
     isInstalledClawHubBundle(params) &&
-    ((manifest?.format === "bundle" && manifest.version) ||
+    (manifest?.format === "bundle" ||
       !record.packageVersion ||
       record.packageVersion === version ||
       record.packageVersion === embedded) &&

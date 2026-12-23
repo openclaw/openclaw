@@ -120,6 +120,22 @@ describe("exact-release bundle presentation", () => {
       }),
     ).toBeUndefined();
   });
+  it("keeps the verified release when only the unrelated root package has a version", () => {
+    const release = parse({ package: pkg, version: { version, pluginManifestSummary: summary } });
+    expect(
+      readInstalledClawHubPresentation({
+        record: { origin: "global", format: "bundle", packageVersion: "0.9.0" },
+        manifest: { format: "bundle" },
+        installRecord: {
+          source: "clawhub",
+          clawhubFamily: "bundle-plugin",
+          clawhubPackage: packageName,
+          version,
+          clawhubReleasePresentation: release,
+        },
+      }),
+    ).toEqual(release);
+  });
   it("uses the installed bundle manifest rather than the root npm package version", () => {
     const release = parse({ package: pkg, version: { version, pluginManifestSummary: summary } });
     const installRecord = {
