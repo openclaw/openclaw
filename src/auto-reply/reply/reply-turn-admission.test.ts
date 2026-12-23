@@ -25,6 +25,7 @@ import {
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
+import { resolvePendingInputEndCause } from "../../sessions/user-turn-transcript-processing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import { admitTestReplyTurn, createSessionStore } from "./reply-turn-admission.test-support.js";
 
@@ -185,9 +186,16 @@ it("skips an aborted reply waiting behind a lifecycle mutation", async () => {
   await release();
   await expect(admission.promise).resolves.toEqual({ status: "skipped", reason: "aborted" });
 });
-it.for([false, true])(
-  "adopts a reservation and preserves restart=%s",
-  async (restart, { signal }) => {
+it.for(["user", "restart", "reset"] as const)(
+  "adopts a reservation and preserves the %s interruption",
+  async (cause, { signal }) => {
+    const restart = cause !== "user";
+    const reason =
+      cause === "reset"
+        ? Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" })
+        : restart
+          ? createAgentRunRestartAbortError()
+          : undefined;
     const storePath = store();
     const reservation = operation({ sessionKey: sourceKey, sessionId: "source-session" });
     expect(owned(await adopt(storePath, reservation))).toBe(reservation);
@@ -203,7 +211,7 @@ it.for([false, true])(
       async () => {
         mutationRan = true;
       },
-      restart ? createAgentRunRestartAbortError() : undefined,
+      reason,
     );
     try {
       await withinTest(aborted.promise, signal);
@@ -211,6 +219,9 @@ it.for([false, true])(
         kind: "aborted",
         code: restart ? "aborted_for_restart" : "aborted_by_user",
       });
+      if (cause === "reset") {
+        expect(resolvePendingInputEndCause(reservation.abortSignal)).toBe("reset");
+      }
       expect(mutationRan).toBe(false);
     } finally {
       reservation.complete();
