@@ -24,6 +24,7 @@ const enPluginManagement = {
     keepView: "Keep on reload",
     keepViewFor: "Keep on reload for {surface}",
     viewKept: "Your choice takes priority over plugin defaults on reload.",
+    messageActions: en.pluginUi.messageActions,
     retryView: en.pluginUi.retryView,
     inlineLoading: en.pluginUi.inlineLoading,
     inlineUnavailable: en.pluginUi.inlineUnavailable,

@@ -409,6 +409,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
+const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
+
 function appendSanitizedErrorDetail(
   copy: string,
   message: string | undefined,
@@ -419,7 +421,10 @@ function appendSanitizedErrorDetail(
       ? ""
       : shared
         ? sanitizeSharedErrorMessage(message)
-        : stripIdentifiers(sanitizeProviderErrorMessage(message));
+        : sanitizeProviderErrorMessage(message)
+            .split(CLAUDE_USAGE_ADDRESS)
+            .map(stripIdentifiers)
+            .join(CLAUDE_USAGE_ADDRESS);
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||

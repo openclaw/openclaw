@@ -8,7 +8,7 @@ import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { closeOpenClawStateDatabaseByPathAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, type Mock, vi } from "vitest";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import {
   loadConfigMock,
@@ -51,6 +51,7 @@ type MockSock = {
   signalRepository: {
     lidMapping: {
       getPNForLID: AnyMockFn;
+      getLIDsForPNs: Mock<(phones: string[]) => Promise<unknown>>;
     };
   };
   user: { id: string };
@@ -206,6 +207,7 @@ function createMockSock(): MockSock {
     signalRepository: {
       lidMapping: {
         getPNForLID: vi.fn().mockResolvedValue(null),
+        getLIDsForPNs: vi.fn().mockResolvedValue(null),
       },
     },
     user: { id: "123@s.whatsapp.net" },
