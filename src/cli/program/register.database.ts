@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { type Command, Option } from "commander";
+import type { MemoryRebuildResult } from "../../commands/doctor-database-port-memory.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
 import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../../state/openclaw-state-db-contract.js";
@@ -9,6 +10,15 @@ import { formatCliJsonFailure } from "../failure-output.js";
 import { applyParentDefaultHelpAction } from "./parent-default-help.js";
 
 type DatabaseOutputOptions = { json?: boolean };
+
+function memoryStoreLabel(rebuild: MemoryRebuildResult): string {
+  if (rebuild.ownershipUnresolved) {
+    return `unverified owner: ${JSON.stringify(rebuild.path)}`;
+  }
+  return rebuild.retained
+    ? `${rebuild.agentId}, retained store: ${JSON.stringify(rebuild.path)}`
+    : rebuild.agentId;
+}
 
 function writeDatabaseError(error: unknown, json: boolean): void {
   if (json) {
@@ -328,7 +338,7 @@ export function registerDatabaseCommand(program: Command): void {
           for (const rebuild of result.memoryRebuilds) {
             if (rebuild.warning) {
               defaultRuntime.error(
-                `Memory rebuild WARNING (${rebuild.ownershipUnresolved ? JSON.stringify(rebuild.path) : rebuild.agentId}): ${rebuild.warning}`,
+                `Memory rebuild WARNING (${memoryStoreLabel(rebuild)}): ${rebuild.warning}`,
               );
             }
           }
@@ -350,14 +360,9 @@ export function registerDatabaseCommand(program: Command): void {
           }
           if ("memoryRebuilds" in result) {
             for (const rebuild of result.memoryRebuilds) {
-              const label = rebuild.ownershipUnresolved
-                ? `unverified owner: ${JSON.stringify(rebuild.path)}`
-                : rebuild.retained
-                  ? `${rebuild.agentId}, retained store: ${JSON.stringify(rebuild.path)}`
-                  : rebuild.agentId;
               writeRuntimeStdout(
                 defaultRuntime,
-                `Memory index (${label}): ${rebuild.status}${rebuild.elapsedMs === undefined ? "" : ` in ${(rebuild.elapsedMs / 1000).toFixed(1)}s`}.\n`,
+                `Memory index (${memoryStoreLabel(rebuild)}): ${rebuild.status}${rebuild.elapsedMs === undefined ? "" : ` in ${(rebuild.elapsedMs / 1000).toFixed(1)}s`}.\n`,
               );
             }
           }

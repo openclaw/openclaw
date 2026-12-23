@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import * as localState from "../cli/local-state-owner.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import type { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
@@ -92,7 +92,7 @@ it("rebuilds under fresh configured custody and keeps that custody through plugi
   const publishedWorkspace = state.path("after-port");
   await state.writeConfig({ agents: { entries: { main: { workspace: originalWorkspace } } } });
   let previousOwner: ReturnType<typeof captureGatewayStateOwner>;
-  await runWithLocalStateOwner({
+  await localState.runWithLocalStateOwner({
     method: "database.port",
     params: {},
     target: state.stateDir,
@@ -214,6 +214,27 @@ it("reports the owner of a retained store without suggesting a rebuild of its ac
   });
   expect(historical?.warning).not.toContain("memory index");
   expect(plugin.open).toHaveBeenCalledTimes(1);
+});
+
+it("gives safe recovery guidance when the offline owner is unavailable", async () => {
+  const stores = await agentStores(["scribe", "former"]);
+  const owner = vi
+    .spyOn(localState, "runWithLocalStateOwner")
+    .mockRejectedValueOnce(new Error("private owner details"));
+  try {
+    const results = await rebuildPortedAgentMemory({ stateDir: state.stateDir, stores });
+    expect(results).toHaveLength(2);
+    for (const result of results) {
+      expect(result.ownershipUnresolved).toBe(true);
+      expect(result.warning).toContain("Wait for other local commands");
+      expect(result.warning).toContain("active store");
+      expect(result.warning).not.toContain("memory index --agent");
+      expect(result.warning).not.toContain("private owner details");
+    }
+    expect(plugin.open).not.toHaveBeenCalled();
+  } finally {
+    owner.mockRestore();
+  }
 });
 
 it("reports a conflicting custom path without blocking a healthy store", async () => {

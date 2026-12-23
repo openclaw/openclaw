@@ -23,7 +23,7 @@ import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { resolveMemoryRebuildConcurrency } from "./doctor-database-port-memory-concurrency.js";
 
 type MemoryRebuildTarget = { agentId: string; path: string };
-type MemoryRebuildResult = MemoryRebuildTarget & {
+export type MemoryRebuildResult = MemoryRebuildTarget & {
   status: "rebuilt" | "disabled" | "failed";
   retained?: true;
   ownershipUnresolved?: true;
@@ -213,7 +213,9 @@ export async function rebuildPortedAgentMemory(params: {
       agentId: target.agentId,
       path: target.path,
       status: "failed",
-      warning: "Memory rebuild could not acquire or finish offline ownership.",
+      ownershipUnresolved: true,
+      warning:
+        "Memory rebuild could not acquire or finish offline ownership. Wait for other local commands to finish and stop the Gateway through its service owner. Check the original agent configuration and run openclaw memory status. Use openclaw memory index with the agent ID only after confirming this file is its active store.",
     }));
   }
 }
