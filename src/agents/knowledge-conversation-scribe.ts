@@ -28,6 +28,7 @@ export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
   private readonly windows = new Map<string, ConversationWindow>();
+  private readonly readActivity = new WeakMap<object, number>();
   private published = 0;
   private learned = 0;
   private planned = false;
@@ -297,12 +298,12 @@ export class ConversationScribeWork {
         window.state = "incomplete";
         return;
       }
-      if (
-        data.offset === 0 &&
-        typeof data.sessionKey === "string" &&
-        this.deferred.delete(data.sessionKey)
-      ) {
-        window.updatedAt = this.listed.get(data.sessionKey);
+      const activity = this.readActivity.get(data);
+      if (data.offset === 0 && activity !== undefined && typeof data.sessionKey === "string") {
+        window.updatedAt = activity;
+        if (activity === this.listed.get(data.sessionKey)) {
+          this.deferred.delete(data.sessionKey);
+        }
       }
       window.state = "pending";
       if (
@@ -350,7 +351,11 @@ export class ConversationScribeWork {
     }
   }
 
-  historyAfter(key: string) {
+  historyAfter(key: string, result?: object) {
+    const activity = this.listed.get(key);
+    if (result && validActivity(activity)) {
+      this.readActivity.set(result, activity);
+    }
     return this.windows.get(key)?.cursor?.through;
   }
 
@@ -388,9 +393,14 @@ export class ConversationScribeWork {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
     let slots = this.batch - this.published;
-    for (const window of this.windows.values()) {
+    for (const [key, window] of this.windows) {
       if (!window.released && outstanding(window)) {
-        slots--;
+        if (slots > 0) {
+          slots--;
+        } else {
+          window.released = true;
+          this.deferred.delete(key);
+        }
       }
     }
     for (const [key, window] of this.windows) {
@@ -639,7 +649,8 @@ export function createConversationScribeToolBindings(
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
-    knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
+    knowledge_conversation_history_after: (key: string, result: object) =>
+      getWork()?.historyAfter(key, result),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
     knowledge_conversation_scan: (

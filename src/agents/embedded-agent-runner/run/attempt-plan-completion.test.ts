@@ -631,8 +631,8 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
   expect(work.formatReport("Scribe status: on")).toContain("0 remaining");
 
   const replacement = "agent:main:replacement";
-  const refill = (keys: string[]) => {
-    const sessions = keys.map((key) => ({ key, updatedAt: 5000 }));
+  const refill = (keys: string[], updatedAt = 5000) => {
+    const sessions = keys.map((key) => ({ key, updatedAt }));
     observe("sessions_list", { ...listing, listOffset: 0, hasMore: false, sessions });
     const batch = work.inventory();
     observe("knowledge_plan_conversations", {
@@ -657,6 +657,22 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
   });
   if (emptyRefill) {
     expect(work.check()).toContain(`"${readable}" with offset 0`);
+    const page = {
+      sessionKey: readable,
+      offset: 0,
+      messages: [{ timestamp: 4900 }],
+      hasMore: false,
+    };
+    refresh(5500);
+    work.inventory();
+    work.historyAfter(readable, page);
+    refresh(6000);
+    observe("sessions_history", page);
+    expect(work.publicationWindow(readable, 4900)).toBe(5500);
+    refill([replacement], 7000);
+    expect(work.inventory()?.outstanding).toEqual([replacement]);
+    observe("knowledge_finish_conversation", { ...receipt, through: 4900 });
+    expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 0 });
     return;
   }
   observe("knowledge_finish_conversation", { ...receipt, sessionKey: replacement });

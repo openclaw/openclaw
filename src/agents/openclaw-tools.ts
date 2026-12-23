@@ -712,8 +712,8 @@ function* createOpenClawToolsSteps(
                 : undefined,
             recoverBoundary: (key: string, offset: number) =>
               typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
-            historyAfter: (key: string) => {
-              const stamp: unknown = historyAfter(key);
+            historyAfter: (key: string, result: object) => {
+              const stamp: unknown = historyAfter(key, result);
               return typeof stamp === "number" ? stamp : undefined;
             },
           }
