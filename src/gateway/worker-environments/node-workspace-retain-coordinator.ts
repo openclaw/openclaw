@@ -45,7 +45,7 @@ type NodeWorkspaceRetainCoordinatorOptions = {
     WorkerSessionPlacementStore,
     "prepareMaintenancePlacements" | "prepareRuntimeRefresh"
   >;
-  environments: Pick<WorkerEnvironmentService, "listForNode">;
+  environments: Pick<WorkerEnvironmentService, "listForNode" | "listSessionAttachmentRecords">;
   bundleRetention?: NodeWorkerBundleRetention;
   additionalManifestRefs?: (
     placement: WorkerSessionPlacementRecord,
@@ -78,13 +78,29 @@ function snapshotEntriesForNode(
   preparedManifestRefs: PreparedManifestRefs,
   preparedPlacements: PreparedPlacementFacts,
 ): NodeWorkerWorkspaceRetainEntry[] {
+  const attachments = new Map(
+    options.environments
+      .listSessionAttachmentRecords()
+      .map((attachment) => [attachment.environmentId, attachment.sessionId]),
+  );
   return options.environments
     .listForNode(nodeId)
     .flatMap((environment): NodeWorkerWorkspaceRetainEntry[] => {
-      if (
-        isTerminalWorkerEnvironmentState(environment.state) ||
-        environment.attachedSessionIds.length !== 1
-      ) {
+      if (isTerminalWorkerEnvironmentState(environment.state)) {
+        return [];
+      }
+      const attachedSessionId = attachments.get(environment.environmentId);
+      if (attachedSessionId) {
+        return [
+          {
+            environmentId: environment.environmentId,
+            sessionId: attachedSessionId,
+            generation: environment.ownerEpoch,
+            manifestRefs: null,
+          },
+        ];
+      }
+      if (environment.attachedSessionIds.length !== 1) {
         return [];
       }
       const sessionId = environment.attachedSessionIds[0]!;

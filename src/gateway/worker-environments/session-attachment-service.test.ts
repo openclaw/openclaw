@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -21,9 +22,11 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { parseNodeWorkerWorkspaceRetainInput } from "../../worker/node-workspace-retain-protocol.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
@@ -45,6 +48,8 @@ import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-cli
 import { makeGatewayClient } from "../server-request-context.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import { createNodeWorkspaceRetainCoordinator } from "./node-workspace-retain-coordinator.js";
 import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
 import {
   fakePortalBroker,
@@ -150,6 +155,106 @@ beforeEach(() => {
   makeService();
 });
 afterEach(() => closeOpenClawAgentDatabases());
+
+it("keeps attached workspace files between commands until the environment is destroyed", async () => {
+  await service.stop();
+  const gatewayNamespace = "gateway-attachment-retention";
+  const runtime = new NodeWorkerWorkspaceRuntime({ root: path.join(state.root, "node-host") });
+  makeService(
+    {
+      provision: async () => ({
+        leaseId: "attachment-lease",
+        node: { deviceId: "attachment-node" },
+        sharedHost: false,
+      }),
+    },
+    {
+      ensureNodeWorkerBundle: async () => structuredClone(support.BOOTSTRAP_RECEIPT),
+      runSessionEnvironmentCommand: (binding, command) =>
+        runtime.exec({
+          gatewayNamespace,
+          environmentId: binding.environmentId,
+          sessionId: binding.sessionId,
+          generation: binding.ownerEpoch,
+          argv: [...command.argv],
+        }),
+    },
+  );
+  const { attachment } = await create();
+  const files = {
+    "runner-stability.txt": "still here\n",
+    "checkout/node_modules/example/index.js": "export default 1;\n",
+    "evidence/install.log": "installed\n",
+  };
+  const written = await service.execSessionAttachment(attachment, {
+    transportRetry: "never",
+    argv: [
+      "node",
+      "-e",
+      `const fs = require("node:fs"); const path = require("node:path");
+       for (const [file, content] of Object.entries(${JSON.stringify(files)})) {
+         fs.mkdirSync(path.dirname(file), { recursive: true });
+         fs.writeFileSync(file, content);
+       }`,
+    ],
+  });
+  expect(written.code).toBe(0);
+  const node = createNodeWorkerBundleTestNode({ nodeId: "attachment-node" });
+  const warn = vi.fn();
+  const coordinator = createNodeWorkspaceRetainCoordinator({
+    gatewayNamespace,
+    environments: service,
+    placements: {
+      prepareMaintenancePlacements: async () => ({
+        placements: [],
+        assertCurrent() {},
+        release() {},
+      }),
+      prepareRuntimeRefresh: async () => {
+        throw new Error("Conversation attachments have no session placement");
+      },
+    },
+    warn,
+  });
+  coordinator.bindTransport({
+    getCurrentNode: async () => node,
+    listCurrentNodes: async () => [node],
+    hasCurrentRunner: () => true,
+    isCurrent: () => true,
+    invoke: async ({ params }) => ({
+      ok: true,
+      payloadJSON: JSON.stringify(
+        await runtime.applyRetainSnapshot(
+          parseNodeWorkerWorkspaceRetainInput(JSON.stringify(params)),
+          async () => [],
+        ),
+      ),
+    }),
+  });
+  try {
+    await coordinator.start();
+    const read = await service.execSessionAttachment(attachment, {
+      transportRetry: "never",
+      argv: [
+        "node",
+        "-e",
+        `const fs = require("node:fs");
+         console.log(JSON.stringify(Object.fromEntries(
+           ${JSON.stringify(Object.keys(files))}.map(file => [file, fs.readFileSync(file, "utf8")])
+         )));`,
+      ],
+    });
+    expect(read.code, read.stderr).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(files);
+    await stop();
+    await coordinator.schedule();
+    expect(fs.existsSync(written.workspaceDir)).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    await coordinator.stop();
+    await runtime.processes.close();
+  }
+});
 
 it("admits the actual plugin RPC through ambient run authority", async () => {
   const { options, respond, invoke } = createRpc();
