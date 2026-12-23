@@ -48,7 +48,10 @@ import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -445,9 +448,22 @@ function createPreparedRestartRecovery(
     sessions,
     deferred,
     prioritize: (sessionKey: string) => {
+      const stalled: Promise<never>[] = [];
       for (const store of prepared) {
-        prioritizeRestartSession(store.sessions.get(sessionKey));
+        const session = store.sessions.get(sessionKey);
+        if (session) {
+          prioritizeRestartSession(session);
+          session.stalled ??= createDeferredCore<never>();
+          stalled.push(session.stalled.promise);
+          session.wake?.();
+        }
       }
+      if (stalled.length === 0) {
+        return undefined;
+      }
+      const outcome = Promise.race(stalled);
+      void outcome.catch(() => {});
+      return outcome;
     },
     run: async () => {
       await racePromiseWithAbortSignal(ready, signal);
@@ -1114,6 +1130,12 @@ async function resumeRestartStore(
       isHuman: () => boolean,
     ) => {
       let wake = createDeferredCore();
+      const reportStalled = () => {
+        session.stalled?.reject(new GatewayOperatorAccessUnavailableError());
+        session.stalled = undefined;
+      };
+      session.wake = () => wake.resolve();
+      reportStalled();
       const attempt = async () => {
         const release = await admissions.acquire(signal, isHuman);
         try {
@@ -1122,6 +1144,7 @@ async function resumeRestartStore(
               withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
                 const custody = await own.prepare();
                 if ((await resumeEntry(sessionKey, entry, custody)) === "authority-unavailable") {
+                  reportStalled();
                   return false;
                 }
                 const queued = queuedByKey.get(sessionKey);
@@ -1147,7 +1170,7 @@ async function resumeRestartStore(
         } while (!(await attempt()));
       };
       const waitForRetry = async () => {
-        wake.resolve();
+        session.wake?.();
         await settled;
         signal.throwIfAborted();
         const remaining = deferred.get(sessionKey);

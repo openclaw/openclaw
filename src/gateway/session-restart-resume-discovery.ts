@@ -43,6 +43,8 @@ export type RestartStoreTarget = {
 export type PreparedRestartSession = {
   ready: Deferred;
   requested: boolean;
+  wake?: () => void;
+  stalled?: Deferred<never>;
   predecessors?: ReadonlySet<PreparedRestartSession>;
 };
 

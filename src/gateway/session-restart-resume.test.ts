@@ -31,6 +31,7 @@ import type { InternalSessionEntry, SessionEntry } from "../config/sessions/type
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import * as backoff from "../infra/backoff.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -273,6 +274,115 @@ it("holds a fresh send behind the pending restart retry and the saved follow-up"
       await queued.settled?.();
     }
   }));
+
+it.for(["cleared", "sustained"] as const)(
+  "answers a fresh send while another chat is still in first admission (%s outage)",
+  (outage, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = {
+        agents: { entries: { main: {} } },
+        commands: { ownerAllowFrom: ["discord:111"] },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const [held, slow] = ["held", "slow"].map((name) => {
+        const target = {
+          agentId: "main",
+          sessionKey: `agent:main:restart-access-${name}`,
+          sessionId: `restart-access-${name}`,
+        };
+        replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+        replaceSessionEntrySync(target, {
+          ...loadExactSessionEntry(target)!.entry,
+          resumeAfterRestart: {
+            operatorSource: {
+              kind: "channel-owner",
+              sender: { channelId: "discord", accountId: "default", senderId: "111" },
+            },
+          },
+        });
+        return target;
+      });
+      assert(held && slow, "Fixture sessions were not created");
+      const release = createDeferredCore();
+      const order: string[] = [];
+      let unavailable = true;
+      let attempts = 0;
+      const admission = vi
+        .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+        .mockImplementation(async ({ sessionKey }) => {
+          if (sessionKey === slow.sessionKey) {
+            await release.promise;
+          } else {
+            attempts++;
+            if (unavailable) {
+              throw new GatewayOperatorAccessUnavailableError();
+            }
+          }
+          return undefined;
+        });
+      const sleep = vi
+        .spyOn(backoff, "sleepWithAbort")
+        .mockImplementation(() => new Promise<void>(() => {}));
+      const enqueue = vi
+        .spyOn(sessionEvents, "enqueueSessionEventForHost")
+        .mockImplementation((_text, options) => {
+          order.push(options.sessionKey === held.sessionKey ? "resume" : "other");
+          return {
+            accepted: Promise.resolve({ ok: true }),
+            id: "restart-access-blocked",
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: false,
+            }),
+            cancel: () => false,
+          };
+        });
+      const owner = createAgentDatabaseStartupObservation(new Map(), signal);
+      const context = createContext([], () => cfg);
+      context.agentDatabaseStartup = owner;
+      const send = (label = "fresh", rejectWhenStalled = true) =>
+        Promise.resolve(
+          waitForAgentInputAdmission("main", {
+            cfg,
+            sessionKey: held.sessionKey,
+            owner,
+            signal,
+            rejectWhenStalled,
+          }),
+        ).then(() => order.push(label));
+      try {
+        const recovery = resumeMarkedSessions({ context, signal, log: { warn() {} } });
+        await vi.waitFor(() => expect(sleep).toHaveBeenCalled());
+        if (outage === "cleared") {
+          unavailable = false;
+          await withinTest(send(), signal);
+        } else {
+          const waiting = send("waiting", false);
+          await vi.waitFor(() => expect(attempts).toBe(2));
+          await expect(withinTest(send(), signal)).rejects.toBeInstanceOf(
+            GatewayOperatorAccessUnavailableError,
+          );
+          expect(attempts).toBe(3);
+          expect(order).toEqual([]);
+          expect(loadExactSessionEntry(held)?.entry.resumeAfterRestart).toBeDefined();
+          unavailable = false;
+          await withinTest(Promise.all([send(), waiting]), signal);
+        }
+        expect(order[0]).toBe("resume");
+        expect(order.slice(1).toSorted()).toEqual(
+          outage === "cleared" ? ["fresh"] : ["fresh", "waiting"],
+        );
+        release.resolve();
+        await withinTest(recovery, signal);
+      } finally {
+        release.resolve();
+        admission.mockRestore();
+        sleep.mockRestore();
+        enqueue.mockRestore();
+      }
+    }),
+);
 
 it("limits restart discovery to the default store being admitted", ({ signal }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

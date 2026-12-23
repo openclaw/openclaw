@@ -531,6 +531,7 @@ export async function resolveSessionMutationAuthorizationAsync({
           sessionKey: target.sessionKey,
           owner: params.context.agentDatabaseStartup,
           signal: preparationSignal,
+          rejectWhenStalled: true,
         });
         preparationSignal?.throwIfAborted();
         request.assertInvocationCurrent?.();

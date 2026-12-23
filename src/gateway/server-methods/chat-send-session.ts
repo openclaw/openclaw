@@ -137,6 +137,7 @@ async function loadChatSendSessionContext(params: {
       cfg: runtimeConfig,
       sessionKey: sessionLoadKey,
       owner: context.agentDatabaseStartup,
+      rejectWhenStalled: true,
     });
   }
   const sessionLoadStartedAtMs = performance.now();
