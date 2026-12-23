@@ -16,10 +16,14 @@ import {
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
+import { isSharedAuthProfileWrite } from "../../agents/auth-profiles/shared-store-bootstrap.js";
+import { prepareAuthProfileWriteEnvironment } from "../../agents/auth-profiles/sqlite.js";
+import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
+  shouldPreferExplicitConfigApiKeyAuth,
 } from "../../agents/model-auth-provider-config.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
@@ -71,6 +75,11 @@ export async function saveModelProviderApiKey(params: {
     throw new Error(validationError);
   }
   const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
+  const sharedWrite = isSharedAuthProfileWrite({
+    agentDir: params.agentDir,
+    allowExplicitMain: true,
+    env: prepareAuthProfileWriteEnvironment({ env: getScopedAuthProfileEnv() }),
+  });
   const validateCurrentCredential = (existing: AuthProfileCredential | undefined) => {
     if (existing?.type === "api_key" && existing.keyRef) {
       throw new Error(
@@ -117,6 +126,16 @@ export async function saveModelProviderApiKey(params: {
     configuredReference?.kind === "profile" || configuredReference?.kind === "profile-incompatible"
       ? configuredReference.profileId
       : undefined;
+  if (
+    connectionId &&
+    !configuredProfileId &&
+    !sharedWrite &&
+    shouldPreferExplicitConfigApiKeyAuth(config, connectionId)
+  ) {
+    throw new Error(
+      "This provider is set to use a shared key from config. Select a saved account for this agent's model, then update it with --profile-id.",
+    );
+  }
   const profileId =
     params.profileId ??
     configuredProfileId ??
@@ -127,15 +146,17 @@ export async function saveModelProviderApiKey(params: {
       "Personal model accounts are managed in Settings → Profile → Connected accounts.",
     );
   }
-  const agentDir = connectionId
-    ? undefined
-    : store.profiles[profileId]
+  const agentDir =
+    params.profileId && store.profiles[profileId]
       ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
           agentDir: params.agentDir,
           profileId,
         })
-      : params.agentDir;
-  const localCandidates = connectionId
+      : sharedWrite
+        ? undefined
+        : params.agentDir;
+  const updatesSharedConnection = connectionId !== undefined && agentDir === undefined;
+  const localCandidates = updatesSharedConnection
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
         (candidate) =>
           candidate.databasePath !==
@@ -229,7 +250,7 @@ export async function saveModelProviderApiKey(params: {
           provider,
           mode: "api_key",
         });
-        if (id && next.models?.providers?.[id]) {
+        if (updatesSharedConnection && id && next.models?.providers?.[id]) {
           next = {
             ...next,
             models: {

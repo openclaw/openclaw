@@ -286,10 +286,19 @@ openclaw models auth order clear --provider <id>
 | `login-github-copilot` | Same as `login --provider github-copilot --method device`. `--yes` overwrites an existing profile.                                                   |
 | `activate`             | Tests a saved sign-in, then selects its model and account. A failed test changes nothing.                                                            |
 | `logout`               | Removes one profile and its entries in `auth.profiles` and `auth.order`. Prompts unless you pass `--yes`. Your default model stays the same.         |
-| `paste-api-key`        | Saves an API key. Updates the active saved key, or creates `<provider>:manual`. Use `--profile-id` for a named profile.                              |
+| `paste-api-key`        | Saves an API key for the selected agent. Use `--profile-id` to replace a named saved profile where it is stored.                                     |
 | `setup-token`          | Runs the provider's token sign-in. Needs an interactive terminal.                                                                                    |
 | `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                            |
 | `order`                | Sets the profile priority for one agent and provider. It takes precedence over the `auth.order.<provider>` config key. `clear` removes the override. |
+
+Without `--profile-id`, pasting a key for an agent gives it its own key instead of
+replacing an inherited shared key. Other agents keep their saved keys. To rotate a
+shared profile instead, pass `--agent main --profile-id <id>`.
+
+If a provider explicitly uses its key from config, an agent-only paste stops
+without changing saved keys. Select a saved account for that agent's model
+(`provider/model@profileId`), then use `--profile-id` to update it. See
+[credential priority](/auth-credential-semantics#which-credential-a-request-uses).
 
 `login` options:
 

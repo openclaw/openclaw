@@ -8,6 +8,7 @@ import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js"
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   ensureAuthProfileStoreWithoutExternalProfiles,
+  isProfileInCooldown,
   resolveApiKeyForProfile,
   replaceRuntimeAuthProfileStoreSnapshots,
   setAuthProfileOrder,
@@ -17,6 +18,7 @@ import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/pro
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
 import * as authStoreRuntime from "../../agents/auth-profiles/store-runtime.js";
 import type { ApiKeyCredential, AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { resolveApiKeyForProviderCore } from "../../agents/model-auth-provider.js";
 import { registerRuntimeConfigWriteListener } from "../../config/runtime-snapshot.js";
 import {
   getRuntimeConfigWriteApplication,
@@ -65,6 +67,12 @@ const save = (
     agentId: "writer",
     agentDir: agentDir("writer"),
     ...options,
+  });
+const saveShared: typeof save = (apiKey, profileId, options) =>
+  save(apiKey, profileId, {
+    ...options,
+    agentId: "main",
+    agentDir: agentDir("main"),
   });
 const profileConfig = { provider: "sample", mode: "api_key" as const };
 const keyCredential = (key: string, provider = "sample"): ApiKeyCredential => ({
@@ -242,7 +250,7 @@ it("waits for the saved binding to reach the Gateway before allowing immediate r
   const stop = registerRuntimeConfigWriteListener((event) => {
     claim = getRuntimeConfigWriteApplication(event)?.claim() ?? undefined;
   });
-  const response = save();
+  const response = saveShared();
   try {
     await written.promise;
     expect(
@@ -304,6 +312,78 @@ it.each([
   });
 });
 
+it.each([false, true])(
+  "saves an inherited key for the selected agent without replacing the shared key (configured=%s)",
+  async (configured) => {
+    await seedKey("sample:manual", "shared-key");
+    const shared = loadPersistedAuthProfileStore()!;
+    shared.usageStats = {
+      "sample:manual": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+    };
+    authStoreRuntime.saveAuthProfileStore(shared);
+    if (configured) {
+      writeConfig(boundConfig("sample:manual"));
+    }
+    const before = loadPersistedAuthProfileStore();
+
+    await save();
+
+    expect(loadPersistedAuthProfileStore()).toEqual(before);
+    expect(savedProfile()).toMatchObject({ key: "synthetic-new-key" });
+    const cfg = await readConfig();
+    expect(cfg.models?.providers?.sample).toEqual(
+      configured ? { ...connection, apiKey: "sample:manual" } : undefined,
+    );
+    for (const [id, apiKey] of [
+      ["writer", "synthetic-new-key"],
+      ["reader", "shared-key"],
+    ] as const) {
+      const dir = agentDir(id);
+      const store = ensureAuthProfileStoreWithoutExternalProfiles(dir);
+      expect(isProfileInCooldown(store, "sample:manual")).toBe(id === "reader");
+      await expect(
+        resolveApiKeyForProfile({ cfg, store, profileId: "sample:manual", agentDir: dir }),
+      ).resolves.toMatchObject({ apiKey });
+    }
+    await expect(
+      resolveApiKeyForProviderCore({ cfg, provider: "sample", agentDir: agentDir("writer") }),
+    ).resolves.toMatchObject({ apiKey: "synthetic-new-key" });
+  },
+);
+
+it.each(["inline", "reference"] as const)(
+  "preserves a configured %s key pin instead of saving an unused agent key",
+  async (kind) => {
+    await seedKey("sample:manual", "shared-profile-key");
+    await seedKey("sample:other", "local-key", "writer");
+    const apiKey =
+      kind === "inline"
+        ? "shared-config-key"
+        : { source: "env" as const, provider: "default", id: "SAMPLE_CONFIG_KEY" };
+    writeConfig({
+      models: { providers: { sample: { ...connection, auth: "api-key", apiKey } } },
+    });
+    const before = configBytes();
+    const shared = profiles(null);
+    const local = profiles();
+
+    await expect(save()).rejects.toThrow("shared key from config");
+
+    expect(configBytes()).toBe(before);
+    expect(profiles(null)).toEqual(shared);
+    expect(profiles()).toEqual(local);
+    if (kind === "inline") {
+      await expect(
+        resolveApiKeyForProviderCore({
+          cfg: await readConfig(),
+          provider: "sample",
+          agentDir: agentDir("writer"),
+        }),
+      ).resolves.toMatchObject({ apiKey: "shared-config-key" });
+    }
+  },
+);
+
 it.each(["configured", "explicit", "ordered"])(
   "replaces the %s key at its owner, preserving metadata and unselected accounts",
   async (selection) => {
@@ -349,7 +429,7 @@ it.each(["configured", "explicit", "ordered"])(
         ...(selection === "configured" ? boundConfig(profileId) : {}),
       });
     }
-    const result = await save(
+    const result = await (selection === "configured" ? saveShared : save)(
       "synthetic-new-key",
       selection === "explicit" ? profileId : undefined,
     );
@@ -587,11 +667,16 @@ it.each([
     : override
       ? "An agent already overrides this shared key"
       : "belongs to another sign-in";
+  if (kind === "local override") {
+    await seedKey(profileId, "shared-key");
+  }
   await replaceCredential(profileId, credential, owner);
   writeConfig(config);
   const before = configBytes();
-  await expect(save()).rejects.toThrow(error);
+  const beforeShared = profiles(null);
+  await expect((override ? saveShared : save)()).rejects.toThrow(error);
   expect(configBytes()).toBe(before);
+  expect(profiles(null)).toEqual(beforeShared);
   expect(savedProfile(profileId, owner ?? null)).toEqual(credential);
   expect((await readConfig()).models).toEqual(config.models);
 });
@@ -617,7 +702,7 @@ it.each([false, true])(
       },
     );
 
-    await expect(save()).rejects.toThrow("An agent already overrides this shared key");
+    await expect(saveShared()).rejects.toThrow("An agent already overrides this shared key");
     expect(loadPersistedAuthProfileStore()?.profiles[profileId]).toMatchObject({
       key: "synthetic-before",
     });
@@ -684,7 +769,7 @@ it.each(
     );
   }
   let revoked = false;
-  const response = save(undefined, undefined, {
+  const response = saveShared(undefined, undefined, {
     assertCurrent: () => {
       if (revoked) {
         throw new Error("Requester revoked while credentials were pending");
@@ -769,7 +854,7 @@ it("does not retry a pending credential write when its cleanup also failed", asy
         failed.resolve();
       }
     });
-  const response = save().then(
+  const response = saveShared().then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
   );
@@ -895,7 +980,7 @@ it.each(["sample:backup", undefined])(
     const updated = { ...connection, apiKey };
     writeConfig({ models: { providers: { sample: updated } } });
 
-    await expect(save("replacement-key", undefined, { config })).rejects.toThrow(
+    await expect(saveShared("replacement-key", undefined, { config })).rejects.toThrow(
       "API key saved, but provider settings could not be applied",
     );
     expect(await readProvider()).toEqual(updated);
