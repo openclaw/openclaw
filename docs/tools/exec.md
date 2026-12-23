@@ -76,7 +76,7 @@ Empty arguments, newlines, and literal backslash-zero text remain valid and are 
 </ParamField>
 
 <ParamField path="workdir" type="string" default="cwd">
-Working directory for the command. For local execution, relative paths resolve against the session's default cwd; `.` keeps that directory. Paths are literal, so `~` is not expanded.
+Working directory for the command. For local execution, relative paths resolve against the session's default cwd; `.` keeps that directory. Paths are literal, so `~` is not expanded. If the default directory was deleted, set an absolute path to an existing directory.
 </ParamField>
 
 <ParamField path="env" type="object">

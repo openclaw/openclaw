@@ -182,6 +182,7 @@ if (parentPort) {
               prepareExecScratchDirectory(command.workspaceDir, {
                 preferredDir: command.preferredDir,
                 stateDir: command.stateDir,
+                allowMissingWorkspace: command.allowMissingWorkspace,
               }),
             );
             return { type: "exec-scratch", directory };
