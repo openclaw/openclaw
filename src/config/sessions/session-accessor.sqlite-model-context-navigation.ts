@@ -122,37 +122,52 @@ function readPrefixModelSource(
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
 ) {
-  const candidates = iterateSqliteQuerySync(
-    database.db,
-    selectActiveTranscriptEventRows(database)
-      .innerJoin("transcript_event_identities as identity", (join) =>
-        join
-          .onRef("identity.session_id", "=", "active.session_id")
-          .onRef("identity.seq", "=", "active.event_seq"),
-      )
-      .select([
-        "active.event_seq",
-        "active.active_position",
-        "identity.event_id",
-        "identity.event_type",
-      ])
-      .where("active.session_id", "=", sessionId)
-      .where("active.active_position", "<", start)
-      .where((eb) =>
-        eb.or([
-          eb("identity.event_type", "=", "model_change"),
-          eb.and([
-            eb("identity.event_type", "=", "message"),
-            eb(transcriptPredicateSql(database.db, "message_role", "event"), "=", "assistant"),
-          ]),
+  const candidates = selectActiveTranscriptEventRows(database)
+    .innerJoin("transcript_event_identities as identity", (join) =>
+      join
+        .onRef("identity.session_id", "=", "active.session_id")
+        .onRef("identity.seq", "=", "active.event_seq"),
+    )
+    .select([
+      "active.event_seq",
+      "active.active_position",
+      "identity.event_id",
+      "identity.event_type",
+    ])
+    .where("active.session_id", "=", sessionId)
+    .where("active.active_position", "<", start)
+    .where((eb) =>
+      eb.or([
+        eb("identity.event_type", "=", "model_change"),
+        eb.and([
+          eb("identity.event_type", "=", "message"),
+          eb(transcriptPredicateSql(database.db, "message_role", "event"), "=", "assistant"),
         ]),
-      )
-      .orderBy("active.active_position", "desc"),
-  );
-  for (const identity of candidates) {
-    const [row] = readRows(-1, lastSeq, [identity.event_seq]);
-    if (row && isModelContextSource(row.entry)) {
-      return { identity, row };
+      ]),
+    )
+    .orderBy("active.active_position", "desc");
+  // The newest candidate normally matches. Transcript artifacts can precede it, so widen each
+  // batch, and leave a longer artifact run to the full read.
+  for (
+    let offset = 0, size = 1;
+    offset + size <= MODEL_CONTEXT_PAYLOAD_BATCH_SIZE;
+    offset += size, size *= 4
+  ) {
+    const batch = Array.from(
+      iterateSqliteQuerySync(database.db, candidates.limit(size).offset(offset)),
+    );
+    if (batch.length === 0) {
+      return undefined;
+    }
+    const sequences = batch.map((identity) => identity.event_seq);
+    const rows = new Map(
+      Array.from(readRows(-1, lastSeq, sequences), (row) => [row.entry.seq, row] as const),
+    );
+    for (const identity of batch) {
+      const row = rows.get(identity.event_seq);
+      if (row && isModelContextSource(row.entry)) {
+        return { identity, row };
+      }
     }
   }
   return undefined;

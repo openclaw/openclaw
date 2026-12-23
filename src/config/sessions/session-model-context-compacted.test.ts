@@ -135,6 +135,8 @@ const cases = [
   "reset-in-place",
   "reset-placed",
   "reset-side-thinking",
+  "reset-artifact-prefix",
+  "reset-artifact-only",
   "reset-order",
   "reset-identity-gap",
   "reset-malformed-prefix",
@@ -256,7 +258,10 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
               message(`assistant-${turn}`, {
                 role: "assistant",
-                provider: "openai",
+                provider:
+                  kind === "reset-artifact-only" || (kind === "reset-artifact-prefix" && turn > 76)
+                    ? "openclaw"
+                    : "openai",
                 model: "synthetic",
                 timestamp: turn,
                 content: [{ type: "toolCall", id: `call-${turn}`, name: "read", arguments: {} }],
@@ -473,7 +478,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                     ? "reset"
                     : "compaction",
                 firstKeptEntryId:
-                  kind === "reset-in-place"
+                  kind === "reset-in-place" || kind.startsWith("reset-artifact")
                     ? undefined
                     : kind === "prefix-model"
                       ? "boundary"
@@ -852,6 +857,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       kind === "fence-forward" ||
       kind === "fence-leaf" ||
       kind === "fence-order" ||
+      kind === "reset-artifact-only" ||
       kind === "reset-order" ||
       kind === "reset-identity-gap"
     ) {
@@ -862,6 +868,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "compaction",
         "reset",
         "reset-in-place",
+        "reset-artifact-prefix",
         "reset-placed",
         "reset-side-thinking",
         "fence",
