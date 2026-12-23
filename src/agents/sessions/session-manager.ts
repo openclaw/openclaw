@@ -154,7 +154,7 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   [sessionManagerReadTranscriptStart]() {
-    this.assertTranscriptWriteActive();
+    this.assertTranscriptWorkerWriteActive();
     const target = this.persistenceTarget;
     const version = this.transcriptVersion;
     return target && version
@@ -226,7 +226,7 @@ export class SessionManager extends SessionManagerBranching {
         (key) => Reflect.get(prepared.view, key) === Reflect.get(initial, key),
       )
     ) {
-      this.assertTranscriptWriteActive();
+      this.assertTranscriptWorkerWriteActive();
       reader.assertCurrent();
       return restore(prepared.branch);
     }
@@ -283,7 +283,7 @@ export class SessionManager extends SessionManagerBranching {
 
   async prepareTranscriptRewriteAsync() {
     return withSessionManagerWrite(this, async (writeAdmission) => {
-      this.assertTranscriptWriteActive();
+      this.assertTranscriptWorkerWriteActive(writeAdmission?.database);
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;
       if (!target) {
@@ -315,7 +315,7 @@ export class SessionManager extends SessionManagerBranching {
       const assertOwned = captureOwnedTranscriptWriteAssertion(identity);
       const assertCurrent = () => {
         writeAdmission?.assertCurrent();
-        this.assertTranscriptWriteActive();
+        this.assertTranscriptWorkerWriteActive(writeAdmission?.database);
         assertOwned();
         assertNavigation();
         if (

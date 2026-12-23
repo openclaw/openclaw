@@ -94,7 +94,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     return withSessionManagerAppend(
       this,
       async (admission) => {
-        this.assertTranscriptWriteActive();
+        this.assertTranscriptWorkerWriteActive();
         if (canonical.type === "label" && !this.byId.has(canonical.targetId)) {
           throw new Error(`Entry ${canonical.targetId} not found`);
         }
@@ -166,7 +166,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           modelPromptProjection?.intent,
         );
         try {
-          this.assertTranscriptWriteActive();
+          this.assertTranscriptWorkerWriteActive();
           if (
             this.getSessionId() !== sessionId ||
             !sameSessionTranscriptTargetBinding(target, this.getSessionTarget())

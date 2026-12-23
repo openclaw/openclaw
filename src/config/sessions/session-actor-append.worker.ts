@@ -24,6 +24,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { createTranscriptAppendBatch } from "./session-accessor.sqlite-transcript-batch.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { assertTranscriptContinuationTurnStateSupplied } from "./session-accessor.sqlite-transcript-write-guard.js";
 import type { SessionActorAppend, SessionActorAppendCommitted } from "./session-actor-contract.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { hydrateSessionActorState } from "./session-actor-hydration.worker.js";
@@ -67,6 +68,7 @@ export function applySessionActorAppend(
       throw new Error("Session actor append changed its captured target");
     }
     assertCanonicalSessionKeyWrite(resolved.sessionKey, resolved.agentId);
+    assertTranscriptContinuationTurnStateSupplied(scope);
     return { ...scope, storePath: database.path, env: context.options.env };
   };
   const admit: MetadataWorkerAdmission = (stage, restriction) => {

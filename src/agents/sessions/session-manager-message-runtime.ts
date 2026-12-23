@@ -23,6 +23,7 @@ import {
 } from "../../config/sessions/session-store-read-candidates.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { withContinuationTurnState } from "../../config/sessions/transcript-write-context-store.js";
 import {
   getOwnedSessionTranscriptActor,
   SessionTranscriptWriterClaimReboundError,
@@ -149,11 +150,7 @@ async function appendOwnedActorTranscriptMessage(
   const databasePath = options.path;
   const assertCurrent = () => {
     input.assertCurrent();
-    assertActiveContinuationTurnNotFenced({
-      agentId: input.target.agentId,
-      sessionKey: input.target.sessionKey,
-      env: input.target.env,
-    });
+    assertActiveContinuationTurnNotFenced();
     if (input.candidate) {
       assertSessionStoreReadCandidate(databasePath, [input.candidate]);
     }
@@ -212,11 +209,7 @@ async function appendUnboundSdkTranscriptMessage(
   const databasePath = resolveOpenClawAgentSqlitePath(options);
   const assertCurrent = () => {
     input.assertCurrent();
-    assertActiveContinuationTurnNotFenced({
-      agentId: input.target.agentId,
-      sessionKey: input.target.sessionKey,
-      env: input.target.env,
-    });
+    assertActiveContinuationTurnNotFenced();
     assertSessionStoreReadCandidate(databasePath, [input.candidate]);
   };
   assertCurrent();
@@ -254,12 +247,12 @@ async function appendUnboundSdkTranscriptMessage(
     const reply = await worker.execute(
       {
         type: "session.transcript.appendMessage",
-        input: {
+        input: withContinuationTurnState({
           scope: { ...writeTarget, storePath: execution.path },
           messageJson: prepared.messageJson,
           cwd: input.cwd,
           ...admission.control,
-        },
+        }),
       },
       assertCurrent,
     );

@@ -23,7 +23,10 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
-import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import {
+  assertTranscriptContinuationWriteAllowed,
+  resolveTranscriptAppendRefusal,
+} from "./session-accessor.sqlite-transcript-write-guard.js";
 import type {
   LockedTranscriptMessageAppendOptions,
   TranscriptMessageAppendOptions,
@@ -122,6 +125,7 @@ export function runTranscriptWriteSnapshotSync<T>(
     beforeCommitInTransaction?.();
     view?.assertCurrent();
     assertOwnedTranscriptWriteCommit(fencedScope);
+    assertTranscriptContinuationWriteAllowed(database, resolved, fencedScope);
     const fresh = readSessionEntryRow(database, resolved.sessionKey, "list");
     const refusal = resolveTranscriptAppendRefusal(fresh?.entry, resolved, fencedScope);
     if (refusal) {

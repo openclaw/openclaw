@@ -17,6 +17,7 @@ import type {
   SessionActorTarget,
   SessionActorStorage,
 } from "./session-actor-contract.js";
+import { withContinuationTurnState } from "./transcript-write-context-store.js";
 
 export type SessionActorExecutorGuards = {
   target: SessionActorTarget;
@@ -107,6 +108,14 @@ export function createSessionActorWithExecutor(params: {
     phase?: PhaseState,
   ): Promise<SessionActorOutcome<SessionActorPhaseResults[Phase]>> => {
     const captured = structuredClone(input);
+    if ("append" in captured && captured.append) {
+      const { header, initialization, input: event } = captured.append;
+      for (const write of [header, initialization, event]) {
+        if (write) {
+          Object.assign(write, withContinuationTurnState(write));
+        }
+      }
+    }
     if (phase && captured.phaseId !== phase.id) {
       throw new Error("Session actor command belongs to another phase");
     }
