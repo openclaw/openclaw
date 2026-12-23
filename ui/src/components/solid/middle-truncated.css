@@ -1,12 +1,13 @@
 .plugin-metadata__middle {
   display: flex;
+  width: fit-content;
   min-width: 0;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: pre;
 }
 
 .plugin-metadata__middle > span:first-child {
   flex: 0 1 auto;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

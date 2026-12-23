@@ -334,7 +334,12 @@ export async function executeSystemAgentOperation(
     case "channel-bot-setting":
       return await apply("channel.botSetting", async (ctx) => {
         const { applyChannelBotSetting } = await import("./channel-bot-setting.js");
-        const { summary } = await ctx.commit(() => applyChannelBotSetting(operation));
+        const { summary } = await ctx.commit(() =>
+          applyChannelBotSetting(operation, {
+            deps: ctx.deps,
+            assertCurrent: ctx.assertPersistentApply,
+          }),
+        );
         ctx.runtime.log(summary);
         return {
           summary,
