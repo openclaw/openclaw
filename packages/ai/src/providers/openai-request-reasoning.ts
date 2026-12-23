@@ -13,6 +13,7 @@ import { resolveOpenAIReasoningEffortMap } from "../transports/openai-reasoning-
 import type { Api, Model, ModelThinkingLevel, SimpleStreamOptions } from "../types.js";
 import {
   normalizeOpenAIReasoningEffort,
+  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
   resolveOpenAIReasoningEffortMapping,
   supportsOpenAIReasoningEffort,
@@ -20,32 +21,31 @@ import {
 
 export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
 
-// These formats send a switch instead of an effort. A chat template can
-// additionally encode a scalar when the endpoint lists its accepted values.
-export function usesOpenAICompletionsThinkingSwitch(
+// Qwen templates and Together can send both a switch and an effort while
+// enabled. Neither sends a scalar alongside a disabled switch.
+export function resolveOpenAICompletionsSwitchOnly(
   model: Pick<Model, "provider" | "id" | "reasoning"> & { compat?: unknown; baseUrl?: string },
   resolvedFormat?: string,
-): boolean {
+): "always" | "when-off" | undefined {
   const settings = asOptionalObjectRecord(model.compat);
-  const efforts = settings?.supportedReasoningEfforts;
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
   const format = resolvedFormat ?? settings?.thinkingFormat;
   if (format === "qwen" || format === "qwen-chat-template") {
-    return format === "qwen" || !(Array.isArray(efforts) && efforts.length);
+    return format === "qwen" || !efforts?.length ? "always" : "when-off";
   }
-  const noScalar =
-    settings?.supportsReasoningEffort === false || (Array.isArray(efforts) && efforts.length === 0);
   if (format && format !== "together") {
-    return format === "openrouter" && noScalar;
+    return format === "openrouter" && efforts?.length === 0 ? "always" : undefined;
   }
   // Together always sends a boolean, but a proxy can opt into a scalar
   // alongside it. Use the encoder's endpoint defaults for undeclared fields.
   const { provider, id, reasoning, baseUrl = "" } = model;
   const { defaults } = detectOpenAICompletionsCompat({ provider, id, reasoning, baseUrl });
   const resolved = format ?? defaults.thinkingFormat;
-  return resolved === "together"
-    ? noScalar ||
-        (settings?.supportsReasoningEffort === undefined && !defaults.supportsReasoningEffort)
-    : resolved === "openrouter" && noScalar;
+  if (resolved === "together") {
+    const scalar = settings?.supportsReasoningEffort ?? defaults.supportsReasoningEffort;
+    return scalar && efforts?.length !== 0 ? "when-off" : "always";
+  }
+  return resolved === "openrouter" && efforts?.length === 0 ? "always" : undefined;
 }
 
 // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.

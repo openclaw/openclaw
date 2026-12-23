@@ -5,7 +5,7 @@ import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/provide
 import {
   projectOpenAICompletionsEffort,
   resolveOpenAIRequestReasoning,
-  usesOpenAICompletionsThinkingSwitch,
+  resolveOpenAICompletionsSwitchOnly,
 } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import {
   ALL_THINKING_LEVELS,
@@ -59,8 +59,9 @@ export function pickFallbackThinkingLevel(params: {
     resolveOpenAIThinkingApi(params.responseApi) ?? resolveOpenAIThinkingApi(params.model?.api);
   const selected = api ? params.model : undefined;
   const model = api && selected && api !== selected.api ? { ...selected, api } : selected;
-  const binary =
-    api === "openai-completions" && model && usesOpenAICompletionsThinkingSwitch(model);
+  const switchOnly =
+    api === "openai-completions" && model && resolveOpenAICompletionsSwitchOnly(model);
+  const binary = switchOnly === "always";
   const wireEffort = (level: ThinkLevel) => {
     if (!model || !isProviderThinkLevel(level)) {
       return level;
@@ -69,8 +70,13 @@ export function pickFallbackThinkingLevel(params: {
     // applies the model's own mapping. Retry comparisons need both steps.
     const option = resolveAgentReasoningOption(model, mapThinkingLevel(level));
     const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, option);
-    if (!thinkingEnabled) {
-      return thinkingEnabled === false ? "off" : undefined;
+    if (thinkingEnabled === false) {
+      // A scalar request can explicitly send "none" after a failed request
+      // omitted effort. Both actions are identical on a disabled switch.
+      return !switchOnly && effort === "none" ? "none" : "off";
+    }
+    if (thinkingEnabled === undefined) {
+      return undefined;
     }
     if (binary) {
       return "on";
@@ -107,13 +113,18 @@ export function pickFallbackThinkingLevel(params: {
   if (!requiresReasoning) {
     // Keep provider order and prefer the named level over equivalent aliases.
     for (const entry of advertised) {
+      if (attempted.has(entry)) {
+        continue;
+      }
       const value = entry === "none" ? "off" : entry;
       // A switch can be advertised as "on" or by a logical level. Every
       // enabled choice still sends the same boolean, so only try it once.
       const matches = candidates.filter(
         ({ level, effort }) =>
           !attempted.has(effort) &&
-          (effort === value || (binary && effort === "on" && level === value)),
+          (effort === value ||
+            (value === "off" && effort === "none") ||
+            (binary && effort === "on" && level === value)),
       );
       const preferred = binary && value === "on" ? "low" : value;
       const match = matches.find(({ level }) => level === preferred) ?? matches[0];
@@ -131,6 +142,7 @@ export function pickFallbackThinkingLevel(params: {
       level === "off" ||
       !effort ||
       effort === "off" ||
+      effort === "none" ||
       (advertised.size && !advertised.has(effort) && !(binary && advertised.has(level)))
     ) {
       continue;

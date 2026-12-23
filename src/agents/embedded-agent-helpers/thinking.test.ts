@@ -211,6 +211,14 @@ describe("pickFallbackThinkingLevel", () => {
     ["together", {}],
     ["example", { thinkingFormat: "together", supportsReasoningEffort: false }],
     ["example", { thinkingFormat: "together", supportedReasoningEfforts: [] }],
+    [
+      "example",
+      {
+        thinkingFormat: "qwen-chat-template",
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["low"],
+      },
+    ],
   ] as const)("retries a %s switch only once with %j", (provider, compat) => {
     const pick = (level: "low" | "off") =>
       pickFallbackThinkingLevel({
@@ -246,6 +254,36 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("enabled")).toBeUndefined();
     expect(pick("low")).toBe("low");
   });
+
+  it.each([
+    ["openai", "off", "off"],
+    ["openai", "none", undefined],
+    ["qwen-chat-template", "off", undefined],
+    ["together", "off", undefined],
+  ] as const)(
+    "compares a %s disabled %s against explicit none",
+    (thinkingFormat, low, expected) => {
+      expect(
+        pickFallbackThinkingLevel({
+          model: {
+            api: "openai-completions",
+            id: "custom",
+            provider: "example",
+            reasoning: true,
+            thinkingLevelMap: { low, off: "none" },
+            compat: {
+              thinkingFormat,
+              supportsReasoningEffort: true,
+              supportedReasoningEfforts: ["none", "low"],
+            },
+          },
+          message: "Unsupported reasoning_effort. Supported values are: none.",
+          attempted: new Set(["low"]),
+          canRetry: (level) => level === "low" || level === "off",
+        }),
+      ).toBe(expected);
+    },
+  );
 
   it("matches a mandatory effort against the endpoint's request mapping", () => {
     const model = {
