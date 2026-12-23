@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCommandBuffered } from "../process/exec.js";
 import { importSandboxReviewBase } from "./github-pr-workspace-review-base.js";
@@ -36,7 +36,9 @@ async function fixture() {
     ".agents/skills/source/SKILL.md",
     "literal[1].txt",
     "space file.txt",
-    ...(process.platform === "win32" ? [] : ["tab\tfile.txt", "line\nfile.txt", "colon:file.txt"]),
+    ...(process.platform === "win32"
+      ? []
+      : ["tab\tfile.txt", "line\nfile.txt", "colon:file.txt", "back\\slash.txt", "café.txt"]),
   ];
   const removed = "removed.txt";
   const omitted = "omitted.txt";
@@ -70,7 +72,7 @@ async function fixture() {
   };
   const install = (sourcePaths?: ReadonlySet<string>) =>
     importSandboxReviewBase({ sandbox, reviewCommit, sourcePaths, pack: packed.stdout });
-  return { root, git, command, write, source, removed, omitted, reviewCommit, install };
+  return { root, git, command, write, source, removed, omitted, reviewCommit, install, sandbox };
 }
 
 it.each([false, true])(
@@ -84,6 +86,7 @@ it.each([false, true])(
         "--no-cone",
         "/*",
         "!/omitted.txt",
+        "!/excluded/",
         "!/skills/injected/",
         "!/.agents/skills/injected/",
       );
@@ -94,12 +97,14 @@ it.each([false, true])(
     await fs.unlink(path.join(f.root, f.removed));
     const added = "new source.txt";
     await f.write(added, "new source\n");
+    const excluded = "excluded/new source.txt";
+    await f.write(excluded, "new excluded source\n");
     const overlays = ["skills/injected/SKILL.md", ".agents/skills/injected/SKILL.md"];
     for (const name of overlays) {
       await f.write(name, "injected skill\n");
       await fs.chmod(path.join(f.root, name), 0o444);
     }
-    const sourcePaths = new Set([...f.source, f.removed, f.omitted, added]);
+    const sourcePaths = new Set([...f.source, f.removed, f.omitted, added, excluded]);
     await f.git("update-ref", "refs/openclaw/review-base", f.reviewCommit);
     const index = await f.git("write-tree");
     await fs.writeFile(path.join(f.root, ".git/index.lock"), "synthetic busy index\n");
@@ -115,6 +120,12 @@ it.each([false, true])(
       expect(await f.git("show", `:${name}`)).toBe("updated source");
     }
     expect(await f.git("show", `:${added}`)).toBe("new source");
+    if (sparse) {
+      expect(await f.git("ls-files", "--", excluded)).toBe("");
+    } else {
+      expect(await f.git("show", `:${excluded}`)).toBe("new excluded source");
+    }
+    expect(await fs.readFile(path.join(f.root, excluded), "utf8")).toBe("new excluded source\n");
     expect(await f.git("ls-files", "--", f.removed, ...overlays)).toBe("");
     expect(await f.git("show", `:${f.omitted}`)).toBe("original source");
     expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
@@ -136,14 +147,62 @@ it.each([false, true])(
   },
 );
 
-it("does not turn an empty source selection into blanket staging", async () => {
+it("finishes staging and the retry checkpoint before returning the pack response", async () => {
   const f = await fixture();
-  await f.write("source.txt", "unstaged source\n");
-  const index = await f.git("write-tree");
-  await f.install(new Set());
-  expect(await f.git("write-tree")).toBe(index);
+  await f.write("source.txt", "updated before lost response\n");
+  const shell = f.sandbox.backend.runShellCommand.bind(f.sandbox.backend);
+  const interrupted = vi
+    .spyOn(f.sandbox.backend, "runShellCommand")
+    .mockImplementation(async (params) => {
+      const result = await shell(params);
+      if (params.stdin) {
+        expect(result.code).toBe(0);
+        throw new Error("lost sandbox pack response");
+      }
+      return result;
+    });
+  try {
+    await expect(f.install(new Set(f.source))).rejects.toThrow("lost sandbox pack response");
+  } finally {
+    interrupted.mockRestore();
+  }
   expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
+  expect(await f.git("show", ":source.txt")).toBe("updated before lost response");
 });
+
+it("explains a pending sandbox merge without changing its work or index", async () => {
+  const f = await fixture();
+  await f.write("source.txt", "saved merge work\n");
+  const index = await f.git("write-tree");
+  await fs.writeFile(path.join(f.root, ".git/MERGE_HEAD"), `${f.reviewCommit}\n`);
+  await expect(f.install(new Set(f.source))).rejects.toThrow(
+    "Finish the pending sandbox Git merge",
+  );
+  expect(await f.git("write-tree")).toBe(index);
+  expect(await fs.readFile(path.join(f.root, "source.txt"), "utf8")).toBe("saved merge work\n");
+  expect(await fs.readFile(path.join(f.root, ".git/MERGE_HEAD"), "utf8")).toBe(
+    `${f.reviewCommit}\n`,
+  );
+});
+
+it.each([false, true])(
+  "does not turn an empty source selection into blanket staging (sparse-filtered=%s)",
+  async (filtered) => {
+    const f = await fixture();
+    await f.write("source.txt", "unstaged source\n");
+    const sourcePaths = new Set<string>();
+    if (filtered) {
+      await f.git("sparse-checkout", "set", "--no-cone", "/*", "!/excluded/");
+      const name = "excluded/new source.txt";
+      await f.write(name, "excluded source\n");
+      sourcePaths.add(name);
+    }
+    const index = await f.git("write-tree");
+    await f.install(sourcePaths);
+    expect(await f.git("write-tree")).toBe(index);
+    expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
+  },
+);
 
 it("retains bounded and redacted Git diagnostics", async () => {
   const token = `ghp_${"x".repeat(36)}`;

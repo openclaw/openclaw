@@ -13,11 +13,11 @@ export async function importSandboxReviewBase(params: {
 }) {
   const { sandbox, reviewCommit, sourcePaths, pack, signal } = params;
   const stage = sourcePaths !== undefined;
-  const run = async (script: string, mode: string, stdin?: Buffer) => {
+  const run = async (script: string, stdin?: Buffer) => {
     const result = await sandbox.backend!.runShellCommand({
       script,
       allowFailure: true,
-      args: [sandbox.containerWorkdir, reviewCommit, mode],
+      args: [sandbox.containerWorkdir, reviewCommit, stage ? "stage" : "preserve"],
       stdin,
       signal,
     });
@@ -31,10 +31,10 @@ export async function importSandboxReviewBase(params: {
     }
     return result;
   };
-  const imported = await run(IMPORT_REVIEW_BASE, stage ? "stage" : "preserve", pack);
   const selected: string[] = [];
   if (sourcePaths) {
-    for (const entry of imported.stdout.toString("utf8").split("\0")) {
+    const inventory = await run(READ_REVIEW_PATHS);
+    for (const entry of inventory.stdout.toString("utf8").split("\0")) {
       if (entry[1] === " " && entry[0] !== "S") {
         const name = entry.slice(2);
         if (sourcePaths.has(name)) {
@@ -43,11 +43,9 @@ export async function importSandboxReviewBase(params: {
       }
     }
   }
-  await run(
-    STAGE_REVIEW_BASE,
-    selected.length ? "stage" : "preserve",
-    Buffer.from(selected.map((name) => `:(literal)${name}\0`).join("")),
-  );
+  const paths = selected.map((name) => `${name}\0`).join("");
+  const header = paths.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\0", "\\0000");
+  await run(IMPORT_REVIEW_BASE, Buffer.concat([Buffer.from(`${header}\n`), pack]));
 }
 
 export const SANDBOX_GIT = String.raw`set -eu
@@ -56,14 +54,25 @@ git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 cd "$1"
 test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
 if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+  printf '%s\n' 'Finish the pending sandbox Git merge, then retry PR preparation.' >&2
   exit 1
 fi
+`;
+
+const READ_REVIEW_PATHS =
+  SANDBOX_GIT +
+  String.raw`
+git ls-files --cached --others --exclude-standard -t -z
 `;
 
 const IMPORT_REVIEW_BASE =
   SANDBOX_GIT +
   String.raw`
 base="$2"
+temporary=$(mktemp -d)
+trap 'rm -rf "$temporary"' EXIT
+IFS= read -r paths
+printf '%b' "$paths" > "$temporary/paths"
 git index-pack --stdin --fix-thin >/dev/null
 for parent in $(git cat-file -p "$base" | sed -n '/^$/q; s/^parent //p'); do
   if ! git cat-file -e "$parent^{commit}" 2>/dev/null; then
@@ -76,19 +85,17 @@ done
 # without it the retry restages.
 if test "$3" != preserve; then
   git update-ref -d refs/openclaw/review-base
-  git ls-files --cached --others --exclude-standard -t -z
-fi
-`;
-
-const STAGE_REVIEW_BASE =
-  SANDBOX_GIT +
-  String.raw`
-base="$2"
-if test "$3" != preserve; then
-  filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
-  set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false
-  for key in $filters; do set -- "$@" -c "$key="; done
-  git "$@" add -A --pathspec-from-file=- --pathspec-file-nul
+  sparse=$(git config --bool core.sparseCheckout || test "$?" = 1)
+  if test "$sparse" = true && test -s "$temporary/paths"; then
+    git sparse-checkout check-rules -z < "$temporary/paths" > "$temporary/included"
+    mv "$temporary/included" "$temporary/paths"
+  fi
+  if test -s "$temporary/paths"; then
+    filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
+    set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false
+    for key in $filters; do set -- "$@" -c "$key="; done
+    git "$@" --literal-pathspecs add -A --pathspec-from-file="$temporary/paths" --pathspec-file-nul
+  fi
 fi
 git update-ref refs/openclaw/review-base "$base"
 `;

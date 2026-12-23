@@ -324,7 +324,7 @@ describe("imported PR source refresh", () => {
     const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
     const lock = path.join(await f.guestGit("rev-parse", "--absolute-git-dir"), "index.lock");
     await fs.writeFile(lock, "");
-    await expect(refresh()).rejects.toThrow("index lock");
+    await expect(refresh()).rejects.toThrow("index.lock");
     await fs.rm(lock);
     await refresh();
     expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(liveBase);
