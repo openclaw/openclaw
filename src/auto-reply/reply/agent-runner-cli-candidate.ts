@@ -6,7 +6,7 @@ import { narrowToolsAllowToSenderCeiling } from "../../agents/agent-command-exec
 import { withAudioUploadPrompt } from "../../agents/audio-upload-fallback.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
-  resolveCliExecutionAuthProfileId,
+  resolveCliExecutionAuthSelection,
 } from "../../agents/cli-execution-auth.js";
 import { buildCliMcpDelegationCapabilityBinding } from "../../agents/cli-runner/mcp-grant-context.js";
 import {
@@ -249,8 +249,8 @@ export async function runCliFallbackCandidate(
         const sessionPinned =
           params.candidateRun.authProfileId?.trim() === sessionEntry?.authProfileOverride?.trim() &&
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
-        const authProfileId = allowCliAuthProfileForwarding
-          ? await resolveCliExecutionAuthProfileId({
+        const authSelection = allowCliAuthProfileForwarding
+          ? await resolveCliExecutionAuthSelection({
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,
@@ -262,6 +262,11 @@ export async function runCliFallbackCandidate(
                   }),
               sessionBinding: cliSessionBinding,
             })
+          : undefined;
+        const authProfileId = allowCliAuthProfileForwarding
+          ? authSelection?.kind === "stored"
+            ? authSelection.profileId
+            : undefined
           : resolveRunAuthProfile(params.candidateRun, params.cliExecutionProvider, {
               config: params.runtimeConfig,
             }).authProfileId;
@@ -515,6 +520,7 @@ export async function runCliFallbackCandidate(
                     }),
                 }),
             authProfileId,
+            ...(authSelection?.kind === "native" ? { nativeAuthSelection: authSelection } : {}),
             mediaImageLayout: params.currentTurnImages.mediaImageLayout,
             messageChannel: turn.followupRun.originatingChannel,
             messageProvider: hookMessageProvider,

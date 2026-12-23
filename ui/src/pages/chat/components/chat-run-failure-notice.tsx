@@ -1,6 +1,11 @@
 import { For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
+import {
+  CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+  CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
+} from "../../../../../src/shared/provider-run-failure-presentation.js";
 import { ErrorDetails } from "../../../components/config-error.tsx";
+import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../../lib/external-link.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -38,6 +43,9 @@ export function ChatRunFailureNotice(props: {
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
+  const isClaudeLogin = () =>
+    props.description === CLAUDE_CODE_HOST_LOGIN_PRESENTATION.description ||
+    props.description === CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION.description;
   const waiting = () => (props.description ? props.waiting : undefined);
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
@@ -65,7 +73,35 @@ export function ChatRunFailureNotice(props: {
           />
           <Show when={props.description}>
             <p class="chat-run-failure__description" dir="auto">
-              {props.description}
+              {/* Keep plain-text receipts readable. Only this known guide can become a link. */}
+              <For
+                each={(props.description ?? "").split(
+                  isClaudeLogin()
+                    ? /(claude auth login|Claude configuration)/u
+                    : /(`[^`\n]+`|\bclaude auth login\b)/u,
+                )}
+              >
+                {(part, index) => (
+                  <Show when={index() % 2 === 1} fallback={part}>
+                    <Show
+                      when={part === "Claude configuration"}
+                      fallback={
+                        <span class="chat-text">
+                          <code dir="ltr">{part.startsWith("`") ? part.slice(1, -1) : part}</code>
+                        </span>
+                      }
+                    >
+                      <a
+                        href="https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration"
+                        target={EXTERNAL_LINK_TARGET}
+                        rel={buildExternalLinkRel()}
+                      >
+                        {part}
+                      </a>
+                    </Show>
+                  </Show>
+                )}
+              </For>
             </p>
           </Show>
           <ErrorDetails error={props.files} label={props.title} />

@@ -98,13 +98,13 @@ export const HARNESS_UPDATE_PRESENTATION = {
 export const CLAUDE_CODE_HOST_LOGIN_PRESENTATION = {
   title: "Claude Code needs you to sign in again.",
   description:
-    "On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.",
+    "Run claude auth login on the computer running OpenClaw. Use the same user account and Claude configuration as OpenClaw, then try again.",
 } satisfies RunFailurePresentation;
 
 export const CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION = {
   title: CLAUDE_CODE_HOST_LOGIN_PRESENTATION.title,
   description:
-    "If you sign in through Claude Code, run claude auth login on the computer running Claude Code. If you use a saved account, reconnect it in Models.",
+    "For a saved account, reconnect it in Models. For Claude Code, run claude auth login on the computer running OpenClaw with the same user account and Claude configuration.",
 } satisfies RunFailurePresentation;
 
 export function describeRunFailureRecovery(presentation: RunFailurePresentation | undefined) {

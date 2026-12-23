@@ -398,8 +398,10 @@ async function prepareCliRunContextWithinReadFence(
     );
   }
   const requestedAuthProfileId = params.authProfileId?.trim() || undefined;
-  let effectiveAuthProfileId =
-    requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
+  const { nativeAuthSelection } = params;
+  let effectiveAuthProfileId = nativeAuthSelection
+    ? undefined
+    : (requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim());
   let authStore: AuthProfileStore | undefined;
   let resolvedProfileAuth: ResolvedProviderAuth | undefined;
   const loadScopedAuthStore = (profileId?: string) => {
@@ -417,6 +419,7 @@ async function prepareCliRunContextWithinReadFence(
   if (effectiveAuthProfileId) {
     authStore = await loadScopedAuthStore(effectiveAuthProfileId);
   } else if (
+    !nativeAuthSelection &&
     backendResolved.autoSelectAuthProfile !== false &&
     (backendResolved.authEpochMode === "profile-only" || backendResolved.prepareExecution)
   ) {
@@ -445,8 +448,9 @@ async function prepareCliRunContextWithinReadFence(
     throw new Error("This saved sign-in is inactive. Test and activate it in Model Setup.");
   }
   const usesNativeAuthProfile =
-    effectiveAuthProfileId !== undefined &&
-    backendAuthPolicy?.nativeAuthProfileIds?.includes(effectiveAuthProfileId);
+    nativeAuthSelection !== undefined ||
+    (effectiveAuthProfileId !== undefined &&
+      backendAuthPolicy?.nativeAuthProfileIds?.includes(effectiveAuthProfileId));
   if (usesNativeAuthProfile) {
     effectiveAuthProfileId = undefined;
     authCredential = undefined;

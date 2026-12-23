@@ -149,7 +149,7 @@ describe("durable pre-reply run failure", () => {
   const claudeLogin = {
     title: "Claude Code needs you to sign in again.",
     description:
-      "On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.",
+      "Run claude auth login on the computer running OpenClaw. Use the same user account and Claude configuration as OpenClaw, then try again.",
   };
 
   it("publishes and persists Claude Code host sign-in guidance without a Models action", async () => {
@@ -215,7 +215,7 @@ describe("durable pre-reply run failure", () => {
         presentation: {
           title: claudeLogin.title,
           description:
-            "If you sign in through Claude Code, run claude auth login on the computer running Claude Code. If you use a saved account, reconnect it in Models.",
+            "For a saved account, reconnect it in Models. For Claude Code, run claude auth login on the computer running OpenClaw with the same user account and Claude configuration.",
         },
       },
       { presentation: { title: "Couldn't sign in to Anthropic.", recoveries: ["open_models"] } },

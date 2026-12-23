@@ -1,6 +1,10 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import {
+  CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+  CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
+} from "../../../../../src/shared/provider-run-failure-presentation.js";
 import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
 
 afterEach(cleanup);
@@ -31,6 +35,41 @@ it.each([
   expect(overLimit?.textContent).toContain(description);
   view.getByRole("button", { name: "Try again" }).click();
   expect(onRetry).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["Run claude auth login on this computer.", "claude auth login"],
+  ["Run `openclaw configure` to continue.", "openclaw configure"],
+])("renders only the command as code in %s", (description, command) => {
+  const { container } = render(() => (
+    <ChatRunFailureNotice title="Sign-in failed" description={description} actions={[]} />
+  ));
+  const body = container.querySelector(".chat-run-failure__description");
+  expect(body?.textContent).toBe(description.replaceAll("`", ""));
+  expect(body?.querySelector("code")?.textContent).toBe(command);
+});
+
+it.each([CLAUDE_CODE_HOST_LOGIN_PRESENTATION, CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION])(
+  "links to the Claude configuration guide in $description",
+  ({ title, description }) => {
+    const view = render(() => (
+      <ChatRunFailureNotice title={title} description={description} actions={[]} />
+    ));
+    expect(view.getByRole("link", { name: "Claude configuration" }).getAttribute("href")).toBe(
+      "https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration",
+    );
+    expect(view.getByRole("status").querySelector("code")?.textContent).toBe("claude auth login");
+    expect(view.getByRole("status").textContent).toContain(description);
+  },
+);
+
+it("leaves unrelated configuration advice as plain text", () => {
+  const description = "Check the Claude configuration before changing your API key.";
+  const view = render(() => (
+    <ChatRunFailureNotice title="API key rejected" description={description} actions={[]} />
+  ));
+  expect(view.queryByRole("link")).toBeNull();
+  expect(view.getByRole("status").textContent).toContain(description);
 });
 
 it("bounds a title-only failure without admitting card controls", () => {

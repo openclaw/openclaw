@@ -23,6 +23,8 @@ Base the decision on what the feature knows, not the wording of a warning. Reuse
 
 ## Shapes
 
+Always [format CLI commands as code](error-messages.md#choose-a-useful-next-step), including in product text.
+
 [Examples](examples.md) distinguishes exact existing copy from proposed revisions.
 
 | Kind                | Shape                                                                                                     |

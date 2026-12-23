@@ -20,6 +20,8 @@ Use for failures anywhere a reader sees them, including a tool result an agent r
 
 Recovery belongs to the surface. A supported slash command such as /model or /new is something the person can send in that chat. A shell command is not an inline recovery step in a channel notice.
 
+When you need to show a CLI command, always format the command itself as code. Use inline code in a sentence, such as `claude auth login`, and a code block for a standalone command or a sequence. Keep prompts and punctuation outside the code. Verify the rendered result: use the surface’s code style, not literal backticks in a plain-text label.
+
 ## Link to the fix
 
 When the cause is unknown, offer **View logs** after the generic sentence if the reader can reach and read the logs. Link to the relevant failure when the destination supports filtering. Otherwise, link to Logs. If access or a reachable address is missing, omit the action. Leave warning emoji, terminal commands, and raw errors out of the notice.

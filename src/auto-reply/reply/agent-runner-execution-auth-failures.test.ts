@@ -217,11 +217,11 @@ describe("executeAgentTurn: authentication failures", () => {
   it.each([
     [
       "native",
-      "On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.",
+      "Run claude auth login on the computer running OpenClaw. Use the same user account and Claude configuration as OpenClaw, then try again.",
     ],
     [
       undefined,
-      "If you sign in through Claude Code, run claude auth login on the computer running Claude Code. If you use a saved account, reconnect it in Models.",
+      "For a saved account, reconnect it in Models. For Claude Code, run claude auth login on the computer running OpenClaw with the same user account and Claude configuration.",
     ],
   ] as const)("explains Claude Code recovery for %s login", async (authMode, description) => {
     const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
