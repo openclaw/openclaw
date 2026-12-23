@@ -477,6 +477,7 @@ it.each([
   ["auth", "renew"],
   ["connection epoch", "renew"],
   ["session", "renew"],
+  ["pane move", "native"],
   ["removal", "native"],
   ["auth", "native"],
   ["replacement", "native"],
@@ -489,7 +490,11 @@ it.each([
   const view = await publishedImage(stage === "native" ? metadataResponse() : undefined);
   view.expectImages();
   const old = expectDefined(view.requests[0], "pending metadata");
-  if (change === "disconnect") {
+  if (change === "pane move") {
+    view.container.remove();
+    document.body.append(view.container);
+    await settleMedia();
+  } else if (change === "disconnect") {
     view.setConnected(false);
     view.container.remove();
     await settleMedia();
@@ -631,7 +636,10 @@ it.each(["decode error", "stalled download"] as const)(
 
 it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
   withMediaTimers(async () => {
-    const view = await publishedImage();
+    const view = await imageFixture();
+    const open = vi.fn<NonNullable<ChatThreadProps["onOpenImage"]>>();
+    view.props.onOpenImage = open;
+    view.publish();
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     view.thumbnail.body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -655,4 +663,14 @@ it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
     await vi.advanceTimersByTimeAsync(30_000);
     view.expectImages();
     expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
+
+    displayed.click();
+    const viewer = expectDefined(open.mock.calls[0]?.[0], "open viewer");
+    view.publish({}, []);
+    await settleMedia();
+    expect(previewBlobs.has(url)).toBe(false);
+    expect(await previewBlobs.get(viewer.src)?.arrayBuffer()).toEqual(
+      new Uint8Array([1, 2]).buffer,
+    );
+    viewer.release?.();
   }));

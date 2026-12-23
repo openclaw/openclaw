@@ -361,7 +361,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ) {
         void downloadThumbnail(retained, displayUrl);
       }
-      return { previewUrl: retained?.previewUrl ?? displayUrl };
+      return { previewUrl: retained?.previewUrl ?? displayUrl, previewBlob: loadedBlob };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
   }
@@ -478,6 +478,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         }
         if (done) {
           clearTimeout(retained.timeout);
+          loadedElement = undefined;
           loadedBlob = new Blob(chunks, { type: response.headers.get("content-type") ?? "" });
           retainedImage = { status: "downloaded", previewUrl: URL.createObjectURL(loadedBlob) };
           refreshImage();
@@ -519,7 +520,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   }
 
   const retireHandoff = () => {
-    if (retainedImage?.status !== "retaining") {
+    if (
+      retainedImage?.status !== "retaining" &&
+      (retainedImage?.status !== "downloaded" || loadedElement)
+    ) {
       return;
     }
     releaseRetainedImage();

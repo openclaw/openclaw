@@ -25,6 +25,7 @@ export type ImagePresentation = {
   originalUnavailable?: boolean;
   previewUnavailable?: boolean;
   previewUrl?: string;
+  previewBlob?: Blob;
   previewSize?: ReturnType<typeof resolveChatImagePreviewSize>;
   state?: "loading" | "unavailable";
   actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry" | "onOpen">;
@@ -137,7 +138,14 @@ export function ImageFrame(props: {
                 return;
               }
               if (props.model.previewUrl) {
-                openMessageImage(image(), props.model.previewUrl, props.options);
+                openMessageImage(
+                  image(),
+                  props.model.previewUrl,
+                  props.options,
+                  undefined,
+                  undefined,
+                  props.model.previewBlob,
+                );
               } else {
                 props.presentation.admit();
               }
