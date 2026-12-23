@@ -52,7 +52,9 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
       file === "test/openclaw-launcher.e2e.test.ts" ||
       /^src\/plugins\/plugin-module-generation(?:\.|-)/u.test(file) ||
       file.startsWith("src/infra/sqlite-existing-database.") ||
-      file.startsWith("src/infra/process-clock."),
+      file.startsWith("src/infra/process-clock.") ||
+      file === "src/infra/update-managed-service-handoff.ts" ||
+      file === "src/infra/update-managed-service-handoff-engine.test.ts",
   );
   const full =
     facts.length === 0 ||
