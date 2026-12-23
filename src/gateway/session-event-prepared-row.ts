@@ -437,7 +437,7 @@ export async function withPreparedEventRow(
     (read) => {
       const record = read.describe(query);
       const ancestors = record ? projection.ancestorRows(record, read) : undefined;
-      if (record && (projection.dirtyRowCount > 0 || projection.needsMembershipPreparation())) {
+      if (record && projection.needsEntryPreparation()) {
         const children = new Set<string>();
         for (const row of [record, ...(ancestors ?? [])]) {
           for (const group of row.materialized.row.swarm?.groups ?? []) {
