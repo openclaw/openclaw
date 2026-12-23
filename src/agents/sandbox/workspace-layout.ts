@@ -478,7 +478,7 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
           ...sharedWorkspaceRepair(cfg, rootDir),
           config: params.config,
           scopeKey: "shared",
-          onlyRuntime: runtime,
+          pruneRuntime: runtime,
           guard: params.guard,
           assertCurrent: params.assertCurrent,
         },

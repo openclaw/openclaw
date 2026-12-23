@@ -221,7 +221,7 @@ export async function assertLegacySharedWorkspaceRetired(
     assertCurrent: () => void;
     guard?: WorkspaceStateGuard;
     signal?: AbortSignal;
-    onlyRuntime?: SharedWorkspaceRuntime;
+    pruneRuntime?: SharedWorkspaceRuntime;
   },
   inventory = createSharedWorkspaceMigrationInventory(),
 ): Promise<void> {
@@ -235,7 +235,7 @@ export async function assertLegacySharedWorkspaceRetired(
     ownerWorkspaceDir === undefined
       ? undefined
       : resolveSandboxHostPathViaExistingAncestor(ownerWorkspaceDir);
-  const selectedRuntime = params.onlyRuntime;
+  const selectedRuntime = params.pruneRuntime;
   const isSelectedMigration = (migration: SharedWorkspaceMigration) =>
     !selectedRuntime ||
     (migration.kind === selectedRuntime.kind &&
@@ -305,6 +305,12 @@ export async function assertLegacySharedWorkspaceRetired(
       { cause },
     );
   };
+  if (selectedRuntime && (pending.length > 0 || retained.length > 0)) {
+    throw recoveryError(
+      selectedRuntime,
+      new Error("Workspace recovery already owns this runtime."),
+    );
+  }
   const bindEngine = (backend: "docker" | "podman", target: SandboxContainerEngineTarget) =>
     backend === "podman"
       ? bindPodmanSandboxEngine(target)
@@ -407,7 +413,7 @@ export async function assertLegacySharedWorkspaceRetired(
     selected.configured ||= configured;
     return selected;
   };
-  if (!params.onlyRuntime) {
+  if (!selectedRuntime) {
     for (const backend of configuredBackends) {
       await addEngine(backend, await currentTarget(backend), true);
     }
@@ -448,7 +454,7 @@ export async function assertLegacySharedWorkspaceRetired(
       selected.owners.set(runtime.entry.containerName, runtime);
     } catch (cause) {
       params.signal?.throwIfAborted();
-      if (params.onlyRuntime || relevant(runtime, receipt)) {
+      if (selectedRuntime || relevant(runtime, receipt)) {
         throw recoveryError(runtime, cause);
       }
     }
@@ -535,7 +541,7 @@ export async function assertLegacySharedWorkspaceRetired(
     } catch (cause) {
       params.signal?.throwIfAborted();
       if (
-        params.onlyRuntime ||
+        selectedRuntime ||
         configured ||
         [...owners.values()].some((runtime) => relevant(runtime, recordedMigrations.get(runtime)))
       ) {
@@ -586,6 +592,9 @@ export async function assertLegacySharedWorkspaceRetired(
           : indexed.byRuntime.get(runtimeKey(selected.runtime.kind, selected.runtime.entry));
       if (!migration) {
         return false;
+      }
+      if (selectedRuntime) {
+        throw recoveryError(selectedRuntime, new Error("Workspace recovery owns this runtime."));
       }
       if (migration.phase === "retained") {
         retireRetained(engine, migration);
@@ -639,6 +648,12 @@ export async function assertLegacySharedWorkspaceRetired(
       }
       if (await reconcileRetirement({ runtime })) {
         continue;
+      }
+      if (selectedRuntime) {
+        throw recoveryError(
+          selectedRuntime,
+          new Error("The original runtime is absent from its recorded engine."),
+        );
       }
       const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
       if (recordedTarget && engine.id === "docker") {
@@ -847,6 +862,12 @@ export async function assertLegacySharedWorkspaceRetired(
       if (!runtime) {
         throw new Error(
           `Legacy sandbox ${id} exposes managed workspace root ${params.rootDir}, but belongs to another or unfinished state owner. Preserve it and finish migration through its original Gateway.`,
+        );
+      }
+      if (selectedRuntime) {
+        throw recoveryError(
+          selectedRuntime,
+          new Error("The runtime still exposes a workspace awaiting preparation."),
         );
       }
       if (

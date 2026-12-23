@@ -874,16 +874,22 @@ async function registerLegacy(
   }
 }
 
-it.each([false, true])(
-  "admits pruning on the original engine while an unrelated engine is unavailable (overlap: %s)",
-  async (overlap) => {
+it.each(["disjoint", "overlap", "pending", "absent"] as const)(
+  "only admits disjoint pruning on the original engine: %s",
+  async (scenario) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
     await fs.mkdir(privateWorkspace);
     await registerLegacy("agent:private:main", "docker", false, {
       workspaceDir: privateWorkspace,
     });
-    mounts[0]!.Source = overlap ? root : privateWorkspace;
+    mounts[0]!.Source = scenario === "disjoint" ? privateWorkspace : root;
+    if (scenario === "pending") {
+      await recordRecovery();
+    }
+    if (scenario === "absent") {
+      legacyExists = false;
+    }
     config.agents!.defaults!.sandbox!.backend = "podman";
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
@@ -898,9 +904,15 @@ it.each([false, true])(
       roots: [root],
       assertCurrent: owner.assertCurrent,
     });
-    await admit({ kind: "container", entry: entry! });
-    expect(legacyExists).toBe(!overlap);
-    expect(vi.mocked(retainSharedWorkspaceRuntime)).toHaveBeenCalledTimes(overlap ? 1 : 0);
+    const admission = admit({ kind: "container", entry: entry! });
+    if (scenario === "disjoint") {
+      await admission;
+    } else {
+      await expect(admission).rejects.toThrow("Select its original engine");
+    }
+    expect(legacyExists).toBe(scenario !== "absent");
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+    expect((await readRegistry()).entries).toContainEqual(entry);
     expect(vi.mocked(execContainer).mock.calls.every(([engine]) => engine.id === "docker")).toBe(
       true,
     );
