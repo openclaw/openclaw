@@ -6,8 +6,10 @@ import {
   type SessionWorkspaceRecoveryRequiredErrorDetails,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { listSessionExecProcesses } from "../../agents/bash-process-control.js";
+import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
+import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -42,6 +44,7 @@ import {
   prepareSessionWorkerPlacementMutationCheckAsync,
   prepareSessionWorkerPlacementStop,
   readSessionWorkerPlacementAsync,
+  resolveWorkerPlacementArchiveRestoreError,
 } from "../worker-environments/session-placement-lifecycle.js";
 import { hasGatewaySessionAbortOwner } from "./chat-abort-authorization.js";
 import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
@@ -102,23 +105,113 @@ function hasAuthoritativeSessionWork(
   );
 }
 
+async function readLifecyclePlacement(params: SessionLifecycleParams) {
+  const placementService:
+    | (NonNullable<GatewayRequestContext["workerSessionPlacementService"]> &
+        Partial<Pick<WorkerSessionPlacementStore, "waitForTurnClaimRelease" | "readProjection">>)
+    | undefined = params.context.workerSessionPlacementService;
+  let placement: WorkerSessionPlacementRecord | undefined;
+  if (params.sessionId) {
+    const projection = await placementService?.readProjection?.([params.sessionId], {
+      current: true,
+    });
+    const preparedPlacement = projection
+      ? undefined
+      : await placementService?.prepareRuntimeRefresh?.(params.sessionId);
+    let pending: WorkerWorkspacePendingResult | undefined;
+    try {
+      pending = projection
+        ? projection.pendingResults.get(params.sessionId)
+        : preparedPlacement
+          ? preparedPlacement.pendingResult
+          : (await placementService?.listPendingWorkspaceResultsAsync?.(params.sessionId))?.[0];
+      placement = projection
+        ? projection.placements.get(params.sessionId)
+        : preparedPlacement
+          ? preparedPlacement.placement
+          : await readSessionWorkerPlacementAsync(params);
+      params.authorize?.();
+      preparedPlacement?.assertCurrent();
+    } finally {
+      preparedPlacement?.release();
+    }
+    if (
+      pending &&
+      pending.workspaceAcceptedAtMs === null &&
+      isCurrentWorkerWorkspacePendingResultOwner(placement, pending) &&
+      params.context.workerPlacementRunnerAvailabilityReader?.read(placement)?.status === "offline"
+    ) {
+      const details: SessionWorkspaceRecoveryRequiredErrorDetails = {
+        code: GatewayErrorDetailCodes.SESSION_WORKSPACE_RECOVERY_REQUIRED,
+        cause: "device_offline",
+        recoveryAction: "continue_on_gateway",
+        sessionId: params.sessionId,
+        source: {
+          generation: placement.generation,
+          environmentId: placement.environmentId,
+          ownerEpoch: placement.activeOwnerEpoch,
+        },
+      };
+      throw new SessionLifecycleDrainError(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          `Session ${params.sessionKey} has an unrecovered workspace result on an offline device. Reconnect the device to preserve its workspace, or use Continue on Gateway and accept that unsynced files may be lost.`,
+          { details, retryable: false },
+        ),
+      );
+    }
+  }
+  return { placementService, placement };
+}
+
 export async function prepareIdleSessionArchive(
   params: SessionLifecycleParams,
 ): Promise<SessionLifecycleDrain> {
-  const { buildSubagentSessionListReadIndex, isSubagentRunLive, isSubagentRunQueued } =
-    await import("../../agents/subagents/registry/subagent-registry-read.js");
+  const {
+    buildSubagentSessionListReadIndex,
+    hasLiveRequesterChildWait,
+    isSubagentRunLive,
+    isSubagentRunQueued,
+  } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
     await import("../../agents/subagents/registry/subagent-registry-state.js");
   const { context, sessionId, sessionKeys, agentId, storePath } = params;
-  await Promise.all([
+  const [{ placement }, queued] = await Promise.all([
+    readLifecyclePlacement(params),
+    sessionId
+      ? readSessionQueuedInputPage({ agentId, storePath, sessionKey: params.sessionKey, sessionId })
+      : undefined,
     prepareSubagentSessionListReadCache(),
-    readSessionWorkerPlacementAsync(params),
   ]);
+  params.authorize?.();
+  const blocker = resolveWorkerPlacementArchiveRestoreError({
+    context,
+    key: params.sessionKey,
+    placement,
+  });
+  if (blocker) {
+    throw new SessionLifecycleDrainError(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        `${blocker} Use Stop cloud worker after work finishes, then retry archive.`,
+        { retryable: false },
+      ),
+    );
+  }
   const hasHelperWork = () => {
     const index = buildSubagentSessionListReadIndex(Date.now(), sessionKeys, undefined, agentId);
     return sessionKeys.some((key) => {
       const own = index.latestRunsByChildSessionKey.get(key);
       return (
+        hasLiveRequesterChildWait(
+          {
+            agentId,
+            storePath,
+            sessionKey: key,
+            entry: params.session?.ok ? params.session.value.entry : undefined,
+          },
+          { now: Date.now() },
+        ) ||
         isSubagentRunLive(own) ||
         isSubagentRunQueued(own) ||
         own?.pauseReason === "sessions_yield" ||
@@ -135,7 +228,10 @@ export async function prepareIdleSessionArchive(
     isSessionControllerWorkActive(storePath, params.lifecycleIdentities, agentId) ||
     hasAuthoritativeSessionWork(params, undefined, []) ||
     hasPendingFollowupQueueWork(scopes, { storeScope: storePath, agentId }) ||
-    listSessionExecProcesses(scopes).length > 0 ||
+    listSessionExecProcesses(scopes).some(
+      (process) => !process.agentId || process.agentId === agentId,
+    ) ||
+    sessionKeys.some((key) => hasPendingGeneratedMediaTaskForSessionKey(key, agentId)) ||
     Boolean(
       sessionId &&
       (worker?.hasSession(sessionId, undefined, { includeOperations: true }) ||
@@ -150,7 +246,7 @@ export async function prepareIdleSessionArchive(
     ) ||
     hasHelperWork();
   params.authorize?.();
-  if (hasAuthoritativeWork()) {
+  if (queued?.rows.length || hasAuthoritativeWork()) {
     throw new SessionLifecycleDrainError(
       errorShape(
         ErrorCodes.UNAVAILABLE,
@@ -330,62 +426,7 @@ export async function prepareSessionLifecycleDrain(
 
     await reclaimed;
     params.authorize?.();
-    const placementService:
-      | (NonNullable<GatewayRequestContext["workerSessionPlacementService"]> &
-          Partial<Pick<WorkerSessionPlacementStore, "waitForTurnClaimRelease" | "readProjection">>)
-      | undefined = params.context.workerSessionPlacementService;
-    let placement: WorkerSessionPlacementRecord | undefined;
-    if (params.sessionId) {
-      const projection = await placementService?.readProjection?.([params.sessionId], {
-        current: true,
-      });
-      const preparedPlacement = projection
-        ? undefined
-        : await placementService?.prepareRuntimeRefresh?.(params.sessionId);
-      let pending: WorkerWorkspacePendingResult | undefined;
-      try {
-        pending = projection
-          ? projection.pendingResults.get(params.sessionId)
-          : preparedPlacement
-            ? preparedPlacement.pendingResult
-            : (await placementService?.listPendingWorkspaceResultsAsync?.(params.sessionId))?.[0];
-        placement = projection
-          ? projection.placements.get(params.sessionId)
-          : preparedPlacement
-            ? preparedPlacement.placement
-            : await readSessionWorkerPlacementAsync(params);
-        params.authorize?.();
-        preparedPlacement?.assertCurrent();
-      } finally {
-        preparedPlacement?.release();
-      }
-      if (
-        pending &&
-        pending.workspaceAcceptedAtMs === null &&
-        isCurrentWorkerWorkspacePendingResultOwner(placement, pending) &&
-        params.context.workerPlacementRunnerAvailabilityReader?.read(placement)?.status ===
-          "offline"
-      ) {
-        const details: SessionWorkspaceRecoveryRequiredErrorDetails = {
-          code: GatewayErrorDetailCodes.SESSION_WORKSPACE_RECOVERY_REQUIRED,
-          cause: "device_offline",
-          recoveryAction: "continue_on_gateway",
-          sessionId: params.sessionId,
-          source: {
-            generation: placement.generation,
-            environmentId: placement.environmentId,
-            ownerEpoch: placement.activeOwnerEpoch,
-          },
-        };
-        throw new SessionLifecycleDrainError(
-          errorShape(
-            ErrorCodes.UNAVAILABLE,
-            `Session ${params.sessionKey} has an unrecovered workspace result on an offline device. Reconnect the device to preserve its workspace, or use Continue on Gateway and accept that unsynced files may be lost.`,
-            { details, retryable: false },
-          ),
-        );
-      }
-    }
+    const { placementService, placement } = await readLifecyclePlacement(params);
     params.authorize?.();
     admittedWork = startSessionControllerInterruption({
       target,
