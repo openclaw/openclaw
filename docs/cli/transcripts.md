@@ -93,6 +93,9 @@ requires `operator.admin`.
 
 ## Commands
 
+For `path`, choose at most one of `--dir`, `--metadata`, or `--transcript`.
+Combining them exits with status `1` without exporting files.
+
 ```bash
 openclaw transcripts list
 openclaw transcripts show <session>
