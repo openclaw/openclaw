@@ -39,7 +39,7 @@ function advance(): void {
     const target = (animation.effect as KeyframeEffect | null)?.target;
     if (animation.playState === "idle" || !target?.isConnected) {
       loops.delete(animation);
-    } else if (target.checkVisibility()) {
+    } else if (animation.playState === "running" && target.checkVisibility()) {
       visible.push([animation, loop]);
     }
   }

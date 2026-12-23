@@ -73,6 +73,18 @@ describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
     expect(moments).toBe(changes);
   });
 
+  it("holds a paused mark until it runs again", async () => {
+    const mark = start("session-run-spinner");
+    await taken(mark);
+    mark.style.animationPlayState = "paused";
+    const held = animationOf(mark)!.currentTime;
+    vi.advanceTimersByTime(2000);
+    expect(animationOf(mark)!.currentTime).toBe(held);
+    mark.style.animationPlayState = "running";
+    vi.advanceTimersByTime(2000);
+    expect(animationOf(mark)!.currentTime).toBeGreaterThan(Number(held));
+  });
+
   it("leaves smooth and one-off animations to CSS", async () => {
     document.body.innerHTML = `<style>@keyframes test-fade { to { opacity: 0.5; } }</style>
       <p style="animation: test-fade 1s linear infinite"></p><p style="animation: test-fade 9s steps(3)"></p>`;

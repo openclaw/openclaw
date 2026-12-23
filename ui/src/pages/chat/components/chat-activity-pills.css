@@ -247,7 +247,7 @@
   left: 0;
   width: 100%;
   height: 6100%;
-  animation: activity-pill-frames 6s steps(60, end) infinite;
+  animation: activity-pill-frames 12s steps(60, end) infinite;
   will-change: transform;
 }
 .chat-activity-pills .activity-pill__atlas::before {

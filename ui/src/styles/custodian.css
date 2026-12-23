@@ -450,15 +450,15 @@ openclaw-custodian-page {
   height: 5px;
   border-radius: 50%;
   background: var(--muted);
-  animation: custodian-thinking 900ms steps(6, end) infinite alternate;
+  animation: custodian-thinking 1200ms steps(6, end) infinite alternate;
 }
 
 .custodian__thinking > span:nth-child(2) {
-  animation-delay: 150ms;
+  animation-delay: 200ms;
 }
 
 .custodian__thinking > span:nth-child(3) {
-  animation-delay: 300ms;
+  animation-delay: 400ms;
 }
 
 .custodian__catch-up {
