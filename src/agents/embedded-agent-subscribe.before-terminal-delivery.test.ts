@@ -134,6 +134,7 @@ function payloads(subscription: ReturnType<typeof setup>["subscription"]) {
   return buildEmbeddedRunPayloads({
     assistantTexts: subscription.assistantTexts,
     answerSegments: subscription.answerSegments,
+    toolMetas: subscription.toolMetas,
     assistantMessageIndex: subscription.getLastAssistantTextMessageIndex(),
     lastAssistant: currentAssistant,
     currentAssistant: currentAssistant ?? null,
@@ -351,6 +352,27 @@ it.each(["read", "skipped"] as const)(
     expect(h.subscription.answerSegments).toHaveLength(1);
   },
 );
+
+it("drops pre-tool narration when the steered segment's tool finishes later", async () => {
+  const h = setup({ deferred: true });
+  const final = answer("A3");
+  const progress = assistantMessage([{ type: "text", text: "A1" }, readCall()], "toolUse");
+  h.message(progress);
+  h.emit({ type: "tool_execution_start", toolName: "read", toolCallId: "read", args: {} });
+  h.rawMessage(user("Next question"));
+  h.emit({
+    type: "tool_execution_end",
+    toolName: "read",
+    toolCallId: "read",
+    isError: false,
+    result: readResult("Read complete."),
+  });
+  h.message(final);
+  h.turn(final);
+  await h.finish([progress, final]);
+  expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(["A3"]);
+  expect(h.replies().map((payload) => payload.text)).toEqual(["A3"]);
+});
 
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {
   const h = setup({ deferred: true, blockReplyBreak: "text_end" });

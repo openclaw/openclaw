@@ -186,6 +186,89 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     ).toEqual([true, undefined]);
   });
 
+  it("does not replay pre-tool narration sealed by a steer", () => {
+    const narration = makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [
+        { type: "text", text: "Checking the first file." },
+        { type: "toolCall", id: "tc-1", name: "read", arguments: {} },
+      ],
+    });
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const payloads = buildPayloads({
+      assistantTexts: ["Checking the first file.", "Both files are fine."],
+      answerSegments: [
+        { textEnd: 1, messageEnd: 1, finalMessageStart: 0, lastAssistant: narration },
+      ],
+      toolMetas: [{ toolCallId: "tc-1", isError: false }],
+      lastAssistant: final,
+      currentAssistant: final,
+      assistantMessageIndex: 2,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["Both files are fine."]);
+  });
+
+  it("does not replay pre-tool narration when the tool turn carries a different turn id", () => {
+    const narration = makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [
+        { type: "text", text: "Checking the first file." },
+        { type: "toolCall", id: "tc-1", name: "read", arguments: {} },
+      ],
+    });
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const payloads = buildPayloads({
+      assistantTexts: ["Checking the first file.", "Both files are fine."],
+      answerSegments: [
+        {
+          textEnd: 1,
+          messageEnd: 1,
+          finalMessageStart: 0,
+          lastAssistant: { ...narration, turnId: "native-tool-turn" },
+        },
+      ],
+      toolMetas: [{ toolCallId: "tc-1", isError: false }],
+      lastAssistant: final,
+      currentAssistant: final,
+      assistantMessageIndex: 2,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["Both files are fine."]);
+  });
+
+  it.each([
+    ["the tool never started", []],
+    ["the tool was skipped", [{ toolCallId: "tc-1", isError: true }]],
+  ] as const)("keeps sealed narration when %s", (_label, toolMetas) => {
+    const narration = makeAgentAssistantMessage({
+      stopReason: "toolUse",
+      content: [
+        { type: "text", text: "Checking the first file." },
+        { type: "toolCall", id: "tc-1", name: "read", arguments: {} },
+      ],
+    });
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const payloads = buildPayloads({
+      assistantTexts: ["Checking the first file.", "Both files are fine."],
+      answerSegments: [
+        { textEnd: 1, messageEnd: 1, finalMessageStart: 0, lastAssistant: narration },
+      ],
+      toolMetas,
+      lastAssistant: final,
+      currentAssistant: final,
+      assistantMessageIndex: 2,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual([
+      "Checking the first file.",
+      "Both files are fine.",
+    ]);
+  });
+
   it.each([
     ...["text", "input_text", "output_text"].map(
       (type) =>

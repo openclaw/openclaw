@@ -31,6 +31,7 @@ import {
 } from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { classifyOAuthRefreshFailure } from "../../auth-profiles/oauth-refresh-failure.js";
+import { segmentEndedInCompletedToolCall } from "../../embedded-agent-helpers/answer-segment-narration.js";
 import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
@@ -110,6 +111,7 @@ export function buildEmbeddedRunPayloads(params: {
   cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
+  toolMetas?: readonly { toolCallId?: string; isError?: boolean }[];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
   assistantMessageIndex?: number;
   assistantTranscriptOwned?: boolean;
@@ -170,6 +172,7 @@ export function buildEmbeddedRunPayloads(params: {
     keptAnswer,
     sourceReplyDeliveryState,
     rateLimitRetriesExhausted,
+    suppressAssistantText,
   }: Pick<
     typeof params,
     | "assistantTexts"
@@ -179,7 +182,7 @@ export function buildEmbeddedRunPayloads(params: {
     | "keptAnswer"
     | "sourceReplyDeliveryState"
     | "rateLimitRetriesExhausted"
-  >) => {
+  > & { suppressAssistantText?: boolean }) => {
     const completedSourceReplyViaMessageTool =
       sourceReplyDeliveryState !== undefined
         ? sourceReplyDeliveryState === "delivered"
@@ -336,7 +339,12 @@ export function buildEmbeddedRunPayloads(params: {
       replyItems.push({ text: reasoningText, isReasoning: true });
     }
     hasUserFacingReply ||= Boolean(errorText);
-    if (!suppressAssistantArtifacts && !runAborted && !lastAssistantNeedsErrorSurface) {
+    if (
+      !suppressAssistantArtifacts &&
+      !runAborted &&
+      !lastAssistantNeedsErrorSurface &&
+      !suppressAssistantText
+    ) {
       const fallbackAnswerText = assistantForPayload
         ? extractAssistantVisibleText(assistantForPayload)
         : "";
@@ -484,6 +492,14 @@ export function buildEmbeddedRunPayloads(params: {
       assistantMessageIndex: segment.messageEnd,
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
+      // A steer seals the last assistant message before the new input. When that message ended
+      // in a tool call it carries narration, not an answer, so replaying it would resend the
+      // narration as its own reply. Segments whose tool never ran keep their narration because
+      // it is the only output the user saw, and kept answers or completed earlier turns still
+      // render.
+      suppressAssistantText:
+        segment.keptAnswer === undefined &&
+        segmentEndedInCompletedToolCall(segment.lastAssistant, params.toolMetas),
     });
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
