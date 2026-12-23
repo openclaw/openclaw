@@ -5,9 +5,22 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import {
+  leaseReusableSqliteSnapshot,
+  withSqliteSnapshotReuse,
+} from "../infra/sqlite-snapshot-reuse.js";
+import {
+  getArtifactPreservingSqliteRead,
+  prepareArtifactPreservingSqliteRead,
+} from "../infra/sqlite-snapshot-source.js";
 import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "../plugins/test-helpers/managed-npm-plugin.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   inspectDoctorDatabaseEngines,
@@ -76,6 +89,35 @@ describe("Doctor physical engine inspection", () => {
     expect(fs.readdirSync(path.join(root, "state"))).toEqual(["openclaw.sqlite"]);
     expect(fs.readdirSync(path.join(root, "voice-calls", "state"))).toEqual(["openclaw.sqlite"]);
   });
+
+  it("lends the verified agent image to the next report reader and retires it on exit", () =>
+    withOpenClawTestState(
+      { label: "doctor-engine-image", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async ({ env, stateDir }) => {
+        const source = openOpenClawAgentDatabase({ agentId: "main", env }).path;
+        await closeOpenClawAgentDatabasesAsync();
+        const aged = new Date(Date.now() - 60_000);
+        fs.utimesSync(source, aged, aged);
+        const location = await withSqliteSnapshotReuse(() =>
+          withArtifactPreservingStateReads(
+            async () => {
+              const result = await inspectDoctorDatabaseEngines({ config: {}, env, stateDir });
+              expect(
+                result.stores?.find((store) => store.family === "agent" && store.path === source),
+              ).toMatchObject({ observed: "sqlite", issues: [] });
+              const image = leaseReusableSqliteSnapshot(source);
+              expect(image).toBeDefined();
+              image!.cleanup();
+              await prepareArtifactPreservingSqliteRead(source);
+              expect(getArtifactPreservingSqliteRead(source)?.canonicalPath).toBe(image!.location);
+              return image!.location;
+            },
+            { agentDatabases: true },
+          ),
+        );
+        expect(fs.existsSync(location)).toBe(false);
+      },
+    ));
 
   it("removes an installed plugin's Doctor contract capture when inspection ends", () =>
     withOpenClawTestState(

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../errno.js";
 import { parseGatewayLockPayload } from "../gateway-lock-payload.js";
@@ -7,8 +8,10 @@ import { isGatewayStateOwnerDefinitelyStale } from "../gateway-state-owner-recor
 import { captureGatewayStateOwner, resolveGatewayStateOwnerPath } from "../gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { hasVerifiedLiveSqliteOwner } from "../sqlite-live-owner.js";
+import { resolveSqliteInspectionSignal } from "../sqlite-readonly-worker-context.js";
 import {
   runSqliteReadOnlyOperation,
+  runSqliteReadOnlyWorkerOnce,
   withSqliteReadOnlyWorkerScope,
 } from "../sqlite-readonly-worker.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
@@ -35,6 +38,7 @@ export type DatabaseStoreInspection = Pick<
   "family" | "path" | "configured"
 > & {
   descriptor?: PortDescriptor;
+  agentSnapshotDirectory?: string;
   schemaVersion?: number | null;
   postgres?: DatabaseEngineInput;
   inspectionError?: "unreadable-root";
@@ -276,14 +280,29 @@ export async function inspectDatabaseStore(
       Object.assign(result, live.diagnostic);
       engine = live.engine;
     } else {
-      const prepared = await prepareSqliteReadOnlyLocation(input.path, {
-        preserveSourceArtifacts: true,
-      });
-      try {
-        using db = openNodeSqliteDatabase(prepared.location, { readOnly: true });
-        engine = inspectSqliteStoreImage(result, db, input.path, input.descriptor);
-      } finally {
-        await prepared.cleanupAsync();
+      const inspect = (location: string) => {
+        using db = openNodeSqliteDatabase(location, { readOnly: true });
+        return inspectSqliteStoreImage(result, db, input.path!, input.descriptor);
+      };
+      if (input.family === "agent" && input.agentSnapshotDirectory) {
+        const location = await runSqliteReadOnlyWorkerOnce(input.path, {
+          mode: "staged-sync",
+          stagingRoot: input.agentSnapshotDirectory,
+          signal: resolveSqliteInspectionSignal(),
+        });
+        if (location !== path.join(input.agentSnapshotDirectory, "database.sqlite")) {
+          throw new Error("SQLite inspection returned an unexpected private image");
+        }
+        engine = inspect(location);
+      } else {
+        const prepared = await prepareSqliteReadOnlyLocation(input.path, {
+          preserveSourceArtifacts: true,
+        });
+        try {
+          engine = inspect(prepared.location);
+        } finally {
+          await prepared.cleanupAsync();
+        }
       }
     }
     if (engine.engine === "postgres") {
