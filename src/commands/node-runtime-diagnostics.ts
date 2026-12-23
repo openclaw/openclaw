@@ -76,6 +76,7 @@ export async function collectNodeRuntimeFindings(
             ? formatInstallOwnerMessage(owner)
             : securityWarning
               ? [
+                  "Use the commands below for an enabled, managed Gateway. Reinstalling a disabled systemd unit enables and restarts it. If you intend to enable it and originally set its port only with `--port`, pass `--port <existing-port>` again to keep that port.",
                   `If you pinned the managed Gateway runtime, update the pin to the upgraded Node with \`${formatRecoveryCommand('openclaw gateway install --runtime-path "<absolute-path-to-node>"', env)}\`.`,
                   `If the runtime is unpinned, run \`${formatRecoveryCommand("openclaw gateway install --runtime node", env)}\` to select Node again and restart the service. If Doctor still reports the old version, use the pin command above.`,
                   "For an externally managed service, have its deployment owner update the launcher. Compatible older Node remains usable.",
