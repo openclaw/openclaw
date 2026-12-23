@@ -213,6 +213,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     }
     const deadline = performance.now() + timeoutMs;
     const primary = runIsolatedCompletion(input);
+    let liveRateLimit: IsolatedCompletionError | undefined;
     try {
       return await primary;
     } catch (error) {
@@ -223,6 +224,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       if (hasModelFallbackStop(error)) {
         throw error;
       }
+      liveRateLimit = error instanceof IsolatedCompletionError ? error : undefined;
     }
     const { runWithModelFallback } = await import("../../agents/model-fallback-runner.js");
     const { result } = await runWithModelFallback({
@@ -256,11 +258,14 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
           });
         } catch (error) {
           if (isIsolatedRateLimit(error)) {
+            liveRateLimit ??= error instanceof IsolatedCompletionError ? error : undefined;
             throw error;
           }
           throw new IsolatedFallbackStop(error);
         }
       },
+    }).catch((error: unknown) => {
+      throw liveRateLimit && isFailoverError(error) ? liveRateLimit : error;
     });
     return result;
   } catch (cause) {

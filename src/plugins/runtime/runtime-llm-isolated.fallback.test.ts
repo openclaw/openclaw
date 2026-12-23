@@ -249,12 +249,37 @@ it.each([
   },
 );
 
-it("fails after every configured model returns a live rate limit", async () => {
+it("keeps the primary's retry guidance after every model returns a live rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  harness
+    .mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"))
+    .mockResolvedValueOnce(isolatedErrorReply("429 backup limit; Retry-After: 60 seconds"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 primary limit; Retry-After: 30 seconds",
+  });
+  expect(harness).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the backup's live rate limit after a CLI weekly limit", async () => {
+  mocks.runCliAgent.mockRejectedValueOnce(weeklyLimit());
+  harness.mockResolvedValueOnce(isolatedErrorReply("429 backup limit; Retry-After: 60 seconds"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 backup limit; Retry-After: 60 seconds",
+  });
+  expect(harness).toHaveBeenCalledOnce();
+});
+
+it("reports the backup's own failure after a live primary rate limit", async () => {
   mocks.resolveCliRuntimeExecutionProvider.mockReset();
   harness
     .mockResolvedValueOnce(isolatedErrorReply("429 primary limit"))
-    .mockResolvedValueOnce(isolatedErrorReply("429 backup limit"));
-  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED" });
+    .mockResolvedValueOnce(isolatedErrorReply("403 Permission denied"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "403 Permission denied",
+  });
   expect(harness).toHaveBeenCalledTimes(2);
 });
 
