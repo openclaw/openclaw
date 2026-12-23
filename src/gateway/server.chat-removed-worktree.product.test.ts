@@ -172,6 +172,7 @@ async function sendChannelMessage(sessionKey: string, text: string) {
     },
     cfg: getRuntimeConfig(),
     dispatcher,
+    replyOptions: { turnAdoptionLifecycle: { onAdopted() {} } },
   });
   dispatcher.markComplete();
   await dispatcher.waitForIdle();
