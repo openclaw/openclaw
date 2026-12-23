@@ -200,6 +200,12 @@ export async function preflight(params: {
     return { ok: true };
   } catch (error) {
     reason = error instanceof UpdatePreMutationError ? error.reason : reason;
+    if (reason === "prefix-not-writable" && hasErrnoCode(error, "ENOENT")) {
+      return refuse(
+        "interrupted",
+        `The update folder '${params.prefix}' disappeared. No new version was activated. Run \`openclaw update\` again.`,
+      );
+    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))
