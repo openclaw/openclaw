@@ -1,8 +1,39 @@
-import type { LoadedRecord } from "./model.js";
+import { recordOccurrence } from "./claim-occurrence.js";
+import type { Envelope, LoadedRecord } from "./model.js";
 import { ClaimInput, type ClaimCorrectionWrite } from "./mutation-contract.js";
 import { claimTitle } from "./remember.js";
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
+
+export function checkClaimReplacement(before: Envelope, after: Envelope, clear: string[] = []) {
+  const missing = new Set<string>();
+  for (const [key, value] of Object.entries(before)) {
+    if (
+      key !== "occurred_at" &&
+      Object.hasOwn(ClaimInput.properties, key) &&
+      !Object.hasOwn(after, key) &&
+      (!Array.isArray(value) || value.length > 0)
+    ) {
+      missing.add(key);
+    }
+  }
+  if (recordOccurrence(before) && !recordOccurrence(after)) {
+    missing.add("occurred_at");
+  }
+  const invalid = clear.filter((key) => !missing.delete(key));
+  if (missing.size || invalid.length) {
+    throw new Error(
+      [
+        "Nothing was corrected.",
+        missing.size && `Missing replacement fields: ${[...missing].join(", ")}.`,
+        invalid.length && `Cannot clear: ${invalid.join(", ")}.`,
+        "Retry with body, evidence and the supported values. List only omitted fields the source explicitly removes in replacement.clear.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+}
 
 export function claimCorrectionWrite(
   record: LoadedRecord,

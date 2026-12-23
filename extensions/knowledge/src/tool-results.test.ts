@@ -751,11 +751,12 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
 });
 
 it("binds a correction reference to the selected active record and its search scope", async () => {
-  const s = await seeded({ body: "Alex chose the bluebird option." });
+  const s = await seeded();
+  await s.saveClaim({ title: "Bluebird", body: "Alex chose the bluebird plan." });
   const query = { query: "bluebird", kind: "claim" };
   const [hit] = (await s.tool("knowledge_grep", query)).hits;
   expect(hit.correctionRef).toEqual(expect.any(String));
-  const excerpt = "Alex chose option C.";
+  const excerpt = "Alex chose the greenbird plan.";
   s.context.resolveUserMessageExcerpt = (text: string) => (text === excerpt ? text : undefined);
   const input = {
     requestId: randomUUID(),
@@ -797,17 +798,21 @@ it("binds a correction reference to the selected active record and its search sc
   const [current] = (await s.tool("knowledge_grep", query)).hits;
   expect(current).toMatchObject({ id: receipt.id, via: { id: hit.id } });
   expect(current.correctionRef).toEqual(
-    (await s.tool("knowledge_grep", { query: "option", kind: "claim" })).hits[0].correctionRef,
+    (await s.tool("knowledge_grep", { query: "greenbird", kind: "claim" })).hits[0].correctionRef,
   );
   expect(current.correctionRef).not.toBe(hit.correctionRef);
 });
 
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
-  const s = await seeded({
+  const s = await seeded();
+  const claim = await s.saveClaim({
+    title: "Delivery",
     claim_kind: "commitment",
     assertion_origin: "agent_inference",
     body: "Delivery by May 15.",
     due_at: "2027-05-15",
+    owner: s.person.id,
+    entities: [s.project.id, s.person.id],
   });
   const body = "Delivery by May 22.";
   const attribution = "Project notes";
@@ -820,8 +825,20 @@ it("corrects a deadline from retained source lines and replays the generated rec
   const input = {
     correctionRef: hit.correctionRef,
     reason: "Delivery moved",
-    replacement: { kind: "claim", body, due_at: "2027-05-22", evidence: [citation] },
+    replacement: {
+      kind: "claim",
+      body,
+      owner: s.person.id,
+      due_at: "2027-05-22",
+      evidence: [citation],
+    },
   };
+  await expect(
+    s.tool("knowledge_correct", {
+      ...input,
+      replacement: { kind: "claim", body, evidence: [citation] },
+    }),
+  ).rejects.toThrow(/(?=.*\bowner\b)(?=.*\bdue_at\b)/);
   await expect(
     s.tool("knowledge_correct", {
       ...input,
@@ -834,9 +851,10 @@ it("corrects a deadline from retained source lines and replays the generated rec
   expect(await s.detail(receipt.id)).toMatchObject({
     title: body,
     metadata: {
-      supersedes: s.claim.id,
+      supersedes: claim.id,
       claim_kind: "commitment",
       due_at: "2027-05-22",
+      owner: s.person.id,
       assertion_origin: "agent_inference",
       entities: [s.project.id, s.person.id],
       attribution,
@@ -972,15 +990,16 @@ it("batch items and correction replacements still reject invalid nested fields b
       items: [item],
     }),
   ).rejects.toThrow("Invalid batch input: /items/0/input/evidence");
-  const correct = (evidence: (typeof s.evidence)[]) =>
+  const correct = (evidence: (typeof s.evidence)[], clear?: string[]) =>
     s.write("knowledge_correct", {
       ...fence(s.claim),
       expectedOntologyFingerprint: s.status.ontologyFingerprint,
       reason: "User corrected the decision",
-      replacement: { kind: "claim", ...item.input, evidence },
+      replacement: { kind: "claim", ...item.input, evidence, ...(clear ? { clear } : {}) },
     });
   await expect(correct([])).rejects.toThrow("Invalid correction input: /replacement/evidence");
-  const full = await correct([s.evidence]);
+  await expect(correct([s.evidence])).rejects.toThrow(/occurred_at/);
+  const full = await correct([s.evidence], ["entities", "source_page", "occurred_at"]);
   expect((await s.detail(full.id)).metadata.entities).toBeUndefined();
 });
 

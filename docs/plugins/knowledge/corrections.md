@@ -56,6 +56,12 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
 - For any other change, supply the complete claim or relationship replacement
   using its create fields.
 
+If a claim replacement would drop saved fields, Knowledge lists them and leaves
+the original current. Retry with the supported values. For example, set
+`due_at` to the new deadline. If the source explicitly removes the deadline,
+omit the date and include `clear: ["due_at"]` in the replacement with the body
+and evidence.
+
 The target must be a valid active (or expired) claim or explicit relationship.
 The replacement cannot depend on the original or its dependents.
 

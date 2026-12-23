@@ -327,6 +327,7 @@ const replacements = {
     {
       kind: Type.Literal("claim"),
       ...Type.Omit(ClaimInput, replacementFences).properties,
+      clear: Type.Optional(Type.Array(name)),
       title: Type.Optional(common.title),
       claim_kind: Envelope.properties.claim_kind,
       assertion_origin: Envelope.properties.assertion_origin,

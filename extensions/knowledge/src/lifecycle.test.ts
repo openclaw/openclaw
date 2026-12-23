@@ -305,11 +305,14 @@ it("serves only the corrected claim to a new memory reader while preserving the 
 
 it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
   const f = await foundation();
-  const original = await f.service.create_claim(f.claim(), f.owner);
+  const original = await f.service.create_claim(f.claim({ dependencies: [] }), f.owner);
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
   const userExcerpt = "the hold for project A is lifted.";
   const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
   const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
+  await expect(f.service.correct({ ...input, ...target(sibling) }, current)).rejects.toThrow(
+    /dependencies/,
+  );
   await expect(
     f.service.correct(
       {

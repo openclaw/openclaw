@@ -52,7 +52,9 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
     `excerpt`, `excerptTruncated` or `verified` and include `entities` to keep links.
     Keep a passage’s own `attribution` if it differs from the document’s.
     The claim kind and assertion origin carry over by default.
-    Include other fields the new claim needs, such as `due_at` for a deadline.
+    Supply the saved fields the tool names, using the new values supported by
+    the source. Set `due_at` for a deadline. Only if the source removes it,
+    omit the date and send `clear: ["due_at"]` in the replacement.
   - For a plain statement from the current user, use
     `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
     Knowledge verifies the quote and saves it as a direct statement with the

@@ -12,7 +12,7 @@ import { parseDocument, stringify } from "yaml";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
-import { claimCorrectionWrite } from "./claim-correction-write.js";
+import { checkClaimReplacement, claimCorrectionWrite } from "./claim-correction-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
 import { checkpointOriginal } from "./git-history.js";
@@ -363,6 +363,14 @@ export class StoragePublication extends StorageJournal {
     }
     if (kind === "claim") {
       applyClaimOccurrence(metadata, input, path.join(this.config.root, scope), priorClaim);
+      const replacement = correction?.replacement;
+      if (priorClaim && replacement?.kind === "claim") {
+        checkClaimReplacement(
+          priorClaim.metadata,
+          metadata,
+          "clear" in replacement ? replacement.clear : undefined,
+        );
+      }
     }
     let yaml: string;
     if (previous) {
