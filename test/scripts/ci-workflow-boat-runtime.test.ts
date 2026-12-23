@@ -479,3 +479,48 @@ it("routes materialized late check-plan rows onto Boat", () => {
     }),
   ).toBe("boat-large");
 });
+
+it("routes only the two over-budget 12.19 frozen FRV type rows onto Blacksmith", () => {
+  const jobs = readCiWorkflow().jobs;
+  const core = "check-test-types-hosted-core-shard";
+  const central = "check-shard";
+  const route = (
+    job: string,
+    matrix: Record<string, string | number>,
+    overrides: Partial<Parameters<typeof evaluateWorkflowExpression>[1]> = {},
+  ) =>
+    evaluateWorkflowExpression(jobs[job]["runs-on"], {
+      eventName: "workflow_dispatch",
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+      runnerBackend: "github",
+      frozenTarget: true,
+      dispatchId: "full-release-validation-51286896707-1-ci",
+      targetContextRef: "release/2026.12.19",
+      matrix,
+      ...overrides,
+    });
+  for (const [job, row] of [
+    [central, { task: "test-types" }],
+    [core, { stripe: 1 }],
+  ] as const) {
+    const labels = "blacksmith-16vcpu-ubuntu-2404";
+    expect(route(job, row)).toBe(labels);
+    expect(route(job, row, { releaseRunnerGroup: "release" })).toEqual({
+      group: "release",
+      labels,
+    });
+    for (const outside of [
+      { targetContextRef: "release/2026.12.20" },
+      { dispatchId: "manual-ci-proof" },
+      { repository: "fork/openclaw" },
+      { frozenTarget: false },
+      { releaseGate: true },
+      { runAttempt: 2 },
+    ]) {
+      expect(route(job, row, outside)).toBe("ubuntu-24.04");
+    }
+  }
+  expect(route(core, { stripe: 2 })).toBe("ubuntu-24.04");
+  expect(route(central, { task: "lint" })).toBe("ubuntu-24.04");
+});
