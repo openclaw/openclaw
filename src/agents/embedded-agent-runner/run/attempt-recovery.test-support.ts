@@ -92,6 +92,7 @@ export type TransportDropScenario = {
   retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
+  postToolAnswer?: string;
   nextProfileAvailable?: boolean;
   fallbackConfigured?: boolean;
   isFinalFallbackAttempt?: boolean;
@@ -276,6 +277,14 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           ? [{ type: "text", text: scenario.toolResultText }]
           : undefined,
       })),
+    ...(scenario.postToolAnswer
+      ? [
+          buildEmbeddedRunnerAssistant({
+            stopReason: "stop",
+            content: [{ type: "text", text: scenario.postToolAnswer }],
+          }),
+        ]
+      : []),
     erroredAssistant,
   ] as never;
   const rawAttempt: EmbeddedRunAttemptWithReceiptEvidence = makeEmbeddedRunnerAttempt({

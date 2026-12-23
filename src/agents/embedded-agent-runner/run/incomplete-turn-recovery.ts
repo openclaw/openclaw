@@ -12,7 +12,6 @@ import {
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
-import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -118,16 +117,14 @@ export async function resolveReplyAfterFailedModelStep(
     isFailoverProviderRefusal(resolveProviderRefusal(lastMessage))
       ? lastMessage
       : undefined;
-  const refusedText = refusedMessage ? resolveRawAssistantAnswerText(refusedMessage) : "";
   if (
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
-      assistantTexts: attempt.assistantTexts
-        .slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0)
-        .filter(
-          (text) =>
-            text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT && !refusedText.includes(text.trim()),
-        ),
+      assistantTexts: refusedMessage
+        ? []
+        : attempt.assistantTexts
+            .slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0)
+            .filter((text) => text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT),
       messagesSnapshot: attempt.messagesSnapshot
         .map((message) =>
           message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE

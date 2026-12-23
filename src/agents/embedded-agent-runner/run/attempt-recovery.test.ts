@@ -1009,6 +1009,16 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.recovery).toEqual({ action: "proceed" });
     });
 
+    it("keeps an earlier recorded answer when a later response is refused", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        postToolAnswer: "The note was saved.",
+        content: [{ type: "text", text: "Anything" }],
+        assistantTexts: ["The note was saved.", "Anything"],
+      });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+    });
+
     it("waits for this run's background command, and only while it runs", async () => {
       const recover = async () => (await recoverAfterTransportDrop(refusalOf("bio"))).recovery;
       const command = backgroundCommand("another-run");

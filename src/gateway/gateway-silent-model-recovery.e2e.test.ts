@@ -6,7 +6,10 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { anthropicTextTurn } from "../../test/anthropic-text-turn.test-support.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
@@ -25,14 +28,16 @@ const BACKUP = "steady-backup";
 const REFUSING_PRIMARY = "refusing-primary";
 const REFUSING_BACKUP = "refusing-backup";
 const ANSWER = "The note was saved once.";
-const PARTIAL = "Checking the saved no";
+const EARLIER_ANSWER = "Saving the note now completes your request.";
+const ANSWERING_PRIMARY = "answering-primary";
 
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
   route: "chat" | "scheduled";
   toolOutlivesRun?: boolean;
   refusal?: string;
-  partialText?: string;
+  partialText?: readonly string[];
+  answersWithTool?: boolean;
   toolStaysInBackground?: boolean;
 };
 
@@ -59,20 +64,14 @@ function anthropicToolTurn(input: unknown): string {
   ]);
 }
 
-function anthropicRefusal(category: string, partialText?: string): string {
+function anthropicRefusal(category: string, partialText: readonly string[] = []): string {
   return anthropicStream([
     { type: "message_start", message: { id: "msg_refusal", usage: { input_tokens: 3 } } },
-    ...(partialText
-      ? [
-          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-          {
-            type: "content_block_delta",
-            index: 0,
-            delta: { type: "text_delta", text: partialText },
-          },
-          { type: "content_block_stop", index: 0 },
-        ]
-      : []),
+    ...partialText.flatMap((text, index) => [
+      { type: "content_block_start", index, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+      { type: "content_block_stop", index },
+    ]),
     {
       type: "message_delta",
       delta: { stop_reason: "refusal", stop_details: { type: "refusal", category } },
@@ -82,7 +81,21 @@ function anthropicRefusal(category: string, partialText?: string): string {
   ]);
 }
 
-function scenarioAgent({ refusal, backup }: Scenario): string {
+function answerMessage(id: string, text: string) {
+  return {
+    type: "message",
+    id,
+    role: "assistant",
+    status: "completed",
+    phase: "final_answer",
+    content: [{ type: "output_text", text, annotations: [] }],
+  };
+}
+
+function scenarioAgent({ refusal, backup, answersWithTool }: Scenario): string {
+  if (answersWithTool) {
+    return "answered";
+  }
   if (!refusal) {
     return backup === "none" ? "solo" : "main";
   }
@@ -134,7 +147,48 @@ async function startSuite() {
             return;
           }
           requests.push({ model, body });
-          if (requests.length === 1) {
+          if (model === ANSWERING_PRIMARY) {
+            const id = `response-${requests.length}`;
+            const output =
+              requests.length === 1
+                ? [
+                    answerMessage("earlier", EARLIER_ANSWER),
+                    {
+                      type: "function_call",
+                      id: "fc_effect",
+                      call_id: "call_effect",
+                      name: "exec",
+                      arguments: JSON.stringify(effect),
+                    },
+                  ]
+                : [answerMessage("fragment", "Anything")];
+            writeOpenAiResponsesSse(response, [
+              { type: "response.created", response: { id } },
+              ...output.map((item, output_index) => ({
+                type: "response.output_item.done",
+                output_index,
+                item,
+              })),
+              requests.length === 1
+                ? {
+                    type: "response.completed",
+                    response: {
+                      id,
+                      status: "completed",
+                      output,
+                      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+                    },
+                  }
+                : {
+                    type: "response.failed",
+                    response: {
+                      id,
+                      status: "failed",
+                      error: { code: "cyber_policy", message: "Refused by policy" },
+                    },
+                  },
+            ]);
+          } else if (requests.length === 1) {
             writeOpenAiResponsesItem(response, "response-tool", {
               type: "function_call",
               id: "fc_effect",
@@ -174,6 +228,7 @@ async function startSuite() {
   const backupRef = `${BACKUP}/${BACKUP}`;
   const refusingPrimaryRef = `${REFUSING_PRIMARY}/${REFUSING_PRIMARY}`;
   const refusingBackupRef = `${REFUSING_BACKUP}/${REFUSING_BACKUP}`;
+  const answeringPrimaryRef = `openai/${ANSWERING_PRIMARY}`;
   const refusedAgent = (fallbacks: string[]) => ({
     workspace: state.workspaceDir,
     model: { primary: refusingPrimaryRef, fallbacks },
@@ -189,6 +244,10 @@ async function startSuite() {
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
+        answered: {
+          workspace: state.workspaceDir,
+          model: { primary: answeringPrimaryRef, fallbacks: [backupRef] },
+        },
       },
       defaults: {
         workspace: state.workspaceDir,
@@ -198,6 +257,7 @@ async function startSuite() {
         models: {
           [primaryRef]: params,
           [backupRef]: params,
+          [answeringPrimaryRef]: params,
           [refusingPrimaryRef]: {},
           [refusingBackupRef]: {},
         },
@@ -209,6 +269,7 @@ async function startSuite() {
       providers: {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
+        openai: provider(ANSWERING_PRIMARY),
         [REFUSING_PRIMARY]: refusingProvider(REFUSING_PRIMARY),
         [REFUSING_BACKUP]: refusingProvider(REFUSING_BACKUP),
       },
@@ -411,22 +472,44 @@ it.each([
   },
 );
 
-it(
-  "replaces refused partial text with one answer from the backup",
+it.each([
+  { partialText: ["Checking the saved no"] },
+  { partialText: ["Checking", "the saved no"] },
+])(
+  "answers once on the backup after refused partial text: $partialText",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async () => {
+  async ({ partialText }) => {
     const outcome = await runSilentTurn({
       route: "chat",
       refusal: "bio",
-      partialText: PARTIAL,
+      partialText,
       backup: "answers",
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
-    expect(JSON.stringify(outcome.finals).split(ANSWER)).toHaveLength(2);
-    expect(JSON.stringify(outcome.finals)).not.toContain(PARTIAL);
+    expect(outcome.finals.map((event) => JSON.stringify(event))).toEqual([
+      expect.stringContaining("Model Fallback"),
+      expect.stringContaining(ANSWER),
+    ]);
+    expect(JSON.stringify(outcome.finals)).not.toContain("the saved no");
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it(
+  "does not answer again when a final answer came with the tool call",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "answers",
+      answersWithTool: true,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([ANSWERING_PRIMARY, ANSWERING_PRIMARY]);
+    expect(outcome.shown).toContain(EARLIER_ANSWER);
+    expect(outcome.shown).not.toContain(ANSWER);
   },
 );
 
