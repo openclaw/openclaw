@@ -21,12 +21,6 @@ data:
       "agents": {
         "defaults": {
           "workspace": "~/.openclaw/workspace"
-        },
-        "entries": {
-          "default": {
-            "name": "OpenClaw Assistant",
-            "workspace": "~/.openclaw/workspace"
-          }
         }
       },
       "cron": { "enabled": false }

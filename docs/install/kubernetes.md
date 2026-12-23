@@ -12,6 +12,7 @@ Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal startin
 
 ## What you need
 
+- Git
 - A running Kubernetes cluster (AKS, EKS, GKE, k3s, kind, OpenShift, etc.)
 - `kubectl` connected to your cluster
 - An API key for at least one model provider
@@ -21,6 +22,15 @@ Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal startin
 <a id="2-access-the-gateway" />
 
 ## Quick start
+
+Get the setup files from `main`:
+
+```bash
+git clone --depth 1 --branch main https://github.com/openclaw/openclaw.git
+cd openclaw
+```
+
+Then deploy:
 
 ```bash
 # Export the key for the provider you configured. Use ANTHROPIC_API_KEY,
