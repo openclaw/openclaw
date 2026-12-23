@@ -57,7 +57,7 @@ function requirePendingTimeout(log, env) {
       continue;
     }
     const timeout =
-      /^ClawHub publication of (\S+) is still pending \(last read: pending, attempt [A-Za-z0-9_-]{1,200}\)\. Retry readback, not publication\.$/u.exec(
+      /^ClawHub publication of (\S+) is still pending \(last (?:read|confirmed): pending, attempt [A-Za-z0-9_-]{1,200}\)\. Retry readback, not publication\.$/u.exec(
         line,
       );
     if (!timeout || !packages.has(timeout[1])) {

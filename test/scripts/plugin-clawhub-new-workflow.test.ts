@@ -341,7 +341,7 @@ esac
     const waitJobs = {
       ...sourceJobs,
       jobs: sourceJobs.jobs.map((sourceJob) =>
-        sourceJob.steps
+        "steps" in sourceJob
           ? {
               ...sourceJob,
               id: 45,
@@ -364,6 +364,12 @@ esac
     const pending =
       "ClawHub publication of @openclaw/meta@2026.7.1-beta.3 is still pending (last read: pending, attempt a123). Retry readback, not publication.";
     expect(readWait(pending)).toBe("refs/heads/main");
+    expect(readWait(pending.replace("last read: pending", "last confirmed: pending"))).toBe(
+      "refs/heads/main",
+    );
+    expect(() => readWait(pending.replace("last read: pending", "last read: HTTP 503"))).toThrow(
+      "Unrecognized",
+    );
     expect(() => readWait("ClawHub published @openclaw/meta@2026.7.1-beta.3.")).toThrow(
       "Missing pending",
     );

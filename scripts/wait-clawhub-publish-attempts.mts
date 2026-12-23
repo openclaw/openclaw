@@ -41,6 +41,7 @@ async function waitForAttempt(
     throw new Error(`ClawHub returned an invalid publish attempt ID for ${label}.`);
   }
   const url = new URL(`/api/v1/publish/attempts/${attemptId}`, registry);
+  let confirmedPending = false;
   for (;;) {
     let observed: string;
     let body: string | undefined;
@@ -84,11 +85,14 @@ async function waitForAttempt(
         const detail = attempt.error ? `: ${JSON.stringify(attempt.error)}` : "";
         throw new Error(`ClawHub publication ${observed} for ${label}${detail}.`);
       }
+      confirmedPending = true;
     }
     const remaining = deadline - now();
     if (remaining <= 0) {
+      // A retryable transport failure is not a new publication verdict.
+      const state = confirmedPending ? "last confirmed: pending" : `last read: ${observed}`;
       throw new Error(
-        `ClawHub publication of ${label} is still pending (last read: ${observed}, attempt ${attemptId}). Retry readback, not publication.`,
+        `ClawHub publication of ${label} is still pending (${state}, attempt ${attemptId}). Retry readback, not publication.`,
       );
     }
     await sleep(Math.min(POLL_INTERVAL_MS, remaining));
