@@ -14,10 +14,10 @@ export function deriveMemoryFlushId(params: {
   sourceSessionId: string;
   sourceLifecycleRevision: string | undefined;
   compactionCount: number;
-  checkpointRunId?: string;
+  checkpointTurnId: string | undefined;
 }): string {
   const checkpoint =
-    params.checkpointRunId === undefined ? "" : `\0checkpoint\0${params.checkpointRunId}`;
+    params.checkpointTurnId === undefined ? "" : `\0checkpoint\0${params.checkpointTurnId}`;
   const bytes = crypto
     .createHash("sha256")
     .update(

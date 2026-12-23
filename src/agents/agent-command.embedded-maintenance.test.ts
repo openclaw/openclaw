@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
+import { clearMemoryPluginState } from "../plugins/memory-state.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../plugins/runtime.js";
 import {
   agentCommand,
   compactionTestRuntime,
@@ -11,6 +14,7 @@ import {
   requireCompactionStorePath as requireStorePath,
   COMPACTION_ERROR,
 } from "./agent-command.compaction.test-support.js";
+import { agentCommandFromIngress } from "./agent-command.js";
 import { runAgentAttempt } from "./command/attempt-execution.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
@@ -26,6 +30,83 @@ const {
 registerAgentCommandCompactionTestHooks();
 
 describe("agentCommand embedded maintenance", () => {
+  const checkpointSessionId = "10000000-0000-4000-8000-000000000001";
+  it.each([
+    { label: "omitted run IDs", runIds: [undefined, undefined], distinct: 2 },
+    {
+      label: "the session ID as run ID",
+      runIds: [checkpointSessionId, checkpointSessionId],
+      distinct: 2,
+    },
+    { label: "a replayed run ID", runIds: ["request", "request"], distinct: 1 },
+  ])("gives ingress turns with $label $distinct checkpoint flush ID(s)", async (scenario) => {
+    const sessionId = checkpointSessionId;
+    const sessionKey = "agent:main:main";
+    await compactionTestRuntime.replaceSessionEntry(
+      { sessionKey, storePath: requireStorePath() },
+      { sessionId, updatedAt: Date.now(), chatType: "direct" },
+    );
+    const registry = createEmptyPluginRegistry();
+    registry.memoryCapabilities.push({
+      pluginId: "knowledge",
+      memorySlotSelected: true,
+      capability: {
+        providerFlushPlanResolver: () => ({
+          softThresholdTokens: 4_000,
+          forceFlushTranscriptBytes: 1_000_000_000,
+          reserveTokensFloor: 20_000,
+          prompt: "Pre-compaction memory flush.",
+          systemPrompt: "Persist memory.",
+          persistenceToolNames: ["knowledge_save_page"],
+          lookupToolNames: [],
+        }),
+      },
+    });
+    setActivePluginRegistry(registry);
+    const memory = await vi.importActual<
+      typeof import("../auto-reply/reply/agent-runner-memory.js")
+    >("../auto-reply/reply/agent-runner-memory.js");
+    state.runMemoryFlushIfNeededMock.mockImplementation(memory.runMemoryFlushIfNeeded);
+    const flushIds: Array<string | undefined> = [];
+    using flush = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
+      flushIds.push(run.memoryFlushTools?.flushId);
+      run.memoryFlushTools?.recordPersistenceToolSuccess();
+      return makeResult({ sessionId: run.sessionId, text: "NO_REPLY", runner: "embedded" });
+    });
+    const outcomes: Array<string | undefined> = [];
+    state.runAgentAttemptMock.mockImplementation(async (params) => {
+      outcomes.push(
+        await params.beforeRecoveryCompaction?.({
+          sessionId: params.sessionId,
+          provider: params.providerOverride,
+          model: params.modelOverride,
+          authProfileIdSource: "auto",
+          contextTokenBudget: 64_000,
+        }),
+      );
+      return makeResult({ sessionId, text: "answer", runner: "embedded" });
+    });
+    try {
+      for (const runId of scenario.runIds) {
+        await agentCommandFromIngress({
+          message: "continue",
+          sessionId,
+          sessionKey,
+          runId,
+          allowModelOverride: false,
+        });
+      }
+    } finally {
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      clearMemoryPluginState();
+    }
+
+    expect(outcomes).toEqual(["completed", "completed"]);
+    expect(flush).toHaveBeenCalledTimes(2);
+    expect(flushIds).toEqual([expect.any(String), expect.any(String)]);
+    expect(new Set(flushIds).size).toBe(scenario.distinct);
+  });
+
   it.each([
     { spawnedBy: "agent:main:parent", profile: "selected-human" },
     { spawnedBy: undefined, profile: undefined },

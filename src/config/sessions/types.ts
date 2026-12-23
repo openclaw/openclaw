@@ -121,7 +121,6 @@ type MemoryFlushState =
   | {
       kind: "succeeded";
       compactionCount: number;
-      /** Set for a real flush; absent after exhausted retries and in records from older versions. */
       confirmed?: true;
     }
   | {

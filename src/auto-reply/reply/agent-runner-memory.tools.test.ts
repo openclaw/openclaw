@@ -76,19 +76,25 @@ type FlushOverrides = Required<
 
 async function runDefaultMemoryFlush(sessionEntry: SessionEntry, overrides: FlushOverrides) {
   const defaultModel = "anthropic/claude-opus-4-6";
-  return await runMemoryFlushIfNeeded({
+  const { recoveryContextTokenBudget, checkpointTurnId = "turn", ...rest } = overrides;
+  const params = {
     defaultModel,
-    resolvedVerboseLevel: "off",
+    resolvedVerboseLevel: "off" as const,
     sessionEntry,
     sessionStore: { [overrides.sessionKey]: sessionEntry },
-    ...overrides,
+    ...rest,
     cfg: withTestModelContextTokens({
       cfg: overrides.cfg ?? {},
       followupRun: overrides.followupRun,
       defaultModel,
       contextTokens: 100_000,
     }),
-  });
+  };
+  return await runMemoryFlushIfNeeded(
+    recoveryContextTokenBudget === undefined
+      ? params
+      : { ...params, recoveryContextTokenBudget, checkpointTurnId },
+  );
 }
 
 describe("provider-owned memory flush", () => {
@@ -394,7 +400,7 @@ describe("provider-owned memory flush", () => {
     const checkpoint = {
       ...overrides,
       recoveryContextTokenBudget: 8_192,
-      opts: { runId: "jumping-turn" },
+      checkpointTurnId: "jumping-turn",
     };
     runEmbeddedAgentMock.mockRejectedValueOnce(new Error("model unavailable"));
     expect((await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint)).outcome).toBe(
@@ -403,7 +409,7 @@ describe("provider-owned memory flush", () => {
     runEmbeddedAgentMock.mockImplementation(persist);
     const retried = await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint);
     expect(retried.outcome).toBe("completed");
-    const laterCheckpoint = { ...checkpoint, opts: { runId: "later-turn" } };
+    const laterCheckpoint = { ...checkpoint, checkpointTurnId: "later-turn" };
     expect((await runDefaultMemoryFlush(retried.sessionEntry!, laterCheckpoint)).outcome).toBe(
       "completed",
     );

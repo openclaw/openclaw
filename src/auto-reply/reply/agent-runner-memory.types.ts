@@ -13,8 +13,11 @@ export type MemoryFlushResult = {
   outcome: MemoryFlushOutcome;
 };
 
-export type MemoryFlushRunParams = {
-  recoveryContextTokenBudget?: number;
+type MemoryCheckpointParams =
+  | { recoveryContextTokenBudget: number; checkpointTurnId: string }
+  | { recoveryContextTokenBudget?: undefined; checkpointTurnId?: undefined };
+
+export type MemoryFlushRunParams = MemoryCheckpointParams & {
   compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;

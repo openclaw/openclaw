@@ -157,20 +157,26 @@ describe("runMemoryFlushIfNeeded", () => {
     overrides: Partial<MemoryFlushTestParams> = {},
   ) {
     const sessionKey = overrides.sessionKey ?? "main";
-    return await runMemoryFlushIfNeeded({
+    const { recoveryContextTokenBudget, checkpointTurnId = "turn", ...rest } = overrides;
+    const params = {
       cfg: compactionConfig({ memoryFlush: {} }),
       followupRun: createTestFollowupRun(),
       defaultModel: "anthropic/claude-opus-4-6",
       modelContextTokens: 100_000,
-      resolvedVerboseLevel: "off",
+      resolvedVerboseLevel: "off" as const,
       sessionEntry,
       sessionStore: { [sessionKey]: sessionEntry },
       sessionKey,
       storePath: path.join(rootDir, "sessions.json"),
 
       replyOperation: createReplyOperation(),
-      ...overrides,
-    });
+      ...rest,
+    };
+    return await runMemoryFlushIfNeeded(
+      recoveryContextTokenBudget === undefined
+        ? params
+        : { ...params, recoveryContextTokenBudget, checkpointTurnId },
+    );
   }
 
   beforeAll(async () => {
