@@ -732,7 +732,6 @@ export abstract class ChatPaneStateOwner {
   });
   protected catalogLoadGeneration = 0;
   protected catalogRequestedSessionKey: string | null = null;
-  protected olderLoadGeneration = 0;
   protected historyReaderIntent = false;
   protected historyAutoLoadBlocked = false;
   protected historyIntentTimer: number | null = null;
