@@ -299,7 +299,7 @@ async function claimAsCrashedDispatch(
   const current = await readRecord(record.recordId);
   const store = loadSessionStoreForRecoveryMock("/tmp/sessions.json");
   const ownerEntry = store[current.ownerSessionKey] as
-    | { sessionId?: string; lifecycleRevision?: string }
+    | { sessionId?: string; lifecycleRevision?: string; owner?: unknown }
     | undefined;
   const sessionId = ownerEntry?.sessionId ?? `sess-${current.recordId}`;
   const lifecycleRevision = ownerEntry?.lifecycleRevision ?? `rev-${sessionId}`;
@@ -316,7 +316,11 @@ async function claimAsCrashedDispatch(
     now,
     stateJson: JSON.stringify({
       ...JSON.parse(current.stateJson),
-      claimedRequesterOccurrence: { sessionId, lifecycleRevision },
+      claimedRequesterOccurrence: {
+        sessionId,
+        lifecycleRevision,
+        ...(ownerEntry?.owner ? {} : { ownerAbsent: true }),
+      },
     }),
   });
   if (claimed.outcome !== "claimed") {

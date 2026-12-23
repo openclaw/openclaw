@@ -251,6 +251,7 @@ describe("tool delegate dispatch contract", () => {
     );
     expect(corrupted.outcome).toBe("applied");
     setRuntimeConfigSnapshot({ agents: { defaults: { continuation: { enabled: false } } } });
+    loadSessionStoreForRecoveryMock.mockClear();
 
     const result = await recoverPendingContinuationDelegates({
       queuedCreatedAtOrBefore: Date.now(),
