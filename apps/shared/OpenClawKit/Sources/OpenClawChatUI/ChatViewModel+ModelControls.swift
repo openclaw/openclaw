@@ -549,6 +549,7 @@ extension OpenClawChatViewModel {
             : effort
     }
 
+    #if !os(iOS) && !os(macOS)
     public var composerInlineEffortAngle: Double {
         guard self.thinkingLevel != "off",
               let index = self.thinkingLevelOptions.firstIndex(where: { $0.id == self.thinkingLevel })
@@ -557,6 +558,7 @@ extension OpenClawChatViewModel {
         let fraction = Double(index) / Double(self.thinkingLevelOptions.count - 1)
         return -120 + fraction * 240
     }
+    #endif
 
     public var selectedModelSupportsFastMode: Bool {
         self.fastModeProfile.supportsFastMode
