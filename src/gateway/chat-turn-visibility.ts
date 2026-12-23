@@ -213,23 +213,31 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
     return;
   }
   const content = Array.isArray(message.content) ? message.content : [];
-  // Chats can be set to hide the commentary that a provider labels.
-  const commentary = new Set<unknown>(
-    readAssistantTextBlocksForPhase(message, "commentary").filter((block) =>
-      parseAssistantTextSignature(block)?.id?.trim(),
-    ),
-  );
-  const answer = commentary.size
-    ? { ...message, content: content.filter((block) => !commentary.has(block)) }
-    : message;
-  if (extractAssistantTranscriptSourceText(answer)?.trim()) {
-    response.text = true;
-  } else if (extractAssistantTranscriptSourceText(message)?.trim()) {
-    response.commentary = true;
-  }
   const blocks = content.map(asOptionalRecord);
+  const hasTools = blocks.some(isChatHistoryToolActivityBlock);
+  // Chats show commentary with a provider ID if set to. They show other commentary only in a tool
+  // row whose text blocks carry no label of their own.
+  const hidden = new Set<unknown>();
+  for (const block of readAssistantTextBlocksForPhase(message, "commentary")) {
+    const signature = parseAssistantTextSignature(block);
+    const hasId = Boolean(signature?.id?.trim());
+    if (hasId && block.text.trim()) {
+      response.commentary = true;
+    }
+    if (hasId || signature?.phase || !hasTools) {
+      hidden.add(block);
+    }
+  }
+  const isCommentaryText =
+    typeof message.content === "string" && resolveAssistantMessagePhase(message) === "commentary";
+  const answer = hidden.size
+    ? { ...message, content: content.filter((block) => !hidden.has(block)) }
+    : message;
+  if (!isCommentaryText && extractAssistantTranscriptSourceText(answer)?.trim()) {
+    response.text = true;
+  }
   // Chats hide the reasoning in a tool row together with its tools, and never show empty reasoning.
-  if (blocks.some(isChatHistoryToolActivityBlock)) {
+  if (hasTools) {
     response.tools = true;
   } else if (
     blocks.some(

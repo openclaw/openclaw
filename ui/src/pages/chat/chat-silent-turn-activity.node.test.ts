@@ -265,40 +265,63 @@ it.each([
   },
 );
 
-it.each([
-  {
-    response: "commentary",
-    shown: { persistCommentary: false },
-    unanswered: ["request", "notice"],
-  },
-  { response: "commentary", shown: { persistCommentary: true }, unanswered: ["notice"] },
-  {
-    response: "final reasoning",
-    shown: { showReasoning: false },
-    unanswered: ["request", "notice"],
-  },
-  { response: "final reasoning", shown: { showReasoning: true }, unanswered: ["notice"] },
-])("notes a session message answered only by $response ($shown)", ({ response, ...example }) => {
-  const rows = sessionMessageTurns(1700000000000).flatMap((row) => {
-    const id = idOf(row);
-    if (id === "work-result" || (id === "work" && response !== "commentary")) {
-      return [];
-    }
-    if (id === "work") {
-      const textSignature = JSON.stringify({ v: 1, id: "msg_work", phase: "commentary" });
-      return [
-        Object.assign(row, { content: [{ type: "text", text: "Checking.", textSignature }] }),
-      ];
-    }
-    return id === "request-end" && response !== "commentary"
-      ? [
-          Object.assign(row, {
-            stopReason: "end_turn",
-            content: [{ type: "thinking", thinking: "Which job is stuck?" }],
-          }),
-        ]
-      : [row];
-  });
-  const { messages } = projectChatDisplayMessagesWithState(rows);
-  expect(notedMessageIds({ messages, ...example.shown })).toEqual(example.unanswered);
+const commentary = (label: Record<string, unknown>, tool = false) => ({
+  content: [
+    { type: "text", text: "Checking.", ...label },
+    ...(tool ? [{ type: "toolCall", id: "work-call", name: "exec", arguments: {} }] : []),
+  ],
 });
+const signed = (id?: string) => ({
+  textSignature: JSON.stringify({ v: 1, ...(id ? { id } : {}), phase: "commentary" }),
+});
+
+it.each([
+  { name: "commentary with an ID", work: commentary(signed("msg")), off: false, on: true },
+  { name: "commentary without an ID", work: commentary(signed()), off: false, on: false },
+  {
+    name: "commentary without an ID beside a tool",
+    work: commentary(signed(), true),
+    off: false,
+    on: false,
+  },
+  {
+    name: "a commentary row beside a tool",
+    work: { ...commentary({}, true), phase: "commentary" },
+    off: true,
+    on: true,
+  },
+])("shows $name or a no-response line, never neither", ({ work, off, on }) => {
+  const rows = sessionMessageTurns(1700000000000)
+    .filter((row) => idOf(row) !== "work-result")
+    .map((row) => (idOf(row) === "work" ? Object.assign(row, work) : row));
+  const { messages } = projectChatDisplayMessagesWithState(rows);
+  for (const [persistCommentary, shown] of [
+    [false, off],
+    [true, on],
+  ] as const) {
+    const props = { messages, persistCommentary, showToolCalls: false };
+    expect(notedMessageIds(props)).toEqual(shown ? ["notice"] : ["request", "notice"]);
+    expect(JSON.stringify(buildChatItems(createProps(props))).includes("Checking.")).toBe(shown);
+  }
+});
+
+it.each([
+  { showReasoning: false, unanswered: ["request", "notice"] },
+  { showReasoning: true, unanswered: ["notice"] },
+])(
+  "counts reasoning in a final row without text: $showReasoning",
+  ({ showReasoning, unanswered }) => {
+    const rows = sessionMessageTurns(1700000000000)
+      .filter((row) => !["work", "work-result"].includes(String(idOf(row))))
+      .map((row) =>
+        idOf(row) === "request-end"
+          ? Object.assign(row, {
+              stopReason: "end_turn",
+              content: [{ type: "thinking", thinking: "Which job is stuck?" }],
+            })
+          : row,
+      );
+    const { messages } = projectChatDisplayMessagesWithState(rows);
+    expect(notedMessageIds({ messages, showReasoning })).toEqual(unanswered);
+  },
+);
