@@ -137,3 +137,16 @@ it("refuses an account whose token belongs to another account", async () => {
   ).rejects.toThrow(/shares a token with account "alerts"/);
   expect(changes).toEqual([]);
 });
+
+it("refuses an account name that is not configured", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  await expect(
+    telegramBotSettings.describe({
+      cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+      accountId: "alerts",
+      setting: "read_all_group_messages",
+      enabled: true,
+    }),
+  ).rejects.toThrow(/no Telegram account "alerts". Choose one of: default/);
+  expect(changes).toEqual([]);
+});

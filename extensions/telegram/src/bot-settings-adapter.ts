@@ -6,7 +6,7 @@ import {
   findTelegramTokenOwnerAccountId,
   formatDuplicateTelegramTokenReason,
 } from "./account-inspect.js";
-import { resolveTelegramAccount } from "./accounts.js";
+import { listTelegramAccountIds, resolveTelegramAccount } from "./accounts.js";
 
 async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChange) {
   if (setting !== "read_all_group_messages") {
@@ -15,8 +15,16 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
     );
   }
   const account = resolveTelegramAccount({ cfg, accountId });
+  const accountIds = listTelegramAccountIds(cfg);
+  if (!accountIds.includes(account.accountId)) {
+    throw new Error(
+      `There is no Telegram account "${account.accountId}". Choose one of: ${accountIds.join(", ")}.`,
+    );
+  }
   if (!account.enabled || !account.token) {
-    throw new Error(`Telegram account "${account.accountId}" is not enabled with a bot token.`);
+    throw new Error(
+      `Telegram account "${account.accountId}" is not enabled with a bot token. Run openclaw channels add to connect it, then ask again.`,
+    );
   }
   const ownerAccountId = findTelegramTokenOwnerAccountId({ cfg, accountId: account.accountId });
   if (ownerAccountId) {
@@ -34,7 +42,9 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
   const { probeTelegram } = await import("./probe.js");
   const probe = await probeTelegram(account.token, 10_000, connection);
   if (!probe.ok || !probe.bot?.id || !probe.bot.username) {
-    throw new Error(`Could not check the Telegram bot: ${probe.error ?? "no bot details"}.`);
+    throw new Error(
+      `Could not check the Telegram bot: ${probe.error ?? "no bot details"}. Run openclaw channels status --probe, then ask again.`,
+    );
   }
   return {
     accountId: account.accountId,
