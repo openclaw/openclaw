@@ -304,38 +304,52 @@ it("retries a failed vocabulary check and distinguishes incomplete ranked search
   expect(probes).toBe(2);
 });
 
-it("advances sparse filtered pages with the same filters, bounded work and a resumable cursor", async () => {
-  const cursors: Array<string | null> = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    const cursor = url.searchParams.get("cursor");
-    cursors.push(cursor);
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      category: "web",
-      curated: "true",
-      sort: "downloads",
-      capabilities: "web-fetch",
-      limit: "5",
-      ...(cursor ? { cursor } : {}),
+it.each([false, true])(
+  "requires user continuation at the sparse read limit even when the boundary page matches: %s",
+  async (matchAtLimit) => {
+    const cursors: Array<string | null> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        category: "web",
+        curated: "true",
+        sort: "downloads",
+        capabilities: "web-fetch",
+        limit: "5",
+        ...(cursor ? { cursor } : {}),
+      });
+      const index = Number(cursor ?? 0);
+      return jsonResponse(
+        index === 9
+          ? { items: [{ ...remotePlugin, capabilities: ["web-fetch"] }] }
+          : {
+              items:
+                index % 2 === 0
+                  ? []
+                  : [
+                      {
+                        ...remotePlugin,
+                        capabilities: index === 7 && matchAtLimit ? ["web-fetch"] : ["web-search"],
+                      },
+                    ],
+              nextCursor: String(index + 1),
+            },
+      );
     });
-    const index = Number(cursor ?? 0);
-    return jsonResponse(
-      index === 9
-        ? { items: [{ ...remotePlugin, capabilities: ["web-fetch"] }] }
-        : {
-            items: index % 2 === 0 ? [] : [{ ...remotePlugin, capabilities: ["web-search"] }],
-            nextCursor: String(index + 1),
-          },
+    const options = { ...registry, category: "web", capabilities: "web-fetch", limit: 5 };
+    const first = await fetchClawHubPluginCatalog(options);
+    expect(first).toMatchObject({ nextCursor: "8", manualContinuation: true });
+    expect(first.items.map((item) => item.packageName)).toEqual(
+      matchAtLimit ? ["memory-plus"] : [],
     );
-  });
-  const options = { ...registry, category: "web", capabilities: "web-fetch", limit: 5 };
-  const first = await fetchClawHubPluginCatalog(options);
-  expect(first).toEqual({ items: [], nextCursor: "8", manualContinuation: true });
-  const next = await fetchClawHubPluginCatalog({ ...options, cursor: first.nextCursor });
-  expect(next.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
-  expect(next.nextCursor).toBeUndefined();
-  expect(cursors).toEqual([null, "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
-});
+    const next = await fetchClawHubPluginCatalog({ ...options, cursor: first.nextCursor });
+    expect(next.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
+    expect(next.nextCursor).toBeUndefined();
+    expect(cursors).toEqual([null, "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+  },
+);
 
 it("stops scanning when an empty page repeats its input cursor", async () => {
   const fetch = mockResponse({ items: [], nextCursor: "repeat" });

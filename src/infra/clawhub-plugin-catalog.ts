@@ -560,13 +560,14 @@ export async function fetchClawHubPluginCatalog(
         : requested.every((slug) => declared.includes(slug)),
     );
     const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
-    if (matches.length || !next || page >= MAX_CAPABILITY_PAGES_PER_READ) {
+    const atLimit = page >= MAX_CAPABILITY_PAGES_PER_READ;
+    if (matches.length || !next || atLimit) {
       return {
         ...facts,
         items: matches,
         ...(next ? { nextCursor: next } : {}),
         ...(support && support !== "supported" ? { capabilityFilterIncomplete: support } : {}),
-        ...(next && !matches.length ? { manualContinuation: true } : {}),
+        ...(next && atLimit ? { manualContinuation: true } : {}),
       };
     }
     cursor = next;
