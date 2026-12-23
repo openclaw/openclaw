@@ -38,6 +38,8 @@ describe("runtime-owned answer finalization", () => {
     const host = createHost({ chatRunId: "run" });
     handleAgentEvent(host, agentEvent("run", 1, "assistant", { text: "Checking the file." }));
     expect(host.chatRunStartup).toMatchObject({ state: "status", phase: "answer" });
+    reconcileChatRunStartup(host, { state: "activity", runId: "run" });
+    expect(host.chatRunStartup).toMatchObject({ phase: "answer", seq: 1 });
     handleAgentEvent(
       host,
       agentEvent(

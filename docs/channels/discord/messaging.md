@@ -1,68 +1,65 @@
 ---
-summary: "Runtime model, reply tags, link previews, live stream previews, ack reactions, and mention aliases"
+summary: "Discord message flow, replies, previews, components, approvals, and forum channels"
 read_when:
   - Understanding how Discord messages flow through the gateway
   - Tuning reply threading, acknowledgements, or outbound mentions
-title: "Discord message behavior"
-sidebarTitle: "Message behavior"
+  - Sending buttons, selects, or other Discord components from an agent
+  - Approving exec requests from inside Discord
+  - Posting to a Discord forum or media channel, or mapping threads to sessions
+title: "Discord messaging"
+sidebarTitle: "Messaging"
 ---
 
-How inbound and outbound Discord messages are routed, formatted, acknowledged, and previewed.
+How Discord messages are routed, formatted, threaded, and acknowledged, plus components and approvals. Sessions, event wakes, and DM notifications are in [Discord sessions and events](/channels/discord/sessions-and-events).
 
 ## Runtime model
 
-- Gateway owns the Discord connection.
 - Replies to Discord messages go back to Discord.
-- Bot replies and thread-bound persona replies share Markdown formatting, including CommonMark bold and configured table conversion.
-- Both delivery paths reapply caller-supplied character limits after formatting and mention expansion.
-- Forwarded message snapshots reach the agent together with any accompanying caption. Forwarded text is not treated as a typed command; command classification uses only the sender’s own message text.
-- Discord guild/channel metadata is added to the model prompt as untrusted context, not as a user-visible reply prefix. If a model copies that envelope back, OpenClaw strips the copied metadata from outbound replies and from future replay context.
-- By default (`session.dmScope=main`), direct chats share the agent main session (`agent:main:main`).
-- Guild channels are isolated session keys (`agent:<agentId>:discord:channel:<channelId>`).
+- With the default `session.dmScope=main`, direct chats share the agent main session (`agent:main:main`). Each guild channel has its own session (`agent:<agentId>:discord:channel:<channelId>`).
 - Group DMs are ignored by default (`channels.discord.dm.groupEnabled=false`).
-- Native slash commands run in isolated command sessions (`agent:<agentId>:discord:slash:<userId>`), while still carrying `CommandTargetSessionKey` to the routed conversation session.
-- Text-only cron/heartbeat announce delivery to Discord collapses to the final assistant-visible answer, sent once. Media and structured component payloads remain multi-message when the agent emits multiple deliverable payloads.
-- A send response without a Discord message ID stays unconfirmed. Queued delivery records the missing identity for recovery instead of reporting success or immediately sending a duplicate; inspect delivery warnings with `openclaw health --verbose`.
+- Forwarded messages reach the agent with their caption. Forwarded text is never treated as a typed command.
+- Text-only cron and heartbeat announcements send only the final answer, once. Media and component payloads can still send several messages.
+- A send that returns no Discord message ID is not reported as delivered. Inspect delivery warnings with `openclaw health --verbose`.
 
-Messages in the same channel continue reaching the [reply queue](/concepts/queue) while an earlier message waits for its turn. Discord messages use durable ingress admission, so `collect` keeps queued messages as separate followup turns, like `followup`. This prevents one message from committing before another rejects a combined turn. Deferring a message preserves its durable recovery state.
+Messages that arrive while the agent is busy wait in the [reply queue](/concepts/queue). On Discord, `collect` mode answers each queued message separately, like `followup`.
 
-During recovery, native bot mentions sent within the last 15 minutes take priority
-over other pending messages. An active claim or retry backoff can still delay them.
-Ambient messages remain queued and pass through normal preflight and history recording.
+If the bot creates a thread on the message it answers, its automatic reply goes into that thread.
 
 ## Message behavior
 
 <AccordionGroup>
   <Accordion title="Introductions when joining a server">
-    When the bot joins an allowed Discord server, OpenClaw posts one room-specific introduction. It prefers the server's system channel when the bot can view and send messages there; otherwise, it uses the first text channel with both **View Channel** and **Send Messages** permissions. If no eligible channel exists, no introduction is sent.
+    When the bot joins an allowed server, OpenClaw posts one introduction. It uses the server's system channel when the bot can view and send there; otherwise it uses the first text channel with **View Channel** and **Send Messages**. If no channel qualifies, it sends nothing.
 
-    Introductions use the channel name and topic, plus recent messages when available. Reading earlier messages also requires **Read Message History**; when that permission is missing, OpenClaw still introduces itself using channel metadata instead of failing.
+    Introductions use the channel name, topic, and recent messages. Recent messages need **Read Message History**; without it, OpenClaw uses only channel metadata.
 
-    Introductions are enabled by default, apply only to newly joined servers, and never run in direct messages. Set `channels.discord.joinIntro: false` to disable them, or set `channels.discord.accounts.<accountId>.joinIntro` to override one account. See [group join introductions](/channels#group-join-introductions) for the history limits, target-channel selection, once-per-room behavior, and untrusted-content handling.
+    Introductions are on by default, apply only to newly joined servers, and never run in DMs. Set `channels.discord.joinIntro: false` to turn them off, or `channels.discord.accounts.<accountId>.joinIntro` to override one account. See [group join introductions](/channels#group-join-introductions).
 
   </Accordion>
 
   <Accordion title="Reply tags and native replies">
-    Discord supports reply tags in agent output:
+    Agent output can use reply tags:
 
     - `[[reply_to_current]]`
     - `[[reply_to:<id>]]`
 
-    Controlled by `channels.discord.replyToMode`:
+    `channels.discord.replyToMode` controls implicit native replies:
 
-    - `off` (default): no implicit reply threading; explicit `[[reply_to_*]]` tags are still honored
-    - `first`: attaches the implicit native reply reference to the first outbound Discord message of the turn
-    - `all`: attaches it to every outbound message
-    - `batched`: attaches it only when the inbound event was a debounced batch of multiple messages — useful when you want native replies mainly for ambiguous bursty chats, not every single-message turn
+    | Value           | Behavior                                                                                                          |
+    | --------------- | ----------------------------------------------------------------------------------------------------------------- |
+    | `off` (default) | No implicit reply reference. Explicit `[[reply_to_*]]` tags still work.                                           |
+    | `first`         | The first outbound message of the turn replies to the inbound message.                                            |
+    | `all`           | Every outbound message replies to the inbound message.                                                            |
+    | `batched`       | When several inbound messages are debounced into one turn, the first outbound message quotes the last one. Single-message turns get no quote. |
 
-    Message IDs are surfaced in context/history so agents can target specific messages. Replies to bot messages, including automation alerts, retain the referenced text as untrusted context when context visibility allows it. The bot's own inbound events are still ignored, and referenced self-authored media is not downloaded again.
-    Reply anchors use native Discord message IDs (snowflakes). Internal IDs, such as those of session-event turns, are not reply anchors; those replies post without a native reply reference.
-    Native replies in bound threads use the bot identity and require the bot to have permission to send there. Ordinary bound-thread messages without a native reply retain the webhook persona. Chunked native reply receipts retain the reply target selected for each chunk.
+    Message IDs appear in context and history so agents can target specific messages. Replies to anything other than a Discord message ID post without a reply reference.
+
+    In bound threads, native replies use the bot identity, so the bot needs send permission there.
 
   </Accordion>
 
   <Accordion title="Link previews">
-    Discord generates rich link embeds for URLs by default. OpenClaw suppresses those generated embeds on outbound Discord messages by default, so agent-sent URLs stay plain links unless you opt in:
+    OpenClaw suppresses Discord's generated link embeds on outbound messages by default, so URLs stay plain links. To allow previews:
 
 ```json5
 {
@@ -74,12 +71,12 @@ Ambient messages remain queued and pass through normal preflight and history rec
 }
 ```
 
-    Set `channels.discord.accounts.<id>.suppressEmbeds` to override one account. Agent message-tool sends can also pass `suppressEmbeds: false` for a single message. Explicit Discord `embeds` payloads are not suppressed by the default link-preview setting.
+    Set `channels.discord.accounts.<id>.suppressEmbeds` to override one account. A message-tool send can pass `suppressEmbeds: false` for one message. Explicit `embeds` payloads are not suppressed.
 
   </Accordion>
 
   <Accordion title="Live stream preview">
-    OpenClaw can stream draft replies by sending a temporary message and editing it as text arrives. Discord preview streaming defaults to `progress`, which keeps one editable work message without tool rows. Set `channels.discord.streaming.mode` to `partial` or `block` to preview answer text, or `off` to disable previews. `streamMode` is a legacy alias; run `openclaw doctor --fix` to rewrite persisted config to the current nested `streaming` format.
+    OpenClaw can stream a draft reply by sending a temporary message and editing it. `channels.discord.streaming.mode` defaults to `progress`. `streamMode` is a legacy alias; run `openclaw doctor --fix` to rewrite it to the nested `streaming` format.
 
 ```json5
 {
@@ -99,17 +96,27 @@ Ambient messages remain queued and pass through normal preflight and history rec
 }
 ```
 
-    - `off` disables Discord preview edits.
-    - `partial` edits a single preview message as tokens arrive.
-    - `block` emits draft-sized chunks; tune size and breakpoints with `streaming.preview.chunk` (`minChars`, `maxChars`, `breakPreference`), clamped to `textChunkLimit`. An explicit non-`off` preview mode overrides inherited `agents.defaults.blockStreamingDefault: "on"`; explicit `streaming.block.enabled: true` overrides the preview. If a turn cannot use previews, inherited block delivery still applies.
-    - `progress` keeps one editable status draft until final delivery. By default it is quiet: the agent's latest preamble or narration as a status headline, 💬 commentary and 🧠 reasoning when they stream, ✅ / ▸ / ▢ plan steps, and any approval request. Ordinary tool calls and delegated-task lifecycle events do not add rows unless `streaming.progress.toolProgress` is enabled.
-    - Media, error, and explicit-reply finals cancel pending preview edits.
-    - `streaming.progress.toolProgress: true` adds the rolling tool log underneath the headline: rows such as `🛠️ Exec: running` or `📖 Read from notes.txt` (default `false`). Each tool row starts with a text glyph for its tool. `streaming.preview.toolProgress` controls tool rows in `partial` and `block` modes, where they default to `true`.
-    - `streaming.progress.commentary` (default `false`) opts into raw assistant commentary in the temporary progress draft. The default preamble/narration status line is independent of this option. Commentary is cleaned before display, stays transient, and does not change final answer delivery.
-    - `streaming.progress.maxLineChars` controls the per-line progress preview budget. Prose is shortened on word boundaries; command and path details keep useful suffixes.
-    - `streaming.preview.commandText` / `streaming.progress.commandText` controls command/exec detail in compact progress lines: `status` (default, tool label only) or `raw` (explicit command text).
+    | Mode                 | Behavior                                                                                                                                                       |
+    | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `off`                | No preview edits.                                                                                                                                              |
+    | `partial`            | Edits one preview message as tokens arrive.                                                                                                                    |
+    | `block`              | Sends draft-sized chunks. Tune with `streaming.preview.chunk` (`minChars`, `maxChars`, `breakPreference`), clamped to `textChunkLimit`.                        |
+    | `progress` (default) | Keeps one status draft until the final reply: the latest preamble as a headline, 💬 commentary and 🧠 reasoning when they stream, ✅ / ▸ / ▢ plan steps, and approval requests. |
 
-    Show the rolling tool log while hiding raw command/exec text:
+    | Key                                                              | Default  | Description                                                                                         |
+    | ---------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------- |
+    | `streaming.progress.toolProgress`                                | `false`  | Adds tool rows such as `🛠️ Exec: running` or `📖 Read from notes.txt` under the headline.           |
+    | `streaming.preview.toolProgress`                                 | `true`   | Tool rows in `partial` and `block` modes.                                                           |
+    | `streaming.progress.commentary`                                  | `false`  | Shows raw assistant commentary in the temporary draft. Does not change the final reply.             |
+    | `streaming.progress.maxLines`                                    | `8`      | Maximum lines in the progress draft.                                                                |
+    | `streaming.progress.maxLineChars`                                | `120`    | Per-line budget. Prose shortens on word boundaries; commands and paths keep useful suffixes.        |
+    | `streaming.preview.commandText` / `streaming.progress.commandText` | `status` | `status` shows the tool label only; `raw` shows the command text.                                   |
+
+    An explicit non-`off` preview mode overrides `agents.defaults.blockStreamingDefault: "on"`; explicit `streaming.block.enabled: true` overrides the preview.
+
+    Previews are text-only. Media, errors, and explicit replies are sent as normal messages.
+
+    Show tool rows but hide raw command text:
 
     ```json
     {
@@ -127,43 +134,40 @@ Ambient messages remain queued and pass through normal preflight and history rec
     }
     ```
 
-    Preview streaming is text-only; media replies fall back to normal delivery.
-
   </Accordion>
 
   <Accordion title="Ack reactions">
-    Status reactions keep the acknowledgement stable throughout work. They do not add per-tool emoji, inactivity warnings, or a success flash. Actual failures retain the error reaction lifecycle.
-
-    `ackReaction` sends an acknowledgement emoji while OpenClaw processes an inbound message.
+    `ackReaction` adds an acknowledgement emoji while OpenClaw processes an inbound message. The reaction stays stable during work; actual failures switch to the error reaction.
 
     Resolution order:
 
-    - `channels.discord.accounts.<accountId>.ackReaction`
-    - `channels.discord.ackReaction`
-    - `messages.ackReaction`
-    - agent identity emoji fallback (`agents.entries.*.identity.emoji`, else "👀")
+    1. `channels.discord.accounts.<accountId>.ackReaction`
+    2. `channels.discord.ackReaction`
+    3. `messages.ackReaction`
+    4. agent identity emoji (`agents.entries.*.identity.emoji`, else "👀")
 
-    Notes:
+    Discord accepts unicode emoji or custom emoji names. Use `""` to disable the reaction for a channel or account.
 
-    - Discord accepts unicode emoji or custom emoji names.
-    - Use `""` to disable the reaction for a channel or account.
+    `messages.ackReactionScope` values:
 
-    **Scope (`messages.ackReactionScope`):**
-
-    Values: `"all"` (DMs + groups, including ambient room events), `"direct"` (DMs only), `"group-all"` (every group message except ambient room events, no DMs), `"group-mentions"` (groups when the bot is mentioned; **no DMs**, default), `"off"` / `"none"` (disabled).
+    | Value                        | Reacts to                                                    |
+    | ---------------------------- | ------------------------------------------------------------ |
+    | `"all"`                      | DMs and groups, including ambient room events                |
+    | `"direct"`                   | DMs only                                                     |
+    | `"group-all"`                | Every group message except ambient room events; no DMs       |
+    | `"group-mentions"` (default) | Group messages that mention the bot; no DMs                  |
+    | `"off"` / `"none"`           | Nothing                                                      |
 
     <Note>
-    The default scope (`"group-mentions"`) does not fire ack reactions in direct messages or ambient room events. To get an ack reaction on inbound Discord DMs and quiet room events, set `messages.ackReactionScope` to `"all"`.
+    To get ack reactions on Discord DMs and quiet room events, set `messages.ackReactionScope` to `"all"`.
     </Note>
 
   </Accordion>
 
   <Accordion title="Outbound mention aliases">
-    Use `mentionAliases` when agents need to mention known Discord users by handle. Keys are handles without the leading `@`; values are Discord user IDs. Unknown handles, `@everyone`, `@here`, and mentions inside URLs, email addresses, or Markdown backtick code spans and fences are left unchanged.
+    Use `mentionAliases` so agents can mention known Discord users by handle. Keys are handles without the leading `@`; values are Discord user IDs. Unknown handles, `@everyone`, `@here`, and mentions inside URLs, email addresses, or code stay unchanged.
 
-    Ambiguous cached names and unmatched discriminator tags stay as text instead of pinging a guessed user. Use an explicit `<@userId>` mention or a configured `mentionAliases` entry to select the intended person.
-
-    Trailing punctuation (`.`, `,`, `!`, `?`, `:`, `;`, `)`) is preserved after known mentions, including dotted handles such as `@alice.dev.`. The longest known handle takes precedence over treating its trailing periods as punctuation.
+    If a name is ambiguous, it stays as text. Use an explicit `<@userId>` mention or add an alias.
 
 ```json5
 {
@@ -186,3 +190,139 @@ Ambient messages remain queued and pass through normal preflight and history rec
 
   </Accordion>
 </AccordionGroup>
+
+## Interactive components
+
+<a id="components-v2-ui" />
+
+Agents send Discord components v2 containers with the message tool's `components` payload. Interactions come back to the agent as normal inbound messages and follow `replyToMode`.
+
+Use `presentation` instead when the same rich message must work across channels. Legacy `embeds` still work but are ignored when components v2 are present.
+
+Supported blocks:
+
+- `text`, `section`, `separator`, `actions`, `media-gallery`, `file`
+- Action rows allow up to 5 buttons or one select menu
+- Buttons support emoji, including link buttons
+- Select types: `string`, `user`, `role`, `mentionable`, `channel`
+
+Components are single use by default. Set `components.reusable=true` to allow buttons, selects, and forms to be used until they expire. To restrict who can click a button, set `allowedUsers` on it (Discord user IDs, tags, or `*`). Other users get an ephemeral denial.
+
+Callback buttons and selects sent through a `message` action (`presentation` with `action: { type: "callback" }` or a legacy `value`) do not expire and survive Gateway restarts. A tap reaches the agent as `callback_data: <value>` after normal sender checks. Each works once unless the button sets `reusable: true`. A value longer than about 90 characters expires like native components.
+
+Native `components` and form callbacks expire after 30 minutes by default. `channels.discord.agentComponents.ttlMs` sets the lifetime in milliseconds (default `1800000`, maximum `86400000`); per account, use `channels.discord.accounts.<accountId>.agentComponents.ttlMs`. Use the shortest value that fits your workflow.
+
+The `/model` and `/models` slash commands open a private model picker with provider, model, and runtime dropdowns. Discord menus hold at most 25 options, so add `provider/*` entries to `agents.defaults.modelPolicy.allow` to show models only for selected providers such as `openai` or `vllm`.
+
+File attachments:
+
+- `file` blocks must point to an attachment reference (`attachment://<filename>`)
+- Provide the attachment with `media`/`path`/`filePath` (one file); use `media-gallery` for several files
+- Use `filename` to override the upload name so it matches the attachment reference
+
+Modal forms:
+
+- Add `components.modal` with up to 5 fields
+- Field types: `text`, `checkbox`, `radio`, `select`, `role-select`, `user-select`
+- OpenClaw adds the trigger button
+
+Example:
+
+```json5
+{
+  channel: "discord",
+  action: "send",
+  to: "channel:123456789012345678",
+  message: "Optional fallback text",
+  components: {
+    reusable: true,
+    text: "Choose a path",
+    blocks: [
+      {
+        type: "actions",
+        buttons: [
+          {
+            label: "Approve",
+            style: "success",
+            allowedUsers: ["123456789012345678"],
+          },
+          { label: "Decline", style: "danger" },
+        ],
+      },
+      {
+        type: "actions",
+        select: {
+          type: "string",
+          placeholder: "Pick an option",
+          options: [
+            { label: "Option A", value: "a" },
+            { label: "Option B", value: "b" },
+          ],
+        },
+      },
+    ],
+    modal: {
+      title: "Details",
+      triggerLabel: "Open form",
+      fields: [
+        { type: "text", label: "Requester" },
+        {
+          type: "select",
+          label: "Priority",
+          options: [
+            { label: "Low", value: "low" },
+            { label: "High", value: "high" },
+          ],
+        },
+      ],
+    },
+  },
+}
+```
+
+## Approvals
+
+<AccordionGroup>
+  <Accordion title="Approvals in Discord">
+    Discord shows approval buttons in DMs and can also post approval prompts in the originating channel.
+
+    | Key                                                    | Default | Description                                                          |
+    | ------------------------------------------------------ | ------- | -------------------------------------------------------------------- |
+    | `channels.discord.execApprovals.enabled`               | unset   | `true` or `"auto"` turns on native approvals. Unset or `false` turns them off. |
+    | `channels.discord.execApprovals.approvers`             | unset   | Approver IDs. Falls back to `commands.ownerAllowFrom`.               |
+    | `channels.discord.execApprovals.target`                | `dm`    | `dm`, `channel`, or `both`.                                          |
+    | `agentFilter`, `sessionFilter`, `cleanupAfterResolve`  |         | Optional filters and cleanup under `execApprovals`.                  |
+
+    Native approvals need at least one approver. Discord does not take approvers from channel `allowFrom`, legacy `dm.allowFrom`, or `defaultTo`.
+
+    With `target: "channel"` or `"both"`, everyone in the channel sees the prompt and the command text, so use it only in trusted channels. Only approvers can use the buttons.
+
+    Owner-only group commands such as `/diagnostics` and `/export-trajectory` send approval prompts and results privately: by Discord DM when the owner has one, otherwise by the first available route in `commands.ownerAllowFrom`, such as Telegram.
+
+    If buttons are unavailable, use the `/approve <id> <decision>` command that OpenClaw posts. Approvals expire after 30 minutes by default.
+
+    See [Exec approvals](/tools/exec-approvals).
+
+  </Accordion>
+</AccordionGroup>
+
+## Forum channels
+
+Discord forum and media channels accept only thread posts. Create one in either way:
+
+- Send a message to the forum parent (`channel:<forumId>`). The first non-empty line becomes the thread title (truncated to Discord's 100-character limit).
+- Use `openclaw message thread create`. Do not pass `--message-id` for forum channels.
+
+```bash
+openclaw message send --channel discord --target channel:<forumId> \
+  --message "Topic title\nBody of the post"
+```
+
+```bash
+openclaw message thread create --channel discord --target channel:<forumId> \
+  --thread-name "Topic title" --message "Body of the post"
+```
+
+Forum parents do not accept components. Send components to the thread itself (`channel:<threadId>`).
+
+`thread-create` returns `initialMessageDelivery` with `status: "delivered"`, the first message ID as `messageId`, and a `receipt` for every initial message. The `thread` fields describe creation time, so do not retry based on `message_count` or `last_message_id`. `failedChunkDelivery: "unknown"` means part of the content may have been delivered; check the thread before you retry.

@@ -17,7 +17,7 @@ describe("classifyProviderRuntimeFailureKind", () => {
     ["403 <!DOCTYPE html><html><body>Access denied</body></html>", "auth_html"],
     ["407 Proxy Authentication Required", "proxy"],
     ["dial tcp: lookup api.example.com: no such host", "dns"],
-    ["socket hang up", "timeout"],
+    ["socket hang up", "connection"],
     [{ code: "CERT_HAS_EXPIRED", message: "certificate has expired" }, "tls_certificate"],
     [{ code: "CERT_REVOKED", message: "TLS validation failed" }, "tls_certificate"],
     [
@@ -52,6 +52,15 @@ describe("classifyProviderRuntimeFailureKind", () => {
   ] as const)("classifies %j as %s", (signal, kind) => {
     expectKind(signal).toBe(kind);
   });
+
+  it("does not classify an oMLX HTTP 400 prefill rejection as a schema failure", () => {
+    expectKind({
+      status: 400,
+      code: "prefill_memory_exceeded",
+      message: "400 oMLX prefill memory guard rejected this prompt",
+    }).toBe("unclassified");
+  });
+
   it.each(["EACCES", "EPERM", "EROFS"])(
     "does not classify a provider transport %s as Gateway storage",
     (code) => {

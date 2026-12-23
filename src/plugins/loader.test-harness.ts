@@ -1,4 +1,3 @@
-/** Broad plugin loader coverage for manifest discovery, runtime registration, and diagnostics. */
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -107,6 +106,10 @@ export function simplePluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, register() {} };`;
 }
 
+export function writeSimplePlugin(id: string) {
+  return writePlugin({ id, body: simplePluginBody(id) });
+}
+
 export function updatePluginManifest(
   plugin: Pick<TempPlugin, "dir">,
   patch: Record<string, unknown>,
@@ -118,42 +121,6 @@ export function updatePluginManifest(
 
 export function memoryPluginBody(id: string) {
   return `module.exports = { id: ${JSON.stringify(id)}, kind: "memory", register() {} };`;
-}
-
-export function setupBundledDreamingMemoryPlugins(params?: {
-  selectedId?: string;
-  selectedKind?: unknown;
-  coreBody?: string;
-}) {
-  const selectedId = params?.selectedId ?? "memory-lancedb";
-  const bundledDir = makePluginLoaderTempDir();
-  const memoryCoreDir = path.join(bundledDir, "memory-core");
-  const selectedMemoryDir = path.join(bundledDir, selectedId);
-  mkdirSafe(memoryCoreDir);
-  mkdirSafe(selectedMemoryDir);
-  writePlugin({
-    id: "memory-core",
-    dir: memoryCoreDir,
-    filename: "index.cjs",
-    body: params?.coreBody ?? memoryPluginBody("memory-core"),
-  });
-  writePlugin({
-    id: selectedId,
-    dir: selectedMemoryDir,
-    filename: "index.cjs",
-    body:
-      params?.selectedKind === "utility"
-        ? `module.exports = { id: ${JSON.stringify(selectedId)}, kind: "utility", register() {} };`
-        : memoryPluginBody(selectedId),
-  });
-  const openSchema = { type: "object", additionalProperties: true };
-  updatePluginManifest({ dir: memoryCoreDir }, { kind: "memory" });
-  updatePluginManifest(
-    { dir: selectedMemoryDir },
-    { kind: params?.selectedKind ?? "memory", configSchema: openSchema },
-  );
-  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledDir;
-  return { bundledDir, selectedId };
 }
 
 export const RESERVED_ADMIN_PLUGIN_METHOD = "config.plugin.inspect";
@@ -321,6 +288,13 @@ export function loadRegistryFromSinglePlugin(params: {
       },
     },
   });
+}
+
+export function loadAllowedPlugin(
+  plugin: TempPlugin,
+  options?: Parameters<typeof loadRegistryFromSinglePlugin>[0]["options"],
+) {
+  return loadRegistryFromSinglePlugin({ plugin, pluginConfig: { allow: [plugin.id] }, options });
 }
 
 export function loadRegistryFromAllowedPlugins(
@@ -892,4 +866,3 @@ export const globalAfterAll1 = () => {
   cachedBundledTelegramDir = "";
   cachedBundledMemoryDir = "";
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

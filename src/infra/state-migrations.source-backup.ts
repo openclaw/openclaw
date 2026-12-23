@@ -13,7 +13,6 @@ import {
   type LegacyMigrationSourceSnapshot,
 } from "./state-migrations.source-snapshot.js";
 
-/** Resume the existing claim protocol without changing the original receipt identity. */
 async function recoverLegacyStateSource(params: {
   filePath: string;
   claimPaths?: readonly string[];
@@ -59,7 +58,6 @@ async function recoverLegacyStateSource(params: {
   }
 }
 
-/** Preserve exact source bytes before parsing or normalizing any durable legacy row. */
 export async function backupLegacyStateSource(params: {
   filePath: string;
   claimPaths?: readonly string[];
@@ -81,6 +79,7 @@ export async function backupLegacyStateSource(params: {
     symlinks: "reject",
     mkdir: false,
     mode: 0o600,
+    allowDrvfsRenameRecovery: true,
     assertBeforeMutation: params.assertCurrent,
   });
   const snapshot = await readLegacyMigrationSourceSnapshot({
@@ -165,7 +164,6 @@ export async function backupLegacyStateSource(params: {
         },
         beforeRestore: params.assertCurrent,
         removeSource: (claimPath) => {
-          // The claim remains discoverable until receipt bookkeeping commits.
           markSourceRemoved();
           assertBackupUnchanged();
           assertLegacyMigrationSourceUnchanged({

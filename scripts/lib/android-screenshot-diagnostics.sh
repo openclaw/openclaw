@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# Opt-in Linux diagnostics for disposable screenshot runners. Process listings
-# contain names and resource counters only; Android app/debug tags are excluded.
+
+
 SCREENSHOT_DIAGNOSTICS_DIR=""
 SCREENSHOT_DIAGNOSTICS_SAMPLER_PID=""
 
@@ -48,7 +48,7 @@ screenshot_diagnostics_start() {
   (
     set +e
     trap 'kill "${sample_sleep_pid:-}" 2>/dev/null; exit 0' TERM INT
-    # Bound sampling even if the caller is interrupted before normal cleanup.
+
     for ((sample = 0; sample < 1440; sample++)); do
       screenshot_diagnostics_host_sample
       sleep 5 &
@@ -95,7 +95,7 @@ screenshot_diagnostics_finish() {
   screenshot_diagnostics_probe guest-identity.txt 10 "$SCREENSHOT_DIAGNOSTICS_ADB" -s "$serial" shell \
     'for key in ro.build.fingerprint ro.build.version.release ro.build.version.sdk ro.kernel.qemu sys.boot_completed debug.hwui.renderer; do echo "$key=$(getprop "$key")"; done'
   [[ "$status" != "0" ]] || return 0
-  # Preserve failure evidence before display restoration or emulator teardown.
+
   screenshot_diagnostics_probe system-events.log 15 "$SCREENSHOT_DIAGNOSTICS_ADB" -s "$serial" logcat \
     -b system -b events -b crash -d -t 500 -v threadtime \
     'ActivityManager:E' 'InputDispatcher:E' 'WindowManager:E' 'SurfaceFlinger:E' 'Watchdog:E' \

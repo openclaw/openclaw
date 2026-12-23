@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Full release validation or a managed runner scheduling check
+        description: Full release validation or a small Boat runner qualification
         type: choice
         default: full-release-validation
         options:
@@ -33,13 +33,15 @@ jobs:
     name: Provision Boat nightly runner
     if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && !cancelled() && (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'))
     runs-on: ubuntu-24.04
-    # Leave setup time around the 15-minute provision and 10-minute registration.
-    timeout-minutes: 30
+    # Reserve 10 minutes for recovery plus the original 30-minute provisioning budget.
+    timeout-minutes: 40
     outputs:
       nightly_vm: ${{ steps.nightly.outputs.vm }}
       nightly_runner: ${{ steps.nightly.outputs.runner }}
       nightly_label: ${{ steps.nightly.outputs.label }}
+      nightly_attempt: ${{ github.run_attempt }}
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Checkout Boat runner tooling
@@ -56,11 +58,24 @@ jobs:
         uses: ./.github/actions/setup-boat
       - name: Setup Crabbox
         run: node --import ./scripts/tsx.mjs scripts/crabbox-setup.mts
+      - name: Recover earlier Boat allocations
+        id: recovery
+        timeout-minutes: 10
+        uses: ./.github/actions/boat-release-runner
+        with:
+          operation: recover
+          role: nightly
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
+          api-key: ${{ secrets.BOAT_API_KEY }}
+          boat-org: ${{ vars.BOAT_ORG }}
+          app-id: ${{ vars.BOAT_RUNNER_APP_ID }}
+          app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
       - name: Provision nightly runner
         id: nightly
         uses: ./.github/actions/boat-release-runner
         with:
           operation: provision
+          runner-token: ${{ steps.recovery.outputs.token }}
           role: nightly
           api-key: ${{ secrets.BOAT_API_KEY }}
           boat-org: ${{ vars.BOAT_ORG }}
@@ -84,6 +99,37 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = self-hosted
           printf 'Managed nightly runner accepted run %s attempt %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - &nightly_checkout
+        name: Checkout scheduled main SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - &nightly_node
+        name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Verify small runner capacity and frozen mock exports
+        shell: bash
+        run: |
+          node --import ./scripts/tsx.mjs --input-type=module <<'NODE'
+          import { availableParallelism } from "node:os";
+          import { checkFrozenMockExports } from "./scripts/check-test-mock-exports.mts";
+          import { readProcessMemoryCapacity } from "./scripts/lib/process-memory.mts";
+
+          const cpus = availableParallelism();
+          const { capacityBytes } = readProcessMemoryCapacity({});
+          console.log(JSON.stringify({ cpus, capacityBytes }));
+          const gib = 1024 ** 3;
+          if (cpus !== 2 || capacityBytes === null || capacityBytes < 3 * gib || capacityBytes > 4 * gib) {
+            throw new Error("Expected the small Boat runner with two CPUs and 3–4 GiB usable memory.");
+          }
+          process.exitCode = checkFrozenMockExports(process.cwd(), process.env.GITHUB_SHA);
+          NODE
 
   validate:
     needs: [boat_nightly_runner]
@@ -101,18 +147,8 @@ jobs:
       # Create and delete the helper's immutable release-ci/* workflow ref.
       contents: write
     steps:
-      - name: Checkout scheduled main SHA
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          install-bun: "false"
+      - *nightly_checkout
+      - *nightly_node
 
       # Full Release Validation dispatches its children from its own workflow ref and
       # refuses when that ref moved. Mutable main moves on a busy day, so the helper
@@ -207,7 +243,7 @@ jobs:
             }
             core.setFailed("The managed runner did not complete the canary within five minutes.");
       - name: Cancel an unfinished canary before cleanup
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' && steps.canary_wait.outputs.terminal != 'true'
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' && needs.boat_nightly_runner.result == 'success' && steps.canary_wait.outputs.terminal != 'true'
         timeout-minutes: 6
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
@@ -248,6 +284,7 @@ jobs:
           app-private-key: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
           vm: ${{ needs.boat_nightly_runner.outputs.nightly_vm }}
           runner: ${{ needs.boat_nightly_runner.outputs.nightly_runner }}
+          runner-attempt: ${{ needs.boat_nightly_runner.outputs.nightly_attempt }}
       - name: Require successful canary completion
         if: always() && github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'
         env:

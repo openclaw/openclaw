@@ -1,4 +1,3 @@
-/** Tests configured channel-to-ACP binding resolution and generated session keys. */
 import { beforeEach, expect, it } from "vitest";
 import type { ChannelConfiguredBindingProvider } from "../channels/plugins/types.adapters.js";
 import type { OpenClawConfig } from "../config/config.js";

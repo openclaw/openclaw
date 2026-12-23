@@ -1,4 +1,3 @@
-// Windows schtasks tests cover scheduled task service lifecycle behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -272,7 +271,6 @@ describe("readScheduledTaskCommand", () => {
     await fs.mkdir(path.dirname(scriptPath), { recursive: true });
     let scriptBytes: Buffer = Buffer.from(script, "utf8");
     if (encoding === "gbk") {
-      // Production bytes for a code-page install: marker line + GBK body.
       resolveWindowsOemEncodingMock.mockReturnValueOnce("gbk");
       scriptBytes = encodeWindowsLauncherScript({ format: "cmd", content: script });
     }
@@ -281,8 +279,6 @@ describe("readScheduledTaskCommand", () => {
   }
 
   it("reads back GBK launchers whose bytes are also valid UTF-8 (隆) without corruption", async () => {
-    // GBK "隆" is C2 A1, which UTF-8 accepts as "¡"; the marker keeps readback
-    // from sniffing these bytes as UTF-8 and parsing a corrupted path.
     const env = await writeScheduledTaskScript(
       ['cd /d "C:\\Users\\隆\\.openclaw"', "node gateway.js"],
       "gbk",

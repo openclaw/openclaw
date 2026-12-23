@@ -1,5 +1,3 @@
-// Diff of what released OpenClaw readers do with a baseline vs a candidate catalog bundle.
-
 export type CapturedCall = {
   method: string;
   url: string;
@@ -10,15 +8,28 @@ export type CapturedCall = {
 export type RowObservation = {
   model: string;
   source?: string;
+  catalogDefault?: string;
+  catalogProfileDefault?: string;
+  catalogEntry?: unknown;
   runtimeModel?: unknown;
   error?: string;
-  profiles: Record<"openclaw" | "codex", { offered: string[]; default: string | null }>;
+  profiles?: Record<
+    "openclaw" | "codex",
+    {
+      offered: string[];
+      default: string | null;
+      labels?: Record<string, string>;
+      catalogSelection?: string;
+      inherited?: Record<string, { level: string; supported: boolean }>;
+    }
+  >;
   requests: Record<string, { calls: CapturedCall[]; outcome: string }>;
 };
 
 export type ReleaseRun = {
   version: string;
   refresh: Record<string, unknown>;
+  unavailable?: string[];
   rows: RowObservation[];
 };
 
@@ -38,7 +49,8 @@ function flatten(value: unknown, field: string, into: Map<string, unknown>): voi
     const entries = Object.entries(value);
     if (entries.length > 0) {
       for (const [key, child] of entries) {
-        flatten(child, `${field}.${key}`, into);
+        const segment = key.replace(/[.\\]/gu, "\\$&");
+        flatten(child, `${field}.${segment}`, into);
       }
       return;
     }
@@ -46,7 +58,6 @@ function flatten(value: unknown, field: string, into: Map<string, unknown>): voi
   into.set(field, value);
 }
 
-/** Every observed fact as model + level + field → value. */
 function flattenRun(run: ReleaseRun): Map<string, unknown> {
   const facts = new Map<string, unknown>();
   const put = (model: string, level: string, field: string, value: unknown) => {
@@ -62,10 +73,20 @@ function flattenRun(run: ReleaseRun): Map<string, unknown> {
     put(row.model, NO_LEVEL, "row", "listed");
     put(row.model, NO_LEVEL, "error", row.error);
     put(row.model, NO_LEVEL, "model.source", row.source);
+    put(row.model, NO_LEVEL, "catalog.default", row.catalogDefault);
+    put(row.model, NO_LEVEL, "catalog.profileDefault", row.catalogProfileDefault);
+    put(row.model, NO_LEVEL, "catalog.entry", row.catalogEntry);
     put(row.model, NO_LEVEL, "model", row.runtimeModel);
-    for (const [runtime, profile] of Object.entries(row.profiles)) {
+    for (const [runtime, profile] of Object.entries(row.profiles ?? {})) {
       put(row.model, NO_LEVEL, `${runtime}.offered`, profile.offered);
       put(row.model, NO_LEVEL, `${runtime}.default`, profile.default);
+      put(row.model, NO_LEVEL, `${runtime}.catalogSelection`, profile.catalogSelection);
+      for (const [level, label] of Object.entries(profile.labels ?? {})) {
+        put(row.model, level, `${runtime}.label`, label);
+      }
+      for (const [level, selection] of Object.entries(profile.inherited ?? {})) {
+        put(row.model, level, `${runtime}.inherited`, selection);
+      }
     }
     for (const [level, request] of Object.entries(row.requests)) {
       put(row.model, level, "request.outcome", request.outcome);
@@ -105,36 +126,55 @@ function show(value: unknown): string {
   return text.length > 160 ? `${text.slice(0, 157)}...` : text;
 }
 
-/** One line per changed field; an added or dropped row is one line (`--json` keeps its fields). */
+const rowDefaults = new Set([
+  "catalog.default",
+  "catalog.profileDefault",
+  "openclaw.default",
+  "openclaw.catalogSelection",
+  "codex.default",
+]);
+
 export function formatReport(
   releases: Array<{
     release: string;
     label: string;
     changes: Change[];
     omittedProviders?: string[];
+    unavailable?: string[];
   }>,
 ): string {
   const lines: string[] = [];
-  for (const { release, label, changes, omittedProviders = [] } of releases) {
+  for (const { release, label, changes, omittedProviders = [], unavailable = [] } of releases) {
     lines.push(
-      `${release} (${label}): ${changes.length === 0 ? "no behavior change" : `${changes.length} changed fields`}`,
+      `${release} (${label}): ${changes.length === 0 ? "no changes observed" : `${changes.length} changed fields`}`,
     );
     if (omittedProviders.length > 0) {
       lines.push(`  not published at ${release}, not compared: ${omittedProviders.join(", ")}`);
+    }
+    if (unavailable.length > 0) {
+      lines.push(`  This release does not expose the ${unavailable.join(" or ")}.`);
     }
     const rowChanges = new Map(
       changes.filter((change) => change.field === "row").map((change) => [change.model, change]),
     );
     for (const change of changes) {
       const row = rowChanges.get(change.model);
-      if (row && change !== row) {
+      if (row && change !== row && !rowDefaults.has(change.field)) {
         continue;
       }
-      const fields = row ? changes.filter((other) => other.model === change.model).length : 0;
+      const fields =
+        change === row ? changes.filter((other) => other.model === change.model).length : 0;
       lines.push(
-        `  ${change.model}  ${change.level}  ${change.field}: ${show(change.before)} → ${show(change.after)}${row ? ` (${fields} fields)` : ""}`,
+        `  ${change.model}  ${change.level}  ${change.field}: ${show(change.before)} → ${show(change.after)}${fields ? ` (${fields} fields)` : ""}`,
       );
     }
   }
-  return lines.join("\n");
+  return lines
+    .map((line) =>
+      line.replace(
+        /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+    )
+    .join("\n");
 }

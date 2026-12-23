@@ -29,8 +29,6 @@ afterEach(() => {
   resetPluginStateStoreForTests();
 });
 
-// Real registered harness, native session lifecycle, SQLite, attachments, and provider I/O.
-// Keep the admitted host capability intact; inspect native tool declarations to prove isolation.
 describeLive("Agents API isolated hosted execution", () => {
   it("runs native code and transfers files without Gateway or MCP capabilities", async () => {
     const apiKey = process.env.OPENAI_API_KEY;
@@ -52,7 +50,6 @@ describeLive("Agents API isolated hosted execution", () => {
           defaults: {
             models: {
               ["openai/" + modelId]: {
-                params: { responsesServerCompaction: true, responsesCompactThreshold: 700000 },
                 agentRuntime: { id: "openclaw" },
                 pickerRuntimes: ["agentsapi"],
               },
@@ -197,7 +194,6 @@ describeLive("Agents API isolated hosted execution", () => {
           items.data.filter((item) => item.type === "command_execution" && item.exit_code === 0)
             .length,
         ).toBeGreaterThanOrEqual(2);
-        // Even a change with no current MCP declarations must not reuse an old policy binding.
         forwarding.mcpServers = true;
         canary.enabled = false;
         const changed = await run({

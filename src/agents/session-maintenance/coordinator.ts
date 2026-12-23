@@ -70,8 +70,6 @@ function independentOwners(
   current: ReadonlySet<MaintenanceOwner> | undefined,
 ): MaintenanceOwner[] {
   const blocked = new Set(current);
-  // Owners are registered in dependency order. Work waiting on an active ancestor
-  // cannot precede its child; released writes no longer propagate that dependency.
   return [...(session?.owners ?? [])].filter((owner) => {
     if (
       blocked.has(owner) ||
@@ -110,7 +108,6 @@ function waitsForCurrentTurn(owner: MaintenanceOwner): boolean {
   );
 }
 
-/** Tracks a producer's real completion; cancellation never releases a writer early. */
 export function createSessionMaintenanceOwner(params: {
   sessionKey: string;
   preemptible?: boolean;
@@ -152,6 +149,12 @@ export function createSessionMaintenanceOwner(params: {
       throw createAbortError("Session maintenance owner is closed");
     }
   };
+  const enter = <T>(execute: () => Promise<T>) =>
+    withoutGatewayToolCallerIdentity(() =>
+      runOutsideOperatorToolGatewayAuthority(() =>
+        state.current.run(new Set([...ancestors, owner]), execute),
+      ),
+    );
   return {
     signal,
     done,
@@ -162,7 +165,6 @@ export function createSessionMaintenanceOwner(params: {
         | (() => Promise<T>)
         | { admit: (run: (work: () => Promise<T>) => Promise<T>) => Promise<T> },
     ): Promise<T> => {
-      // Waiting on successors would make nested model reads mutually await sibling work.
       await Promise.all(owner.predecessors.map((predecessor) => predecessor.writesDone));
       if (owner.preemptible) {
         while (session.foreground > 0) {
@@ -179,18 +181,15 @@ export function createSessionMaintenanceOwner(params: {
       const run = (execute: () => Promise<T>) => {
         if (owner.preemptible) {
           assertCurrent();
-          // Queued controller admission is not a writer that its current turn must drain.
           owner.running = true;
         }
-        // Maintenance owns this session's work, never its launching turn's tool grants.
-        return withoutGatewayToolCallerIdentity(() =>
-          runOutsideOperatorToolGatewayAuthority(() =>
-            // Nested model reads must not wait on their own maintenance parent.
-            state.current.run(new Set([...ancestors, owner]), execute),
-          ),
-        );
+        return enter(execute);
       };
       return typeof work === "function" ? run(work) : work.admit(run);
+    },
+    runCleanup: async <T>(run: () => Promise<T>): Promise<T> => {
+      await Promise.all(owner.predecessors.map((predecessor) => predecessor.writesDone));
+      return enter(run);
     },
     track: <T>(work: Promise<T>): Promise<T> =>
       work.finally(() => {
@@ -202,7 +201,6 @@ export function createSessionMaintenanceOwner(params: {
   };
 }
 
-/** Reserve foreground priority before queueing so optional work cannot seize its lane. */
 export async function beginForegroundSessionMaintenance(sessionKey?: string): Promise<() => void> {
   const key = sessionKey?.trim();
   if (!key) {
@@ -234,7 +232,6 @@ export async function beginForegroundSessionMaintenance(sessionKey?: string): Pr
   return release;
 }
 
-/** Read checkpoint shared by foreground and nested maintenance inference. */
 export async function waitForSessionMaintenance(sessionKey?: string): Promise<void> {
   const session = sessionKey ? state.sessions.get(sessionKey.trim()) : undefined;
   const current = state.current.getStore();

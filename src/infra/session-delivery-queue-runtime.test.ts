@@ -146,7 +146,6 @@ const it = baseIt.extend<{ runtime: ReturnType<typeof runtimeFixture> }>({
       try {
         await use(fixture);
       } finally {
-        // Join admitted work before the queue helper closes its database.
         await fixture.close();
         await fixture.time.scheduler.stop();
         vi.restoreAllMocks();

@@ -7,7 +7,6 @@ import { resolveGitCoauthorAttribution } from "./git-coauthor-attribution.js";
 
 const log = createSubsystemLogger("agents/system-prompt");
 
-/** Request credit belongs in per-turn context, never main's retained instructions. */
 export async function resolveRequestGitCoauthorPrompt(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -47,8 +46,6 @@ export async function resolveSessionGitCoauthorPrompt(params: {
   if (parseCronRunScopeSuffix(params.sessionKey).runId !== undefined) {
     return undefined;
   }
-  // Incognito sessions keep no durable participant history, and the Codex runtime
-  // freezes their generic instructions for the live thread, so they never carry credit.
   if (isIncognitoSessionKey(params.sessionKey)) {
     return undefined;
   }

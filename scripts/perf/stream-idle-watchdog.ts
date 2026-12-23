@@ -1,22 +1,5 @@
-/**
- * Owner microbenchmark for per-delta idle-watchdog work (not a Gateway load test).
- * Run the same script in each revision, interleaving at least five short arms:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/stream-idle-watchdog.ts --mode timing
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/stream-idle-watchdog.ts --mode allocation
- * --owner accepts an equivalent owner module for comparisons without a build.
- * --accept-before-iterate measures the request-to-iterator handoff; for example,
- * --turns 8192 --deltas 1 --concurrency 65 --accept-before-iterate. Use --mode
- * counts separately to count timer creation.
- * --watchdog-sessions 4096 includes request admission/release across resident
- * session watchdogs. Per-turn timings include concurrent scheduling; this mode
- * measures hand-off correctness cost, with unchanged timer counts as its budget.
- * Synthetic concurrent streams notify real provider activity and alternate text
- * and tool-call fragments; all events must preserve identity and order. Timing
- * excludes allocation profiling. Acceptance: fewer allocations/CPU per event,
- * unchanged event checksum; this does not establish whole-Gateway latency.
- */
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,6 +10,7 @@ import type { AssistantMessage, AssistantMessageEvent, Model } from "@openclaw/l
 import type { streamWithIdleTimeout } from "../../src/agents/embedded-agent-runner/run/llm-idle-timeout.js";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
 import { createSessionControllerWatchdog } from "../../src/sessions/session-controller.watchdog.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -151,12 +135,7 @@ await run(Math.min(turns, 8));
 globalThis.gc?.();
 const inspector = values.mode === "allocation" ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const originalSetTimeout = globalThis.setTimeout;
 let timerCreations = 0;
@@ -188,9 +167,7 @@ samples.sort((a, b) => a - b);
 let sampledBytes: number | undefined;
 if (inspector) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  sampledBytes = sum(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 console.log(

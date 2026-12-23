@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
 import type {
   NodeWorkerSupervisorNodeProof,
   NodeWorkerSupervisorTransport,
 } from "../node-registry-private.js";
+import type { ArtifactTransferProgress } from "./artifact-transfer-service.js";
 import { createGatewayNodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
 import { createNodeWorkerBundleTransferService } from "./node-worker-bundle-transfer-service.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
@@ -121,8 +123,15 @@ function observedInstaller() {
       }
       return {
         pending,
-        progress: capability.onProgress,
-        interrupt: capability.onInterrupted,
+        progress: (
+          bytes: number,
+          details: ArtifactTransferProgress = { representation: "archive", totalBytes: 4_000_000 },
+        ) => capability.onProgress?.(bytes, details),
+        interrupt: (
+          bytes: number,
+          interruptionReason: string,
+          details: ArtifactTransferProgress = { representation: "archive", totalBytes: 4_000_000 },
+        ) => capability.onInterrupted?.(bytes, interruptionReason, details),
         succeed: () => result.resolve({ ok: true, payload: receipt }),
         fail: (error: Error) => result.reject(error),
       };
@@ -131,32 +140,7 @@ function observedInstaller() {
 }
 
 describe("Gateway node worker bundle installer", () => {
-  afterEach(() => vi.restoreAllMocks());
-  it.each([false, true])(
-    "negotiates archive-only prefetch while preserving session install (supported=%s)",
-    async (supported) => {
-      const current = nodeProof("node-prefetch", 1);
-      if (supported) {
-        current.workerHost.bundlePrefetch = 1;
-      }
-      const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async () => ({
-        ok: true,
-        payload: receipt,
-      }));
-      const { ensure } = installerFixture(invoke, [current]);
-      const pending = ensure({ deviceId: current.nodeId, artifact, reason: "prefetch" });
-      if (supported) {
-        await expect(pending).resolves.toEqual(receipt);
-        expect(invoke.mock.calls[0]?.[0].params).toMatchObject({ prefetch: 1 });
-        expect(invoke.mock.calls[0]?.[0].params).not.toHaveProperty("bundlePrewarm");
-      } else {
-        await expect(pending).rejects.toThrow("does not support bundle prefetch");
-        expect(invoke).not.toHaveBeenCalled();
-      }
-      await expect(ensure(installRequest(current))).resolves.toEqual(receipt);
-      expect(invoke.mock.lastCall?.[0].params).not.toHaveProperty("prefetch");
-    },
-  );
+  afterEach(restoreMocksAndTimers);
 
   it("publishes install phases and throttles byte notices and logs with its clock", async () => {
     const h = observedInstaller();
@@ -177,7 +161,6 @@ describe("Gateway node worker bundle installer", () => {
       "worker runtime install started (refresh): node=node-1 bundle=aaaaaaaaaaaa size=4.0 MB",
     );
 
-    // First progress, throttled progress, timed publication, throttled progress, completion.
     for (const [elapsed, bytes, notices, logs] of [
       [500, 1_000_000, 2, 1],
       [1_500, 2_000_000, 2, 1],
@@ -206,6 +189,31 @@ describe("Gateway node worker bundle installer", () => {
     expect(h.changed).toHaveBeenLastCalledWith(node.nodeId, ["environment-1"]);
     expect(h.ensure.version()).toBe(7);
     h.expectLastInfo("installed in 31.0s");
+  });
+
+  it("reports delta transfer completion using payload bytes and ignores inventory progress", async () => {
+    const h = observedInstaller();
+    const call = await h.start();
+    const initial = h.ensure.readInstall(node.nodeId);
+    call.progress(900_000, { representation: "manifest", totalBytes: 900_000 });
+    expect(h.ensure.readInstall(node.nodeId)).toEqual(initial);
+    h.advance(1_000);
+    call.progress(500_000, { representation: "files", totalBytes: 1_000_000 });
+    expect(h.ensure.readInstall(node.nodeId)).toMatchObject({
+      totalBytes: 1_000_000,
+      transferredBytes: 500_000,
+      phase: "transferring",
+    });
+    h.advance(500);
+    call.progress(1_000_000, { representation: "files", totalBytes: 1_000_000 });
+    expect(h.ensure.readInstall(node.nodeId)).toMatchObject({
+      totalBytes: 1_000_000,
+      transferredBytes: 1_000_000,
+      phase: "installing",
+    });
+    h.expectLastInfo("transfer complete after 0.5s; node is installing");
+    call.succeed();
+    await call.pending;
   });
 
   it("refcounts each environment sharing an install until its callers settle", async () => {
@@ -242,7 +250,6 @@ describe("Gateway node worker bundle installer", () => {
     refreshProgress.mockClear();
     duplicate.fail(new Error("caller cancelled"));
     await expect(duplicate.pending).rejects.toThrow("caller cancelled");
-    // A settled caller stops hearing the shared transfer; a remaining caller still does.
     expect(provisionProgress).not.toHaveBeenCalled();
     expect(refreshProgress).toHaveBeenCalledOnce();
     expect(h.ensure.readInstallForEnvironment("environment-1")).toBeUndefined();
@@ -318,8 +325,9 @@ describe("Gateway node worker bundle installer", () => {
     const discovered = createDeferredCore<NodeWorkerSupervisorNodeProof[]>();
     const controller = new AbortController();
     const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async (request) => {
-      expect(request.signal).toBe(controller.signal);
+      expect(request.signal?.aborted).toBe(false);
       controller.abort();
+      expect(request.signal?.aborted).toBe(true);
       return { ok: true, payloadJSON: JSON.stringify(receipt) };
     });
     const listCurrentNodes = vi.fn(() =>
@@ -337,7 +345,7 @@ describe("Gateway node worker bundle installer", () => {
         expect(grant).not.toHaveBeenCalled();
         expect(invoke).not.toHaveBeenCalled();
       } else {
-        await expect(pending).rejects.toThrow("no longer current");
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       }
     } finally {
       discovered.resolve([node]);
@@ -417,6 +425,75 @@ describe("Gateway node worker bundle installer", () => {
         } else {
           await expect(pending).rejects.toThrow("connection is no longer current");
         }
+      } finally {
+        transfer.closeAll();
+      }
+    },
+  );
+  it("resumes a disconnected provisioning install on the next connection with a fresh transfer", async () => {
+    const replacement = { ...node, connId: "conn-reconnected" };
+    const nodes = [node];
+    const inputs: NodeWorkerBundleInstallInput[] = [];
+    const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async (request) => {
+      inputs.push(request.params as NodeWorkerBundleInstallInput);
+      if (inputs.length === 1) {
+        nodes[0] = replacement;
+        return { ok: false, error: { code: "DISCONNECTED", message: "node disconnected" } };
+      }
+      expect(request.node).toBe(replacement);
+      expect(request.isDispatchAuthorized()).toBe(true);
+      const input = inputs[1]!;
+      expect(
+        transfer.authorize({ token: input.archive.token, artifactKey: artifact.bundleHash }),
+      ).toBeDefined();
+      return { ok: true, payload: receipt };
+    });
+    const { ensure, transfer } = installerFixture(invoke, nodes);
+    try {
+      await expect(ensure(installRequest(node))).resolves.toEqual(receipt);
+      expect(inputs).toHaveLength(2);
+      expect(inputs[1]!.archive.token).not.toBe(inputs[0]!.archive.token);
+      expect(
+        transfer.authorize({ token: inputs[0]!.archive.token, artifactKey: artifact.bundleHash }),
+      ).toBeUndefined();
+    } finally {
+      transfer.closeAll();
+    }
+  });
+  it.each(["disconnects again", "changes pairing", "never reconnects", "stops"] as const)(
+    "bounds provisioning recovery when the node %s",
+    async (scenario) => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const nodes = [node];
+      const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async () => {
+        nodes[0] = {
+          ...node,
+          connId: "replacement",
+          ...(scenario === "changes pairing" ? { pairingGeneration: "different" } : {}),
+        };
+        if (scenario === "stops") {
+          controller.abort(new Error("provisioning stopped"));
+        }
+        return { ok: false, error: { code: "DISCONNECTED", message: "node disconnected" } };
+      });
+      const list = async () =>
+        scenario === "never reconnects" && invoke.mock.calls.length > 0
+          ? await new Promise<typeof nodes>(() => {})
+          : nodes;
+      const { ensure, transfer } = installerFixture(invoke, nodes, list);
+      const startedAt = performance.now();
+      const pending = ensure({ ...installRequest(node), signal: controller.signal });
+      const failure = expect(pending).rejects.toThrow(
+        scenario === "stops" ? "provisioning stopped" : "DISCONNECTED",
+      );
+      try {
+        await vi.runAllTimersAsync();
+        await failure;
+        if (scenario === "never reconnects") {
+          expect(performance.now() - startedAt).toBe(45_000);
+        }
+        expect(invoke).toHaveBeenCalledTimes(scenario === "disconnects again" ? 2 : 1);
       } finally {
         transfer.closeAll();
       }

@@ -1,8 +1,8 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
+import { resolveSystemAccountHomeDir } from "../config/paths.js";
 import { safeRealpathSync } from "../infra/boundary-path.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { shortenHomePath } from "../utils.js";
@@ -145,7 +145,6 @@ function resolveLinuxStateMount(stateDir: string): LinuxSdBackedStateDir | null 
     : null;
 }
 
-/** Detects Linux state directories mounted from SD/eMMC-style block devices. */
 export function detectLinuxSdBackedStateDir(stateDir: string): LinuxSdBackedStateDir | null {
   if (process.platform !== "linux") {
     return null;
@@ -190,10 +189,8 @@ export function formatLinuxSdBackedStateDirWarning(
 
 type LinuxVolatileStateDir = Omit<LinuxSdBackedStateDir, "source">;
 
-/** Filesystems whose state disappears on reboot. Docker overlayfs is intentionally excluded. */
 const VOLATILE_FS_TYPES = new Set(["tmpfs", "ramfs"]);
 
-/** Detects Linux state directories mounted on filesystems that do not survive a reboot. */
 export function detectLinuxVolatileStateDir(stateDir: string): LinuxVolatileStateDir | null {
   if (process.platform !== "linux") {
     return null;
@@ -230,7 +227,6 @@ function detectCloudSyncedStateDir<Storage extends string>(
   if (roots.length === 0) {
     return null;
   }
-  // Resolve missing leaves through existing ancestors: a junction may lead out of a sync root.
   const resolvedStatePath =
     resolvePathThroughExistingAncestor(stateDir, path) ?? path.resolve(stateDir);
   const comparisonPath = caseInsensitive ? resolvedStatePath.toLowerCase() : resolvedStatePath;
@@ -240,31 +236,31 @@ function detectCloudSyncedStateDir<Storage extends string>(
   return match ? { path: resolvedStatePath, storage: match.storage } : null;
 }
 
-/** Detects macOS state directories under iCloud Drive or CloudStorage providers. */
-export function detectMacCloudSyncedStateDir(stateDir: string): {
+export function detectMacCloudSyncedStateDir(
+  stateDir: string,
+  accountHome: string | undefined = process.platform === "darwin"
+    ? resolveSystemAccountHomeDir()
+    : undefined,
+): {
   path: string;
   storage: "iCloud Drive" | "CloudStorage provider";
 } | null {
-  if (process.platform !== "darwin") {
+  if (!accountHome) {
     return null;
   }
 
-  // Cloud-sync roots should always be anchored to the OS account home on macOS.
-  // OPENCLAW_HOME can relocate app data defaults, but iCloud/CloudStorage remain under the OS home.
-  const homedir = os.homedir();
   return detectCloudSyncedStateDir(stateDir, [
     {
       storage: "iCloud Drive" as const,
-      root: path.join(homedir, "Library", "Mobile Documents", "com~apple~CloudDocs"),
+      root: path.join(accountHome, "Library", "Mobile Documents", "com~apple~CloudDocs"),
     },
     {
       storage: "CloudStorage provider" as const,
-      root: path.join(homedir, "Library", "CloudStorage"),
+      root: path.join(accountHome, "Library", "CloudStorage"),
     },
   ]);
 }
 
-/** Detects Windows state directories under OneDrive sync roots. */
 export function detectWindowsCloudSyncedStateDir(
   stateDir: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -277,9 +273,6 @@ export function detectWindowsCloudSyncedStateDir(
     return null;
   }
 
-  // The OneDrive sync client maintains these variables, so they are the
-  // canonical sync-root source; path-shape heuristics would misfire on
-  // ordinary local folders that merely contain "OneDrive" in a segment.
   const roots: { storage: "OneDrive" | "OneDrive for Business"; root: string }[] = [];
   const addRoot = (storage: "OneDrive" | "OneDrive for Business", root: string | undefined) => {
     if (root && root.trim() !== "") {
@@ -292,6 +285,14 @@ export function detectWindowsCloudSyncedStateDir(
   return detectCloudSyncedStateDir(stateDir, roots, true);
 }
 
+export function isProbablyCloudSyncedPath(targetPath: string, env: NodeJS.ProcessEnv): boolean {
+  return (
+    /icloud|dropbox|google ?drive|onedrive/i.test(targetPath) ||
+    detectMacCloudSyncedStateDir(targetPath) !== null ||
+    detectWindowsCloudSyncedStateDir(targetPath, env) !== null
+  );
+}
+
 type WindowsCloudSyncedStateDir = NonNullable<ReturnType<typeof detectWindowsCloudSyncedStateDir>>;
 
 export function formatWindowsCloudSyncedStateDirWarning(
@@ -302,9 +303,6 @@ export function formatWindowsCloudSyncedStateDirWarning(
     `- State directory is under Windows cloud-synced storage (${displayStateDir}; ${windowsCloudSyncedStateDir.storage}).`,
     "- This can cause slow I/O, sync/lock races, and Files On-Demand dehydration for sessions and credentials.",
     "- Prefer a local non-synced state dir (for example: %USERPROFILE%\\.openclaw).",
-    // No one-shot `OPENCLAW_STATE_DIR=... openclaw doctor` hint here: that
-    // retargets only the doctor process, while the managed Gateway keeps
-    // using the synced directory, so it reads as a fix but is not one.
     "- To relocate: stop the Gateway, move the whole state directory, set",
     "  OPENCLAW_STATE_DIR to the new path for the Gateway service (not just",
     "  one shell), then restart it and re-run doctor to verify.",

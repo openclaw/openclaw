@@ -10,7 +10,7 @@
         },
         {
           "group": "Langkah pertama",
-          "pages": ["id/start/getting-started", "id/start/wizard"]
+          "pages": ["id/start/getting-started", "id/start/onboarding"]
         }
       ]
     }

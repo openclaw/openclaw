@@ -79,7 +79,6 @@ vi.mock("../send-reactions.js", () => ({
   removeReactionSignal: vi.fn(async () => ({ ok: true })),
 }));
 
-// Reload the same runtime graph for the process-restart case; retain the durable queue.
 async function loadRuntime() {
   const [channel, handler, harness, ingress, plugins, replies] = await Promise.all([
     import("../channel.js"),
@@ -380,7 +379,6 @@ describe("Signal durable ingress and final delivery", () => {
       vi.setSystemTime(time);
       const { tasks } = await createIntegratedMonitor();
       await monitor?.waitForIdle();
-      await vi.advanceTimersByTimeAsync(10);
       expect(getReplyFromConfigMock).toHaveBeenCalledTimes(dispatches);
       expect(tasks).toHaveLength(0);
       await stop();

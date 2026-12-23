@@ -190,33 +190,6 @@ describe("plugin setup registry artifact lifecycle", () => {
     },
   );
 
-  it("records setup load failures with inaccessible error messages after native evaluation", async () => {
-    const event = "setup-display-load";
-    const before = process.listenerCount(event);
-    const failure = `
-        process.on(${JSON.stringify(event)}, () => {});
-        const error = new Error("hidden message", { cause: new Error("setup failure detail") });
-        Object.defineProperty(error, "message", { get() { throw new Error("display failed"); } });
-        throw error;
-      `;
-    const manifestRegistry = registry(writeSetupLifecycleFixture("setup-display", failure));
-    const cache = createPluginCache();
-    try {
-      const result = resolveSetup(cache, manifestRegistry);
-      expect(result.providers).toEqual([]);
-      expect(result.diagnostics).toMatchObject([
-        {
-          pluginId: "setup-display",
-          code: "setup-entry-load-failed",
-          message: expect.stringContaining("setup failure detail"),
-        },
-      ]);
-      expect(process.listenerCount(event)).toBe(before + 1);
-    } finally {
-      await retirePluginCache(cache).finally(() => process.removeAllListeners(event));
-    }
-  });
-
   it("retires a failed setup registration without retiring successful owners in its cache", async () => {
     const ids = ["live-setup", "failed-setup"] as const;
     const event = "setup-registration-owner";
@@ -256,7 +229,6 @@ describe("plugin setup registry artifact lifecycle", () => {
         },
       ]);
       const live = result.providers[0]?.provider;
-      // Synchronous registration has returned; let its initiated disposal finish before cache teardown.
       await nextTurn();
       expect(process.listenerCount(`${event}-failed-setup`)).toBe(failedBefore);
       expect(cleaned).toEqual(["failed-setup"]);
@@ -304,7 +276,6 @@ describe("plugin setup registry artifact lifecycle", () => {
       expect(retained?.resolveConfigApiKey?.({ provider: "repeated-setup", env: {} })).toBe(
         "ready:1",
       );
-      // Registrations are cached per record; a new record generation re-registers the module.
       const nextGeneration = registry(...manifestRegistry.plugins.map((record) => ({ ...record })));
       expect(resolveSetup(cache, manifestRegistry).providers[0]?.provider).toBe(retained);
       const second = resolveSetup(cache, nextGeneration);

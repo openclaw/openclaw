@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
@@ -19,9 +20,13 @@ export const sandboxExecSpec = (command: string) => ({
 });
 
 export type CapturedEnvironment = Pick<ExecuteNodeHostCommandParams, "env" | "requestedEnv">;
+type CapturedGatewayEnvironment = Pick<
+  ProcessGatewayAllowlistParams,
+  "env" | "requestedEnv" | "shellPathBaseline"
+>;
 export type CapturedNodeEnvironment = CapturedEnvironment & { workdir?: string };
 type Captures = {
-  gatewayParams: CapturedEnvironment[];
+  gatewayParams: CapturedGatewayEnvironment[];
   nodeHostParams: CapturedNodeEnvironment[];
   spawnInputs: Array<{ env?: Record<string, string> }>;
 };
@@ -31,7 +36,7 @@ const copyEnvironment = ({ env, requestedEnv }: CapturedEnvironment) => ({
 });
 
 export const shellEnvironmentMock = () => ({
-  getShellEnvAppliedKeys: vi.fn(() => []),
+  isShellEnvAppliedKey: vi.fn(() => false),
   getShellPathFromLoginShell: vi.fn(() => null),
   resolveShellEnvFallbackTimeoutMs: vi.fn(() => 0),
   shouldDeferShellEnvFallback: vi.fn(() => false),
@@ -39,8 +44,11 @@ export const shellEnvironmentMock = () => ({
 });
 
 export const gatewayEnvironmentMock = (captures: Captures) => ({
-  processGatewayAllowlist: vi.fn(async (params: CapturedEnvironment) => {
-    captures.gatewayParams.push(copyEnvironment(params));
+  processGatewayAllowlist: vi.fn(async (params: CapturedGatewayEnvironment) => {
+    captures.gatewayParams.push({
+      ...copyEnvironment(params),
+      shellPathBaseline: params.shellPathBaseline,
+    });
     return {};
   }),
 });

@@ -103,7 +103,7 @@ export function createWorkerSessionToolSourceRunner(params: {
             operation.request.toolName,
           )
         ) {
-          throw new Error("Worker tool authority changed");
+          throw new Error("Worker turn ended or lacks this tool. Start a new turn.");
         }
       },
     );
@@ -192,7 +192,6 @@ export function createWorkerSessionToolSourceRunner(params: {
                 result = await runWithToolExecutionValidation(
                   request.request.toolCallId,
                   (args) => {
-                    // Bound adapters validate and narrow rewrites at their protocol owner.
                     if (typeof request.tool !== "function" && !Value.Check(tool.parameters, args)) {
                       throw new Error(`Invalid ${request.toolName} arguments`);
                     }

@@ -40,6 +40,15 @@ const checkPlan = planResult.accepts;
 const rejectPlan = planResult.rejects;
 
 describe("Templates Gateway contract", () => {
+  it("accepts only the original request and its admitted agent for Add status", () => {
+    const status = validation(p.validateTemplatesAddStatusParams);
+    status.accepts({ requestId: "add-request", agentId: "demo-2" });
+    status.rejects(
+      { requestId: "add-request" },
+      { agentId: "demo-2" },
+      { requestId: "add-request", agentId: "demo-2", recoveryScope: "caller-supplied" },
+    );
+  });
   it("bounds browser archive sources to Add only", () => {
     const source = { kind: "upload", archiveBase64: "A".repeat(1398104) };
     addPlan.accepts({ source });
@@ -56,6 +65,20 @@ describe("Templates Gateway contract", () => {
     addApply.rejects({ source: { ...source, archive: "untrusted.tgz" } });
     detail.rejects(source);
     updateApply.rejects({ agentId: "demo", source, planIntegrity: "sha256:reviewed" });
+  });
+
+  it("admits optional category entries as catalog entries, not arbitrary registry records", () => {
+    search.accepts({ overview: true, includeCategoryEntries: true });
+    search.rejects({ overview: true, includeCategoryEntries: "true" });
+    const result = (additionalEntries: unknown[]) => ({
+      entries: [],
+      overview: {
+        featured: [],
+        sections: [{ category: "research", entries: [], additionalEntries }],
+      },
+    });
+    searchResult.accepts(result([]), result([catalogEntry]));
+    searchResult.rejects(result([{ name: coordinate.packageName }]));
   });
 
   it("allows the public catalog and exact publisher Add coordinates", () => {
@@ -131,7 +154,6 @@ describe("Templates Gateway contract", () => {
       source: { packageName: "@alice/demo", version: "1.0.0" },
       planIntegrity: "sha256:reviewed-plan",
     });
-    // Chat-based Add names the agent it wants and carries no reviewed plan.
     const chat = { mode: "chat", source: coordinate, agentId: "demo" };
     addApply.accepts(chat, { ...chat, acknowledgeClawHubRisk: true }, { ...chat, resume: true });
     addApply.rejects(

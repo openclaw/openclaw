@@ -1,17 +1,23 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
-import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { openclawIdSubjectRolePolicy } from "./openclaw-id/tunnel-principal.js";
-import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
-import { sourceRolePolicy } from "./operator-role-source-policy.js";
+import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
   decodeQueuedOperatorRecoverySource,
   normalizeGatewayOperatorRecoverySnapshot,
@@ -19,10 +25,60 @@ import {
   type OperatorRunRecoverySnapshot,
   type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
-import { resolveGatewayUiAdminSource } from "./operator-scopes.js";
+import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
-/** An unrecoverable source still runs in memory under its retained live authority. */
+export function captureChatRunRecoveryStart(params: {
+  runId: string;
+  sessionKey: string;
+  entry: SessionEntry | undefined;
+  authority: AdmittedRunOperatorAuthority | undefined;
+  originatingChannel: string | undefined;
+  memoryImport?: unknown;
+}) {
+  if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
+    return undefined;
+  }
+  const memoryImport = isMemoryScribeSelection(params.memoryImport)
+    ? params.memoryImport
+    : undefined;
+  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
+  if (
+    !memoryImport &&
+    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
+      restartResumeSkipReason(params.sessionKey, params.entry, false))
+  ) {
+    return undefined;
+  }
+  const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
+  return admittedSource?.kind === "gateway"
+    ? {
+        resumeAfterRestart: createRestartResumeMarker({
+          sourceRunId: params.runId,
+          admittedSource,
+          ...(memoryImport && { memoryImport }),
+        }),
+      }
+    : undefined;
+}
+
+/** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
+export function isScheduledOnlyOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): boolean {
+  const grant = authority?.openclawIdPrincipal?.authority;
+  return authority?.originStartGrant === "operator.cron" && grant !== undefined && "v" in grant;
+}
+
+/** Captures a source that will be saved and later restored outside scheduled admission. */
+export function captureOrdinaryOperatorRecoverySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  return isScheduledOnlyOperatorAuthority(authority)
+    ? { kind: "unavailable", reason: "no-source" }
+    : captureQueuedOperatorRecoverySource(authority);
+}
+
 export function captureQueuedOperatorRecoverySource(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): QueuedOperatorRecoverySource | undefined {
@@ -30,10 +86,28 @@ export function captureQueuedOperatorRecoverySource(
     return undefined;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  authority.assertCurrent();
   let captured: QueuedOperatorRecoverySource;
-  if (authority.recoverySnapshot) {
-    const snapshot = authority.recoverySnapshot;
+  const snapshot = authority.recoverySnapshot;
+  if (authority.participationCeiling && !snapshot) {
+    return { kind: "unavailable", reason: "decode-failed" };
+  }
+  if (authority.channelOwner) {
+    const { channelId, accountId, senderId } = authority.channelOwner;
+    captured = { kind: "channel-owner", sender: { channelId, accountId, senderId } };
+  } else if (authority.localOwner) {
+    const modelPolicy = captureOperatorModelPolicySnapshot(authority.modelPolicy);
+    if (authority.modelPolicy && !modelPolicy) {
+      return { kind: "unavailable", reason: "model-policy" };
+    }
+    captured = {
+      kind: "local-owner",
+      snapshot: {
+        profileId: GATEWAY_OWNER_PROFILE_ID,
+        scopes: [...authority.scopes],
+        ...(modelPolicy ? { modelPolicy } : {}),
+      },
+    };
+  } else if (snapshot) {
     captured = {
       kind: "gateway",
       snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
@@ -62,35 +136,85 @@ export function captureQueuedOperatorRecoverySource(
   try {
     return decodeQueuedOperatorRecoverySource(captured);
   } catch {
-    // Recovery limits must not reject work under its current live authority.
     return { kind: "unavailable", reason: "decode-failed" };
   }
 }
 
-/** Capture only handshake-attested input; internal callers cannot manufacture a durable source. */
-export function captureGatewayOperatorRecoverySnapshot(params: {
+export async function captureGatewayOperatorRecoverySnapshot(params: {
   client: GatewayClient;
   authority: Pick<
     AdmittedRunOperatorAuthority,
-    "profileId" | "scopes" | "gatewayAccessGrant" | "assertCurrent" | "openclawIdPrincipal"
+    "profileId" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
   >;
   modelPolicy: PreparedOperatorModelPolicy | undefined;
   identity: Awaited<ReturnType<typeof prepareUserProfileIdentity>>;
   config: OpenClawConfig;
-}):
-  | { snapshot: OperatorRunRecoverySnapshot; unavailableReason?: undefined }
-  | { snapshot?: undefined; unavailableReason: OperatorRecoveryUnavailableReason } {
+}): Promise<
+  {
+    device?: AdmittedRunOperatorAuthority["device"];
+    authPolicy?: AdmittedRunOperatorAuthority["authPolicy"];
+    sharedGeneration?: string;
+  } & (
+    | { snapshot: OperatorRunRecoverySnapshot; unavailableReason?: undefined }
+    | { snapshot?: undefined; unavailableReason: OperatorRecoveryUnavailableReason }
+  )
+> {
   const { client, authority, identity } = params;
+  const ocid = authority.openclawIdPrincipal?.authority !== undefined;
+  const sourcePolicy =
+    client.authPolicy ??
+    (ocid
+      ? captureGatewayAuthPolicy(params.config, { role: "operator", authMethod: "trusted-proxy" })
+      : undefined);
+  const authPolicy = sourcePolicy && {
+    role: sourcePolicy.role,
+    authMethod: sourcePolicy.authMethod,
+    authModeOverride: sourcePolicy.authModeOverride,
+    verifiedIdentity: sourcePolicy.verifiedIdentity,
+    delegation: sourcePolicy.delegation,
+    grantGeneration: sourcePolicy.grantGeneration,
+    fallbackCredentialGeneration:
+      sourcePolicy.authMethod === "password"
+        ? resolveGatewayAuthPolicyGrant(params.config, sourcePolicy).fallbackCredentialGeneration
+        : undefined,
+  };
+  const sharedGeneration =
+    !client.internal?.remoteIngressPrincipal && client.usesSharedGatewayAuth
+      ? client.sharedGatewaySessionGeneration
+      : undefined;
+  const sourceDevice = client.connect.device;
+  const tokenDevice = client.internal?.operatorDeviceTokenIdentity;
+  let device: AdmittedRunOperatorAuthority["device"];
+  if (sourceDevice && tokenDevice) {
+    device = tokenDevice;
+  }
+  const tokenlessIdentity =
+    !ocid &&
+    tokenDevice == null &&
+    (sourcePolicy?.authMethod === "trusted-proxy" || sourcePolicy?.authMethod === "tailscale");
+  if (sourceDevice && tokenlessIdentity) {
+    try {
+      const paired = await loadPairedDevicePairingStoreRecordReadOnly(sourceDevice.id);
+      if (paired) {
+        device = { deviceId: sourceDevice.id, key: sha256Hex(paired.publicKey) };
+      }
+    } catch {
+      return { authPolicy, sharedGeneration, unavailableReason: "device-no-token" };
+    }
+  }
   const remote = client.internal?.remoteIngressPrincipal;
   if (remote) {
     if (!remote.recoverySource) {
-      return { unavailableReason: "remote-ingress-no-source" };
+      return {
+        device,
+        authPolicy,
+        sharedGeneration,
+        unavailableReason: "remote-ingress-no-source",
+      };
     }
-    remote.assertCurrent();
-    authority.assertCurrent();
     const modelPolicy = captureOperatorModelPolicySnapshot(params.modelPolicy);
     if (params.modelPolicy && !modelPolicy) {
-      return { unavailableReason: "model-policy" };
+      return { device, authPolicy, sharedGeneration, unavailableReason: "model-policy" };
     }
     const profile = identity.readCurrentProfile();
     const snapshot = normalizeGatewayOperatorRecoverySnapshot({
@@ -99,16 +223,6 @@ export function captureGatewayOperatorRecoverySnapshot(params: {
       scopes: [...authority.scopes],
       assignedRole: profile.assignedRole,
       githubLogin: profile.githubLogin ?? null,
-      rolePolicy: sourceRolePolicy(
-        openclawIdSubjectRolePolicy(authority.openclawIdPrincipal, () =>
-          resolveOperatorRolePolicyForAssignment(
-            profile.profileId,
-            profile.assignedRole,
-            params.config,
-            profile.githubLogin ?? null,
-          ),
-        ),
-      ),
       modelPolicy,
       grant: authority.gatewayAccessGrant,
       aliasBindingIds: identity.emailBindingIds,
@@ -117,37 +231,28 @@ export function captureGatewayOperatorRecoverySnapshot(params: {
       controlUiAdmin: false,
       localOperator: false,
     });
-    return snapshot ? { snapshot } : { unavailableReason: "decode-failed" };
+    return snapshot
+      ? { device, authPolicy, sharedGeneration, snapshot }
+      : { device, authPolicy, sharedGeneration, unavailableReason: "decode-failed" };
   }
-  const ocid = authority.openclawIdPrincipal?.authority !== undefined;
-  const authPolicy =
-    client.authPolicy ??
-    (ocid
-      ? captureGatewayAuthPolicy(params.config, { role: "operator", authMethod: "trusted-proxy" })
-      : undefined);
   if (!ocid && (!client.internal?.authenticatedOperator || client.internal.syntheticClient)) {
-    return { unavailableReason: "unauthenticated" };
+    return { device, authPolicy, sharedGeneration, unavailableReason: "unauthenticated" };
   }
   if (!authPolicy?.authMethod) {
-    return { unavailableReason: "no-auth-method" };
+    return { device, authPolicy, sharedGeneration, unavailableReason: "no-auth-method" };
   }
   if (authority.gatewayAccessGrant === undefined) {
-    return { unavailableReason: "no-grant" };
+    return { device, authPolicy, sharedGeneration, unavailableReason: "no-grant" };
   }
-  authority.assertCurrent();
-  const device = client.internal?.operatorDeviceTokenIdentity ?? undefined;
-  if (client.connect.device && client.internal?.operatorDeviceTokenIdentity === undefined) {
-    return { unavailableReason: "device-no-token" };
+  if (sourceDevice && tokenDevice === undefined && !tokenlessIdentity) {
+    return { device, authPolicy, sharedGeneration, unavailableReason: "device-no-token" };
   }
-  const sharedGeneration = client.usesSharedGatewayAuth
-    ? client.sharedGatewaySessionGeneration
-    : undefined;
   if (client.usesSharedGatewayAuth && sharedGeneration === undefined) {
-    return { unavailableReason: "shared-auth-no-generation" };
+    return { device, authPolicy, sharedGeneration, unavailableReason: "shared-auth-no-generation" };
   }
   const modelPolicy = captureOperatorModelPolicySnapshot(params.modelPolicy);
   if (params.modelPolicy && !modelPolicy) {
-    return { unavailableReason: "model-policy" };
+    return { device, authPolicy, sharedGeneration, unavailableReason: "model-policy" };
   }
   const profile = identity.readCurrentProfile();
   const source = {
@@ -156,28 +261,23 @@ export function captureGatewayOperatorRecoverySnapshot(params: {
     scopes: [...authority.scopes],
     assignedRole: profile.assignedRole,
     githubLogin: profile.githubLogin ?? null,
-    rolePolicy: sourceRolePolicy(
-      openclawIdSubjectRolePolicy(authority.openclawIdPrincipal, () =>
-        resolveOperatorRolePolicyForAssignment(
-          profile.profileId,
-          profile.assignedRole,
-          params.config,
-          profile.githubLogin ?? null,
-        ),
-      ),
-    ),
     modelPolicy,
     grant: authority.gatewayAccessGrant,
     aliasBindingIds: identity.emailBindingIds,
-    // Accepted work follows its grant, not unrelated handshake policy changes.
-    authPolicy: { ...authPolicy, generation: "" },
     sharedGeneration,
-    device,
-    automationAdmin: resolveGatewayUiAdminSource(client) !== undefined,
+    device: tokenDevice ?? (tokenlessIdentity ? device : undefined),
+    authPolicy: {
+      ...sourcePolicy,
+      generation: "",
+      fallbackCredentialGeneration: authPolicy.fallbackCredentialGeneration,
+    },
+    automationAdmin: isGatewayUiAdmin(client),
     controlUiAdmin: client.internal?.controlUiAdmin === true,
     localOperator: client.internal?.isLocalClient === true,
     sourceIngress: isBrowserOperatorUiClient(client.connect.client) ? "control-ui" : "internal",
   };
   const snapshot = normalizeGatewayOperatorRecoverySnapshot(source);
-  return snapshot ? { snapshot } : { unavailableReason: "decode-failed" };
+  return snapshot
+    ? { device, authPolicy, sharedGeneration, snapshot }
+    : { device, authPolicy, sharedGeneration, unavailableReason: "decode-failed" };
 }

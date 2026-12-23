@@ -1,11 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/github-managed-profile-write.ts --baseline-checkout=/path/to/base --operation=refresh
- * Use --operation=install for inactive generation preparation; --allocations samples allocation separately.
- * Compiled proof accepts --baseline-module and --candidate-module from live createVitestWorkerRun owners.
- * Acceptance: zero main-thread synchronous fs calls through the public install/refresh owner.
- * Two A/A controls and five interleaved pairs, cold and warm separately. No network or real credentials.
- * Worker relocation may increase total CPU and latency; report those costs alongside main-thread work.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -89,7 +81,6 @@ const count = (target: object, key: string, label = key) => {
 };
 const order = [true, true, ...Array.from({ length: 5 }, () => [true, false]).flat()];
 try {
-  // Imports and fixture preparation are outside the owner measurement.
   for (const write of writes) {
     await write();
   }

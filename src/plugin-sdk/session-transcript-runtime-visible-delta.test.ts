@@ -220,7 +220,6 @@ describe("session transcript visible cursor SDK", () => {
           : readSessionTranscriptVisibleMessageDelta({ ...scope, cursor, maxMessages: 10 });
       const first = await offThread(() => read());
       assert(first.kind === "page", "expected a populated delta");
-      // Serialize fixture setup with background writers; the peer still bypasses publication.
       await agentWriteAdmission.runOpenClawAgentWriteAdmission(
         toDatabaseOptions(resolveSqliteTranscriptReadScope(scope)),
         () => {
@@ -345,7 +344,6 @@ describe("session transcript visible cursor SDK", () => {
       targetId: root.messageId,
     });
     const databaseOptions = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
-    // Worker reads can outlast repair; test the settled cursor contract here.
     startSessionTranscriptIndexReconcile(databaseOptions);
     await waitForSessionTranscriptIndexReconcile(databaseOptions);
     await expectReset(read(second.cursor), "anchor_missing");

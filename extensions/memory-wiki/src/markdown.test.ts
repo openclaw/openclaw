@@ -37,6 +37,26 @@ it.each([
   expect(slugifyWikiSegment(input)).toBe(expected);
 });
 
+it.each(["\n", "\r\n"])("requires a complete closing frontmatter line with %j", (eol) => {
+  const header = ["---", "id: entity.example", "---draft: true", "title: Example"].join(eol);
+  expect(parseWikiMarkdown(header)).toEqual({
+    hasFrontmatter: false,
+    frontmatter: {},
+    body: header,
+  });
+  const frontmatter = { id: "entity.example", "---draft": true, title: "Example" };
+  expect(parseWikiMarkdown(header + eol + "---")).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "",
+  });
+  expect(parseWikiMarkdown([header, "---  ", "# Body"].join(eol))).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "# Body",
+  });
+});
+
 describe("human Notes blocks", () => {
   const start = "<!-- openclaw:human:start -->";
   const end = "<!-- openclaw:human:end -->";
@@ -94,6 +114,14 @@ describe("renderWikiMarkdown", () => {
     expect(page).toBe(canonical);
     expect(parseWikiMarkdown(page).frontmatter).toEqual(frontmatter);
   });
+  it.each([
+    ["\n", "    first_line()\n    second_line()\n"],
+    [" \t\r\n\r\n", "\tfirst_line()\r\n"],
+    ["", "first_line()\n"],
+  ])("preserves the first content line after leading blank lines %j", (prefix, content) => {
+    const page = renderWikiMarkdown({ frontmatter: { confidence: 0.5 }, body: prefix + content });
+    expect(parseWikiMarkdown(page).body).toBe("\n" + content);
+  });
   it("keeps block-scalar newlines when deleting a sibling", () => {
     const original = "---\nnotes: |+\n  body\n\n\nextra: drop me\n---\n\n# Alpha\n";
     const { extra: _extra, ...kept } = parseWikiMarkdown(original).frontmatter;
@@ -105,6 +133,16 @@ describe("renderWikiMarkdown", () => {
 });
 
 describe("toWikiPageSummary", () => {
+  it.each([
+    ["Release `Guide`\n=============\n", "Release `Guide`"],
+    ["First line\r\nsecond line\r\n===\r\n", "First line second line"],
+    ["Subtitle\n--------\n\n  # Real title ##\n", "Real title"],
+    ["Subtitle\n--------\n", "test"],
+    ["---\ntitle: Explicit\n---\nBody title\n==========\n", "Explicit"],
+  ])("uses the first level-one Markdown heading as the fallback title for %j", (raw, title) => {
+    expect(scanWikiSummary(raw).title).toBe(title);
+  });
+
   it("reports and excludes sequence frontmatter roots from page scans", () => {
     const raw = "---\n- pageType: synthesis\n---\n\n# Invalid Root";
     const relativePath = "syntheses/invalid-root.md";
@@ -144,6 +182,16 @@ it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <ta
     }
   },
 );
+
+it("keeps external Markdown links and images out of vault targets", () => {
+  const markdown = [
+    "![Logo](//cdn.example.org/logo.svg)",
+    "[Repository](git+ssh://example.org/team/repo)",
+    "[Call](matrix.to-v2:room)",
+    "[Local note](./team+notes.md#agenda)",
+  ].join("\n\n");
+  expect(extractWikiLinks(markdown, "entities/guide.md")).toEqual(["entities/team+notes.md"]);
+});
 
 it("filters literal links while parsing CommonMark destinations", () => {
   const markdown = [

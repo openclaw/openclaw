@@ -12,7 +12,6 @@ export {
 } from "./application-context-fixtures.ts";
 
 type ContextCallback = (value: ApplicationContext, unsubscribe?: () => void) => void;
-/** Plain-DOM fixture for callers still crossing the application context bridge. */
 export function requestApplicationContext(
   host: Element,
   callback: ContextCallback,

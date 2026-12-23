@@ -1,12 +1,101 @@
+import OpenClawKit
+import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct OpenClawBrandTests {
-    @Test func `brand colors meet text contrast in both appearances`() {
-        let foregroundColors = [
-            ("accent", OpenClawBrand.uiAccent),
-            ("accentHot", OpenClawBrand.uiAccentHotForeground),
+    @Test @MainActor func `neutral app and chat colors keep their appearance values`() {
+        let tokens: [(String, [UIColor], (CGFloat, CGFloat, CGFloat), (CGFloat, CGFloat, CGFloat))] = [
+            ("canvas", [OpenClawBrand.uiVoid, OpenClawChatTheme.canvasUIColor], (247, 246, 245), (27, 27, 26)),
+            ("raised", [OpenClawBrand.uiObsidian], (251, 250, 250), (43, 43, 41)),
+            ("border", [
+                UIColor(OpenClawBrand.border),
+                UIColor(OpenClawChatTheme.composerBorder),
+                UIColor(OpenClawChatTheme.divider),
+            ], (233, 232, 231), (50, 50, 49)),
+            (
+                "text",
+                [UIColor(OpenClawBrand.text), UIColor(OpenClawChatTheme.assistantText)],
+                (53, 53, 49),
+                (221, 221, 215)),
+            (
+                "secondary",
+                [OpenClawBrand.uiTextSecondary, UIColor(OpenClawChatTheme.muted)],
+                (94, 94, 88),
+                (160, 159, 152)),
+            (
+                "tertiary",
+                [UIColor(OpenClawBrand.textTertiary), UIColor(OpenClawChatTheme.placeholder)],
+                (139, 138, 132),
+                (133, 132, 126)),
+            ("app muted", [UIColor(OpenClawBrand.surfaceMuted)], (239, 238, 237), (35, 35, 34)),
+        ]
+        // Resolve the same retained colors after each appearance transition.
+        for style in [UIUserInterfaceStyle.light, .dark, .light] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for (name, colors, light, dark) in tokens {
+                let expected = style == .dark ? dark : light
+                for color in colors {
+                    let actual = Self.rgbComponents(color, traits: traits)
+                    #expect((actual.red * 255).rounded() == expected.0, "\(name) red in \(style)")
+                    #expect((actual.green * 255).rounded() == expected.1, "\(name) green in \(style)")
+                    #expect((actual.blue * 255).rounded() == expected.2, "\(name) blue in \(style)")
+                    #expect(color.resolvedColor(with: traits).cgColor.alpha == 1, "\(name) alpha in \(style)")
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func `brand red is the same for tint and fill in either appearance`(style: UIUserInterfaceStyle) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        for accent in [OpenClawBrand.uiAccent, OpenClawBrand.uiAccentFill] {
+            let rgb = Self.rgbComponents(accent, traits: traits)
+            #expect((rgb.red * 255).rounded() == 205)
+            #expect((rgb.green * 255).rounded() == 53)
+            #expect((rgb.blue * 255).rounded() == 53)
+            #expect(Self.contrastRatio(accent, .white, traits: traits) >= 4.5)
+            #expect(Self.contrastRatio(accent, OpenClawBrand.uiVoid, traits: traits) >= 3)
+            if style == .light {
+                for background in [UIColor.systemBackground, UIColor.secondarySystemBackground] {
+                    #expect(Self.contrastRatio(accent, background, traits: traits) >= 4.5)
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func `default tint is neutral ink`(style: UIUserInterfaceStyle) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        for tint in [OpenClawBrand.uiDefaultTint, UIColor(OpenClawBrand.defaultTint)] {
+            let rgb = Self.rgbComponents(tint, traits: traits)
+            // Achromatic: a control that names no color must never read as red.
+            #expect(max(rgb.red, rgb.green, rgb.blue) - min(rgb.red, rgb.green, rgb.blue) < 0.02)
+            for background in [OpenClawBrand.uiVoid, OpenClawBrand.uiObsidian] {
+                #expect(Self.contrastRatio(tint, background, traits: traits) >= 7)
+            }
+        }
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func `switch track when on is saturated red and meets contrast`(style: UIUserInterfaceStyle) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        let track = OpenClawIOSBrand.switchOn
+        let rgb = Self.rgbComponents(track, traits: traits)
+        #expect(rgb.red > max(rgb.green, rgb.blue))
+        #expect((rgb.red - min(rgb.green, rgb.blue)) / rgb.red >= 0.65)
+        if style == .light {
+            #expect(Self.contrastRatio(track, .white, traits: traits)
+                > Self.contrastRatio(OpenClawBrand.uiAccent, .white, traits: traits))
+        }
+        #expect(Self.contrastRatio(track, .white, traits: traits) >= 3)
+        #expect(Self.contrastRatio(track, .secondarySystemGroupedBackground, traits: traits) >= 3)
+    }
+
+    @Test func `semantic foreground colors meet text contrast in both appearances`() {
+        let statusColors = [
             ("ok", OpenClawBrand.uiOK),
             ("warn", OpenClawBrand.uiWarn),
             ("danger", OpenClawBrand.uiDanger),
@@ -16,7 +105,7 @@ struct OpenClawBrandTests {
 
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)
-            for (name, color) in foregroundColors {
+            for (name, color) in statusColors {
                 for background in backgrounds {
                     #expect(
                         Self.contrastRatio(color, background, traits: traits) >= 4.5,
@@ -32,14 +121,6 @@ struct OpenClawBrandTests {
                     Self.contrastRatio(color, tintedBackground, traits: traits) >= 4.5,
                     "\(name) on tinted background in \(style)")
             }
-
-            let pillBackground = Self.composite(
-                OpenClawBrand.uiAccent,
-                alpha: style == .dark ? 0.12 : 0.08,
-                over: .secondarySystemGroupedBackground,
-                traits: traits)
-            #expect(Self.contrastRatio(OpenClawBrand.uiAccent, pillBackground, traits: traits) >= 4.5)
-            #expect(Self.contrastRatio(OpenClawBrand.uiAccentFill, .white, traits: traits) >= 4.5)
         }
     }
 

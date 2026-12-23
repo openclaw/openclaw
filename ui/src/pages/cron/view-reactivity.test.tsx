@@ -1,8 +1,14 @@
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
-import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createCronViewJob, createCronViewProps, getElement } from "./view.test-support.ts";
+import { flush } from "../../test-helpers/solid-settle.ts";
+import { waitForElement } from "./cron-assertions.test-support.ts";
+import {
+  createCronViewJob,
+  createCronViewRun,
+  createCronViewProps,
+  getElement,
+} from "./view.test-support.ts";
 import { CronView } from "./view.tsx";
 
 it("keeps the edited input and focus while its form and validation update", async () => {
@@ -12,20 +18,20 @@ it("keeps the edited input and focus while its form and validation update", asyn
     setProps((previous) => ({
       ...previous,
       form: { ...previous.form, ...patch },
-      fieldErrors: { name: "cron.errors.nameRequired" },
+      fieldErrors: { payloadText: "cron.errors.agentMessageRequired" },
     }));
   const view = mountSolid(() => <CronView {...props()} />);
   await vi.dynamicImportSettled();
-  await waitForSolid(() => expect(view.container.querySelector("#cron-name")).not.toBeNull());
-  const input = getElement(view.container, "#cron-name", HTMLTextAreaElement);
+  await waitForElement(view.container, "#cron-payload-text");
+  const input = getElement(view.container, "#cron-payload-text", HTMLTextAreaElement);
   input.focus();
   input.value = "Daily check";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
-  expect(view.container.querySelector("#cron-name")).toBe(input);
+  expect(view.container.querySelector("#cron-payload-text")).toBe(input);
   expect(document.activeElement).toBe(input);
   expect(input.value).toBe("Daily check");
-  expect(view.container.querySelector("#cron-error-name")?.textContent).toBeTruthy();
+  expect(view.container.querySelector("#cron-error-payloadText")?.textContent).toBeTruthy();
 });
 
 it("publishes refreshed runtime facts from the mutable selected job", async () => {
@@ -38,9 +44,7 @@ it("publishes refreshed runtime facts from the mutable selected job", async () =
   );
   const view = mountSolid(() => <CronView {...props()} />);
   await vi.dynamicImportSettled();
-  await waitForSolid(() =>
-    expect(view.container.querySelector(".cron-condition-activity dd")).not.toBeNull(),
-  );
+  await waitForElement(view.container, ".cron-condition-activity dd");
   const counts = () =>
     [...view.container.querySelectorAll(".cron-condition-activity dd")].map(
       (node) => node.textContent,
@@ -58,9 +62,7 @@ it("retains live suggestions only while the editor is presented", async () => {
   );
   const view = mountSolid(() => <CronView {...props()} />);
   await vi.dynamicImportSettled();
-  await waitForSolid(() =>
-    expect(view.container.querySelector("#cron-tz-suggestions")).not.toBeNull(),
-  );
+  await waitForElement(view.container, "#cron-tz-suggestions");
   const timezones = getElement(view.container, "#cron-tz-suggestions", HTMLDataListElement);
   const options = [...timezones.querySelectorAll("option")];
   expect(options.map((option) => option.value)).toEqual(["UTC", "Europe/Vienna"]);
@@ -82,15 +84,13 @@ it("retains live suggestions only while the editor is presented", async () => {
 });
 
 it("retains activity history and filters without transcript controls after refresh", () => {
-  const first = {
-    ts: 1,
+  const first = createCronViewRun({
     runId: "run-stable",
     runAtMs: 1,
     jobId: "job-stable",
-    action: "finished" as const,
-    status: "ok" as const,
+
     summary: "First summary",
-  };
+  });
   const [props, setProps] = createSignal(
     createCronViewProps({ activityOpen: true, runs: [first] }),
   );
@@ -118,16 +118,14 @@ it("retains activity history and filters without transcript controls after refre
 });
 
 it("shows a run's recorded next run as a fixed time, not a live relative label", () => {
-  const run = {
-    ts: 1,
+  const run = createCronViewRun({
     runId: "run-next",
     runAtMs: 1,
     jobId: "job-next",
-    action: "finished" as const,
-    status: "ok" as const,
+
     summary: "Done",
     nextRunAtMs: Date.UTC(2020, 5, 15, 12, 0),
-  };
+  });
   const view = mountSolid(() => (
     <CronView {...createCronViewProps({ activityOpen: true, runs: [run] })} />
   ));

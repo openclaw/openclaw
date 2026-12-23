@@ -1,18 +1,25 @@
 import type { SessionParticipantIdentity } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
+import type { SessionMemberPermissionLevel } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionMember } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 
 export type SessionParticipantProjection = Pick<SessionEntry, "participants" | "participantCount">;
 
-/** No row JSON, prompts, or transcript payloads cross the membership publication boundary. */
 export type SessionMembershipFact = readonly [
   sessionKey: string,
   category: string | null,
   membership: readonly string[],
   participants: SessionParticipantProjection,
   sessionId: string | null,
+  access?: Readonly<Record<string, SessionMemberPermissionLevel>>,
 ];
+
+export type SessionMembershipSeed = {
+  writeToken: string;
+  entries: readonly (readonly [sessionKey: string, category: string | null, sessionId: string])[];
+  unseededKeys: readonly string[];
+};
 
 export type SessionMembershipFacts = {
   kind: "session-membership-facts";

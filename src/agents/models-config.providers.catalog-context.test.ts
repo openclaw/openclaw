@@ -4,8 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { testApi as loggerTestApi } from "../logging/logger.test-support.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import {
   normalizePluginDiscoveryResult,
@@ -47,7 +46,7 @@ const prepare = (params: Omit<PrepareParams, "config" | "env" | "isActive">) =>
   prepareProviderCatalogRun({ config: {}, env: {}, isActive: () => true, ...params });
 
 afterEach(async () => {
-  await loggerTestApi.flushFileLogQueueForTests();
+  await flushLogger();
   setLoggerOverride(null);
   resetLogger();
   vi.clearAllMocks();
@@ -94,7 +93,6 @@ it("revalidates selected-account authority before consuming an awaited discovery
     workspaceDir: agentDir,
     isCurrent: () => true,
     beforeRequest,
-    // Foreign commits become visible through the awaited source read.
     assertCurrent: () => {},
     withCurrent: async <T>(consume: () => T): Promise<Awaited<T>> => {
       await Promise.resolve();
@@ -366,7 +364,7 @@ it.each([true, false])(
       const result = await runProviderCatalog(prepared);
       const finalized = prepared.finalizeCatalogResult?.(result) ?? result;
       const providers = normalizePluginDiscoveryResult({ provider, result: finalized });
-      await loggerTestApi.flushFileLogQueueForTests();
+      await flushLogger();
       const records = (await fs.readFile(logFile, "utf8"))
         .trim()
         .split("\n")

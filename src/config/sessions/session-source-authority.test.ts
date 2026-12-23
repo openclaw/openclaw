@@ -14,6 +14,36 @@ import {
 
 const sourceWith = (methods: Partial<SessionSourceAssertion>) => Object.assign(() => {}, methods);
 
+it("preserves database custody through adapters without replaying admitted policy", async () => {
+  const policy = vi.fn(() => {
+    throw new Error("tool policy changed after admission");
+  });
+  const storage = revocable("database retired");
+  const release = vi.fn();
+  const captured = captureExternalSessionCommitGuard(
+    Object.assign(policy, {
+      prepareSessionSourceStorageEffect: async () => ({ ...storage, release }),
+    }),
+  );
+  const selected = composeSessionSourceAssertion([captured, () => policy()], policy);
+  const dynamic = createDynamicSessionSourceAssertion(
+    () => selected,
+    () => {
+      throw new Error("source changed");
+    },
+  );
+  const effect = await composeSessionSourceAssertion([dynamic]).prepareSessionSourceStorageEffect();
+  try {
+    effect.assertCurrent();
+    expect(policy).not.toHaveBeenCalled();
+    storage.revoke();
+    expect(effect.assertCurrent).toThrow("database retired");
+  } finally {
+    await effect.release?.();
+  }
+  expect(release).toHaveBeenCalledOnce();
+});
+
 it("shares issued bindings only inside one synchronous consuming step", async () => {
   const first = revocable("first binding revoked");
   const second = revocable("second binding revoked");
@@ -32,7 +62,6 @@ it("shares issued bindings only inside one synchronous consuming step", async ()
     assertion();
     expect(first.assertCurrent).toHaveBeenCalledTimes(1);
     expect(second.assertCurrent).toHaveBeenCalledTimes(1);
-    // A reentrant request gets its own step and invalidates the outer validation.
     withSessionSourceValidation(assertion);
     assertion();
     expect(first.assertCurrent).toHaveBeenCalledTimes(3);
@@ -207,7 +236,6 @@ it("binds prepared effect facts through indirect reads and keeps legacy guards l
     [sourceWith({ prepareSessionSourceEffect: async () => ({ ...live, release }) })],
     () => raw(),
   );
-  // The owned producer supplies the memory-only assertion for its effect scope.
   source.prepareSessionSourceEffect = async () => ({ ...live, release });
   const legacy = revocable("legacy callback retired");
   const composed = composeSessionSourceAssertion(

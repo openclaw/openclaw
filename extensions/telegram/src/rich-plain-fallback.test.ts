@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { isTelegramEmptyContentError, withTelegramPlainFallback } from "./rich-plain-fallback.js";
+import {
+  isTelegramEmptyContentError,
+  splitTelegramPlainTextDeliveryChunks,
+  withTelegramPlainFallback,
+} from "./rich-plain-fallback.js";
 
-// message, rich fallback, HTML fallback
 const fallbackCases = [
   ["Bad Request: RICH_MESSAGE_URL_INVALID", "rich-entity-invalid", undefined],
   ["Bad Request: RICH_MESSAGE_BLOCKS_TOO_MANY", "rich-structure-invalid", undefined],
@@ -90,5 +93,15 @@ describe("isTelegramEmptyContentError", () => {
 
   it("does not hide unrelated bad requests", () => {
     expect(isTelegramEmptyContentError(new Error("Bad Request: content rejected"))).toBe(false);
+  });
+});
+
+describe("splitTelegramPlainTextDeliveryChunks", () => {
+  it("retains first-piece indentation and removes blank delivery pieces", () => {
+    expect(splitTelegramPlainTextDeliveryChunks("  ab    cd  ", 4)).toEqual(["  ab", "cd"]);
+  });
+
+  it("returns no delivery pieces for whitespace-only text", () => {
+    expect(splitTelegramPlainTextDeliveryChunks(" \n\t".repeat(10), 4)).toEqual([]);
   });
 });
