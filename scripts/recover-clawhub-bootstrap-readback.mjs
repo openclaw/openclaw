@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,39 +21,43 @@ function unique(items, name, conclusion) {
 
 const waitStep = "Wait for ClawHub publication checks";
 
-function failedStepLog(jobId) {
+function publicationJobLog(jobId) {
   if (!Number.isSafeInteger(jobId) || jobId <= 0) {
     throw new Error("Invalid original publication job ID.");
   }
-  return execFileSync(
+  // Read the original job directly: a partial step archive can omit the waiter.
+  // Keep raw runner output in memory and never include it in an error.
+  const result = spawnSync(
     "gh",
-    ["run", "view", "--repo", "openclaw/openclaw", "--job", String(jobId), "--log-failed"],
+    ["api", "--allow-escape-sequences", `repos/openclaw/openclaw/actions/jobs/${jobId}/logs`],
     {
       encoding: "utf8",
-      timeout: 60000,
-      maxBuffer: 1024 * 1024,
+      timeout: 60_000,
+      maxBuffer: 4 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
     },
   );
+  if (result.error || result.status !== 0) {
+    throw new Error("Cannot read original publication job log.");
+  }
+  return result.stdout;
 }
 
 // GitHub records both rejection and pending timeout as failure. Only accept the
 // waiter's pending diagnostics, never a rejection, mixed failure or missing log.
 function requirePendingTimeout(log, env, wait) {
-  // gh falls back to a whole job labeled UNKNOWN STEP. In both formats bind
-  // the runner's command group to the failed wait step's second-resolution times.
+  // Bind the runner command group to the failed wait step's second-resolution times.
   const from = Date.parse(wait.started_at);
   const until = Date.parse(wait.completed_at) + 1000;
   const lines = [];
   for (const line of log.split(/\r?\n/u)) {
-    const match =
-      /^publish_bootstrap_plugins\t([^\t]+)\t\uFEFF?(\d{4}-\d\d-\d\dT[\d:.]+Z) (.*)$/u.exec(line);
-    if (!match || (match[1] !== waitStep && match[1] !== "UNKNOWN STEP")) {
+    const match = /^\uFEFF?(\d{4}-\d\d-\d\dT[\d:.]+Z) (.*)$/u.exec(line);
+    if (!match) {
       continue;
     }
-    const time = Date.parse(match[2]);
+    const time = Date.parse(match[1]);
     if (time >= from && time < until) {
-      lines.push(match[3]);
+      lines.push(match[2]);
     }
   }
   const command =
@@ -93,7 +97,7 @@ function requirePendingTimeout(log, env, wait) {
   }
 }
 
-export function requirePublishedBootstrap(run, jobs, env, readLog = failedStepLog) {
+export function requirePublishedBootstrap(run, jobs, env, readLog = publicationJobLog) {
   const title = `plugin-clawhub-new.yml [${env.RELEASE_TAG}] publish parent=${env.RELEASE_PARENT}`;
   if (
     String(run.id) !== env.READBACK_RUN_ID ||
