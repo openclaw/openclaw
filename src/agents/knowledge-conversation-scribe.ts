@@ -26,8 +26,9 @@ function supportsCorrection(message: string, excerpt: string, followup: string) 
     /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending|tentative)\b/iu;
   const qualifiesPrevious = (part: string) =>
     /^\s*(?:it|this|that|still|pending|awaiting|subject to|approval|tentative)\b/iu.test(part) &&
-    (pending.test(part) || disclaimer.test(part.replace(/n['’]t\b/giu, " not"))) &&
-    !proposal.test(part);
+    (proposal.test(part) ||
+      pending.test(part) ||
+      disclaimer.test(part.replace(/n['’]t\b/giu, " not")));
   const start = message.indexOf(excerpt);
   const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
   const after = message.slice(start + excerpt.length);
