@@ -43,9 +43,9 @@ These features have left Labs:
 
 ## Local embeddings
 
-Local embeddings is off by default. When word search misses, **Related chats** suggests up to five chats across languages using titles and openings. OpenClaw skips incognito chats.
+When word search misses, **Related chats** suggests up to five chats across languages using titles and openings. It skips incognito chats.
 
-First use downloads and verifies [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Searches and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. The first search after a restart can take a few seconds while OpenClaw compares your chats. Deleting or resetting a chat or turning off Local embeddings clears the comparisons from memory. Only the downloaded model files stay on disk. Memory search is unchanged.
+First use downloads and verifies [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Searches and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Deleting a chat, disabling the feature or restarting clears the in-memory cache. The model stays downloaded.
 
 ## Usage-ranked tool index
 

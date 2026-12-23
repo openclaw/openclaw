@@ -117,7 +117,11 @@ function createHost() {
       child.send(texts);
     });
   }
-  async function send(request: EmbeddingRequest, epoch: AbortSignal, signal: AbortSignal) {
+  async function send(
+    request: EmbeddingRequest,
+    epoch: AbortSignal,
+    signal: AbortSignal,
+  ): Promise<Vector | Ranking | null> {
     if (signal.aborted) {
       return null;
     }
