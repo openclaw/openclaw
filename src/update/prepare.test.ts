@@ -1344,6 +1344,7 @@ describe("package release conversion", () => {
 
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
+    { releaseAware: true, runtime: "node", separateNpm: true },
     { releaseAware: false, runtime: "node", adopt: false, readOnly: false },
     { releaseAware: true, runtime: "bun", adopt: false, readOnly: false },
     { releaseAware: true, runtime: "node", adopt: true, readOnly: false, nodeOnly: true },
@@ -1355,7 +1356,7 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", gitChannel: "beta" as const, restart: false },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
-    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel)",
+    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel, separate npm=$separateNpm)",
     async ({
       releaseAware,
       runtime,
@@ -1365,6 +1366,7 @@ describe("package release conversion", () => {
       nodeOnly,
       gitChannel,
       restart,
+      separateNpm,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
@@ -1471,7 +1473,12 @@ console.log(JSON.stringify(command === 'check-release'
       }
       const archive = path.join(root, "candidate.tgz");
       await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
-      await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+      const npmBin = separateNpm ? path.join(root, "npm-bin") : bin;
+      if (separateNpm) {
+        await fs.mkdir(npmBin);
+        vi.stubEnv("PATH", `${npmBin}${path.delimiter}${process.env.PATH}`);
+      }
+      await fs.symlink(requireNodeTool("npm"), path.join(npmBin, "npm"));
       const runner =
         runtime === "bun"
           ? await executable(
