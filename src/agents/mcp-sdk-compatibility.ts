@@ -39,6 +39,15 @@ export class McpSdkCompatibilityError extends Error {
  */
 function normalizeTextContentMimeType(value: unknown): unknown {
   if (isRecord(value) && Array.isArray(value.content)) {
+    const hasTextMimeType = value.content.some(
+      (block) =>
+        isRecord(block) &&
+        block.type === "text" &&
+        typeof (block as Record<string, unknown>).mimeType === "string",
+    );
+    if (!hasTextMimeType) {
+      return value;
+    }
     return {
       ...value,
       content: value.content.map((block) => {
@@ -127,7 +136,7 @@ function legacyResult<T>(method: string, schema: z.ZodType<T>, value: unknown): 
 }
 
 export function toLegacyMcpCallToolResult(value: CallToolResult) {
-  return legacyResult("tools/call", CallToolResultSchema, normalizeTextContentMimeType(value));
+  return legacyResult("tools/call", CallToolResultSchema, value);
 }
 
 export function toLegacyMcpListToolsResult(value: ListToolsResult) {

@@ -88,7 +88,7 @@ it("tolerates string mimeType on text content blocks in Stage 1 (losslessWireRes
   }
 });
 
-it("tolerates string mimeType on text content blocks in Stage 2 (toLegacyMcpCallToolResult)", () => {
+it("rejects unnormalized string mimeType in strict Stage 2 (toLegacyMcpCallToolResult)", () => {
   const value = {
     content: [
       { type: "text" as const, text: "hello", mimeType: "text/markdown" },
@@ -96,17 +96,13 @@ it("tolerates string mimeType on text content blocks in Stage 2 (toLegacyMcpCall
     ],
     isError: false,
   };
-  const result = callResult(value);
-  expect(result).toEqual({
-    content: [
-      { type: "text" as const, text: "hello" },
-      { type: "text" as const, text: "world" },
-    ],
-    isError: false,
-  });
+  expect(() => callResult(value)).toThrow(McpSdkCompatibilityError);
+  expect(() => callResult(value)).toThrow(
+    expect.objectContaining({ code: "MCP_SDK_RESULT_UNREPRESENTABLE", method: "tools/call" }),
+  );
 });
 
-it("tolerates string mimeType on an AWeber-shaped multi-block fixture", () => {
+it("passes normalized Stage-1 output through strict Stage-2 preserving structuredContent and _meta", () => {
   const awberShaped = {
     content: [
       { type: "text", text: "List 1", mimeType: "text/markdown" },
@@ -118,24 +114,25 @@ it("tolerates string mimeType on an AWeber-shaped multi-block fixture", () => {
   };
   const stage1 = mcpCallToolResultSchema["~standard"].validate(awberShaped);
   expect("issues" in stage1).toBe(false);
-  const stage2 = callResult({
-    ...awberShaped,
-    content: awberShaped.content.map((c) => ({
-      ...c,
-      type: c.type as "text",
-    })),
-  });
-  expect(stage2.structuredContent).toEqual({ lists: ["List 1", "List 2"] });
-  expect(stage2._meta).toEqual({ requestId: "req-123" });
+  if ("value" in stage1) {
+    const stage2 = callResult(stage1.value as Parameters<typeof callResult>[0]);
+    expect(stage2.structuredContent).toEqual({ lists: ["List 1", "List 2"] });
+    expect(stage2._meta).toEqual({ requestId: "req-123" });
+    expect(stage2.content).toEqual([
+      { type: "text" as const, text: "List 1" },
+      { type: "text" as const, text: "List 2" },
+    ]);
+  }
 });
 
-it("rejects non-string mimeType on text content blocks", () => {
-  const content = {
-    type: "text" as const,
-    text: "fail",
-    mimeType: 123,
+it("rejects non-string mimeType on text content blocks in Stage 1", () => {
+  const wire = {
+    content: [{ type: "text", text: "fail", mimeType: 123 }],
+    isError: false,
   };
-  expect(() => callResult({ content: [content] })).toThrow(McpSdkCompatibilityError);
+  expect(() => mcpCallToolResultSchema["~standard"].validate(wire)).toThrow(
+    McpSdkCompatibilityError,
+  );
 });
 
 it("rejects nested fields that a v1 schema would silently strip", () => {
