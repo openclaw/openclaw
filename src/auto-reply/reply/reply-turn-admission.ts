@@ -1,4 +1,7 @@
-import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  isAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { beginForegroundSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/lifecycle.js";
@@ -236,7 +239,7 @@ export async function admitReplyTurn(
               signal: params.upstreamAbortSignal,
               onInterrupt: (reason) => {
                 interruptedBeforeOperation = true;
-                if (isAgentRunRestartAbortReason(reason)) {
+                if (isAgentRunRestartAbortReason(reason) || isAgentRunResetAbortReason(reason)) {
                   operation?.abort(reason);
                 } else {
                   operation?.abortByUser();
