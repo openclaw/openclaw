@@ -1673,53 +1673,91 @@ it.each([
   },
 );
 
-it("retires channel app access after a Gateway redeclaration attaches its final requester", async () => {
-  await withSharedOwner(async ({ cron, rpc, tokenAdmin, readJobs }) => {
-    const owner = {
-      agentId: "main",
-      sessionKey: "agent:main:discord:group:ops",
-      accountId: "work",
-    };
-    const input: CronJobCreate = {
-      ...jobInput,
-      declarationKey: "channel-app-grant",
-      owner,
-      payload: { kind: "agentTurn", message: "report", toolsAllow: ["message"] },
-    };
-    const runtimeAuthority = {
-      version: 1 as const,
-      runtimeId: "codex",
-      namespace: "codex.apps",
-      payload: { account: "channel-requester", apps: [{ id: "calendar" }] },
-    };
-    const { id } = await cron.add(input, {
-      scheduledToolPolicy: createAccountCronScheduledToolPolicy({
-        ownerSessionKey: owner.sessionKey,
-        ownerAccountId: owner.accountId,
-      }),
-      toolsAllowProvenance: {
-        version: 1,
-        source: "authenticated-requester",
-        channelRequester: {
+it.each(["resume", "reschedule", "declaration", "executable declaration"] as const)(
+  "preserves channel app access except when execution changes through Gateway %s",
+  async (operation) => {
+    await withSharedOwner(async ({ cron, rpc, tokenAdmin, readJobs }) => {
+      const owner = {
+        agentId: "main",
+        sessionKey: "agent:main:discord:group:ops",
+        accountId: "work",
+      };
+      const input: CronJobCreate = {
+        ...jobInput,
+        declarationKey: "channel-app-grant",
+        owner,
+        payload: { kind: "agentTurn", message: "report", toolsAllow: ["message"] },
+      };
+      const runtimeAuthority = {
+        version: 1 as const,
+        runtimeId: "codex",
+        namespace: "codex.apps",
+        payload: { account: "channel-requester", apps: [{ id: "calendar" }] },
+      };
+      const { id } = await cron.add(input, {
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: owner.sessionKey,
+          ownerAccountId: owner.accountId,
+        }),
+        toolsAllowProvenance: {
           version: 1,
-          channel: "discord",
-          accountId: owner.accountId,
-          senderId: "requester-a",
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "discord",
+            accountId: owner.accountId,
+            senderId: "requester-a",
+          },
         },
-      },
-      captureRuntimeAuthority: () => runtimeAuthority,
+        captureRuntimeAuthority: () => runtimeAuthority,
+      });
+      expect(cron.getJob(id)?.operatorSource).toBeUndefined();
+      const before = expectDefined(cron.getJob(id), "channel-backed job");
+      if (operation === "resume" || operation === "reschedule") {
+        await rpc(tokenAdmin, {
+          id,
+          patch:
+            operation === "resume"
+              ? { enabled: true }
+              : { schedule: { kind: "every", everyMs: 120_000 } },
+        });
+      } else {
+        await rpc(
+          tokenAdmin,
+          operation === "declaration"
+            ? input
+            : {
+                ...input,
+                payload: { kind: "agentTurn", message: "Updated report", toolsAllow: ["message"] },
+              },
+          "cron.add",
+        );
+      }
+      const saved = expectDefined(
+        (await readJobs()).jobs.find((job) => job.id === id),
+        "saved channel-backed job",
+      );
+      if (operation === "executable declaration") {
+        expect(saved.operatorSource?.source).toMatchObject({ kind: "gateway" });
+        expect(saved.runtimeAuthority).toBeUndefined();
+        expect(saved.runtimeAuthorityRecoveryRequired).toBe(true);
+      } else {
+        expect(saved.operatorSource).toBeUndefined();
+        expect(saved.toolsAllowProvenance?.channelRequester).toEqual(
+          before.toolsAllowProvenance?.channelRequester,
+        );
+        expect(saved.runtimeAuthority).toEqual(runtimeAuthority);
+        expect(saved.runtimeAuthorityRecoveryRequired).toBeUndefined();
+        expect(saved.enabled).toBe(operation === "resume");
+        if (operation === "reschedule") {
+          expect(saved.schedule).toMatchObject({ kind: "every", everyMs: 120_000 });
+        } else {
+          expect(saved.schedule).toEqual(before.schedule);
+        }
+      }
     });
-    expect(cron.getJob(id)?.operatorSource).toBeUndefined();
-    await rpc(tokenAdmin, input, "cron.add");
-    const saved = expectDefined(
-      (await readJobs()).jobs.find((job) => job.id === id),
-      "redeclared job",
-    );
-    expect(saved.operatorSource?.source).toMatchObject({ kind: "gateway" });
-    expect(saved.runtimeAuthority).toBeUndefined();
-    expect(saved.runtimeAuthorityRecoveryRequired).toBe(true);
-  });
-});
+  },
+);
 
 it.each<CronJobCreate["payload"]>([
   { kind: "script", script: "return {}", toolsAllow: [] },

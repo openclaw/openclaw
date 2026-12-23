@@ -334,7 +334,7 @@ export function reconcileCronOperatorSource(params: {
     job.operatorSource = previous;
     return;
   }
-  if (previousJob && previous) {
+  if (previousJob) {
     const retained = retainCronOperatorSource({
       job: previousJob,
       currentExecutionRevision: resolveCronOperatorExecutionRevision(previousJob),
@@ -345,7 +345,7 @@ export function reconcileCronOperatorSource(params: {
     acceptedCapture = retained.retention !== "original" && retained.operatorSource !== undefined;
     retainsPreviousSource = retained.retention !== "fresh";
     captured = retained.operatorSource;
-    source = captured ?? previous.source;
+    source = captured ?? previous?.source;
   }
   if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
     if (

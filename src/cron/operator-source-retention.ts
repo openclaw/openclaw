@@ -13,6 +13,7 @@ import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
+import { resolveCronAuthenticatedChannelRequester } from "./tools-allow-provenance.js";
 import type { CronStoredJob } from "./types.js";
 
 export function cronOperatorSourcesHaveSameRequester(
@@ -71,8 +72,14 @@ export function retainCronOperatorSource(params: {
 } {
   const previous = params.job.operatorSource;
   const fresh = params.fresh;
+  const controlOnly =
+    !params.job.openClawIdSuspension &&
+    !params.job.requiresOperatorSource &&
+    !params.executionChanged;
   if (!previous) {
-    return { operatorSource: fresh, retention: "fresh" };
+    return controlOnly && resolveCronAuthenticatedChannelRequester(params.job)
+      ? { operatorSource: undefined, retention: "original" }
+      : { operatorSource: fresh, retention: "fresh" };
   }
   const replaceRemovedDevice = params.ownerDeviceAction === "replace";
   if (replaceRemovedDevice) {
@@ -94,10 +101,6 @@ export function retainCronOperatorSource(params: {
       throw new AutomationEditError("device");
     }
   }
-  const controlOnly =
-    !params.job.openClawIdSuspension &&
-    !params.job.requiresOperatorSource &&
-    !params.executionChanged;
   if (controlOnly && previous.executionRevision !== params.currentExecutionRevision) {
     throw new AutomationEditError("changed");
   }
