@@ -162,8 +162,16 @@ On Windows, `exec` reads are recognized in the shell that runs them: PowerShell
 its own reads, including PowerShell `Get-Content`. Commands with variables,
 pipes, wildcards or several statements are not counted.
 
-Cleanup runs only for agents on the embedded OpenClaw harness. It is off for
-sandboxed agents, Codex app-server agents and other harnesses.
+Cleanup runs for agents on the embedded OpenClaw harness and on Codex
+app-server. It is off for sandboxed agents and other harnesses, whose skill
+reads OpenClaw does not fully observe.
+
+Cleanup only trusts days it observed. Each agent has a start of continuous
+observation: the first turn run by the OpenClaw or Codex harness, unsandboxed,
+with usage tracking on. Any other turn, such as one on another harness or in a
+sandbox, restarts it. Nothing is archived until 30 days after that start, so
+after an upgrade or a switch back from another harness, skills get a full 30
+observed days before they can be archived.
 
 ## Skill diet
 
