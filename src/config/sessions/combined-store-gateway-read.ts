@@ -29,6 +29,7 @@ import type {
   PreparedCombinedSessionStore,
 } from "./combined-store.types.js";
 import { captureMemoryExactSessionReader } from "./session-accessor.memory-exact-read.js";
+import type { SessionTranscriptInstance } from "./session-accessor.sqlite-contract.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionEntryListing } from "./session-entry-read-pages.js";
@@ -45,13 +46,21 @@ import { listConfiguredSessionStoreAgentIds, type SessionStoreTarget } from "./t
 import type { SessionEntry } from "./types.js";
 
 type CombinedReadOptions = Omit<GatewaySessionStoreOptions, "loadEntries" | "onStoreLoaded"> & {
-  transcriptSelection?: { sessionKeys: readonly string[]; sessionIds: readonly string[] };
+  transcriptSelection?: {
+    sessionKeys: readonly string[];
+    sessionIds: readonly string[];
+    includeAncestors?: boolean;
+  };
+};
+
+type CombinedReadResult = GatewayCombinedSessionStore & {
+  ancestors?: SessionTranscriptInstance[];
 };
 
 export async function loadCombinedSessionStoreForGatewayCoreAsync(
   cfg: OpenClawConfig,
   opts: CombinedReadOptions = {},
-): Promise<GatewayCombinedSessionStore> {
+): Promise<CombinedReadResult> {
   const config = captureRuntimeConfig(cfg);
   const selected =
     opts.includeIncognito === false
@@ -262,7 +271,7 @@ async function readCombinedSessionStoreTopology(
 async function loadCombinedSessionStore(
   inventory: ReturnType<typeof prepareSessionStoreTargetInventory>,
   options: CombinedReadOptions,
-): Promise<GatewayCombinedSessionStore> {
+): Promise<CombinedReadResult> {
   const { config, env } = inventory;
   const { prepared } = await readCombinedSessionStoreTopology(inventory, options);
   const transferEnv = { ...env, OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR };
@@ -273,19 +282,20 @@ async function loadCombinedSessionStore(
       env,
     })),
     async (owners) => {
+      const selection = options.transcriptSelection;
+      const ancestors: SessionTranscriptInstance[] = [];
       const rows = await Promise.all(
         prepared.reads.map(async ({ storeTarget }, index) => {
           const source = expectDefined(owners[index], "retained session store");
-          const { entries } = options.transcriptSelection
-            ? await source.readExactEntries({
-                sessionKeys: options.transcriptSelection.sessionKeys,
-                selection: {
-                  kind: "transcript-aliases",
-                  sessionIds: options.transcriptSelection.sessionIds,
-                },
-                projection: "list",
-                env: transferEnv,
-              })
+          const readAliases = (sessionKeys: readonly string[], sessionIds: readonly string[]) =>
+            source.readExactEntries({
+              sessionKeys,
+              selection: { kind: "transcript-aliases", sessionIds },
+              projection: "list",
+              env: transferEnv,
+            });
+          const { entries } = selection
+            ? await readAliases(selection.sessionKeys, selection.sessionIds)
             : await readSessionEntryListing(
                 { reader: source, assertCurrent: () => source.assertCurrent() },
                 {
@@ -295,11 +305,36 @@ async function loadCombinedSessionStore(
                   clone: false,
                 },
               );
+          if (selection?.includeAncestors) {
+            const missing = new Set(selection.sessionIds);
+            for (const { entry } of entries) {
+              missing.delete(entry.sessionId.trim());
+            }
+            if (missing.size) {
+              const windows = await source.readTranscriptInstances({
+                scope: {
+                  ...storeTarget,
+                  env: transferEnv,
+                  projection: "list",
+                  includeParticipants: false,
+                },
+                options: { sessionIds: [...missing], ancestorsOfCurrentOnly: true },
+              });
+              if (windows.length) {
+                const keys = new Set(entries.map((row) => row.sessionKey));
+                const aliases = await readAliases(
+                  windows.map((row) => row.sessionKey),
+                  [],
+                );
+                entries.push(...aliases.entries.filter((row) => !keys.has(row.sessionKey)));
+                ancestors.push(...windows);
+              }
+            }
+          }
           return [storeTargetKey(storeTarget), entries] as const;
         }),
       );
       const entries = new Map(rows);
-      const selection = options.transcriptSelection;
       if (selection && prepared.reads.length > 1) {
         const selectedRows = rows.flatMap(([, selected]) => selected);
         const sessionKeys = [
@@ -359,7 +394,7 @@ async function loadCombinedSessionStore(
         ...options,
         discovery: { env, snapshot: options.discovery?.snapshot },
       };
-      return mergeCombinedSessionStore(
+      const result = mergeCombinedSessionStore(
         config,
         readOptions,
         prepared,
@@ -367,6 +402,7 @@ async function loadCombinedSessionStore(
         lineage,
         lineage?.readIncognitoEntries,
       );
+      return ancestors.length ? { ...result, ancestors } : result;
     },
   );
 }
