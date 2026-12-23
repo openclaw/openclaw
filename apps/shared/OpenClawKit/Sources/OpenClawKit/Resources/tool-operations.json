@@ -4,6 +4,10 @@
     "subagentResultDeliveryFailed": "Couldn’t deliver subagent result",
     "subagentResultsDeliveryFailed": "Couldn’t deliver subagent results",
     "subagentResult": "Subagent result",
+    "statusNote": {
+      "fastModeOff": "Fast mode turned off for the rest of this run",
+      "fastModeOn": "Fast mode is back on for the next run"
+    },
     "patch": {
       "move": "Move {source} → {path}",
       "add": "Add {path}",
@@ -59,6 +63,7 @@
     "stoppingSubagent": "Stopping",
     "stoppedSubagent": "Stopped",
     "stopSubagent": "Stop subagent",
+    "localExecution": "Local",
     "runningCommand": "Running {command}",
     "ranCommand": "Ran {command}",
     "runCommand": "Run {command}",
@@ -73,10 +78,6 @@
       "script": "Script",
       "scripts": "{count} scripts",
       "unconfirmed": "Unconfirmed",
-      "unconfirmedAction": "{action} unconfirmed",
-      "unconfirmedCount": "{count} actions unconfirmed",
-      "failedCount": "{count} actions failed",
-      "filesFailed": "File operations failed",
       "commandFailed": "{command} failed",
       "gitChecks": "Checked Git changes",
       "command": "Command",
@@ -281,7 +282,11 @@
       "searchFailed": "Search failed",
       "pendingPublication": "Update pending",
       "requests": "Requested changes",
-      "queuedCount": "{count} queued"
+      "queuedCount": "{count} queued",
+      "unconfirmedAction": "{action} unconfirmed",
+      "unconfirmedActions": "{count} actions unconfirmed",
+      "failedActions": "{count} actions failed",
+      "filesFailed": "File operations failed"
     },
     "operationLabels": {
       "automations": {
