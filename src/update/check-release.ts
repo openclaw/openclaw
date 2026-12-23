@@ -144,15 +144,14 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
       for (const { id: plugin, error } of report.plugins) {
         surfaces.push({ plugin, surface: "manifest", ...(error && { error }) });
       }
-      for (const { level, code, message, pluginId } of [
-        ...report.diagnostics,
-        ...report.registryDiagnostics,
-      ]) {
-        if (level === "warn" && isConfiguredPluginPathDiagnosticCode(code)) {
+      for (const diagnostic of [...report.diagnostics, ...report.registryDiagnostics]) {
+        const { code, message } = diagnostic;
+        if (diagnostic.level === "warn" && isConfiguredPluginPathDiagnosticCode(code)) {
           warnings.push({ code, message });
         }
-        if (level === "error") {
-          surfaces.push({ plugin: pluginId ?? "core", surface: "inventory", error: message });
+        if (diagnostic.level === "error") {
+          const plugin = diagnostic.pluginId ?? "core";
+          surfaces.push({ plugin, surface: "inventory", error: message });
         }
       }
       const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
