@@ -226,6 +226,7 @@ type BrowserReceipt = {
   config?: OpenClawConfig;
   key?: string;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
+  independentRead?: boolean;
 };
 
 const SINGLE_QUEUE_PATCH_FIELDS: ReadonlySet<string> = new Set([
@@ -317,9 +318,11 @@ export function createBrowserStopOrder() {
     const policy = classifyRequestStart(frameBytes, request, browserStop);
     const params = asOptionalRecord(request.params);
     const effect = browserSessionQueueEffect(request.method, params);
-    if (policy.independentRead && effect !== "observation") {
+    const orderedEffect = effect !== undefined && effect !== "read";
+    if (policy.independentRead && !orderedEffect) {
       return { policy };
     }
+    policy.independentRead ||= effect === "read" || effect === "download-grants";
     if (
       policy.control
         ? pendingControls >= controlBudget.maxConnectionCount
@@ -336,18 +339,17 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const before =
-      effect === "observation" || (stop && !policy.interrupt) ? pendingStarts : mutations;
+    const before = orderedEffect || (stop && !policy.interrupt) ? pendingStarts : mutations;
     const receipt: BrowserReceipt = effect
-      ? { effect }
+      ? { effect, independentRead: policy.independentRead }
       : browserQueueReceipt(request.method, params, getConfig);
     const dependencies =
       effect === "read"
         ? []
         : Array.from(before).filter((earlier) =>
-            effect === "observation"
-              ? earlier.effect === "observation"
-              : earlier.effect !== "read" &&
+            orderedEffect
+              ? earlier.effect === effect
+              : !earlier.independentRead &&
                 (!earlier.key ||
                   !receipt.key ||
                   earlier.config !== receipt.config ||
@@ -361,7 +363,7 @@ export function createBrowserStopOrder() {
       mutations.add(receipt);
     }
     return {
-      policy: effect ? { ...policy, independentRead: effect === "read" } : policy,
+      policy,
       waiting: dependencies.length
         ? () => dependencies.some((prior) => before.has(prior))
         : undefined,

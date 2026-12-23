@@ -30,6 +30,9 @@ function browser(connId: string, options: Parameters<typeof createDispatchTestHa
 const key = "agent:main:main";
 const beta = "agent:research:beta";
 const twoAgentConfig = { agents: { entries: { main: {}, research: {} } } };
+const file = { sessionKey: beta, path: "notes.html" };
+const preview = { ...file, html: '<img src="chart.png">', allowScripts: true };
+const closePreview = { ...file, previewId: "viewer/preview" };
 const clear = { key, clearQueued: true };
 const withdraw = { sessionKey: key, runId: "old", discardPendingInput: true };
 const send = { sessionKey: key, message: "after", idempotencyKey: "new" };
@@ -200,6 +203,7 @@ it("starts browser panel reads and Stop while another chat's clear is applying",
       dispatch("skills", "skills.library.list", { sessionKey: beta }),
       dispatch("artwork", "plugins.list"),
       dispatch("own-inputs", "chat.pendingInputs.own", { sessionKey: beta }),
+      dispatch("close-preview", "sessions.files.preview.release", closePreview),
       dispatch("stop", "sessions.abort", { key: beta }),
       dispatch("overlap", "sessions.abort", { key }),
     );
@@ -217,6 +221,7 @@ it("starts browser panel reads and Stop while another chat's clear is applying",
         "skills",
         "artwork",
         "own-inputs",
+        "close-preview",
         "stop",
         "marker",
       ].toSorted(),
@@ -228,34 +233,52 @@ it("starts browser panel reads and Stop while another chat's clear is applying",
   expect(starts.at(-1)).toBe("overlap");
 });
 
-it("orders browser watch replacements across preparation without parking reads or Stop", async () => {
-  const dispatch = browser("viewer");
-  const prepare = createEnteredGate();
-  vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
-    await prepare.wait();
-    return undefined;
-  });
-  const starts: string[] = [];
-  handle.mockImplementation(({ req }) => {
-    starts.push(req.id);
-  });
-  const watch = "controlUi.sessionPullRequests.subscribe";
-  const requests = [dispatch("watch", watch, { sessionKeys: [key] }, "selected")];
-  try {
-    await prepare.entered;
-    requests.push(
-      dispatch("replace", watch, { sessionKeys: [] }),
-      dispatch("files", "sessions.files.list", { sessionKey: key }),
-      dispatch("stop", "sessions.abort", { key }),
-    );
-    await dispatch("marker", "health");
-    expect(starts.toSorted()).toEqual(["files", "marker", "stop"]);
-  } finally {
-    prepare.release();
-    await Promise.all(requests);
-  }
-  expect(starts.slice(-2)).toEqual(["watch", "replace"]);
-});
+it.each([
+  {
+    family: "PR watch",
+    first: ["controlUi.sessionPullRequests.subscribe", { sessionKeys: [key] }],
+    siblings: [["controlUi.sessionPullRequests.subscribe", { sessionKeys: [] }]],
+  },
+  {
+    family: "file grant",
+    first: ["sessions.files.preview.release", closePreview],
+    siblings: [
+      ["sessions.files.preview", preview],
+      ["sessions.files.download", file],
+      ["artifacts.download", { sessionKey: beta, artifactId: "chart", transport: "http" }],
+    ],
+  },
+] as const)(
+  "orders $family starts across profile preparation, but not unrelated requests",
+  async ({ first, siblings }) => {
+    const dispatch = browser("viewer");
+    const prepare = createEnteredGate();
+    vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+      await prepare.wait();
+      return undefined;
+    });
+    const starts: string[] = [];
+    handle.mockImplementation(({ req }) => {
+      starts.push(req.id);
+    });
+    const requests = [dispatch("first", first[0], first[1], "selected")];
+    try {
+      await prepare.entered;
+      requests.push(
+        ...siblings.map(([method, params]) => dispatch(method, method, params)),
+        dispatch("roster", "sessions.subscribe", { includeMessageBodies: true }),
+        dispatch("files", "sessions.files.list", { sessionKey: key }),
+        dispatch("stop", "sessions.abort", { key }),
+      );
+      await dispatch("marker", "health");
+      expect(starts.toSorted()).toEqual(["files", "marker", "roster", "stop"]);
+    } finally {
+      prepare.release();
+      await Promise.all(requests);
+    }
+    expect(starts.slice(4)).toEqual(["first", ...siblings.map(([method]) => method)]);
+  },
+);
 
 it.each([
   ["an overlapping patch", "sessions.patch", { key: "main", agentId: "main", label: "renamed" }],
@@ -264,11 +287,6 @@ it.each([
   ["a model selection", "sessions.patch", { key: beta, model: "example/model" }],
   ["an unscoped key", "sessions.patch", { key: "beta", label: "renamed" }],
   ["a file save", "sessions.files.set", { sessionKey: beta, path: "notes.md", content: "after" }],
-  [
-    "a preview grant release",
-    "sessions.files.preview.release",
-    { sessionKey: beta, path: "notes.html", previewId: "preview" },
-  ],
   ["a companion run", "sessions.companion.ask", { sessionKey: beta, question: "Recap?" }],
   ["a queued-input dismissal", "chat.pendingInputs.own", { sessionKey: beta, inputIds: ["old"] }],
   ["a profile change", "users.prefs.set", { preferences: {} }],
@@ -402,6 +420,14 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
     starts.length = 0;
     requests.push(
       dispatch("roster", "sessions.subscribe", { limit: 1 }),
+      dispatch("watch", "controlUi.sessionPullRequests.subscribe", { sessionKeys: [key] }),
+      dispatch("progress", "progressCard.get", { sessionKey: key }),
+      dispatch("catalog", "sessions.catalog.list", { progressId: "panel" }),
+    );
+    await dispatch("watch-marker", "health");
+    expect.soft(starts).toEqual(["watch", "progress", "catalog", "watch-marker"]);
+    starts.length = 0;
+    requests.push(
       dispatch("event-only", "sessions.subscribe", { includeMessageBodies: true }),
       dispatch("alpha-send", "chat.send", { ...send, sessionKey: "agent:main:alpha" }),
       dispatch("cross-agent", "sessions.abort", { key: "agent:research:beta" }),

@@ -252,18 +252,32 @@ const QUEUE_INDEPENDENT_PANEL_READS = new Set([
 export function browserSessionQueueEffect(
   method: string,
   params: Record<string, unknown> | undefined,
-): "read" | "observation" | undefined {
-  if (
-    method === "sessions.subscribe" ||
-    method === "sessions.messages.subscribe" ||
-    method === "sessions.messages.unsubscribe" ||
-    method === "sessions.viewers.set" ||
-    method === "sessions.observer.visibility" ||
-    method === "controlUi.sessionPullRequests.subscribe" ||
-    (method === "chat.startup" && typeof params?.shortId === "string") ||
-    (method === "sessions.catalog.list" && typeof params?.progressId === "string")
-  ) {
-    return "observation";
+) {
+  switch (method) {
+    case "sessions.subscribe":
+      return "roster";
+    case "chat.startup":
+      if (typeof params?.shortId === "string") {
+        return "roster";
+      }
+      break;
+    case "sessions.messages.subscribe":
+    case "sessions.messages.unsubscribe":
+      return "messages";
+    case "sessions.viewers.set":
+    case "sessions.observer.visibility":
+    case "controlUi.sessionPullRequests.subscribe":
+      return method;
+    case "sessions.catalog.list":
+      if (typeof params?.progressId === "string") {
+        return `catalog:${params.progressId}` as const;
+      }
+      break;
+    case "sessions.files.preview":
+    case "sessions.files.preview.release":
+    case "sessions.files.download":
+    case "artifacts.download":
+      return "download-grants";
   }
   if (
     QUEUE_INDEPENDENT_PANEL_READS.has(method) ||
