@@ -211,7 +211,7 @@ it.skipIf(process.platform !== "win32").each([
     const output = actual.execFileSync(
       process.env.ComSpec ?? "cmd.exe",
       ["/d", "/c", gateway ? 'openclaw qr "argument with spaces"' : "openclaw qr"],
-      { encoding: "utf8", env: commandEnv },
+      { encoding: "utf8", env: commandEnv, windowsVerbatimArguments: true },
     );
     if (gateway) {
       expect(JSON.parse(output)).toEqual({
