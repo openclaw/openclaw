@@ -897,10 +897,10 @@ it.each([
   ["relationship", "active", 2],
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
-  const current = "<!-- Dec\n-->\n\nTwelve beds.\n## No\n## Yes\n- Ada\n";
-  const older = "<!-- Nov\n-->\n\nEight beds.\n## No\n- Ada\n## Yes\n";
+  const current = "<!-- Dec\n-->\n## State\nTwelve beds.\n## No\n## Yes\n- Ada\n";
+  const older = "<!-- Nov\n-->\n## State\nEight beds.\n## No\n- Ada\n## Yes\n";
   const failing = ["history"];
-  const { request, host } = mount(
+  const { calls, request, host, update } = mount(
     [],
     failing,
     { record: saved.id },
@@ -983,9 +983,11 @@ it.each([
     rename("Ember");
     await vi.waitFor(() => expect($(".knowledge-page")!.textContent).toContain("Couldn’t refresh"));
     expect($(".knowledge-content")!.textContent).toContain("Eight beds.");
-    const restore = [...document.querySelectorAll("button")].find(
-      (node) => node.textContent === "Restore" && !node.hidden,
-    );
+    const restoreButton = () =>
+      [...document.querySelectorAll("button")].find(
+        (node) => node.textContent === "Restore" && !node.hidden,
+      );
+    const restore = restoreButton();
     expect(Boolean(restore)).toBe(kind === "page" && lifecycle === "active");
     if (restore) {
       HTMLDialogElement.prototype.showModal = () => {};
@@ -997,6 +999,16 @@ it.each([
         "Will be removedFictional garden\n<!-- Dec\nTwelve beds.\n## Yes\n- Ada",
         "Will come backOld garden\n<!-- Nov\nEight beds.\n## No\n- Ada",
       ]);
+      update({ record: "" });
+      expect($("dialog")).toBeNull();
+      expect(calls).not.toContain("save_page");
+      failing.length = 0;
+      update({ record: saved.id });
+      await shows("Twelve beds.");
+      await vi.waitFor(() => expect($(".knowledge-view-data")?.inert).toBeFalsy());
+      document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
+      await vi.waitFor(() => expect(restoreButton()).toBeDefined());
+      restoreButton()!.click();
       $("dialog .knowledge-primary")!.click();
       await vi.waitFor(() =>
         expect(request).toHaveBeenCalledWith(

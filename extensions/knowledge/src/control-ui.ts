@@ -370,7 +370,7 @@ export default defineControlUiPlugin({
           recentExpanded.clear();
           updates.hidden = true;
           s.pendingSnapshot = undefined;
-          root.querySelector(".knowledge-chat-handoff")?.remove();
+          root.querySelector("dialog")?.remove();
           if (!sameScope) {
             s.scopeChecked = false;
             s.scopeMismatch = false;

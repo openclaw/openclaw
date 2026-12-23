@@ -49,13 +49,17 @@ function changedLines(before: string[], after: string[]) {
       returned.add(j++);
     }
   }
-  const withHeadings = (text: string[], changed: Set<number>) => {
+  const gone = new Set([...removed].map((at) => before[at])),
+    moved = new Set([...returned].map((at) => after[at]).filter((line) => gone.has(line)));
+  const changes = (text: string[], changed: Set<number>) => {
     const heading = (at: number) => text.findLastIndex((line, i) => i <= at && isHeading(line));
-    return [...new Set([...changed].flatMap((at) => [heading(at), at]))]
+    return [
+      ...new Set([...changed].flatMap((at) => (moved.has(text[at]) ? [heading(at), at] : [at]))),
+    ]
       .filter((at) => at >= 0)
       .map((at) => text[at]!);
   };
-  return [withHeadings(before, removed), withHeadings(after, returned)] as const;
+  return [changes(before, removed), changes(after, returned)] as const;
 }
 
 function restoreDialog({ s, feature, load }: Page, at: string, current: Version, saved: Version) {
@@ -98,6 +102,9 @@ function restoreDialog({ s, feature, load }: Page, at: string, current: Version,
       (receipt) => receipt.state,
       () => "failed",
     );
+    if (!dialog.isConnected) {
+      return;
+    }
     if (state === "published") {
       close();
       void load();
