@@ -46,7 +46,7 @@ export type NativeParentRegistration = Pick<
     | "onDirectChildAccepted"
     | "configurationQualification"
     | "isTurnYielded"
-    | "stageNativeWaitReceipt"
+    | "captureNativeWaitDecisions"
   > & {
     modelSource?: NativeModelSource;
     assertCurrent?: () => void;
@@ -178,7 +178,7 @@ export async function registerNativeSubagentParent(
     rejectPendingDirectChild: params.rejectPendingDirectChild,
     onDirectChildAccepted: params.onDirectChildAccepted,
     isTurnYielded: params.isTurnYielded,
-    stageNativeWaitReceipt: params.stageNativeWaitReceipt,
+    captureNativeWaitDecisions: params.captureNativeWaitDecisions,
   };
   (state.pendingRegistrations ??= new Set()).add(owner);
   let rootModelBinding: NativeModelBinding | undefined;

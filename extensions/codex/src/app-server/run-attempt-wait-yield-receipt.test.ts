@@ -8,21 +8,28 @@ import {
 } from "./run-attempt-lifecycle-controller.test-harness.js";
 
 type Harness = ReturnType<typeof createTerminalReleaseHarness>;
-function receiptFixture(h: Harness) {
+function receiptFixture(h: Harness, initial = true) {
   const receipts = new CodexNativeSubagentDeliveryReceipts();
   const consume = vi.fn();
-  receipts.record("first", ["worker"], "reading");
-  function observe(id: string, callId?: string, result = "reading") {
-    const ids = receipts.observe(
-      [{ id, agentPath: "worker", result }],
-      undefined,
-      (assignment, confirm) =>
-        h.stageReceipt(scope.threadId, scope.turnId, callId, assignment, () => {
-          for (const runId of confirm()) {
+  if (initial) {
+    receipts.record("first", ["worker"], "reading");
+  }
+  function observe(
+    id: string,
+    callId?: string,
+    result = "reading",
+    agentPath = "worker",
+    canSettleEarly?: (id: string) => boolean,
+  ) {
+    const ids = receipts.observe([{ id, agentPath, result }], canSettleEarly, {
+      explicitWait: callId !== undefined,
+      waits:
+        h.stageReceipt(scope.threadId, scope.turnId, callId, receipts, () => {
+          for (const runId of receipts.refresh()) {
             consume(runId);
           }
-        }),
-    );
+        }) ?? [],
+    });
     for (const runId of ids) {
       consume(runId);
     }
@@ -68,7 +75,14 @@ it("keeps an unpaired wait on its original path when a streaming response closes
   expect(consume.mock.calls).toEqual([["first"]]);
 });
 
-it.each(["declined", "rewritten", "wrong output", "interrupted"] as const)(
+it.each([
+  "declined",
+  "compact started",
+  "compact completed",
+  "wrong output",
+  "interrupted",
+  "explicit stop",
+] as const)(
   "qualifies a paired wait only on an intact subsequent foreground step: %s",
   async (mode) => {
     await using h = createTerminalReleaseHarness();
@@ -85,8 +99,14 @@ it.each(["declined", "rewritten", "wrong output", "interrupted"] as const)(
     });
     await tick();
     expect(h.state.completed).toBe(false);
-    if (mode === "rewritten") {
-      await h.notify({ method: "thread/compacted", params: scope });
+    if (mode === "compact started" || mode === "compact completed") {
+      await h.notify({
+        method: mode === "compact started" ? "item/started" : "item/completed",
+        params: { ...scope, item: { type: "contextCompaction", id: "compact" } },
+      });
+    }
+    if (mode === "explicit stop") {
+      h.runAbortController.abort(new DOMException("User stopped turn", "AbortError"));
     }
     if (mode === "interrupted") {
       h.runAbortController.abort(new Error("Transport interrupted"));
@@ -110,9 +130,17 @@ it.each(["reading", "different"])(
     receipts.dropInterrupted("first");
     receipts.record("second", ["worker"], result);
     await h.notifyRawCall("next", "read");
-    observe("wait", "w");
+    observe("new-mailbox-id", undefined, "reading");
     expect(consume).not.toHaveBeenCalled();
     expect(receipts.received("second")).toBe(false);
+    await h.finishResponse();
+    await h.notifyRawItem({
+      type: "function_call",
+      call_id: "new",
+      name: "wait_agent",
+      arguments: JSON.stringify({ targets: ["worker"] }),
+    });
+    await h.finishResponse();
     observe("new-wait", "new", result);
     expect(consume.mock.calls).toEqual([["second"]]);
   },
@@ -131,4 +159,144 @@ it("does not reopen a worker that was already acknowledged by the original turn"
   await tick();
   expect(receipts.received("first")).toBe(true);
   expect(consume.mock.calls).toEqual([["first"]]);
+});
+
+async function pair(h: Harness) {
+  await h.notifyRawItem({
+    type: "function_call",
+    call_id: "w",
+    name: "wait_agent",
+    arguments: JSON.stringify({ targets: ["worker"] }),
+  });
+  await h.notifyRawCall("call-yield", "sessions_yield");
+  await h.finishResponse();
+}
+it.each(["record", "addAlias", "reserve", "teardown"] as const)(
+  "keeps the original decision when a receipt resolves on %s",
+  async (mode) => {
+    await using h = createTerminalReleaseHarness({ yieldDetected: true });
+    const f = receiptFixture(h, false);
+    const row = { runId: "first", childThreadId: "worker" };
+    if (mode === "addAlias" || mode === "reserve") {
+      f.receipts.record("first", ["worker"], "reading");
+    } else {
+      f.receipts.reserve([row]);
+    }
+    await pair(h);
+    const alias = mode === "addAlias" || mode === "reserve";
+    f.observe("eager", "w", "reading", alias ? "/root/worker" : "worker", () => false);
+    const tracker = mode === "teardown" ? f.receipts.retainUnresolved() : f.receipts;
+    if (mode === "addAlias") {
+      tracker.addAlias("worker", "/root/worker");
+    } else if (mode === "reserve") {
+      tracker.reserve([{ ...row, agentPaths: new Set(["/root/worker"]) }]);
+    } else {
+      tracker.record("first", ["worker"], "reading");
+    }
+    expect(tracker.received("first")).toBe(false);
+    if (mode !== "teardown") {
+      await output(h, "w");
+      h.controller.recordDynamicToolResult(terminalYieldResult(true));
+      await tick();
+      expect(tracker.received("first")).toBe(false);
+    }
+  },
+);
+it("releases unrelated mailbox receipts once a native wait resolves its receiver list", async () => {
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h);
+  f.receipts.record("other", ["b"], "reading");
+  await h.notifyRawCall("w", "wait_agent");
+  f.observe("mail", undefined, "reading", "b");
+  expect(f.receipts.received("other")).toBe(false);
+  await h.notifyRawCall("call-yield", "sessions_yield");
+  await h.finishResponse();
+  await h.notify({
+    method: "item/started",
+    params: {
+      ...scope,
+      item: {
+        id: "w",
+        type: "collabAgentToolCall",
+        tool: "wait",
+        senderThreadId: scope.threadId,
+        receiverThreadIds: ["worker"],
+      },
+    },
+  });
+  expect(f.receipts.received("other")).toBe(true);
+});
+it("stages mailbox-first evidence for the target, not another child", async () => {
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h);
+  f.receipts.record("unrelated", ["other"], "reading");
+  await pair(h);
+  f.observe("unrelated-mail", undefined, "reading", "other");
+  f.observe("first-mail");
+  expect(f.receipts.received("unrelated")).toBe(true);
+  expect(f.receipts.received("first")).toBe(false);
+  f.observe("eager", "w");
+  h.controller.recordDynamicToolResult(terminalYieldResult(true));
+  await tick();
+  expect(f.receipts.received("first")).toBe(false);
+});
+it("does not confirm held output on reasoning while accepted yield drains", async () => {
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h);
+  await pair(h);
+  f.observe("eager", "w");
+  await output(h, "w");
+  h.activeTurnItemIds.add("draining");
+  h.controller.recordDynamicToolResult(terminalYieldResult(true));
+  await tick();
+  expect(h.state.completed).toBe(false);
+  await h.notifyRawItem({ type: "reasoning", id: "reason", summary: [] });
+  await h.notifyRawCall("extra", "read");
+  expect(f.receipts.received("first")).toBe(false);
+  h.activeTurnItemIds.delete("draining");
+  await h.finishResponse();
+  h.controller.scheduleTerminalDynamicToolReleaseCheck();
+  await tick();
+  expect(h.state.completed).toBe(true);
+  expect(f.receipts.received("first")).toBe(false);
+});
+
+it("does not promote an unmatched wait after its controller is disposed", async () => {
+  await using h = createTerminalReleaseHarness();
+  const f = receiptFixture(h, false);
+  f.receipts.reserve([{ runId: "first", childThreadId: "worker" }]);
+  await pair(h);
+  f.observe("pending", "w", "reading", "worker", () => false);
+  h.controller[Symbol.dispose]();
+  expect(f.receipts.record("first", ["worker"], "reading")).toEqual([]);
+  expect(f.receipts.received("first")).toBe(false);
+});
+
+it("allows a different successor answer through its own mailbox", async () => {
+  await using h = createTerminalReleaseHarness();
+  const f = receiptFixture(h);
+  await pair(h);
+  f.observe("first wait", "w");
+  await output(h, "w");
+  f.receipts.dropInterrupted("first");
+  f.receipts.record("next", ["worker"], "later");
+  await h.notifyRawCall("advance", "read");
+  f.observe("old mailbox", undefined, "reading");
+  expect(f.receipts.received("next")).toBe(false);
+  f.observe("new mailbox", undefined, "later");
+  expect(f.receipts.received("next")).toBe(true);
+});
+
+it("keeps a late predecessor notice off a successor even when the original result never bound", async () => {
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h, false);
+  f.receipts.reserve([{ runId: "first", childThreadId: "worker" }]);
+  await pair(h);
+  f.observe("original wait", "w", "reading", "worker", () => false);
+  h.controller.recordDynamicToolResult(terminalYieldResult(true));
+  await tick();
+  f.receipts.dropInterrupted("first");
+  f.receipts.record("second", ["worker"], "reading");
+  f.observe("late predecessor", undefined, "reading");
+  expect(f.receipts.received("second")).toBe(false);
 });

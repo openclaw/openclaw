@@ -1476,37 +1476,34 @@ class Monitor {
     const nativeNotification = readCodexNativeSubagentNotification(notification);
     const receiptTurn = readString(params, "turnId");
     const recipient = parent && nativeParentCompletionOwner(parent, receiptTurn);
-    const stage = recipient?.stageNativeWaitReceipt;
+    const stage = recipient?.captureNativeWaitDecisions;
     if (parent && recipient && receiptTurn) {
+      const waitCallId =
+        !replay &&
+        notification.method === "item/completed" &&
+        isJsonObject(params?.item) &&
+        params.item.tool === "wait"
+          ? readString(params.item, "id")
+          : undefined;
       observeCodexNativeSubagentDeliveryReceipts({
         state: parent,
         notification: nativeNotification,
-        stageReceipt:
+        explicitWait: waitCallId !== undefined,
+        captureWaits:
           stage &&
-          ((assignment, confirm) =>
-            stage(
-              parent.parentThreadId,
-              receiptTurn,
-              !replay &&
-                notification.method === "item/completed" &&
-                isJsonObject(params?.item) &&
-                params.item.tool === "wait"
-                ? readString(params.item, "id")
-                : undefined,
-              assignment,
-              () => {
-                if (
-                  this.isCurrentParent(parent) &&
-                  parent.turnIds.has(receiptTurn) &&
-                  !recipient.modelExecutionCancelled &&
-                  !recipient.modelExecutionSettled &&
-                  [...parent.owners.values()].includes(recipient) &&
-                  (!recipient.turnId || recipient.turnId === receiptTurn)
-                ) {
-                  confirm();
-                }
-              },
-            )),
+          ((tracker, refresh) =>
+            stage(parent.parentThreadId, receiptTurn, waitCallId, tracker, () => {
+              if (
+                this.isCurrentParent(parent) &&
+                parent.turnIds.has(receiptTurn) &&
+                !recipient.modelExecutionCancelled &&
+                !recipient.modelExecutionSettled &&
+                [...parent.owners.values()].includes(recipient) &&
+                (!recipient.turnId || recipient.turnId === receiptTurn)
+              ) {
+                refresh();
+              }
+            })),
         knownChildren: this.knownChildren.values(),
         canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
         applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),

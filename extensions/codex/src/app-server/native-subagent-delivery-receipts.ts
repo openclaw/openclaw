@@ -46,9 +46,17 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
   return known.deliveryReceipts.addAlias(childThreadId, agentPath);
 }
 
-type StageReceipt = (assignment: object, confirm: () => string[]) => boolean;
+export type NativeWaitDecision = {
+  state: "pending" | "ordinary" | "observed" | "owed";
+  targets?: ReadonlySet<string>;
+  results?: ReadonlyMap<string, string | undefined>;
+  output?: true;
+};
+type ReceiptPolicy = { explicitWait: boolean; waits: readonly NativeWaitDecision[] };
+type MailClaim = { identity: symbol; wait: NativeWaitDecision };
 
 type Receipt = {
+  policy?: ReceiptPolicy;
   agentPath: string;
   result?: string;
   requiresResult: boolean;
@@ -61,6 +69,7 @@ type Outcome = {
   confirmedResults: Set<string | undefined>;
 };
 type ReceiptPosition = {
+  identity?: symbol;
   runId: string;
   paths: Set<string>;
   canonicalRunId?: string;
@@ -83,6 +92,7 @@ export type SavedReceiptAssignment = {
 };
 
 export class CodexNativeSubagentDeliveryReceipts {
+  private readonly mailClaims = new Map<string, Map<string | undefined, MailClaim>>();
   private readonly seen = new Set<string>();
   private readonly pending: Receipt[] = [];
   private positions = new Map<string, ReceiptPosition>();
@@ -238,7 +248,22 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
     }
     const unresolved = new Set(next.positions.values());
+    for (const [path, claims] of this.mailClaims) {
+      for (const claim of claims.values()) {
+        if (claim.wait.state === "pending") {
+          claim.wait.state = "owed";
+        }
+      }
+      if ([...unresolved].some((position) => position.paths.has(path))) {
+        next.mailClaims.set(path, new Map(claims));
+      }
+    }
     for (const receipt of this.pending) {
+      for (const wait of receipt.policy?.waits ?? []) {
+        if (wait.state === "pending") {
+          wait.state = "owed";
+        }
+      }
       const candidates =
         receipt.candidates ??
         [...unresolved].filter((position) => position.paths.has(receipt.agentPath));
@@ -347,9 +372,8 @@ export class CodexNativeSubagentDeliveryReceipts {
   observe(
     receipts: CodexNativeSubagentNotification["receipts"],
     canSettleEarly?: (runId: string) => boolean,
-    stage?: StageReceipt,
+    policy?: ReceiptPolicy,
   ): string[] {
-    const liveReceipt = stage && receipts.length ? { stage, fresh: new Set<Receipt>() } : undefined;
     for (const { id, agentPath, result } of receipts) {
       if (this.seen.has(id)) {
         continue;
@@ -359,6 +383,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       const awaitingAlias =
         positions !== undefined && !positions.some((entry) => entry.paths.has(agentPath));
       const receipt: Receipt = {
+        policy,
         agentPath,
         awaitingAlias: awaitingAlias ? "open" : undefined,
         candidates: awaitingAlias ? positions : undefined,
@@ -366,9 +391,8 @@ export class CodexNativeSubagentDeliveryReceipts {
         result: receiptResultKey(result),
       };
       this.pending.push(receipt);
-      liveReceipt?.fresh.add(receipt);
     }
-    return this.match(canSettleEarly, liveReceipt);
+    return this.match(canSettleEarly);
   }
 
   record(runId: string, paths: Iterable<string>, result: string): string[] {
@@ -435,10 +459,73 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.match();
   }
 
-  private match(
-    canSettleEarly?: (runId: string) => boolean,
-    liveReceipt?: { fresh: Set<Receipt>; stage: StageReceipt },
-  ): string[] {
+  refresh(): string[] {
+    for (const [path, claims] of this.mailClaims) {
+      for (const [result, claim] of claims) {
+        if (claim.wait.state === "ordinary") {
+          claims.delete(result);
+        }
+      }
+      if (!claims.size) {
+        this.mailClaims.delete(path);
+      }
+    }
+    return this.match();
+  }
+
+  private disposition(receipt: Receipt, position: ReceiptPosition): "confirm" | "hold" | "discard" {
+    const policy = receipt.policy;
+    if (!policy) {
+      return "confirm";
+    }
+    if (!policy.waits.length && (policy.explicitWait || !this.mailClaims.size)) {
+      return "confirm";
+    }
+    for (const path of position.paths) {
+      const claim = this.mailClaims.get(path)?.get(receipt.result);
+      if (
+        !claim ||
+        claim.wait.state === "ordinary" ||
+        waitTarget(claim.wait, position.paths, receipt.result) === false ||
+        (policy.explicitWait && !policy.waits.includes(claim.wait))
+      ) {
+        continue;
+      }
+      if (claim.identity !== position.identity || claim.wait.state === "owed") {
+        return "discard";
+      }
+      if (claim.wait.state === "pending" && !policy.explicitWait) {
+        return "hold";
+      }
+    }
+    let held = false;
+    for (const wait of policy.waits) {
+      if (wait.state === "ordinary") {
+        continue;
+      }
+      const target = policy.explicitWait
+        ? receipt.agentPath
+        : waitTarget(wait, position.paths, receipt.result);
+      if (target === false) {
+        continue;
+      }
+      if (target) {
+        const claims = this.mailClaims.get(target) ?? new Map<string | undefined, MailClaim>();
+        this.mailClaims.set(target, claims);
+        claims.set(receipt.result, {
+          identity: (position.identity ??= Symbol("native receipt assignment")),
+          wait,
+        });
+      }
+      if (wait.state === "owed") {
+        return "discard";
+      }
+      held ||= wait.state === "pending";
+    }
+    return held ? "hold" : "confirm";
+  }
+
+  private match(canSettleEarly?: (runId: string) => boolean): string[] {
     const received: string[] = [];
     if (this.pending.length === 0) {
       return received;
@@ -506,33 +593,30 @@ export class CodexNativeSubagentDeliveryReceipts {
         this.pending.splice(index, 1);
         continue;
       }
-      const outcome = match?.outcome;
-      if (!id || !outcome || (outcome.result === undefined && receipt.requiresResult)) {
-        index += 1;
+      if (!match || !id) {
+        index++;
         continue;
       }
-      const confirm = () => {
-        if (
-          this.positions.get(id) !== match ||
-          match.outcome !== outcome ||
-          !canMatchReceipt(receipt, outcome.result)
-        ) {
-          return [];
-        }
-        outcome.confirmedResults.add(receipt.result);
-        if (outcome.received) {
-          return [];
-        }
-        outcome.received = true;
-        return [id];
-      };
+      const outcome = match.outcome;
+      const unresolved = !outcome || (outcome.result === undefined && receipt.requiresResult);
+      const disposition =
+        outcome?.received || (unresolved && eligible.length !== 1)
+          ? "confirm"
+          : this.disposition(receipt, match);
+      if (disposition === "hold") {
+        receipt.candidates = [match];
+      }
+      if (disposition === "hold" || (disposition !== "discard" && unresolved)) {
+        index++;
+        continue;
+      }
       this.pending.splice(index, 1);
-      if (
-        outcome.received ||
-        !liveReceipt?.fresh.has(receipt) ||
-        !liveReceipt.stage(outcome, confirm)
-      ) {
-        received.push(...confirm());
+      if (disposition === "confirm" && outcome) {
+        outcome.confirmedResults.add(receipt.result);
+        if (!outcome.received) {
+          outcome.received = true;
+          received.push(id);
+        }
       }
     }
     return received;
@@ -545,9 +629,13 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   knownChildren: Iterable<KnownReceiptChild<Parent>>;
   canSettleEarly: (runId: string) => boolean;
   applyReceipts: (runIds: readonly string[]) => void;
-  stageReceipt?: (assignment: object, confirm: () => void) => boolean;
+  explicitWait: boolean;
+  captureWaits?: (
+    tracker: CodexNativeSubagentDeliveryReceipts,
+    refresh: () => void,
+  ) => readonly NativeWaitDecision[] | undefined;
 }): void {
-  const { state, notification, knownChildren, applyReceipts, stageReceipt } = params;
+  const { state, notification, knownChildren, applyReceipts, captureWaits } = params;
   const trackers = new Set([state.deliveryReceipts]);
   for (const known of knownChildren) {
     if (known.parent === state) {
@@ -559,8 +647,12 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
       tracker.observe(
         notification.receipts,
         (runId) => notification.completions.length === 0 && params.canSettleEarly(runId),
-        stageReceipt &&
-          ((assignment, confirm) => stageReceipt(assignment, () => applyReceipts(confirm()))),
+        notification.receipts.length
+          ? {
+              explicitWait: params.explicitWait,
+              waits: captureWaits?.(tracker, () => applyReceipts(tracker.refresh())) ?? [],
+            }
+          : undefined,
       ),
     );
   }
@@ -572,4 +664,24 @@ function canMatchReceipt(receipt: Receipt, result: string | undefined): boolean 
 
 function receiptResultKey(result: string | undefined): string | undefined {
   return result?.replace(/\s+/g, " ").trim();
+}
+
+function waitTarget(
+  wait: NativeWaitDecision,
+  paths: Set<string>,
+  result: string | undefined,
+): string | undefined | false {
+  if (!wait.targets) {
+    return undefined;
+  }
+  for (const path of paths) {
+    if (
+      wait.targets.has(path) &&
+      (!wait.results ||
+        (wait.results.has(path) && receiptResultKey(wait.results.get(path)) === result))
+    ) {
+      return path;
+    }
+  }
+  return false;
 }

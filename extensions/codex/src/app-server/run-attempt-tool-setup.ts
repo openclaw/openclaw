@@ -36,7 +36,7 @@ import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
 import type {
   NativePendingChild,
-  StageNativeWaitReceipt,
+  CaptureNativeWaitDecisions,
 } from "./native-subagent-monitor-types.js";
 import {
   hasCodexNativeToolCatalog,
@@ -112,7 +112,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
-    stageNativeWaitReceipt?: StageNativeWaitReceipt;
+    captureNativeWaitDecisions?: CaptureNativeWaitDecisions;
     consumedUserMessages: AgentMessage[];
     getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;

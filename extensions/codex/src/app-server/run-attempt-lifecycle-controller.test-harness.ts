@@ -4,7 +4,7 @@ import { interruptCodexTurnAndWaitBestEffort } from "./attempt-client-cleanup.js
 import { createCodexSteeringQueue } from "./attempt-steering.js";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { buildEmptyToolTelemetry, createProjector } from "./event-projector.test-harness.js";
-import type { StageNativeWaitReceipt } from "./native-subagent-monitor-types.js";
+import type { CaptureNativeWaitDecisions } from "./native-subagent-monitor-types.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
 import type { JsonObject, CodexServerNotification } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
@@ -79,7 +79,10 @@ export function createTerminalReleaseHarness(options?: {
     return undefined;
   });
   const runAbortController = new AbortController();
-  const toolState: { yieldDetected: boolean; stageNativeWaitReceipt?: StageNativeWaitReceipt } = {
+  const toolState: {
+    yieldDetected: boolean;
+    captureNativeWaitDecisions?: CaptureNativeWaitDecisions;
+  } = {
     yieldDetected: options?.yieldDetected ?? false,
   };
   const resources = {
@@ -164,6 +167,7 @@ export function createTerminalReleaseHarness(options?: {
     });
   return {
     async [Symbol.asyncDispose]() {
+      controller[Symbol.dispose]();
       steeringQueue.cancel();
       completeTurn();
       await yieldImmediate();
@@ -174,8 +178,8 @@ export function createTerminalReleaseHarness(options?: {
     cancel,
     sourceReplies,
     runAbortController,
-    stageReceipt: (...args: Parameters<StageNativeWaitReceipt>) =>
-      toolState.stageNativeWaitReceipt?.(...args) ?? false,
+    stageReceipt: (...args: Parameters<CaptureNativeWaitDecisions>) =>
+      toolState.captureNativeWaitDecisions?.(...args),
     completeTurn,
     controller,
     receive: (notification: CodexServerNotification) =>

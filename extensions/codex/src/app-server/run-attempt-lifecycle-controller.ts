@@ -9,6 +9,11 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readCodexNotificationItem, readRawResponseToolCallId } from "./attempt-notifications.js";
 import { itemName } from "./event-projector-items.js";
+import type {
+  CodexNativeSubagentDeliveryReceipts,
+  NativeWaitDecision,
+} from "./native-subagent-delivery-receipts.js";
+import { readCodexNativeSubagentNotification } from "./native-subagent-notification.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   isJsonObject,
@@ -18,6 +23,24 @@ import { buildCodexLifecycleTerminalMeta } from "./run-attempt-lifecycle-termina
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+
+function readWaitTargets(args: unknown): ReadonlySet<string> | undefined {
+  if (typeof args !== "string") {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(args);
+    if (!isJsonObject(parsed)) {
+      return undefined;
+    }
+    const targets = parsed.targets ?? parsed.ids;
+    return Array.isArray(targets) && targets.length && targets.every((t) => typeof t === "string")
+      ? new Set(targets)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createCodexAttemptLifecycleController(
   resources: StartedCodexAttemptResources,
@@ -38,57 +61,83 @@ export function createCodexAttemptLifecycleController(
     threadId?: string;
     turnId?: string;
     closed: boolean;
-    calls: Map<string, { direct: boolean; result?: TerminalToolRelease; waitOutput?: boolean }>;
-    waits?: Map<object, { callId: string; confirm: () => void }>;
+    calls: Map<
+      string,
+      { direct: boolean; result?: TerminalToolRelease; wait?: NativeWaitDecision; yieldCall?: true }
+    >;
+    refreshers?: Map<CodexNativeSubagentDeliveryReceipts, () => void>;
     rewritten?: boolean;
-    hasYieldCall?: boolean;
   };
   let modelResponse: ModelResponse | undefined;
-  const invalidated = new WeakSet<object>();
-  const toolState = prompt.context.attemptTools.toolState;
-  toolState.stageNativeWaitReceipt = (threadId, turnId, waitCallId, assignment, confirm) => {
+  const pairedWaits = new Map<
+    string,
+    { threadId?: string; turnId?: string; decision: NativeWaitDecision }
+  >();
+  const hasYield = (response: ModelResponse) =>
+    [...response.calls.values()].some((call) => call.yieldCall);
+  const decisions = (response: ModelResponse) =>
+    [...response.calls.values()].flatMap((call) => (call.wait ? [call.wait] : []));
+  const refreshReceipts = (response: ModelResponse) => {
+    for (const refresh of response.refreshers?.values() ?? []) {
+      refresh();
+    }
+  };
+  prompt.context.attemptTools.toolState.captureNativeWaitDecisions = (
+    threadId,
+    turnId,
+    waitCallId,
+    tracker,
+    refresh,
+  ) => {
     if (threadId !== resources.state.thread.threadId || turnId !== turnRuntime.turnIdRef.current) {
-      return false;
+      return undefined;
     }
-    const call = waitCallId ? modelResponse?.calls.get(waitCallId) : undefined;
-    if (
-      modelResponse?.waits?.has(assignment) ||
-      (invalidated.has(assignment) && call?.waitOutput === undefined)
-    ) {
-      return true;
+    const response = modelResponse;
+    const previous = waitCallId ? pairedWaits.get(waitCallId) : undefined;
+    if (previous?.threadId === threadId && previous.turnId === turnId) {
+      return [previous.decision];
     }
-    if (
-      !modelResponse ||
-      modelResponse.threadId !== threadId ||
-      modelResponse.turnId !== turnId ||
-      !waitCallId ||
-      call?.waitOutput === undefined ||
-      (modelResponse.closed && !modelResponse.hasYieldCall)
-    ) {
-      return false;
+    if (!response || response.threadId !== threadId || response.turnId !== turnId) {
+      return undefined;
     }
-    (modelResponse.waits ??= new Map()).set(assignment, { callId: waitCallId, confirm });
-    return true;
+    const wait = waitCallId ? response.calls.get(waitCallId)?.wait : undefined;
+    const candidates = waitCallId ? (wait ? [wait] : []) : decisions(response);
+    if (candidates.some((w) => w.state === "pending")) {
+      (response.refreshers ??= new Map()).set(tracker, refresh);
+    }
+    return candidates;
   };
   const finishWaits = (
     response: ModelResponse,
     decision: "unpaired" | "advanced" | "unobserved",
   ) => {
-    for (const [assignment, wait] of response.waits ?? []) {
-      if (
-        decision === "unpaired" ||
-        (decision === "advanced" &&
-          !state.completed &&
-          !runAbortController.signal.aborted &&
-          !response.rewritten &&
-          response.calls.get(wait.callId)?.waitOutput)
-      ) {
-        wait.confirm();
-      } else {
-        invalidated.add(assignment);
+    const yieldedCalls = [...response.calls.values()].filter((c) => c.yieldCall);
+    const advanced =
+      decision === "advanced" &&
+      !acceptedYield &&
+      !state.completed &&
+      !runAbortController.signal.aborted &&
+      !response.rewritten &&
+      yieldedCalls.length > 0 &&
+      yieldedCalls.every(
+        (c) => c.result && !(c.result.response.success && c.result.response.terminate),
+      );
+    for (const [id, call] of response.calls) {
+      const wait = call.wait;
+      if (wait && wait.state === "pending") {
+        wait.state =
+          decision === "unpaired" ? "ordinary" : advanced && wait.output ? "observed" : "owed";
+        if (wait.state !== "ordinary") {
+          pairedWaits.set(id, {
+            threadId: response.threadId,
+            turnId: response.turnId,
+            decision: wait,
+          });
+        }
       }
     }
-    response.waits = undefined;
+    refreshReceipts(response);
+    response.refreshers = undefined;
   };
   let independentTerminalRelease: TerminalToolRelease | undefined;
   let acceptedYield: TerminalToolRelease | undefined;
@@ -199,9 +248,6 @@ export function createCodexAttemptLifecycleController(
       if (acceptedYield && resources.projectorRef.current) {
         resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
       }
-      if (modelResponse && acceptedYield && modelResponse.calls.has(acceptedYield.call.callId)) {
-        finishWaits(modelResponse, "unobserved");
-      }
       acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
@@ -252,6 +298,9 @@ export function createCodexAttemptLifecycleController(
       prompt.context.attemptTools.toolState.yieldDetected
     ) {
       acceptedYield = value;
+      if (modelResponse?.calls.has(value.call.callId)) {
+        finishWaits(modelResponse, "unobserved");
+      }
     }
     const modelCall = modelResponse?.calls.get(value.call.callId);
     if (modelCall) {
@@ -301,13 +350,44 @@ export function createCodexAttemptLifecycleController(
     const turnId =
       typeof notificationParams.turnId === "string" ? notificationParams.turnId : undefined;
     if (
+      modelResponse &&
+      threadId === modelResponse.threadId &&
+      turnId === modelResponse.turnId &&
+      (notification.method === "item/started" || notification.method === "item/completed") &&
+      isJsonObject(notificationParams.item)
+    ) {
+      const item = notificationParams.item;
+      const wait = typeof item.id === "string" ? modelResponse.calls.get(item.id)?.wait : undefined;
+      if (
+        wait &&
+        item.type === "collabAgentToolCall" &&
+        item.tool === "wait" &&
+        item.senderThreadId === threadId &&
+        Array.isArray(item.receiverThreadIds)
+      ) {
+        if (notification.method === "item/completed") {
+          const { receipts } = readCodexNativeSubagentNotification(notification);
+          wait.results = new Map(receipts.map((r) => [r.agentPath, r.result]));
+          wait.targets = new Set(wait.results.keys());
+        } else if (item.receiverThreadIds.length) {
+          wait.targets = new Set(
+            item.receiverThreadIds.filter((v): v is string => typeof v === "string"),
+          );
+        }
+        refreshReceipts(modelResponse);
+      }
+    }
+    if (
       notification.method === "turn/completed" &&
       modelResponse &&
       modelResponse.threadId === threadId &&
       isJsonObject(notificationParams.turn) &&
       notificationParams.turn.id === modelResponse.turnId
     ) {
-      finishWaits(modelResponse, modelResponse.hasYieldCall ? "unobserved" : "unpaired");
+      finishWaits(
+        modelResponse,
+        modelResponse.closed && !hasYield(modelResponse) ? "unpaired" : "unobserved",
+      );
     }
     if (
       modelResponse &&
@@ -336,7 +416,7 @@ export function createCodexAttemptLifecycleController(
         modelResponse = { threadId, turnId, closed: false, calls: new Map() };
       }
       modelResponse.closed = true;
-      if (!modelResponse.hasYieldCall) {
+      if (!hasYield(modelResponse)) {
         finishWaits(modelResponse, "unpaired");
       }
       scheduleTerminalDynamicToolReleaseCheck();
@@ -352,12 +432,8 @@ export function createCodexAttemptLifecycleController(
     const item = notificationParams.item;
     if (item.type === "function_call_output" && typeof item.call_id === "string") {
       const call = modelResponse?.calls.get(item.call_id);
-      if (
-        call?.waitOutput !== undefined &&
-        modelResponse?.threadId === threadId &&
-        modelResponse?.turnId === turnId
-      ) {
-        call.waitOutput = true;
+      if (call?.wait && modelResponse?.threadId === threadId && modelResponse?.turnId === turnId) {
+        call.wait.output = true;
       }
       return;
     }
@@ -381,15 +457,16 @@ export function createCodexAttemptLifecycleController(
       modelResponse = { threadId, turnId, closed: false, calls: new Map() };
     }
     if (callId && !modelResponse.calls.has(callId)) {
-      if (
-        item.type === "function_call" &&
-        (item.name === "sessions_yield" || item.name === "openclaw_sessions_yield")
-      ) {
-        modelResponse.hasYieldCall = true;
-      }
       modelResponse.calls.set(callId, {
         direct: item.namespace === CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
-        ...(item.type === "function_call" && item.name === "wait_agent" && { waitOutput: false }),
+        ...(item.type === "function_call" &&
+          (item.name === "sessions_yield" || item.name === "openclaw_sessions_yield") && {
+            yieldCall: true as const,
+          }),
+        ...(item.type === "function_call" &&
+          item.name === "wait_agent" && {
+            wait: { state: "pending" as const, targets: readWaitTargets(item.arguments) },
+          }),
       });
     }
   };
@@ -498,6 +575,18 @@ export function createCodexAttemptLifecycleController(
     }
   };
   return {
+    [Symbol.dispose]() {
+      prompt.context.attemptTools.toolState.captureNativeWaitDecisions = undefined;
+      if (modelResponse) {
+        for (const wait of decisions(modelResponse)) {
+          if (wait.state === "pending") {
+            wait.state = "owed";
+          }
+        }
+        modelResponse.refreshers = undefined;
+      }
+      pairedWaits.clear();
+    },
     recordModelResponseNotification,
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
