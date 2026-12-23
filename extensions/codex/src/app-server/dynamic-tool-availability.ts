@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readToolExecutionRefusal } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
+  previousSearchDeclaration,
   projectCodexDynamicTools,
   type CodexDynamicToolSchemaQuarantine,
   type ProjectedCodexDynamicTool,
@@ -52,12 +53,15 @@ export function finalizeCodexToolAvailability(
     if (!accepted) {
       return { tools, quarantinedTools, preparedNames };
     }
-    const matching = tools.filter((entry) => {
+    const matching = tools.flatMap((entry) => {
       const declaration = accepted.get(entry.name);
-      return (
-        declaration?.description === entry.description &&
-        isDeepStrictEqual(declaration.inputSchema, entry.inputSchema)
-      );
+      const candidate =
+        declaration?.description === entry.description ? entry : previousSearchDeclaration(entry);
+      return candidate &&
+        declaration?.description === candidate.description &&
+        isDeepStrictEqual(declaration.inputSchema, candidate.inputSchema)
+        ? [candidate]
+        : [];
     });
     if (matching.length === candidates.length || matching.length === 0) {
       return { tools: matching, quarantinedTools, preparedNames };

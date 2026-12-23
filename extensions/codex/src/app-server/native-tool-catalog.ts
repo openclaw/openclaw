@@ -4,6 +4,7 @@ import { isCodexAppServerLiveThreadProtected, withCodexClientWorkspace } from ".
 import { readCodexWorkspaceSessionMeta } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
+import { previousSearchDeclaration } from "./dynamic-tool-catalog.js";
 import {
   buildCodexAppServerConnectionFingerprint,
   buildCodexAppServerRuntimeFingerprint,
@@ -16,7 +17,11 @@ import {
 } from "./protocol.js";
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
-import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+import {
+  areCodexDynamicToolFingerprintsCompatible,
+  codexDynamicToolsFingerprint,
+  codexLegacyDynamicToolsFingerprint,
+} from "./thread-fingerprints.js";
 
 export function resolveReviewedSearchCatalog(
   tools: CodexDynamicToolSpec[],
@@ -26,30 +31,18 @@ export function resolveReviewedSearchCatalog(
   const search = flattenCodexDynamicToolFunctions(previous).find(
     (tool) => tool.name === "sessions_search",
   );
-  if (!search || !isJsonObject(search.inputSchema)) {
+  const declaration = search && previousSearchDeclaration(search);
+  if (!reviewedFingerprint || !search || !declaration) {
     return tools;
   }
-  const properties = search.inputSchema.properties;
-  if (
-    !isJsonObject(properties) ||
-    !isJsonObject(properties.recoverCurrent) ||
-    properties.recoverCurrent.type !== "boolean"
-  ) {
-    return tools;
-  }
-  const introduction =
-    "For an unresolved follow-up in this conversation, use recoverCurrent: true with a distinctive word, not a broad search. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ";
-  if (!search.description.startsWith(introduction)) {
-    return tools;
-  }
-  delete properties.recoverCurrent;
-  search.description = search.description
-    .slice(introduction.length)
-    .replace(
-      "Follow up with sessions_history only if needed, using a returned sessionKey, sessionId, and messageId with a small limit for neighboring context.",
-      "Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context.",
-    );
-  return codexDynamicToolsFingerprint(previous) === reviewedFingerprint ? previous : tools;
+  Object.assign(search, declaration);
+  return areCodexDynamicToolFingerprintsCompatible({
+    previous: reviewedFingerprint,
+    next: codexDynamicToolsFingerprint(previous),
+    nextLegacy: codexLegacyDynamicToolsFingerprint(previous),
+  })
+    ? previous
+    : tools;
 }
 
 export function hasCodexNativeToolCatalog(

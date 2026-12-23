@@ -31,6 +31,10 @@ import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
 import {
+  parseCodexNativeToolCatalog,
+  resolveReviewedSearchCatalog,
+} from "./native-tool-catalog.js";
+import {
   flattenCodexDynamicToolFunctions,
   isJsonObject,
   type CodexDynamicToolFunctionSpec,
@@ -61,7 +65,11 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
 import { createClientHarness } from "./test-support.js";
-import { fingerprintEnvironmentSelection } from "./thread-fingerprints.js";
+import {
+  codexDynamicToolsFingerprint,
+  codexLegacyDynamicToolsFingerprint,
+  fingerprintEnvironmentSelection,
+} from "./thread-fingerprints.js";
 import { registerManagedFeaturePinTests } from "./thread-lifecycle-managed-feature-pins.test-support.js";
 import {
   createUnobservedThreadClient,
@@ -2906,6 +2914,97 @@ describe("Codex app-server thread lifecycle bindings", () => {
     ]);
   });
 
+  function createSearchUpgrade(loading: "direct" | "searchable") {
+    const tools = createOpenClawCodingTools({
+      sessionKey: "agent:main:main",
+      runId: "catalog-upgrade",
+      config: { agents: { entries: { main: {} } } },
+    }).filter((tool) => tool.name === "sessions_search");
+    const current = createCodexDynamicToolBridge({
+      tools,
+      signal: new AbortController().signal,
+      loading,
+    }).specs;
+    const prior = structuredClone(current);
+    const [search] = flattenCodexDynamicToolFunctions(prior);
+    if (
+      !search ||
+      !isJsonObject(search.inputSchema) ||
+      !isJsonObject(search.inputSchema.properties)
+    ) {
+      throw new Error("Missing search tool");
+    }
+    search.description =
+      "Search visible past sessions for matching user and assistant text. Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context. For memory session hits, search distinctive snippet text (sessionKey = transcript ID when known), then use sessions_history if available with the returned sessionKey, messageId and sessionId. Without history, hits are snippets only. Search line numbers are not history offsets; never read raw transcript files.";
+    expect(search.inputSchema.properties).toHaveProperty("recoverCurrent");
+    delete search.inputSchema.properties.recoverCurrent;
+    return { current, prior, tools };
+  }
+
+  it.each(["direct", "searchable"] as const)(
+    "executes ordinary search from a protected %s catalog after upgrade",
+    async (loading) => {
+      const { current, prior, tools } = createSearchUpgrade(loading);
+      const registeredSpecs = parseCodexNativeToolCatalog(
+        { id: "thread", dynamic_tools: prior },
+        "thread",
+        codexDynamicToolsFingerprint(prior),
+      );
+      const execute = vi.fn(async () => ({ content: [], details: {} }));
+      const tool = tools[0]!;
+      tool.execute = execute;
+      const options = {
+        tools,
+        registeredSpecs,
+        requireExactRegisteredDefinitions: true,
+        loading,
+        signal: new AbortController().signal,
+      };
+      const bridge = createCodexDynamicToolBridge(options);
+      const call = {
+        threadId: "thread",
+        turnId: "turn",
+        callId: "ordinary",
+        tool: tool.name,
+        arguments: { query: "color" },
+        ...(loading === "searchable" ? { namespace: "openclaw" } : {}),
+      };
+      await expect(bridge.handleToolCall(call)).resolves.toMatchObject({ success: true });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(bridge.availableSpecs).toEqual(prior);
+      expect(bridge.specs).toEqual(prior);
+      tool.description += " Changed definition.";
+      const changed = createCodexDynamicToolBridge(options);
+      await expect(changed.handleToolCall({ ...call, callId: "changed" })).resolves.toMatchObject({
+        success: false,
+        executionStarted: false,
+      });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(flattenCodexDynamicToolFunctions(current)[0]?.inputSchema).toHaveProperty(
+        "properties.recoverCurrent",
+      );
+    },
+  );
+
+  it("accepts only the complete reviewed search catalog for a legacy fingerprint", () => {
+    const { prior, current } = createSearchUpgrade("direct");
+    const legacy = codexLegacyDynamicToolsFingerprint(prior);
+    expect(resolveReviewedSearchCatalog(current, legacy)).toEqual(prior);
+    const changed = [...current, createNamedDynamicTool("message")];
+    expect(resolveReviewedSearchCatalog(changed, legacy)).toBe(changed);
+    const altered = structuredClone(current);
+    const [search] = flattenCodexDynamicToolFunctions(altered);
+    if (
+      !search ||
+      !isJsonObject(search.inputSchema) ||
+      !isJsonObject(search.inputSchema.properties)
+    ) {
+      throw new Error("Missing search tool");
+    }
+    search.inputSchema.properties.recoverCurrent = { type: "boolean", default: true };
+    expect(resolveReviewedSearchCatalog(altered, legacy)).toBe(altered);
+  });
+
   it.each(["catalog drift", "resume failure", "direct", "searchable"] as const)(
     "preserves the reviewed thread on acknowledgment after %s",
     async (change) => {
@@ -2922,33 +3021,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
         return threadStartResult("thread-1");
       });
       const dynamicTools: LifecycleInput["dynamicTools"] = [createNamedDynamicTool("message")];
-      const upgraded =
-        change === "direct" || change === "searchable"
-          ? createCodexDynamicToolBridge({
-              tools: createOpenClawCodingTools({
-                sessionKey: "agent:main:main",
-                runId: "catalog-upgrade",
-                config: { agents: { entries: { main: {} } } },
-              }).filter((tool) => tool.name === "sessions_search"),
-              signal: new AbortController().signal,
-              loading: change,
-            }).specs
-          : undefined;
-      if (upgraded) {
-        const prior = structuredClone(upgraded);
-        const [search] = flattenCodexDynamicToolFunctions(prior);
-        if (
-          !search ||
-          !isJsonObject(search.inputSchema) ||
-          !isJsonObject(search.inputSchema.properties)
-        ) {
-          throw new Error("Missing search tool");
-        }
-        search.description =
-          "Search visible past sessions for matching user and assistant text. Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context. For memory session hits, search distinctive snippet text (sessionKey = transcript ID when known), then use sessions_history if available with the returned sessionKey, messageId and sessionId. Without history, hits are snippets only. Search line numbers are not history offsets; never read raw transcript files.";
-        expect(search.inputSchema.properties).toHaveProperty("recoverCurrent");
-        delete search.inputSchema.properties.recoverCurrent;
-        dynamicTools.push(...prior);
+      const upgrade =
+        change === "direct" || change === "searchable" ? createSearchUpgrade(change) : undefined;
+      if (upgrade) {
+        dynamicTools.push(...upgrade.prior);
       }
       await startOrResumeThread({ client, params, dynamicTools });
       await endTurn("thread-1");
@@ -2980,8 +3056,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
       };
       params.providerReviewAcknowledgment = Object.freeze(methods) as Acknowledgment;
       request.mockClear();
-      if (upgraded) {
-        const updated = [dynamicTools[0]!, ...upgraded];
+      if (upgrade) {
+        const updated = [dynamicTools[0]!, ...upgrade.current];
         await expect(
           startOrResumeThread({
             client,
