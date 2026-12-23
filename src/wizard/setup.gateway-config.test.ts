@@ -13,6 +13,12 @@ import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
 const mocks = vi.hoisted(() => ({
   randomToken: vi.fn(),
   getTailnetHostname: vi.fn(),
+  isContainerEnvironment: vi.fn(() => false),
+}));
+
+vi.mock("../infra/container-environment.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/container-environment.js")>()),
+  isContainerEnvironment: mocks.isContainerEnvironment,
 }));
 
 vi.mock("../commands/onboard-helpers.js", async (importActual) => {
@@ -32,7 +38,10 @@ import { configureGatewayForSetup } from "./setup.gateway-config.js";
 import { resolveQuickstartGatewayDefaults } from "./setup.shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => closeOpenClawStateDatabaseAsync());
+afterEach(async () => {
+  mocks.isContainerEnvironment.mockReset();
+  await closeOpenClawStateDatabaseAsync();
+});
 
 describe("configureGatewayForSetup", () => {
   function createPrompter(params: { selectQueue: string[]; textQueue: Array<string | undefined> }) {
@@ -125,6 +134,28 @@ describe("configureGatewayForSetup", () => {
     expect(prompter.text).not.toHaveBeenCalled();
     expect(result.nextConfig.gateway?.nodes?.commands).toBeUndefined();
     expect(result.nextConfig.gateway?.controlUi).toBeUndefined();
+  });
+
+  it.each([
+    { allowedOrigins: undefined },
+    { allowedOrigins: [] },
+    { allowedOrigins: ["https://explicit.example.test"] },
+  ])("leaves container origin policy unchanged: %j", async ({ allowedOrigins }) => {
+    mocks.isContainerEnvironment.mockReturnValue(true);
+    const baseConfig = {
+      gateway: {
+        bind: "loopback" as const,
+        ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
+      },
+    };
+    const result = await configure({
+      flow: "quickstart",
+      baseConfig,
+      nextConfig: baseConfig,
+      quickstartGateway: { ...createQuickstartGateway("token"), bind: "lan", token: "test-token" },
+    });
+    expect(result.settings.bind).toBe("lan");
+    expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
   });
 
   it("preserves an existing password-mode config without an auth prompt", async () => {
