@@ -26,8 +26,7 @@ const PROMPT = "EXEC_COMPLETION_CAPACITY_PROOF";
 // Any outcome counts: a finished command must never also be reported as stopped.
 const NOTICE = /Exec (?:completed|failed) \(/;
 
-const KEPT_NOTICE =
-  "A background command finished, but its result couldn't be delivered yet. It's saved and will arrive after the next Gateway restart. You can keep chatting, but the agent won't have the result until then.";
+const ENDED_NOTICE = "This turn yielded, but no registered continuation can resume it.";
 
 function readNotice(body: string) {
   if (!body.includes("Exec failed (")) {
@@ -45,8 +44,9 @@ it.for([
   "wakes a waiting agent once, after a restart that began before it ended",
   "wakes a waiting agent once, after a restart that began before it ended, with the writer full until shutdown",
   "wakes a waiting agent once, after a restart that began before it ended, with the writer full past its limit",
-  "wakes a waiting agent once, after the next start, when its wake is refused for over three hours",
-  "wakes a waiting agent with both results, after the next start, when their wakes are refused for over three hours",
+  "tells a waiting chat once that its run ended, when its wake is refused for over three hours",
+  "tells a waiting chat once that its run ended, when both results have their wakes refused for over three hours",
+  "tells a waiting chat once that its run ended, when its save is refused for over three hours",
   "is withdrawn when the chat is reset after it ended",
   "is withdrawn when the chat is reset after it ended, with room in the queue",
   "is stopped when the chat is reset while it runs",
@@ -126,25 +126,27 @@ it.for([
         const restarts = scenario.includes("after a restart");
         const crowded = scenario.includes("event queue");
         const refused = scenario.includes("three hours");
+        const unsaved = scenario.includes("its save is refused");
         const pastLimit = scenario.endsWith("past its limit");
         const expected = reset ? [] : [pastLimit ? "unknown" : "result"];
         if (restarts) {
           markGatewayRestartDraining();
         }
-        const writer = scenario.includes("writer full") ? fillWriterQueue() : undefined;
+        const writer = scenario.includes("writer full") || unsaved ? fillWriterQueue() : undefined;
         const events = withSystemEventOwner({ sessionKey: key }, "main");
         if (crowded) {
           for (let index = 0; index < 20; index++) {
             enqueueRequiredSystemEventEntry(`Waiting event ${index}`, events);
           }
         }
-        const keptNotices = async () => {
+        const endedNotices = async () => {
           const { messages } = await fixture.sender.request<{ messages: unknown[] }>(
             "chat.history",
             { sessionKey: key },
             { signal },
           );
-          return messages.filter((message) => JSON.stringify(message).includes(KEPT_NOTICE)).length;
+          return messages.filter((message) => JSON.stringify(message).includes(ENDED_NOTICE))
+            .length;
         };
         const ask = (message: string) =>
           fixture.sender.request(
@@ -154,10 +156,9 @@ it.for([
           );
         const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
         using wakes = vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost");
-        using warn = vi.spyOn(logger, "logWarn");
         if (refused) {
           wakes.mockImplementation((text, options, mode) => {
-            if (!options.execResultStored) {
+            if (options.source !== "exec") {
               return enqueue(text, options, mode);
             }
             const cause = new WorkerTaskError("worker task capacity reached", "overloaded");
@@ -198,26 +199,32 @@ it.for([
               // Later refusals must not start the three hours again.
               for (hours of [0, 1, 2]) {
                 const before = wakes.mock.calls.length;
-                await vi.waitFor(
-                  () => expect(wakes.mock.calls.length).toBeGreaterThan(before + 1),
-                  20_000,
-                );
+                await (unsaved
+                  ? delay(5_000)
+                  : vi.waitFor(
+                      () => expect(wakes.mock.calls.length).toBeGreaterThan(before + 1),
+                      20_000,
+                    ));
+              }
+              if (unsaved) {
+                expect(wakes).not.toHaveBeenCalled();
               }
               hours = 3.1;
-              await delay(5_000);
+              // An unsaved result is still tried once from memory, as without a full queue.
+              await (unsaved
+                ? vi.waitFor(() => expect(wakes).toHaveBeenCalled(), 30_000)
+                : delay(5_000));
+              writer?.release();
               const ended = wakes.mock.calls.length;
               await delay(5_000);
               expect(wakes.mock.calls).toHaveLength(ended);
-              // The chat must not wait in silence for that start. This makes the minute sweep due.
+              // The chat must not wait in silence. This makes the minute sweep due.
               hours = 3.2;
-              await vi.waitFor(async () => expect(await keptNotices()).toBe(1), 60_000);
+              await vi.waitFor(async () => expect(await endedNotices()).toBe(1), 60_000);
             }
-            const kept = warn.mock.calls.filter(([line]) => line.includes("at the next start"));
-            expect(kept).toHaveLength(commands);
             wakes.mockRestore();
             await ask("Still there?");
-            await delay(3_000);
-            await fixture.restart();
+            await vi.waitFor(() => expect(lastTurn).toContain("Still there?"), 30_000);
           } else if (restarts) {
             await delay(2_000);
             const restarted = fixture.restart();
@@ -257,20 +264,14 @@ it.for([
           await reads?.release();
         }
         if (refused) {
-          const answers = commands === 2 ? ["answer 42", "answer 43"] : ["answer 42"];
-          await vi.waitFor(() => {
-            for (const answer of answers) {
-              expect(lastTurn).toContain(answer);
-            }
-          }, 30_000);
           await fixture.restart();
           await delay(3_000);
-          // The next turn carries the whole chat, so a repeated result would show up here.
+          // The next turn carries the whole chat, so a late result would show up here.
           await ask("Anything else?");
           await vi.waitFor(() => expect(lastTurn).toContain("Anything else?"), 30_000);
-          expect(lastTurn.match(/answer \d+/g)?.toSorted()).toEqual(answers);
+          expect(lastTurn).not.toMatch(/answer \d+/);
           // Reading the history is refused while that turn is still ending.
-          await vi.waitFor(async () => expect(await keptNotices()).toBe(1), 30_000);
+          await vi.waitFor(async () => expect(await endedNotices()).toBe(1), 30_000);
           return;
         }
         await vi.waitFor(() => expect(notices).toEqual(expected), 30_000);

@@ -16,8 +16,6 @@ import {
 } from "./bash-process-registry.js";
 import {
   isUnfinishedLookup,
-  keepForNextStart,
-  QueuesFullTooLongError,
   settleBeforeShutdown,
   watchNotifyOnExitWithdrawal,
 } from "./bash-tools.exec-notify.js";
@@ -135,14 +133,9 @@ export async function prepareAdoptedDurableProcessNotification(
       !isNotifyOnExitWithdrawn(session) &&
       areNotificationsEnabled()
     ) {
-      const tooLong = error instanceof QueuesFullTooLongError;
-      if (tooLong || isUnfinishedLookup(error)) {
+      if (isUnfinishedLookup(error)) {
         session.notifyOnNextStart = true;
-      }
-      // Its record holds a service's result. For an ordinary command, only the end is unknown.
-      if (tooLong && session.independentService) {
-        keepForNextStart({ id: execResultId(session), to: { agentId, sessionKey } }, error);
-      } else if (tooLong || !session.notifyOnNextStart) {
+      } else {
         logWarn(`exec: completion ${session.id} was not delivered (${formatErrorMessage(error)}).`);
       }
     }

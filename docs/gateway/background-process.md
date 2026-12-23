@@ -58,7 +58,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 ### Output retention
 
 - Each session keeps up to 200,000 characters of output.
-- Finished sessions expire after `tools.exec.cleanupMs`. An undelivered result of a restored service is kept longer. OpenClaw retries for up to 3 hours, then keeps the record and its log, including the command output, on disk until the next Gateway start tries again. They are deleted after delivery, or at that start if the chat is gone. The total size of these logs is not limited. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
+- Finished sessions expire after `tools.exec.cleanupMs`. An undelivered result of a restored service is kept longer: OpenClaw retries for up to 3 hours, and every start tries again first. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
 
 ### Completion wakes
 

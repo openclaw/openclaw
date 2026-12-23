@@ -4,11 +4,7 @@ import { createAgentHarnessCompletionScope } from "../agents/agent-harness-compl
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
-import {
-  keepForNextStart,
-  maybeNotifyOnExit,
-  QueuesFullTooLongError,
-} from "../agents/bash-tools.exec-notify.js";
+import { maybeNotifyOnExit } from "../agents/bash-tools.exec-notify.js";
 import { settleExecProcessExit } from "../agents/bash-tools.exec-settlement.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -35,7 +31,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
 import { captureOperatorToolGatewayContinuationContext } from "./server-plugin-in-process-authority.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import * as sessionLifecycleState from "./session-lifecycle-state.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import {
@@ -300,33 +295,6 @@ it("settles other parked sessions when a writer changes before a failure receipt
         expect(entry?.lastRunError).toContain("no registered continuation");
       }
     }
-  }));
-
-it("tells a waiting chat once that its result arrives after the next start", () =>
-  withSessionRowProjectionState(async (create) => {
-    const cfg = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const waiter = seedProjectionRow("waiter", {
-      lifecycleRunId: "parked-run",
-      activeWriterRunId: "parked-run",
-      lifecycleRevision: "parked-revision",
-      endedAt: 100,
-    });
-    const projection = await create({ cfg, modelCatalog: [] });
-    const context = createContext([], () => cfg);
-    const resolveGatewayContext = () => context;
-    context.resolveGatewayContext = resolveGatewayContext;
-    bindSessionRowProjection(context, () => projection);
-    const persisted = vi.spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent");
-    const { sessionKey } = waiter.scope;
-    for (const id of ["first", "first", "second"]) {
-      keepForNextStart({ id, to: { agentId: "main", sessionKey } }, new QueuesFullTooLongError());
-      await sweepUnreachableSessionYields(resolveGatewayContext, new AbortController().signal);
-    }
-    expect(persisted).toHaveBeenCalledTimes(1);
-    expect(loadExactSessionEntry(waiter.target)?.entry.lastRunError).toContain(
-      "will arrive after the next Gateway restart",
-    );
   }));
 
 it.each(["final delivery", "a newer writer"])("revisits parked rows after %s clears", (blocker) =>

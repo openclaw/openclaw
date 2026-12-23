@@ -18,7 +18,6 @@ import {
 } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
-import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { fillSessionReadQueue, fillWriterQueue } from "../gateway/full-queues.test-support.js";
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
@@ -91,7 +90,7 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { systemdDurableSupervisor } from "./bash-process-systemd.js";
-import { hasResultKeptForNextStart, settleExecCompletionSaves } from "./bash-tools.exec-notify.js";
+import { settleExecCompletionSaves } from "./bash-tools.exec-notify.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -912,8 +911,8 @@ void it("stops a restored service's chat while the read queue stays full", async
   });
 });
 
-async function waitUntil(done: () => Promise<boolean>) {
-  for (let waited = 0; waited < 10_000 && !(await done()); waited += 100) {
+async function waitUntil(done: () => Promise<boolean>, limitMs = 10_000) {
+  for (let waited = 0; waited < limitMs && !(await done()); waited += 100) {
     await delay(100);
   }
 }
@@ -1012,30 +1011,18 @@ for (const attempt of ["succeeds", "fails", "is not made"] as const) {
           t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
           await waitUntil(async () => {
             hours += 1;
-            await flushLogger();
-            return (await fs.readFile(file, "utf8").catch(() => "")).includes(
-              "stayed full too long",
-            );
+            return (await store.list()).length === 0;
           });
-          await reads?.release();
-          await delay(3_000);
-          assert.equal((await store.list())[0]?.notificationSettled, false);
-          await fs.access(logPath);
-          assert.deepEqual(await readRetiredOutputs(), []);
-          await stop();
-          t.mock.restoreAll();
-          await initializeDurableProcesses();
         }
         await waitUntil(async () => (await store.list()).length === 0);
         t.mock.restoreAll();
         assert.deepEqual(await store.list(), []);
         await assert.rejects(fs.access(logPath), { code: "ENOENT" });
-        const outputs = await readRetiredOutputs();
-        assert.equal(outputs.length, 1, "the finished result must reach its chat once");
-        await stop();
-        await initializeDurableProcesses();
-        await delay(1_000);
-        assert.deepEqual(await readRetiredOutputs(), outputs);
+        await flushLogger();
+        const log = await fs.readFile(file, "utf8").catch(() => "");
+        assert.equal(log.includes("was not delivered"), attempt === "fails");
+        await reads?.release();
+        assert.equal((await readRetiredOutputs()).length, attempt === "succeeds" ? 1 : 0);
       } finally {
         t.mock.restoreAll();
         setLoggerOverride(null);
@@ -1074,12 +1061,12 @@ void it("delivers a result kept for the next start when the writer has room only
 });
 
 for (const full of ["reads", "writer"] as const) {
-  void it(`ends the retries of a restored result kept for the next start after three hours, full=${full}`, async (t) => {
-    await withResultOwedToNextStart(60_000, async ({ state, store, logPath, stop }) => {
+  void it(`ends a restored result three hours after its first refusal, full=${full}`, async (t) => {
+    await withResultOwedToNextStart(1, async ({ state, store, logPath, stop }) => {
       const file = path.join(state.stateDir, "deadline.log");
       setLoggerOverride({ level: "warn", file });
+      const [owed] = await store.list();
       const reads = fillSessionReadQueue();
-      const lookups = t.mock.method(sessionStoreLane.pool, "run");
       const now = Date.now.bind(Date);
       let hours = 0;
       t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
@@ -1087,12 +1074,13 @@ for (const full of ["reads", "writer"] as const) {
         await flushLogger();
         return (await fs.readFile(file, "utf8").catch(() => "")).includes("stayed full too long");
       };
+      const limitBegan = async () => getSession(owed!.id)?.resultRetryLimit?.until !== undefined;
       let writer: ReturnType<typeof fillWriterQueue> | undefined;
       try {
         const started = initializeDurableProcesses();
-        // A refused lookup takes two seconds, and its refusal starts the three hours.
-        await waitUntil(async () => lookups.mock.callCount() > 0);
-        await delay(4_000);
+        // Startup looks the chat up once without a limit, so the clock may only move after that.
+        await waitUntil(limitBegan, 30_000);
+        assert.equal(await limitBegan(), true, "a refused lookup must start the limit");
         hours = 2;
         if (full === "writer") {
           writer = fillWriterQueue();
@@ -1101,39 +1089,23 @@ for (const full of ["reads", "writer"] as const) {
         await delay(8_000);
         assert.equal(await gaveUp(), false);
         hours = 3.1;
-        await waitUntil(gaveUp);
+        await waitUntil(gaveUp, 20_000);
         assert.equal(await gaveUp(), true, "every step must share one limit");
-        // The queues refuse for longer than the limit, which must not report the result again.
-        await delay(3_000);
         await reads.release();
         writer?.release();
         await started;
-        // The Gateway keeps running with room in its queues.
-        hours = 13;
-        await delay(3_000);
-        const [kept] = await store.list();
-        assert.ok(kept, "the next start needs the record");
-        assert.equal(kept.notificationSettled, false);
-        await fs.access(logPath);
-        // This is what tells a waiting chat, and the log line shows it happened once.
-        assert.ok(
-          hasResultKeptForNextStart({ agentId: kept.agentId, sessionKey: kept.sessionKey }),
-        );
-        await flushLogger();
-        const reports = (await fs.readFile(file, "utf8")).split("arrives at the next start");
-        assert.equal(reports.length - 1, 1, "the kept result must be reported once");
-        assert.deepEqual(await readRetiredOutputs(), []);
-        await stop();
-        await initializeDurableProcesses();
+        // Nothing holds the waiting chat any more, so the sweep can say that its run has ended.
+        const chat = { agentId: "main", sessionKey };
+        await waitUntil(async () => !hasExecYieldWake(chat));
+        assert.equal(hasExecYieldWake(chat), false);
         await waitUntil(async () => (await store.list()).length === 0);
         assert.deepEqual(await store.list(), []);
         await assert.rejects(fs.access(logPath), { code: "ENOENT" });
-        const outputs = await readRetiredOutputs();
-        assert.equal(outputs.length, 1, "the finished result must reach its chat once");
         await stop();
+        t.mock.restoreAll();
         await initializeDurableProcesses();
         await delay(1_000);
-        assert.deepEqual(await readRetiredOutputs(), outputs);
+        assert.deepEqual(await readRetiredOutputs(), []);
       } finally {
         t.mock.restoreAll();
         setLoggerOverride(null);

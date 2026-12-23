@@ -15,7 +15,6 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
-import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
@@ -446,34 +445,17 @@ function retryWhenWakeQueueHasRoom(queueKey: string, retry: ParkedResume): () =>
   return () => parked.delete(retry);
 }
 
-// Chats with a saved result that nothing delivers before the next start.
-const keptForNextStart = new Set<string>();
-type WaitingChat = { sessionKey: string; agentId: string };
-const currentStartKey = ({ sessionKey, agentId }: WaitingChat) =>
-  `${getAgentEventLifecycleGeneration()}:${resolveSystemEventQueueKey(sessionKey, agentId)}`;
-export const hasResultKeptForNextStart = (chat: WaitingChat) =>
-  keptForNextStart.has(currentStartKey(chat));
-
-export function keepForNextStart(owed: { id: string; to: WaitingChat }, cause: unknown) {
-  keptForNextStart.add(currentStartKey(owed.to));
+const warnStaysOwed = (owed: Owed) => (cause: unknown) =>
   logWarn(
-    `exec: completion ${owed.id} is saved and arrives at the next start (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
+    `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
   );
-}
 
-// The result is saved, so a full queue only delays its wake. Never give up the row here.
+// The result is saved, so a full queue only delays its wake.
 function wakeWhenQueueHasRoom(
   owed: Owed,
   onWake: ((cancel: () => boolean) => void) | undefined,
   wake: (stored: Owed) => Promise<void>,
-  refused = false,
 ): Promise<void> {
-  const keepOwed = (cause: unknown) => keepForNextStart(owed, cause);
-  // Waiting for a place has no limit. Refused attempts do; then the next start delivers the row.
-  if (refused && !canRetry((owed.retryLimit ??= {}))) {
-    keepOwed(new QueuesFullTooLongError());
-    return Promise.resolve();
-  }
   return new Promise<void>((resolve) => {
     const unpark = retryWhenWakeQueueHasRoom(
       resolveSystemEventQueueKey(owed.to.sessionKey, owed.to.agentId),
@@ -487,7 +469,10 @@ function wakeWhenQueueHasRoom(
           () => readPendingOwed(owed),
           undefined,
           owed.retryLimit,
-        ).then((stored) => stored && { delivered: wake(stored) }, keepOwed);
+        ).then(
+          (stored) => stored && { delivered: wake(stored) },
+          (error) => ({ delivered: settleOwedExecWake(owed, failedOutcome(error)) }),
+        );
         resolve(admitted.then((attempt) => attempt?.delivered));
         return admitted;
       },
@@ -496,10 +481,19 @@ function wakeWhenQueueHasRoom(
       if (!unpark()) {
         return false;
       }
-      resolve(settleBeforeShutdown(() => withhold(owed, "user-stop")).catch(keepOwed));
+      resolve(settleBeforeShutdown(() => withhold(owed, "user-stop")).catch(warnStaysOwed(owed)));
       return true;
     });
   });
+}
+
+function failedOutcome(error: unknown): SessionEventOutcome {
+  return {
+    status: "failed",
+    executionStarted: false,
+    delivered: false,
+    error: formatErrorMessage(error),
+  };
 }
 
 export function wakeOwedExec(
@@ -530,28 +524,25 @@ export function wakeOwedExec(
       storedRetries === 0 ? "retry" : "shared",
     );
   } catch (error) {
-    const failure: SessionEventOutcome = {
-      status: "failed",
-      executionStarted: false,
-      delivered: false,
-      error: formatErrorMessage(error),
-    };
     if (storedRetries !== undefined && error instanceof SystemEventQueueFullError) {
       return wakeWhenQueueHasRoom(owed, onWake, (stored) =>
         wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
       );
     }
-    return settleOwedExecWake(owed, failure, wakeAgain);
+    return settleOwedExecWake(owed, failedOutcome(error), wakeAgain);
   }
   onWake?.(receipt.cancel);
   return receipt.settled.then(async (outcome) => {
     if (outcome.status === "completed") {
       onCompleted?.();
     } else if (outcome.status === "failed") {
-      const refused =
+      const queuesFull =
         storedRetries !== undefined &&
         !outcome.executionStarted &&
         (await receipt.accepted.then((start) => !start.ok && isCapacityRefusal(start.cause)));
+      // Waiting for a place has no limit. Refused attempts do; then the row is closed as failed.
+      const refused = queuesFull && canRetry((owed.retryLimit ??= {}));
+      const retryOnce = queuesFull ? undefined : wakeAgain;
       const shared = receipt.retryFolded?.(async (target, bind) => {
         let completed = false;
         const retry = (retriesLeft: typeof storedRetries) => (stored: Owed) =>
@@ -559,8 +550,8 @@ export function wakeOwedExec(
             completed = true;
           });
         await (refused
-          ? wakeWhenQueueHasRoom(owed, bind, retry(storedRetries), true)
-          : settleOwedExecWake(owed, outcome, wakeAgain ? retry(0) : undefined));
+          ? wakeWhenQueueHasRoom(owed, bind, retry(storedRetries))
+          : settleOwedExecWake(owed, outcome, retryOnce && retry(0)));
         return completed;
       });
       if (shared) {
@@ -571,15 +562,13 @@ export function wakeOwedExec(
         });
       }
       if (refused) {
-        return wakeWhenQueueHasRoom(
-          owed,
-          onWake,
-          (stored) => wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
-          true,
+        return wakeWhenQueueHasRoom(owed, onWake, (stored) =>
+          wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
         );
       }
+      return settleOwedExecWake(owed, outcome, retryOnce);
     }
-    return settleOwedExecWake(owed, outcome, wakeAgain);
+    return settleOwedExecWake(owed, outcome);
   });
 }
 
@@ -604,7 +593,7 @@ async function settleOwedExecWake(
           () => readPendingOwed(owed),
           undefined,
           // Recording a delivery that already ended has its own limit.
-          outcome.status === "failed" ? owed.retryLimit : undefined,
+          wakeAgain && owed.retryLimit,
         );
     if (!stored) {
       return;
@@ -619,7 +608,7 @@ async function settleOwedExecWake(
       );
     }
   } catch (error) {
-    keepForNextStart(owed, error);
+    warnStaysOwed(owed)(error);
   }
 }
 
@@ -662,10 +651,6 @@ export function watchNotifyOnExitWithdrawal(
     return true;
   });
   return withdrawn.signal;
-}
-
-export class QueuesFullTooLongError extends Error {
-  override message = "the database queues stayed full too long";
 }
 
 // The first refusal starts the clock, so waiting behind a long turn does not use it up.
@@ -795,7 +780,7 @@ export function settleBeforeShutdown<T>(
       wait: async (ms, refusal) => {
         if (!canRetry(limit)) {
           // A new error, so this counts as failed and not as still to be tried at the next start.
-          throw new QueuesFullTooLongError();
+          throw new Error("the database queues stayed full too long");
         }
         const ended = AbortSignal.any(withdrawn ? [stop.signal, withdrawn] : [stop.signal]);
         if (!closing.signal.aborted) {
@@ -897,9 +882,7 @@ async function notifyOnExit(
           if (stored) {
             // The next start would repeat a result that is read before its wake is queued.
             withdrawn = watchNotifyOnExitWithdrawal(session, () => {
-              settleBeforeShutdown(() => withhold(owed, "user-stop")).catch((error: unknown) =>
-                keepForNextStart(owed, error),
-              );
+              settleBeforeShutdown(() => withhold(owed, "user-stop")).catch(warnStaysOwed(owed));
             });
           }
           if (isNotifyOnExitWithdrawn(session)) {
@@ -940,11 +923,13 @@ async function notifyOnExit(
                 throw error;
               }
               // The next start delivers a saved result, so shutdown must not withhold it.
-              if (isGatewayRestartDraining() || isCapacityRefusal(error)) {
-                keepForNextStart(owed, error);
+              if (isGatewayRestartDraining()) {
+                warnStaysOwed(owed)(error);
                 return;
               }
-              await withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed");
+              await settleBeforeShutdown(() =>
+                withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed"),
+              );
               return;
             }
           }

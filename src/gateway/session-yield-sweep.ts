@@ -1,4 +1,4 @@
-import { hasExecYieldWake, hasResultKeptForNextStart } from "../agents/bash-tools.exec-notify.js";
+import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
 import {
   resolveSessionYieldedRequesterRunId,
   resolveSessionYieldWait,
@@ -67,7 +67,6 @@ export async function sweepUnreachableSessionYields(
       continue;
     }
     discoveredKeys?.add(sessionKey);
-    const resultSaved = hasResultKeptForNextStart({ sessionKey, agentId });
     if (
       hasAgentRunContextExecutionOwner(entry.lifecycleRunId!) ||
       isSessionControllerWorkActive(
@@ -83,13 +82,12 @@ export async function sweepUnreachableSessionYields(
       hasRetainedSessionContinuation(sessionKey, agentId, resolveGatewayContext) ||
       hasExecYieldWake({ sessionKey, agentId }) ||
       resolveSessionYieldWait(sessionKey, entry, agentId) !== "unreachable" ||
-      (!resultSaved &&
-        (await shouldWake(chatRef({ agentId, storePath: storeTarget.storePath, sessionKey }))))
+      (await shouldWake(chatRef({ agentId, storePath: storeTarget.storePath, sessionKey })))
     ) {
       continue;
     }
     try {
-      await recordUnreachableYieldFailure({ sessionKey, agentId, entry, resultSaved, signal });
+      await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
     } catch (error) {
       if (!(error instanceof SessionTranscriptWriterClaimReboundError)) {
         throw error;
