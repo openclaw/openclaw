@@ -412,6 +412,7 @@ it.each([false, true])(
 it.each(["rate limit", "not found", "network error"])(
   "resumes the first unfinished page after a later %s",
   async (failure) => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
     const cursors: Array<string | null> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(input instanceof Request ? input.url : input);

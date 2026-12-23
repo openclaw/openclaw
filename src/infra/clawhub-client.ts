@@ -9,6 +9,7 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { sleepWithAbort } from "./backoff.js";
 import { retryClawHubRead } from "./clawhub-retry.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -68,7 +69,13 @@ export class ClawHubRequestError extends Error {
   readonly requestPath: string;
   readonly responseBody: string;
 
-  readonly retryAfterMs?: number;
+  private readonly retryDeadline?: number;
+
+  get retryAfterMs(): number | undefined {
+    return this.retryDeadline === undefined
+      ? undefined
+      : Math.max(0, Math.ceil(remainingMonotonicMs(this.retryDeadline)));
+  }
 
   constructor(params: { path: string; status: number; body: string; retryAfterMs?: number }) {
     super(`ClawHub ${params.path} failed (${params.status}): ${params.body}`);
@@ -76,7 +83,8 @@ export class ClawHubRequestError extends Error {
     this.status = params.status;
     this.requestPath = params.path;
     this.responseBody = params.body;
-    this.retryAfterMs = params.retryAfterMs;
+    this.retryDeadline =
+      params.retryAfterMs === undefined ? undefined : monotonicDeadlineAfter(params.retryAfterMs);
   }
 }
 

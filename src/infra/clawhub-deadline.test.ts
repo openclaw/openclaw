@@ -277,6 +277,62 @@ describe("ClawHub response deadlines", () => {
     }
   });
 
+  it.each(["browse", "search"] as const)(
+    "honors the vocabulary retry floor in filtered %s",
+    async (surface) => {
+      let probes = 0;
+      const reads: Array<string | null> = [];
+      const row = {
+        name: "reader",
+        displayName: "Reader",
+        family: "code-plugin",
+        isOfficial: false,
+      };
+      const verified = { ...row, name: "verified", capabilities: ["web-fetch"] };
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.pathname.endsWith("/capabilities")) {
+          return ++probes === 1
+            ? new Response("Limited", { status: 429, headers: { "Retry-After": "9" } })
+            : Response.json({
+                capabilities: [{ contractKey: "webFetchProviders", slug: "web-fetch" }],
+              });
+        }
+        reads.push(url.searchParams.get("cursor"));
+        return Response.json(
+          surface === "search"
+            ? { results: [{ package: row }, { package: verified }] }
+            : { items: [row], nextCursor: "after-reader" },
+        );
+      });
+      const options = {
+        baseUrl: "https://voc-" + surface + ".example",
+        skipAuth: true,
+        capabilities: "web-fetch",
+        query: surface === "search" ? "reader" : undefined,
+      };
+      const first = await fetchClawHubPluginCatalog(options);
+      expect(first).toMatchObject({
+        capabilityFilterIncomplete: "unavailable",
+        retryAfterMs: 9000,
+        ...(surface === "browse" ? { manualContinuation: true, nextCursor: "after-reader" } : {}),
+      });
+      expect(first.items.map((item) => item.packageName)).toEqual(
+        surface === "browse" ? [] : ["verified"],
+      );
+      await vi.advanceTimersByTimeAsync(7000);
+      const interim = await fetchClawHubPluginCatalog(options);
+      expect(interim.retryAfterMs).toBe(2000);
+      expect(probes).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      const recovered = await fetchClawHubPluginCatalog(options);
+      expect(recovered.items.map((item) => item.packageName)).toContain("reader");
+      expect(recovered.retryAfterMs).toBeUndefined();
+      expect(probes).toBe(2);
+      expect(reads).toEqual([null, null, null]);
+    },
+  );
+
   it("keeps verified matches from a completed page when vocabulary verification hits the scan deadline", async () => {
     const pageStarted = createDeferred();
     const page = createDeferred<Response>();

@@ -501,7 +501,11 @@ const capabilityVocabularies = createStaleWhileRevalidateCache<ReadonlySet<strin
   maxEntries: 16,
   ttlMs: 300_000,
   errorTtlMs: (error) =>
-    error instanceof ClawHubRequestError && error.status === 404 ? 30_000 : 0,
+    error instanceof ClawHubRequestError
+      ? error.status === 404
+        ? 30_000
+        : (error.retryAfterMs ?? 0)
+      : 0,
 });
 const MAX_CAPABILITY_PAGES_PER_READ = 8;
 const CAPABILITY_SCAN_BUDGET_MS = 25_000;
@@ -510,7 +514,10 @@ async function registryFiltersCapabilities(
   baseUrl: string,
   requested: readonly string[],
   signal?: AbortSignal,
-): Promise<"supported" | NonNullable<CatalogReadResult["capabilityFilterIncomplete"]>> {
+): Promise<{
+  status: "supported" | NonNullable<CatalogReadResult["capabilityFilterIncomplete"]>;
+  retryAfterMs?: number;
+}> {
   try {
     const { value } = await capabilityVocabularies.read(
       baseUrl,
@@ -535,12 +542,18 @@ async function registryFiltersCapabilities(
       },
       { allowStale: false, signal },
     );
-    return requested.every((slug) => value.has(slug)) ? "supported" : "unsupported";
+    return { status: requested.every((slug) => value.has(slug)) ? "supported" : "unsupported" };
   } catch (error) {
     signal?.throwIfAborted();
-    return error instanceof ClawHubRequestError && error.status === 404
-      ? "unsupported"
-      : "unavailable";
+    if (error instanceof ClawHubRequestError && error.status === 429) {
+      return { status: "unavailable", retryAfterMs: error.retryAfterMs ?? 0 };
+    }
+    return {
+      status:
+        error instanceof ClawHubRequestError && error.status === 404
+          ? "unsupported"
+          : "unavailable",
+    };
   }
 }
 
@@ -565,12 +578,12 @@ export async function fetchClawHubPluginCatalog(
   function project(page: CatalogReadResult, manual: boolean): CatalogReadResult {
     const items = page.items.filter(({ capabilities: declared }) =>
       declared === undefined
-        ? support === "supported"
+        ? support?.status === "supported"
         : declared !== null && requested.every((slug) => declared.includes(slug)),
     );
     const verification = invalidDeclaration
       ? "unavailable"
-      : (support ??
+      : (support?.status ??
         (page.items.some((item) => item.capabilities === undefined) ? "unavailable" : undefined));
     return {
       ...page,
@@ -578,6 +591,7 @@ export async function fetchClawHubPluginCatalog(
       ...(verification && verification !== "supported"
         ? { capabilityFilterIncomplete: verification }
         : {}),
+      ...(support?.retryAfterMs !== undefined ? { retryAfterMs: support.retryAfterMs } : {}),
       ...(manual && page.nextCursor ? { manualContinuation: true } : {}),
     };
   }
@@ -614,10 +628,12 @@ export async function fetchClawHubPluginCatalog(
         if (!support && result.items.some((item) => item.capabilities === undefined)) {
           support = await registryFiltersCapabilities(baseUrl, requested, signal);
         }
-        const atLimit =
-          page >= MAX_CAPABILITY_PAGES_PER_READ || remainingMonotonicMs(deadline) <= 0;
-        const filtered = project(completed, atLimit);
-        if (filtered.items.length || !next || atLimit) {
+        const stopScan =
+          support?.retryAfterMs !== undefined ||
+          page >= MAX_CAPABILITY_PAGES_PER_READ ||
+          remainingMonotonicMs(deadline) <= 0;
+        const filtered = project(completed, stopScan);
+        if (filtered.items.length || !next || stopScan) {
           return filtered;
         }
         cursor = next;
