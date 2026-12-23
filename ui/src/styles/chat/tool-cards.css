@@ -1099,13 +1099,11 @@
   }
 }
 
-@supports (background-clip: text) or (-webkit-background-clip: text) {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .chat-activity-group__label--live.text-shimmer {
-      animation:
-        chat-activity-headline-enter 160ms ease-out,
-        text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
-    }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .chat-activity-group__label--live.text-shimmer {
+    animation:
+      chat-activity-headline-enter 160ms ease-out,
+      text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
   }
 }
 
