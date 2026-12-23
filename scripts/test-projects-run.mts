@@ -14,7 +14,7 @@ import {
   resolveVitestCliEntry,
 } from "./lib/vitest-build-prerequisites.mts";
 import { createVitestCacheSlots } from "./lib/vitest-cache-slots.mts";
-import { hasNonRunVitestSubcommand } from "./lib/vitest-cli-mode.mts";
+import { collectVitestFileFilters, hasNonRunVitestSubcommand } from "./lib/vitest-cli-mode.mts";
 import { parseVitestExecutionArgs } from "./lib/vitest-cli.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
 import {
@@ -49,6 +49,7 @@ import {
   readShardTimings,
   writeShardTimings,
 } from "./lib/vitest-shard-timings.mts";
+import { canUseRuntimeWorkers } from "./lib/vitest-worker-artifacts.mts";
 import { getVitestWorkerDescriptor } from "./lib/vitest-worker-descriptor.mts";
 import { createVitestWorkerRun, type VitestWorkerRun } from "./lib/vitest-worker-run.mts";
 import {
@@ -639,7 +640,13 @@ export async function runTestProjects(
       ) {
         preparingWorkers = true;
         try {
-          await workers.prepare();
+          await workers.prepare(
+            canUseRuntimeWorkers(
+              compiled.flatMap(
+                ({ spec, cliArgs }) => spec.includePatterns ?? collectVitestFileFilters(cliArgs),
+              ),
+            ),
+          );
         } finally {
           preparingWorkers = false;
         }

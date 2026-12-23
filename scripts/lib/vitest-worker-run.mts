@@ -168,6 +168,18 @@ export function createVitestWorkerRun(
       return manifest;
     })());
   }
+  function selectGeneration(runtimeOnly: boolean): Pick<VitestWorkerRun, "descriptor" | "prepare"> {
+    return runtimeOnly && servesRuntime && !preparation && !disposal
+      ? (runtimeRun ??= createVitestWorkerRun(
+          env,
+          undefined,
+          "runtime",
+          compilerExecPath,
+          false,
+          shared,
+        ))
+      : { descriptor: { directory, preset }, prepare };
+  }
   function borrow<T>(
     child: ChildProcess,
     completion: Promise<T>,
@@ -196,17 +208,7 @@ export function createVitestWorkerRun(
       ) {
         return;
       }
-      const run =
-        runtimeOnly && servesRuntime && !preparation && !disposal
-          ? (runtimeRun ??= createVitestWorkerRun(
-              env,
-              undefined,
-              "runtime",
-              compilerExecPath,
-              false,
-              shared,
-            ))
-          : { descriptor: { directory }, prepare };
+      const run = selectGeneration(runtimeOnly);
       const request = (async () => {
         let reply: {
           type: string;
@@ -290,7 +292,7 @@ export function createVitestWorkerRun(
   }
   return {
     descriptor: { directory, preset } satisfies VitestWorkerDescriptor,
-    prepare,
+    prepare: (runtimeOnly = false) => selectGeneration(runtimeOnly).prepare(),
     borrow,
     async withBorrower<T>(run: (onReady: (child: ChildProcess) => void) => Promise<T>): Promise<T> {
       const completion = Promise.withResolvers<T>();
@@ -373,7 +375,7 @@ export function createVitestWorkerRun(
 
 export type VitestWorkerRun = {
   descriptor: VitestWorkerDescriptor & { preset: VitestWorkerPreset };
-  prepare(): Promise<VitestWorkerManifest>;
+  prepare(runtimeOnly?: boolean): Promise<VitestWorkerManifest>;
   borrow<T>(child: ChildProcess, completion: Promise<T>, onProgress?: () => void): Promise<T>;
   withBorrower<T>(run: (onReady: (child: ChildProcess) => void) => Promise<T>): Promise<T>;
   dispose(options?: { interrupted?: boolean }): Promise<void>;

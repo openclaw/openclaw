@@ -1,27 +1,26 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { Plugin } from "vite";
 import { parseCLI, type Vitest } from "vitest/node";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import { batchVitestWork, sendVitestWork } from "../../scripts/lib/vitest-work-progress.mts";
 import {
+  canUseRuntimeWorkers,
+  isRuntimeWorkerDeclaration,
   isVitestWorkerDeclaration,
   requestVitestWorkerArtifacts,
   resolveVitestWorkerDeclaration,
 } from "../../scripts/lib/vitest-worker-artifacts.mts";
 import {
   nativeSchtasksIntegrationEnabled,
-  runtimeProcessDeclarationEntries,
   vitestWorkerDeclarationEntries,
 } from "../../scripts/lib/vitest-worker-declarations.mts";
 import { getVitestWorkerDescriptor } from "../../scripts/lib/vitest-worker-descriptor.mts";
 
-const declarationName = (source: string) => path.basename(source).replace(/\.[cm]?[jt]s$/u, "");
 const declarationNames = new Set(
-  Object.values(vitestWorkerDeclarationEntries).map(declarationName),
+  Object.values(vitestWorkerDeclarationEntries).map((source) =>
+    path.basename(source).replace(/\.[cm]?[jt]s$/u, ""),
+  ),
 );
-const runtimeNames = new Set(Object.values(runtimeProcessDeclarationEntries).map(declarationName));
-const fixtureNames = [...declarationNames].filter((name) => !runtimeNames.has(name));
 const ownerKey = Symbol.for("openclaw.vitest.compiled-subprocess-owner");
 const declarationPrefix = "\0openclaw:compiled-subprocess:";
 type WorkerOwner = { acquire: (declaration: string) => Promise<string>; transformed: () => void };
@@ -75,15 +74,10 @@ export function compiledSubprocessesPlugin(): Plugin {
                   throw error;
                 },
               )) ?? directory;
-            // A selected test that names a fixture needs the full generation anyway.
             const runtimeOnly =
               !full &&
-              runtimeNames.has(declarationName(declaration)) &&
-              (runtime !== undefined ||
-                !vitest.state.getPaths().some((file) => {
-                  const source = fs.readFileSync(file, "utf8");
-                  return fixtureNames.some((name) => source.includes(`/${name}.`));
-                }));
+              isRuntimeWorkerDeclaration(declaration) &&
+              (runtime !== undefined || canUseRuntimeWorkers(vitest.state.getPaths()));
             return runtimeOnly
               ? (runtime ??= request(true))
               : (full ??= Promise.resolve(runtime).then(() => request(false)));

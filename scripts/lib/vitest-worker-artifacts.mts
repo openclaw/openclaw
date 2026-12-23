@@ -4,7 +4,10 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { observeVitestWork } from "./vitest-work-progress.mts";
-import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts";
+import {
+  runtimeProcessDeclarationEntries,
+  vitestWorkerDeclarationEntries,
+} from "./vitest-worker-declarations.mts";
 import { getVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
 export type VitestWorkerManifest = {
@@ -24,6 +27,28 @@ const declarations = new Map(
     entry,
   ]),
 );
+const declarationName = (source: string) => path.basename(source).replace(/\.[cm]?[jt]s$/u, "");
+const runtimeNames = new Set(Object.values(runtimeProcessDeclarationEntries).map(declarationName));
+const fixtureNames = Object.values(vitestWorkerDeclarationEntries)
+  .map(declarationName)
+  .filter((name) => !runtimeNames.has(name));
+
+export const isRuntimeWorkerDeclaration = (id: string) => runtimeNames.has(declarationName(id));
+
+/** Unknown selections and tests that name a fixture declaration need the full generation. */
+export function canUseRuntimeWorkers(testFiles: readonly string[]): boolean {
+  return (
+    testFiles.length > 0 &&
+    testFiles.every((file) => {
+      const filename = path.resolve(root, file);
+      if (!fs.statSync(filename, { throwIfNoEntry: false })?.isFile()) {
+        return false;
+      }
+      const source = fs.readFileSync(filename, "utf8");
+      return !fixtureNames.some((name) => source.includes(`/${name}.`));
+    })
+  );
+}
 export const VITEST_WORKER_PREPARE_REQUEST = "openclaw:prepare-test-subprocesses";
 export const VITEST_WORKER_PREPARE_REPLY = "openclaw:test-subprocesses-prepared";
 
