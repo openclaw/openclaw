@@ -64,28 +64,28 @@ function captureLifecycleParams<T extends { env?: NodeJS.ProcessEnv; storePath?:
 // SQLite lifecycle module, so a static re-export keeps the lazy boundary intact.
 export { cleanupSessionLifecycleArtifactsCore } from "./session-accessor.sqlite-artifact-cleanup.js";
 
-export const deleteSessionEntryLifecycle: SqliteLifecycleRuntime["deleteSessionEntryLifecycle"] =
+export const deleteSessionEntryLifecyclePinned: SqliteLifecycleRuntime["deleteSessionEntryLifecycle"] =
   async (params) => {
     const captured = captureLifecycleParams(params);
     const runtime = await loadSqliteLifecycleRuntime();
     return await runtime.deleteSessionEntryLifecycle(captured);
   };
 
-export const resetSessionEntryLifecycle: SqliteLifecycleRuntime["resetSessionEntryLifecycle"] =
+export const resetSessionEntryLifecyclePinned: SqliteLifecycleRuntime["resetSessionEntryLifecycle"] =
   async (params) => {
     const captured = captureLifecycleParams(params);
     const runtime = await loadSqliteLifecycleRuntime();
     return await runtime.resetSessionEntryLifecycle(captured);
   };
 
-export const rollbackAgentHarnessSessionEntryLifecycle: SqliteLifecycleRuntime["rollbackAgentHarnessSessionEntryLifecycle"] =
+export const rollbackAgentHarnessSessionEntryLifecyclePinned: SqliteLifecycleRuntime["rollbackAgentHarnessSessionEntryLifecycle"] =
   async (params) => {
     const captured = captureLifecycleParams(params);
     const runtime = await loadSqliteLifecycleRuntime();
     return await runtime.rollbackAgentHarnessSessionEntryLifecycle(captured);
   };
 
-export const rollbackPluginOwnedSessionEntryLifecycle: SqliteLifecycleRuntime["rollbackPluginOwnedSessionEntryLifecycle"] =
+export const rollbackPluginOwnedSessionEntryLifecyclePinned: SqliteLifecycleRuntime["rollbackPluginOwnedSessionEntryLifecycle"] =
   async (params) => {
     const captured = captureLifecycleParams(params);
     const runtime = await loadSqliteLifecycleRuntime();

@@ -46,6 +46,10 @@ import {
 } from "./session-transcript-suffix-projection.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
+import {
+  readTranscriptOwnerLineages,
+  restoreTranscriptOwnerLineagesInTransaction,
+} from "./transcript-owner-lineage.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
 import {
   isSessionTranscriptLeafControl,
@@ -417,6 +421,7 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     }),
   );
 
+  const ownerLineages = readTranscriptOwnerLineages(database, resolved.sessionId, plan.startSeq);
   const stagedData = stageRetainedTranscriptData(
     database,
     resolved.sessionId,
@@ -461,6 +466,7 @@ export function replaceSqliteTranscriptSuffixInTransaction(
     }),
     retainedIdempotencyKeys,
   );
+  restoreTranscriptOwnerLineagesInTransaction(database, resolved.sessionId, ownerLineages);
   pruneTranscriptReactionsInTransaction(database, resolved, [...suffixIdentityKeys.keys()]);
   if (stagedData) {
     withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(resolved.sessionId)], () =>

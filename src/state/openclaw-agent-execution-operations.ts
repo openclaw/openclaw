@@ -158,7 +158,7 @@ async function loadAgentEntryReadOperations() {
   const kernel = await import("../config/sessions/session-entry-read.worker.js");
   const result = await import("../config/sessions/session-entry-read-result.worker.js");
   const cohort = await import("../config/sessions/session-entry-cohort.worker.js");
-  const owners = await import("../config/sessions/session-accessor.sqlite-owner-projection.js");
+  const owners = await import("../config/sessions/session-owner-absence.worker.js");
   return {
     "session.entry.readResult": (input: SessionEntryReadWorkerInput, { open }) =>
       result.readSessionEntryResult(input, open()),

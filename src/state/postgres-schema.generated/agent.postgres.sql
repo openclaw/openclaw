@@ -885,6 +885,13 @@ CREATE TABLE "transcript_event_identities" (
   PRIMARY KEY ("session_id", "event_id")
 );
 
+CREATE TABLE "transcript_event_owner_lineage" (
+  "session_id" text COLLATE "C" NOT NULL,
+  "seq" bigint NOT NULL,
+  "owner_lineage_id" text COLLATE "C" NOT NULL,
+  PRIMARY KEY ("session_id", "seq")
+);
+
 CREATE TABLE "transcript_events" (
   "session_id" text COLLATE "C" NOT NULL,
   "seq" bigint NOT NULL,
@@ -900,7 +907,6 @@ CREATE TABLE "transcript_events" (
   "navigation_last_type" text COLLATE "C",
   "navigation_last_custom_type" text COLLATE "C",
   "navigation_valid" bigint NOT NULL DEFAULT 1,
-  "owner_lineage_id" text COLLATE "C",
   PRIMARY KEY ("session_id", "seq"),
   CHECK ("event_utf8_bytes" IS NULL OR ("event_utf8_bytes" >= 0)),
   CHECK (("event_json" IS NOT NULL AND "event_zstd" IS NULL) OR ("event_json" IS NULL AND "event_zstd" IS NOT NULL AND "event_utf8_bytes" IS NOT NULL AND ("event_utf8_bytes" BETWEEN 1 AND 4194304) AND (octet_length("event_zstd") BETWEEN 1 AND 4194304) AND "navigation_json" IS NOT NULL) OR ("event_json" IS NULL AND "event_zstd" IS NULL AND "event_utf8_bytes" IS NOT NULL AND ("event_utf8_bytes" BETWEEN 1 AND 4194304) AND "navigation_json" IS NOT NULL)),
@@ -1111,6 +1117,8 @@ ALTER TABLE "trajectory_archive_runs" ADD FOREIGN KEY ("session_id", "tail_seq")
 ALTER TABLE "trajectory_runtime_events" ADD FOREIGN KEY ("session_id") REFERENCES "session_windows" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "transcript_event_identities" ADD FOREIGN KEY ("session_id", "seq") REFERENCES "transcript_events" ("session_id", "seq") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
+
+ALTER TABLE "transcript_event_owner_lineage" ADD FOREIGN KEY ("session_id", "seq") REFERENCES "transcript_events" ("session_id", "seq") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "transcript_events" ADD FOREIGN KEY ("session_id") REFERENCES "session_windows" ("session_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 

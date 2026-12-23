@@ -32,7 +32,11 @@ import { LEGACY_MEMORY_REVISION_TRIGGER_NAMES } from "./openclaw-agent-memory-re
 import { withoutOutboxEnqueueSequence } from "./openclaw-agent-outbox-sequence-migration.js";
 import { AGENT_TOOL_USAGE_SCHEMA_VERSION } from "./openclaw-agent-tool-usage-schema.js";
 import { assertMigrationWitnessRegistryPreserved } from "./openclaw-migration-witness-registry.js";
-import { skipsAdditive, withAdditiveTables } from "./openclaw-migration-witness.continuation.js";
+import {
+  CONTINUATION_SESSION_NODE_COLUMNS,
+  skipsAdditive,
+  withAdditiveTables,
+} from "./openclaw-migration-witness.continuation.js";
 import {
   type OpenClawMigrationWitness,
   agentSchemaVersions,
@@ -62,7 +66,11 @@ const FIRST_USE_AGENT_TABLES = new Set(["session_transcript_cold_cleanup_marks"]
 const derivedMigrationColumns = new Map<string, ReadonlySet<string>>(
   Object.entries({
     ...AGENT_JSON_PREDICATE_COLUMNS,
-    session_nodes: [...AGENT_JSON_PREDICATE_COLUMNS.session_nodes, "archive_undo_marker"],
+    session_nodes: [
+      ...AGENT_JSON_PREDICATE_COLUMNS.session_nodes,
+      "archive_undo_marker",
+      ...CONTINUATION_SESSION_NODE_COLUMNS,
+    ],
     session_windows: ["row_transcript_json", "row_transcript_updated_at"],
     trajectory_runtime_events: ["event_utf8_bytes", "event_payload", "event_codec"],
     session_pending_inputs: ["end_cause", "origin_source_json"],

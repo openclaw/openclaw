@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { AGENT_CONTINUATION_LINEAGE_TABLES } from "./openclaw-agent-continuation-lineage-schema.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
 export const OPENCLAW_AGENT_SCHEMA_V21_SQL = fs.readFileSync(
@@ -45,6 +46,7 @@ export function restoreEmptyV21StorageForHistoricalFixture(database: DatabaseSyn
     "context_engine_turn_outbox",
     "trajectory_runtime_events",
     "session_pending_inputs",
+    ...AGENT_CONTINUATION_LINEAGE_TABLES,
   ];
   for (const table of tables) {
     if (database.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
@@ -62,6 +64,7 @@ export function restoreEmptyV21StorageForHistoricalFixture(database: DatabaseSyn
       DROP INDEX IF EXISTS idx_agent_session_nodes_optional_references;
       ALTER TABLE session_nodes DROP COLUMN session_started_at;
       ALTER TABLE session_nodes DROP COLUMN has_optional_references;
+      ALTER TABLE session_nodes DROP COLUMN owner_lineage_id;
       ALTER TABLE session_members DROP COLUMN access;
     `);
     database.exec("DROP INDEX idx_agent_session_windows_conversation");

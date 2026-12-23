@@ -8,7 +8,7 @@ export { AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-ver
 const BEGIN_MARKER = "-- BEGIN CONTINUATION LINEAGE AGENT\n";
 const END_MARKER = "-- END CONTINUATION LINEAGE AGENT";
 
-const AGENT_CONTINUATION_LINEAGE_TABLES = [
+export const AGENT_CONTINUATION_LINEAGE_TABLES = [
   "session_transition_journal",
   "agent_delivery_leases",
   "agent_staged_delivery_inputs",
@@ -21,6 +21,7 @@ const AGENT_CONTINUATION_LINEAGE_TABLES = [
   "agent_effect_operation_entries",
   "agent_interrupted_obligations",
   "agent_interrupted_obligation_dimensions",
+  "transcript_event_owner_lineage",
 ] as const;
 
 function agentContinuationLineageSchemaSql(schema: string = OPENCLAW_AGENT_SCHEMA_SQL): string {
@@ -51,18 +52,11 @@ export function withoutAgentContinuationLineageSchema(schema: string): string {
     const afterEnd = end + END_MARKER.length;
     out = out.slice(0, start) + out.slice(out.startsWith("\n", afterEnd) ? afterEnd + 1 : afterEnd);
   }
-  out = out
-    .replace(/,\n {2}owner_lineage_id TEXT\n\) STRICT;/g, "\n) STRICT;")
-    .replace(
-      "  navigation_valid INTEGER NOT NULL DEFAULT 1,\n  owner_lineage_id TEXT,\n  PRIMARY KEY (session_id, seq),",
-      "  navigation_valid INTEGER NOT NULL DEFAULT 1,\n  PRIMARY KEY (session_id, seq),",
-    );
-  return out;
+  return out.replace(/,\n {2}owner_lineage_id TEXT\n\) STRICT;/g, "\n) STRICT;");
 }
 
 export function migrateAgentContinuationLineageInTransaction(db: DatabaseSync): void {
   ensureColumn(db, "session_nodes", "owner_lineage_id TEXT");
-  ensureColumn(db, "transcript_events", "owner_lineage_id TEXT");
   db.exec(agentContinuationLineageSchemaSql());
 }
 
@@ -75,6 +69,11 @@ const AGENT_CONTINUATION_LINEAGE_INDEXES = [
   "idx_agent_effect_risk_decisions_consumed_by",
   "idx_agent_effect_op_entries_root",
 ] as const;
+
+const LINEAGE_FOREIGN_KEYS = new RegExp(
+  `ALTER TABLE "(?:${AGENT_CONTINUATION_LINEAGE_TABLES.join("|")})" ADD FOREIGN KEY[^;]*;\\n`,
+  "g",
+);
 
 export function agentContinuationLineagePostgresSql(postgres: string): string {
   const statements: string[] = [];
@@ -91,6 +90,7 @@ export function agentContinuationLineagePostgresSql(postgres: string): string {
       statements.push(match[0]);
     }
   }
+  statements.push(...(postgres.match(LINEAGE_FOREIGN_KEYS) ?? []));
   return statements.join("\n");
 }
 
@@ -103,12 +103,6 @@ export function withoutAgentContinuationLineagePostgresSchema(postgres: string):
     out = out.replace(new RegExp(`CREATE (?:UNIQUE )?INDEX "${index}"[^;]*;\\n\\n?`), "");
   }
   return out
-    .replace(
-      '  "archive_undo_marker" text COLLATE "C",\n  "owner_lineage_id" text COLLATE "C"\n);',
-      '  "archive_undo_marker" text COLLATE "C"\n);',
-    )
-    .replace(
-      '  "navigation_valid" bigint NOT NULL DEFAULT 1,\n  "owner_lineage_id" text COLLATE "C",\n  PRIMARY KEY ("session_id", "seq"),',
-      '  "navigation_valid" bigint NOT NULL DEFAULT 1,\n  PRIMARY KEY ("session_id", "seq"),',
-    );
+    .replace(new RegExp(`${LINEAGE_FOREIGN_KEYS.source}\\n?`, "g"), "")
+    .replaceAll('  "owner_lineage_id" text COLLATE "C",\n', "");
 }

@@ -37,8 +37,10 @@ import {
   projectDeliveryAdoptionToStateDatabase,
 } from "../../state/continuation-lineage-adoption.js";
 import { getActiveGatewayContinuationBootEpoch } from "../../state/continuation-settlement-boot.js";
+import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { stateEngineInput } from "../../state/openclaw-state-db-engine-input.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { ContinuationTrigger } from "../get-reply-options.types.js";
@@ -301,7 +303,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
 
 /**
  * Record canonical single-agent-DB adoption receipts for wakes when an agent store exists.
- * Returns null only when no agent store exists (non-SQLite test mode); otherwise returns the
+ * Returns null when no SQLite store can hold a receipt (PostgreSQL, or tests); otherwise returns the
  * exact set of ackIds whose canonical adoption committed under the RECEIVING runId.
  * Any refused lease, missing receivingRunId, adopted:false, or write error excludes the row
  * so it is NEVER acknowledged.
@@ -315,7 +317,7 @@ function recordWakeAdoptionReceipts(params: {
   occurrences: readonly SystemEvent[];
 }): Set<string> | null {
   const dbPath = resolveOpenClawAgentSqlitePath({ agentId: params.agentId, env: process.env });
-  if (!fs.existsSync(dbPath)) {
+  if (agentEngineInput() || stateEngineInput() || !fs.existsSync(dbPath)) {
     return null;
   }
   const adoptedIds = new Set<string>();

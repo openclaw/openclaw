@@ -44,8 +44,7 @@ export function agentReaderFloor(
 
 // v43 (continuation) adds same-owner lineage heads/members/intents/edges, adoption receipt
 // projection, convergent payload transfers, and obligation_state/owner_lineage_id columns.
-const STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION = 43;
-export const OPENCLAW_STATE_SCHEMA_VERSION = STATE_CONTINUATION_LINEAGE_SCHEMA_VERSION;
+export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
 
 export type OpenClawSchemaVersions = {
   state: number;

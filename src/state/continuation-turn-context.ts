@@ -16,6 +16,7 @@ import {
   runWithContinuationTurnContext,
   type ContinuationTurnExecutionContext,
 } from "./continuation-turn-context-store.js";
+import { agentEngineInput } from "./openclaw-agent-db-engine.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
@@ -54,7 +55,8 @@ function tryOpenExistingAgentDb(
   agentId: string | undefined,
   env?: NodeJS.ProcessEnv,
 ): DatabaseSync | undefined {
-  if (!agentId) {
+  // Adoption is only ever recorded in a SQLite agent store, so no other store has a turn to fence.
+  if (!agentId || agentEngineInput()) {
     return undefined;
   }
   const effectiveEnv = env ?? process.env;

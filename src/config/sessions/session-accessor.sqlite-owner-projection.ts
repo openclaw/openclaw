@@ -2,7 +2,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sql } from "kysely";
 import {
   createSqliteQueryCache,
-  executeSqliteQuerySync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
@@ -37,27 +36,6 @@ function actorFromColumns(type: unknown, id: unknown): SessionActor | undefined 
   const normalizedType = type === "human" || type === "agent" || type === "system" ? type : null;
   const normalizedId = normalizeOptionalString(id);
   return normalizedType && normalizedId ? { type: normalizedType, id: normalizedId } : undefined;
-}
-
-/** Only empty owner columns prove absence: the projection also drops a partial or unknown owner. */
-export function isSqliteSessionOwnerProvenAbsent(
-  database: EngineConnection,
-  sessionKey: string,
-): boolean {
-  const support = readSessionOwnerColumnSupport(database);
-  if (support !== "complete") {
-    // A store without any owner column can't hold an owner; an incomplete group can hide one.
-    return support === "none";
-  }
-  const row = executeSqliteQuerySync(
-    database,
-    getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
-      .selectFrom("session_nodes")
-      .select(["owner_actor_type", "owner_actor_id"])
-      .where("session_key", "=", sessionKey)
-      .limit(1),
-  ).rows[0];
-  return row !== undefined && row.owner_actor_type === null && row.owner_actor_id === null;
 }
 
 export function readSqliteSessionOwner(row: SqliteSessionOwnerRow): SessionEntry["owner"] {
@@ -97,7 +75,9 @@ function classifySessionOwnerColumns(
   return present === SESSION_OWNER_COLUMN_DEFINITIONS.length ? "complete" : "partial";
 }
 
-function readSessionOwnerColumnSupport(database: EngineConnection): SessionOwnerColumnSupport {
+export function readSessionOwnerColumnSupport(
+  database: EngineConnection,
+): SessionOwnerColumnSupport {
   if (isPostgresSqlConnection(database)) {
     return classifySessionOwnerColumns(readTableColumns(database, "session_nodes"));
   }

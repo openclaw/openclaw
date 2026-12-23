@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTerminalSourceReplyDeliveryMirror } from "../shared/chat-message-content.js";
 
-export function isDeliveryMirrorAssistantMessage(message: unknown): boolean {
+export function isMirroredAssistantTranscriptMessage(message: unknown): boolean {
   if (!isRecord(message)) {
     return false;
   }

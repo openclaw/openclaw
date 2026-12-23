@@ -10,6 +10,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
 import { stateTemplateNamesMigration } from "./openclaw-state-db-schema-v36-template-names.js";
 import { stateWorkerResourceReceiptMigration } from "./openclaw-state-db-schema-v37-resource-receipts.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -78,6 +79,7 @@ it.each(["runtime", "doctor", "absent-repository"] as const)(
           "operator_approvals",
           "worker_session_placements",
           "session_repository_workspaces",
+          ...stateContinuationLineageMigration.tables,
           "worker_workspace_pending_results",
           "worker_environments",
           "schema_meta",

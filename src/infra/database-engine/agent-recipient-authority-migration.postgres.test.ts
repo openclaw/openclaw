@@ -10,9 +10,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client, type QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { AGENT_CONTINUATION_LINEAGE_TABLES } from "../../state/openclaw-agent-continuation-lineage-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { agentEngineSchema, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { runWithAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
-import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "../../state/openclaw-agent-recipient-authority-schema.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
@@ -41,18 +42,21 @@ const historical = (version: number, from: Predecessor): StoreSchema => ({
   version,
   postgresMigrations: [],
 });
-// Upstream's 45 appends the nullable archive undo marker; retained nodes keep it unset.
-const withoutUnsetArchiveMarker = (tables: Record<string, string | undefined>) => ({
+// Upstream's 45 appends the nullable archive undo marker and 50 the owner lineage; both stay unset.
+const withoutUnsetNodeColumns = (tables: Record<string, string | undefined>) => ({
   ...tables,
   session_nodes: JSON.stringify(
     (JSON.parse(tables.session_nodes!) as Array<Record<string, unknown>>).map(
-      ({ archive_undo_marker: marker, ...node }) => {
-        expect(marker ?? null).toBeNull();
+      ({ archive_undo_marker: marker, owner_lineage_id: lineage, ...node }) => {
+        expect([marker ?? null, lineage ?? null]).toEqual([null, null]);
         return node;
       },
     ),
   ),
 });
+const emptyLineageTables = Object.fromEntries(
+  AGENT_CONTINUATION_LINEAGE_TABLES.map((table) => [table, "[]"]),
+);
 // Upstream's tolerable steps 44 and 45 add the nullable reader-floor column a fresh store lacks.
 const withoutReaderFloorColumn = (facts: string[]) =>
   facts.filter(
@@ -237,12 +241,12 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
 
     expect(await openAgent(anchorPath)).toMatchObject({
       namespace,
-      version: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      version: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
 
     const after = await snapshot(namespace);
     expect(await rows(`SELECT version FROM "${namespace}".openclaw_schema_meta`)).toEqual([
-      { version: String(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION) },
+      { version: String(OPENCLAW_AGENT_SCHEMA_VERSION) },
     ]);
     expect(
       await rows(`SELECT meta_key, role, schema_version, agent_id FROM "${namespace}".schema_meta`),
@@ -250,16 +254,17 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
       {
         meta_key: "primary",
         role: "agent",
-        schema_version: String(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION),
+        schema_version: String(OPENCLAW_AGENT_SCHEMA_VERSION),
         agent_id: "main",
       },
     ]);
     const { schema_meta: _version, openclaw_schema_meta: _seal, ...retained } = before.tables;
-    expect(withoutUnsetArchiveMarker(after.tables)).toEqual(
-      withoutUnsetArchiveMarker({
+    expect(withoutUnsetNodeColumns(after.tables)).toEqual(
+      withoutUnsetNodeColumns({
         ...retained,
         schema_meta: after.tables.schema_meta,
         openclaw_schema_meta: after.tables.openclaw_schema_meta,
+        ...emptyLineageTables,
         agent_tool_usage: "[]",
         session_creation_operations: "[]",
         session_recipient_authority: "[]",
@@ -321,16 +326,17 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
 
       expect(await openAgent(anchorPath)).toMatchObject({
         namespace,
-        version: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+        version: OPENCLAW_AGENT_SCHEMA_VERSION,
       });
 
       const after = await snapshot(namespace);
       const { schema_meta: _version, openclaw_schema_meta: _seal, ...retained } = before.tables;
-      expect(withoutUnsetArchiveMarker(after.tables)).toEqual(
-        withoutUnsetArchiveMarker({
+      expect(withoutUnsetNodeColumns(after.tables)).toEqual(
+        withoutUnsetNodeColumns({
           ...retained,
           schema_meta: after.tables.schema_meta,
           openclaw_schema_meta: after.tables.openclaw_schema_meta,
+          ...emptyLineageTables,
           agent_tool_usage: "[]",
           session_creation_operations: "[]",
           session_recipient_authority: "[]",

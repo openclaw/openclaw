@@ -16,7 +16,7 @@ function extractStateContinuationLineageSchemaSql(
   return schema.slice(start + BEGIN_MARKER.length, end).trim();
 }
 
-const STATE_CONTINUATION_LINEAGE_TABLES = [
+export const STATE_CONTINUATION_LINEAGE_TABLES = [
   "session_owner_heads",
   "session_owner_lineage_members",
   "session_owner_transition_intents",
@@ -120,6 +120,17 @@ export function withLegacyContinuationLineage(schema: string): string {
       "  CHECK ((status IN ('succeeded', 'failed', 'cancelled')) = (ended_at IS NOT NULL)),",
     );
 
+  // The database port passes generated slices that no longer carry the markers.
+  for (const table of STATE_CONTINUATION_LINEAGE_TABLES) {
+    out = out.replace(
+      new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\([\\s\\S]*?\\n\\) STRICT;\\n*`),
+      "",
+    );
+  }
+  for (const index of STATE_CONTINUATION_LINEAGE_INDEXES) {
+    out = out.replace(new RegExp(`CREATE INDEX IF NOT EXISTS ${index}\\b[^;]*;\\n*`), "");
+  }
+
   // PostgreSQL reverse transform
   for (const table of STATE_CONTINUATION_LINEAGE_TABLES) {
     out = out.replace(new RegExp(`CREATE TABLE "${table}" \\([\\s\\S]*?\\n\\);\\n\\n?`), "");
@@ -127,18 +138,7 @@ export function withLegacyContinuationLineage(schema: string): string {
   for (const index of STATE_CONTINUATION_LINEAGE_INDEXES) {
     out = out.replace(new RegExp(`CREATE (?:UNIQUE )?INDEX "${index}"[^;]*;\\n\\n?`), "");
   }
-  out = out
-    .replace(
-      '  "failed_at" bigint,\n  "owner_lineage_id" text COLLATE "C",\n  PRIMARY KEY ("queue_name", "id")',
-      '  "failed_at" bigint,\n  PRIMARY KEY ("queue_name", "id")',
-    )
-    .replace(
-      '  "payload_json" text COLLATE "C" NOT NULL DEFAULT \'{}\',\n  "owner_lineage_id" text COLLATE "C"\n);',
-      '  "payload_json" text COLLATE "C" NOT NULL DEFAULT \'{}\'\n);',
-    )
-    .replace(
-      '  "owner_lineage_id" text COLLATE "C",\n  "obligation_state" text COLLATE "C",\n  CHECK (("status" IN (\'succeeded\', \'failed\', \'cancelled\')) = ("ended_at" IS NOT NULL)),',
-      "  CHECK ((\"status\" IN ('succeeded', 'failed', 'cancelled')) = (\"ended_at\" IS NOT NULL)),",
-    );
-  return out;
+  return out
+    .replaceAll('  "owner_lineage_id" text COLLATE "C",\n', "")
+    .replaceAll('  "obligation_state" text COLLATE "C",\n', "");
 }

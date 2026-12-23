@@ -8,7 +8,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import { isDeliveryMirrorAssistantMessage } from "../../sessions/transcript-delivery-mirror.js";
+import { isMirroredAssistantTranscriptMessage } from "../../sessions/transcript-delivery-mirror.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -167,7 +167,7 @@ export async function readTranscriptArchiveFinalInWorker(
           if (
             plan.excludeMirrors &&
             isRecord(event) &&
-            isDeliveryMirrorAssistantMessage(event.message)
+            isMirroredAssistantTranscriptMessage(event.message)
           ) {
             return;
           }

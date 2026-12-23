@@ -10,13 +10,13 @@ afterEach(() => vi.restoreAllMocks());
 
 it("reads the agent version through its exported constant alias", async () => {
   const { agent } = await readHeadFloorSides();
-  expect(agent.version).toBe(49);
-  expect(agent.agentReaderFloor?.(undefined, 49)).toBe(49);
+  expect(agent.version).toBe(50);
+  expect(agent.agentReaderFloor?.(undefined, 50)).toBe(50);
 });
 
 it("keeps reading a numeric version literal", async () => {
   const literal = source.replace(
-    "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;",
+    "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;",
     "OPENCLAW_AGENT_SCHEMA_VERSION = 48;",
   );
   expect(literal).not.toBe(source);
@@ -27,7 +27,7 @@ it("keeps reading a numeric version literal", async () => {
 
 it("fails closed when a version alias cannot be resolved", async () => {
   const unresolved = source.replace(
-    "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;",
+    "OPENCLAW_AGENT_SCHEMA_VERSION = AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;",
     "OPENCLAW_AGENT_SCHEMA_VERSION = MISSING_SCHEMA_VERSION;",
   );
   expect(unresolved).not.toBe(source);

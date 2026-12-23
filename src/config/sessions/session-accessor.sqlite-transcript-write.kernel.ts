@@ -46,6 +46,10 @@ import {
 } from "./session-transcript-append-postimage.js";
 import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
+import {
+  readTranscriptOwnerLineages,
+  restoreTranscriptOwnerLineagesInTransaction,
+} from "./transcript-owner-lineage.js";
 import { withOwnedSessionTranscriptWriterFence } from "./transcript-write-context.js";
 
 export function replaceSessionWithBranchedTranscriptInTransaction(
@@ -84,6 +88,11 @@ export function replaceSessionWithBranchedTranscriptInTransaction(
   });
   assertLockedTranscriptWriteAllowed(database, nextResolved, nextScope);
   replaceSqliteTranscriptEventsInTransaction(database, nextResolved, branch.events, projection);
+  restoreTranscriptOwnerLineagesInTransaction(
+    database,
+    nextResolved.sessionId,
+    readTranscriptOwnerLineages(database, resolved.sessionId),
+  );
   assertActive?.();
   const current = new Map(previous);
   current.set(resolved.sessionKey, written);

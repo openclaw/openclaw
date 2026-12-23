@@ -10,6 +10,7 @@ import { recordSessionStateEventsInDatabase } from "../sessions/session-state-ev
 import { readSessionStateSequence } from "../sessions/session-state-events.read.worker.js";
 import { stateV24Schema } from "./openclaw-historical-imports.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -173,6 +174,7 @@ it.each(["runtime", "doctor"] as const)(
           "agent_provenance",
           "sqlite_stat1",
           "sqlite_stat4",
+          ...stateContinuationLineageMigration.tables,
         ],
         () => {
           if (owner === "doctor") {

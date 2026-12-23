@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { hasPostgresCatalogColumn } from "../infra/database-engine/postgres-catalog.js";
 import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   migrateBoundedStateSchema,
   runStateSchemaMigrationTransaction,
@@ -57,7 +58,11 @@ function legacy() {
   };
 }
 
-function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 42) {
+function expectRows(
+  db: DatabaseSync,
+  fixture: ReturnType<typeof legacy>,
+  version: 41 | typeof OPENCLAW_STATE_SCHEMA_VERSION,
+) {
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
   expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
     schema_version: version,
@@ -80,7 +85,12 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
       using scope = new DatabaseSync(pathname);
       await assertSqliteMigrationScopePreserved(
         scope,
-        [...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!, "schema_meta", "config_machine_state"],
+        [
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[43]!,
+          "schema_meta",
+          "config_machine_state",
+        ],
         () => openOpenClawStateDatabase(options),
       );
     });
@@ -88,7 +98,7 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
     await closeOpenClawStateDatabaseAsync();
   }
   using db = new DatabaseSync(pathname, { readOnly: true });
-  expectRows(db, fixture, 42);
+  expectRows(db, fixture, OPENCLAW_STATE_SCHEMA_VERSION);
 });
 
 it("rolls back the v42 column and all version markers on commit refusal", async () => {
@@ -105,9 +115,9 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
         env: options.env,
         versionMigrationOnly: true,
       });
-      expect(steps).toHaveLength(1);
+      expect(steps).toHaveLength(2);
       writeCurrentStateSchemaMetadata(db, 2);
-      expectRows(db, fixture, 42);
+      expectRows(db, fixture, OPENCLAW_STATE_SCHEMA_VERSION);
     };
     expect(() => runStateSchemaMigrationTransaction(db, pathname, migrate, { withCommit })).toThrow(
       refused,

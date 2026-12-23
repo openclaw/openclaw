@@ -7,7 +7,7 @@ import {
   patchSessionEntryTarget,
   type SessionEntryPatchOptions,
 } from "../../config/sessions/session-accessor.js";
-import { resetSessionEntryLifecycle } from "../../config/sessions/session-accessor.lifecycle.js";
+import { resetSessionEntryLifecyclePinned } from "../../config/sessions/session-accessor.lifecycle.js";
 import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { createSessionResetBoundaryId } from "../../config/sessions/session-reset-boundary-event.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -253,7 +253,7 @@ export async function persistAgentSessionPhase(
     };
     try {
       if (resetReason) {
-        const reset = await resetSessionEntryLifecycle({
+        const reset = await resetSessionEntryLifecyclePinned({
           agentId: params.sessionAgentId,
           storePath: params.storePath,
           target,

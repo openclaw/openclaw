@@ -18,6 +18,7 @@ import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../infra/sql-connection.js";
 import { publishSqliteDatabaseSchemaChange } from "../infra/sqlite-database-admission.js";
+import { withoutAgentContinuationLineagePostgresSchema } from "./openclaw-agent-continuation-lineage-schema.js";
 import {
   agentEngineSchema,
   admitAgentEngineSearchExtensions,
@@ -624,10 +625,13 @@ it.skipIf(!connection)(
       const preview = {
         ...agentEngineSchema,
         version: 44,
-        // Continuation (karmaterminal): upstream's preview never had recipient authority (49).
+        // Continuation (karmaterminal): upstream's preview never had recipient authority (49) or
+        // continuation lineage (50).
         postgres: withoutAgentPostgresMemberAccess(
           withoutAgentPostgresTrajectoryArchive(
-            withoutSessionRecipientAuthorityPostgresSchema(agentEngineSchema.postgres),
+            withoutSessionRecipientAuthorityPostgresSchema(
+              withoutAgentContinuationLineagePostgresSchema(agentEngineSchema.postgres),
+            ),
           ),
         ),
         postgresMigrations: [],

@@ -21,7 +21,6 @@ import {
 import { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "../../state/openclaw-agent-active-event-facts-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { agentEngineSchema } from "../../state/openclaw-agent-db-engine.js";
-import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "../../state/openclaw-agent-recipient-authority-schema.js";
 import { withOpenClawStateReadOnlyLocation } from "../../state/openclaw-state-db-read-connection.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -449,7 +448,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL export of agent schemas 39 and 4
       ).toEqual([{ message_id: "first" }]);
     }
 
-    // Doctor then migrated the store in place: rows kept, only the empty authority table added.
+    // Doctor then migrated the store in place: rows kept, only empty tables added.
     const after = await snapshot(namespace);
     expect(after.catalog).toEqual(referenceCatalog);
     expect(after.tables.session_recipient_authority).toBe("[]");
@@ -471,7 +470,7 @@ describe.skipIf(!connection)("Doctor PostgreSQL export of agent schemas 39 and 4
     );
     expect(await widenedPayload(namespace)).toBe(true);
     expect(await rows(`SELECT version FROM "${namespace}".openclaw_schema_meta`)).toEqual([
-      { version: String(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION) },
+      { version: String(OPENCLAW_AGENT_SCHEMA_VERSION) },
     ]);
 
     // Exact restore: the export rebuilds the pre-Doctor upstream 40 store.

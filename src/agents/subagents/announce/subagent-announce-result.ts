@@ -2,7 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
-import { isDeliveryMirrorAssistantMessage } from "../../../sessions/transcript-delivery-mirror.js";
+import { isMirroredAssistantTranscriptMessage } from "../../../sessions/transcript-delivery-mirror.js";
 import { resolveRawAssistantAnswerParts } from "../../../shared/assistant-answer-text.js";
 import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
 import {
@@ -207,7 +207,7 @@ async function readSubagentRunFinalMessageUsing(
       const bracketMessage = isRecord(bracketEvent)
         ? asOptionalObjectRecord(bracketEvent.message)
         : undefined;
-      if (!bracketMessage || isDeliveryMirrorAssistantMessage(bracketMessage)) {
+      if (!bracketMessage || isMirroredAssistantTranscriptMessage(bracketMessage)) {
         return undefined;
       }
       const parts = resolveRawAssistantAnswerParts({
@@ -222,7 +222,7 @@ async function readSubagentRunFinalMessageUsing(
       options?.inspectContinuationBrackets === false
         ? undefined
         : await findEarliestRawBracketParts();
-    if (isDeliveryMirrorAssistantMessage(message)) {
+    if (isMirroredAssistantTranscriptMessage(message)) {
       // Delivery mirrors supply display text only, never continuationParts. Use the earliest
       // eligible raw bracket when present; otherwise look past the mirror for genuine raw parts.
       let rawParts = earliestBracketParts;
@@ -250,7 +250,7 @@ async function readSubagentRunFinalMessageUsing(
           ? asOptionalObjectRecord(rawEvent.message)
           : undefined;
         const rawAssistant =
-          rawMessage && !isDeliveryMirrorAssistantMessage(rawMessage)
+          rawMessage && !isMirroredAssistantTranscriptMessage(rawMessage)
             ? {
                 content: typeof rawMessage.text === "string" ? rawMessage.text : rawMessage.content,
                 stopReason: rawMessage.stopReason,

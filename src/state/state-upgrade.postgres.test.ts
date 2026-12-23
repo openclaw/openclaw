@@ -27,7 +27,6 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
-  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
@@ -261,7 +260,7 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     });
     expect(
       upgradedAgent.prepare("SELECT min_reader FROM schema_meta WHERE meta_key = 'primary'").get(),
-    ).toEqual({ min_reader: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION });
+    ).toEqual({ min_reader: OPENCLAW_AGENT_SCHEMA_VERSION });
     expect(
       fs.readdirSync(path.dirname(statePath)).filter((name) => name.includes(".pre-")),
     ).toEqual([]);

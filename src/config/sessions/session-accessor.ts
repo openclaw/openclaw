@@ -202,11 +202,11 @@ export {
   applySessionPatchProjection,
   cleanupPluginHostSessionStore,
   cleanupSessionLifecycleArtifactsCore,
-  deleteSessionEntryLifecycle,
+  deleteSessionEntryLifecyclePinned as deleteSessionEntryLifecycle,
   purgeDeletedAgentSessionEntries,
-  resetSessionEntryLifecycle,
-  rollbackAgentHarnessSessionEntryLifecycle,
-  rollbackPluginOwnedSessionEntryLifecycle,
+  resetSessionEntryLifecyclePinned as resetSessionEntryLifecycle,
+  rollbackAgentHarnessSessionEntryLifecyclePinned as rollbackAgentHarnessSessionEntryLifecycle,
+  rollbackPluginOwnedSessionEntryLifecyclePinned as rollbackPluginOwnedSessionEntryLifecycle,
 } from "./session-accessor.lifecycle.js";
 export { listSessionBranches } from "./session-accessor.sqlite-branch-list.js";
 export {

@@ -511,7 +511,11 @@ export const AGENT_V14_CORE_SCHEMA_SQL = withLegacySessionParticipantsSchema(
       withoutAgentJsonPredicateColumns(
         withoutOutboxEnqueueSequence(
           withLegacyAgentWriteLayout(
-            AGENT_SCHEMA_WITHOUT_PROGRESS_CARD_SQL.replace(sessionSharingSchema, ""),
+            withoutSessionRecipientAuthoritySchema(
+              withoutAgentContinuationLineageSchema(
+                AGENT_SCHEMA_WITHOUT_PROGRESS_CARD_SQL.replace(sessionSharingSchema, ""),
+              ),
+            ),
           ),
         ),
       ),

@@ -317,7 +317,7 @@ describe("SQLite session owner assignment", () => {
       ).owner_lineage_id;
       expect(linA).toBeTruthy();
 
-      // Control 1: Ordinary history row (outside continuation turn context) has owner_lineage_id = NULL
+      // Control 1: Ordinary history row (outside continuation turn context) has no lineage row
       runOpenClawAgentWriteTransaction(
         (database) => {
           appendTranscriptEventsInTransaction(
@@ -390,7 +390,9 @@ describe("SQLite session owner assignment", () => {
       );
       const rowsUnderA = dbA.db
         .prepare(
-          `SELECT event_json, owner_lineage_id FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`,
+          `SELECT event_json, owner_lineage_id
+           FROM transcript_events LEFT JOIN transcript_event_owner_lineage USING (session_id, seq)
+           WHERE session_id = ? ORDER BY seq ASC`,
         )
         .all("sess-handover-iso") as Array<{
         event_json: string | null;
@@ -447,4 +449,113 @@ describe("SQLite session owner assignment", () => {
       );
     });
   });
+
+  it.each(["suffix rewrite", "full rewrite", "store copy"] as const)(
+    "keeps a continuation event hidden from the next owner after a %s",
+    async (change) => {
+      const { appendTranscriptEventsInTransaction, replaceSqliteTranscriptEventsInTransaction } =
+        await import("./session-accessor.sqlite-transcript-store.js");
+      const { replaceSqliteTranscriptSuffixInTransaction } =
+        await import("./session-accessor.sqlite-transcript-suffix.js");
+      const { copySqliteSessionGenerationRows } =
+        await import("./session-accessor.sqlite-generation-copy.js");
+      const { loadTranscriptEventsFromDatabase } =
+        await import("./session-accessor.sqlite-read.js");
+      const { runWithContinuationTurnContext } =
+        await import("../../state/continuation-turn-context-store.js");
+      await withOpenClawTestState({ label: "openclaw-owner-tag-rewrite-" }, async (state) => {
+        setRuntimeConfigSnapshot({});
+        const sessionId = "sess-owner-tag";
+        const scope = { sessionKey: "agent:main:owner-tag", env: state.env };
+        const options = { agentId: "main", env: state.env };
+        const resolved = { agentId: "main", sessionId, sessionKey: scope.sessionKey };
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1000 });
+        const assign = (id: string, assignedAt: number) =>
+          assignSessionOwner(scope, {
+            owner: { type: "human", id },
+            assignedBy: { type: "human", id: "owner-A" },
+            assignedAt,
+          });
+        assign("owner-A", 1001);
+        const database = openOpenClawAgentDatabase(options);
+        const message = (id: string, parentId: string | null, content: string, runId?: string) => ({
+          type: "message",
+          id,
+          parentId,
+          timestamp: new Date(1002).toISOString(),
+          message: {
+            role: "user",
+            content,
+            ...(runId ? { __openclaw: { inputRunId: runId } } : {}),
+          },
+        });
+        const events = [
+          { type: "session", version: 3, id: sessionId, timestamp: new Date(1002).toISOString() },
+          message("shared", null, "shared history"),
+          message("continuation", "shared", "owner-A continuation text", "turn-A"),
+          message("last", "continuation", "later shared history"),
+        ];
+        runWithContinuationTurnContext(
+          {
+            db: database.db as import("node:sqlite").DatabaseSync,
+            turnRunId: "turn-A",
+            entryIds: ["entry-A"],
+            rootEntryIds: ["root-A"],
+          },
+          () =>
+            runOpenClawAgentWriteTransaction((db) => {
+              appendTranscriptEventsInTransaction(db, resolved, events);
+            }, options),
+        );
+        let reader = database;
+        const edited = [...events.slice(0, 3), message("last", "continuation", "edited history")];
+        if (change === "suffix rewrite") {
+          runOpenClawAgentWriteTransaction((db) => {
+            replaceSqliteTranscriptSuffixInTransaction(db, resolved, {
+              expectedEvents: events,
+              nextEvents: [events[0]!, message("shared", null, "edited start"), ...edited.slice(2)],
+            });
+          }, options);
+        } else if (change === "full rewrite") {
+          runOpenClawAgentWriteTransaction((db) => {
+            replaceSqliteTranscriptEventsInTransaction(db, resolved, edited);
+          }, options);
+        } else {
+          const destinationOptions = {
+            agentId: "destination",
+            env: state.env,
+            path: state.statePath("destination.sqlite"),
+          };
+          runOpenClawAgentWriteTransaction((db) => {
+            db.db
+              .prepare(
+                "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', 1)",
+              )
+              .run(scope.sessionKey, sessionId);
+            db.db
+              .prepare(
+                "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+              )
+              .run(sessionId, scope.sessionKey);
+            copySqliteSessionGenerationRows({
+              source: database,
+              destination: db,
+              sessionId,
+              sourceWindowPresent: true,
+            });
+            db.db.exec("UPDATE session_nodes SET owner_lineage_id = 'lin-next-owner'");
+          }, destinationOptions);
+          reader = openOpenClawAgentDatabase(destinationOptions);
+        }
+        const visible = () => JSON.stringify(loadTranscriptEventsFromDatabase(reader, sessionId));
+        if (change !== "store copy") {
+          expect(visible()).toContain("owner-A continuation text");
+          assign("owner-B", 1005);
+        }
+        expect(visible()).toContain("history");
+        expect(visible()).not.toContain("owner-A continuation text");
+        expect(reader.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      });
+    },
+  );
 });
