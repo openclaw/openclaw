@@ -120,12 +120,8 @@ function buildMessages(params: {
     );
 }
 
-function readDiagnosticLabel(value: string | undefined): string | undefined {
-  return value && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) ? value : undefined;
-}
-
 function summarizeCompletionFailure(result: AssistantMessage) {
-  const { stopReason, errorCode, errorType, errorMessage } = result;
+  const { stopReason, errorCode, errorMessage } = result;
   if (stopReason !== "error" && stopReason !== "aborted") {
     return undefined;
   }
@@ -140,12 +136,8 @@ function summarizeCompletionFailure(result: AssistantMessage) {
     ...(typeof eventsEmitted === "boolean" ? { eventsEmitted } : {}),
   };
   const failureKind = diagnosticErrorFailureKind({ code: errorCode, message: errorMessage });
-  const safeErrorCode = readDiagnosticLabel(errorCode);
-  const safeErrorType = readDiagnosticLabel(errorType);
   return {
     ...(failureKind ? { failureKind } : {}),
-    ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
-    ...(safeErrorType ? { errorType: safeErrorType } : {}),
     ...(transportFailure.phase || transportFailure.eventsEmitted !== undefined
       ? { transportFailure }
       : {}),
@@ -162,6 +154,7 @@ export async function finalizePluginLlmCompletion(params: {
   rawUsage: unknown;
   result: Omit<LlmCompleteResult, "usage">;
 }): Promise<LlmCompleteResult> {
+  const { stopReason } = params.result;
   const usage = await finalizePluginModelUsage({
     cfg: params.cfg,
     assertCurrent: params.assertCurrent,
@@ -186,7 +179,9 @@ export async function finalizePluginLlmCompletion(params: {
         executionMode: params.result.execution.mode,
         executionOwner: params.result.execution.owner,
         ...(params.runId ? { runId: params.runId } : {}),
-        ...(params.result.stopReason ? { stopReason: params.result.stopReason } : {}),
+        ...(stopReason && ["stop", "length", "toolUse", "error", "aborted"].includes(stopReason)
+          ? { stopReason }
+          : {}),
         ...params.failure,
         usage: recordedUsage,
       }),

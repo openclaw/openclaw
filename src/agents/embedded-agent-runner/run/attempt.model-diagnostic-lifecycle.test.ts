@@ -11,6 +11,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../../packages/ai/src/transports/model-request-body.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import * as agentEvents from "../../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import {
   onInternalDiagnosticEvent,
   onTrustedInternalDiagnosticEvent,
@@ -246,6 +252,95 @@ describe("model diagnostic lifecycle", () => {
     resetDiagnosticRunActivityForTest();
     vi.restoreAllMocks();
   });
+
+  it.each(["stop", "error"] as const)(
+    "suppresses run status for a session request ending in %s while preserving diagnostics",
+    async (stopReason) => {
+      const sessionKey = "agent:main:status-suppressed";
+      const runId = "status-suppressed-run";
+      const requestId = "status-suppressed-request";
+      const onAgentEvent = vi.fn();
+      const emitAgentEvent = vi.spyOn(agentEvents, "emitAgentEvent");
+      const onProviderWait = vi.fn();
+      const signal = new AbortController().signal;
+      const addAbortListener = vi.spyOn(signal, "addEventListener");
+      const message = makeAssistantMessageFixture({ stopReason, content: [] });
+      registerAgentRunContext(runId, { sessionKey });
+      try {
+        const wrapped = wrap(
+          (_model, _context, options) => {
+            const transport = getModelTransportContext();
+            expect(transport).toMatchObject({
+              sessionKey,
+              runId,
+              requestId,
+              priority: "background",
+              maxRetryDelayMs: 500,
+              timeoutMs: 1_000,
+            });
+            expect(transport?.onRateLimitWait).toBeUndefined();
+            expect(options?.onProviderWait).toBe(onProviderWait);
+            options?.onProviderWait?.("response");
+            expect(getAgentRunContext(runId)?.localModelWait).toBeUndefined();
+            const stream = createAssistantMessageEventStream();
+            stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
+            stream.end(message);
+            return stream;
+          },
+          {
+            sessionKey,
+            runId,
+            nextCallId: () => requestId,
+            priority: "background",
+            suppressRunStatusEvents: true,
+            onAgentEvent,
+          },
+        );
+        let events: Record<string, unknown>[] = [];
+        const diagnostics = await collect(async () => {
+          events = await timeline(async () => {
+            const stream = await wrapped(
+              responsesModel(),
+              { messages: [] },
+              {
+                onProviderWait,
+                signal,
+                maxRetryDelayMs: 500,
+                timeoutMs: 1_000,
+              },
+            );
+            await drain(stream);
+            expect(await stream.result()).toBe(message);
+          });
+        });
+        expect(addAbortListener).not.toHaveBeenCalled();
+        expect(onProviderWait.mock.calls).toEqual([["response"]]);
+        expect(emitAgentEvent).not.toHaveBeenCalled();
+        expect(onAgentEvent).not.toHaveBeenCalled();
+        const identity = { sessionKey, runId, callId: requestId };
+        expect(diagnostics).toMatchObject([
+          { type: "model.call.started", ...identity },
+          {
+            type: stopReason === "stop" ? "model.call.completed" : "model.call.error",
+            ...identity,
+          },
+        ]);
+        expect(events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: "provider.request.started", runId, spanId: requestId }),
+            expect.objectContaining({
+              name: "provider.request",
+              runId,
+              spanId: requestId,
+              ok: stopReason === "stop",
+            }),
+          ]),
+        );
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    },
+  );
 
   it.each([
     { terminal: "done", responseModel: " routed/model ", expected: "routed/model" },

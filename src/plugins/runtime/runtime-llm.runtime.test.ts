@@ -759,7 +759,7 @@ describe("runtime.llm.complete", () => {
     const credential = "sk-proj-fixtureSecret1234567890abcdef";
     const echoedPrompt = "ECHOED_USER_PROMPT_MARKER";
     const echoedRaw = "ECHOED_METADATA_RAW_MARKER";
-    const errorMessage = `request timed out: Bearer ${credential} ${echoedPrompt} ${echoedRaw}`;
+    const errorMessage = `provider error: Bearer ${credential} ${echoedPrompt} ${echoedRaw}`;
     hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
       makeAssistantMessageFixture({
         content: [{ type: "text", text: "partial response" }],
@@ -799,15 +799,17 @@ describe("runtime.llm.complete", () => {
       runId: expect.any(String),
       stopReason: "error",
       failureKind: "timeout",
-      errorCode: "ETIMEDOUT",
-      errorType: "transport_timeout",
       transportFailure: { phase: "after_message_stream_start", eventsEmitted: true },
       usage: result.usage,
     });
+    expect(payload).not.toHaveProperty("errorCode");
+    expect(payload).not.toHaveProperty("errorType");
     expect(payload).not.toHaveProperty("errorMessage");
     expect(payload).not.toHaveProperty("outcome");
     const logged = JSON.stringify(payload);
     for (const privateText of [
+      "ETIMEDOUT",
+      "transport_timeout",
       credential,
       echoedPrompt,
       echoedRaw,
@@ -818,32 +820,56 @@ describe("runtime.llm.complete", () => {
     }
   });
 
-  it("drops non-label errorCode and errorType values containing free-form provider text", async () => {
-    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
-      makeAssistantMessageFixture({
-        content: [],
-        errorCode: "invalid prompt ECHOED_CODE_TEXT",
-        errorType: "bad request ECHOED_TYPE_TEXT",
-        errorMessage: "400 invalid input ECHOED_BODY_TEXT",
-      }),
-    );
+  it.each([
+    ["invalid prompt ECHOED_CODE_TEXT", "bad request ECHOED_TYPE_TEXT"],
+    ["tenant-secret-123", "  tenant-secret-456  "],
+    ["  tenant-secret-123  ", "tenant-secret-456"],
+  ])(
+    "omits provider error code %j and type %j from completion logs",
+    async (errorCode, errorType) => {
+      hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+        makeAssistantMessageFixture({
+          content: [],
+          errorCode,
+          errorType,
+          errorMessage: "400 invalid input ECHOED_BODY_TEXT",
+        }),
+      );
+      const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+      await expect(
+        llm.complete({ messages: [{ role: "user", content: "ECHOED_BODY_TEXT" }] }),
+      ).resolves.toMatchObject({ stopReason: "error" });
+
+      const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+        runId: expect.any(String),
+        stopReason: "error",
+      });
+      expect(payload).not.toHaveProperty("errorCode");
+      expect(payload).not.toHaveProperty("errorType");
+      expect(payload).not.toHaveProperty("errorMessage");
+      const logged = JSON.stringify(payload);
+      for (const marker of [errorCode.trim(), errorType.trim(), "ECHOED_BODY_TEXT"]) {
+        expect(logged).not.toContain(marker);
+      }
+    },
+  );
+
+  it("omits an unrecognized provider stop reason from completion logs", async () => {
+    const stopReason = "tenant-private-stop-reason";
+    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce({
+      ...makeAssistantMessageFixture({ content: [] }),
+      stopReason,
+    });
     const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
 
-    await expect(
-      llm.complete({ messages: [{ role: "user", content: "ECHOED_BODY_TEXT" }] }),
-    ).resolves.toMatchObject({ stopReason: "error" });
+    await llm.complete({ messages: [{ role: "user", content: "hello" }] });
 
     const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
       runId: expect.any(String),
-      stopReason: "error",
     });
-    expect(payload).not.toHaveProperty("errorCode");
-    expect(payload).not.toHaveProperty("errorType");
-    expect(payload).not.toHaveProperty("errorMessage");
-    const logged = JSON.stringify(payload);
-    for (const marker of ["ECHOED_CODE_TEXT", "ECHOED_TYPE_TEXT", "ECHOED_BODY_TEXT"]) {
-      expect(logged).not.toContain(marker);
-    }
+    expect(payload).not.toHaveProperty("stopReason");
+    expect(JSON.stringify(payload)).not.toContain(stopReason);
   });
 
   it("denies plugin model overrides by default", async () => {

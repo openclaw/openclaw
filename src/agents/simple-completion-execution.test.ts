@@ -5,6 +5,7 @@ import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { onAgentEvent } from "../infra/agent-events.js";
 import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-listener-presence.js";
 import {
   onInternalDiagnosticEvent,
@@ -16,7 +17,7 @@ import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
-import type { Model } from "../llm/types.js";
+import type { Model, SimpleStreamOptions } from "../llm/types.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { completionContext, completionModel } from "./simple-completion.test-support.js";
@@ -102,15 +103,13 @@ it.each(["success", "returned-error", "thrown"])(
         runId: expect.any(String),
         requestId: expect.any(String),
         priority: "background",
-        onRateLimitWait: expect.any(Function),
       });
       expect(observed?.runId).not.toBe(outerContext.runId);
       expect(observed?.requestId).not.toBe(outerContext.requestId);
       expect(observed?.sessionKey).toBeUndefined();
-      expect(observed?.onRateLimitWait).not.toBe(outerWait);
+      expect(observed?.onRateLimitWait).toBeUndefined();
       await Promise.resolve();
       expect(getModelTransportContext()).toBe(observed);
-      observed?.onRateLimitWait?.(Date.now())?.();
       if (outcome === "thrown") {
         throw new Error("before usage");
       }
@@ -227,21 +226,27 @@ it.each([false, true])(
     const stop = timeline
       ? onInternalDiagnosticEvent(started, { include: ["model.call.started"] })
       : undefined;
+    const runStatus = vi.fn();
+    const stopAgentEvents = onAgentEvent((event) => {
+      if (event.stream === "run_status") {
+        runStatus(event);
+      }
+    });
     for (const identity of identities) {
-      mocks.complete.mockImplementationOnce(async () => {
-        const transport = getModelTransportContext();
-        expect(transport).toMatchObject(identity);
-        await Promise.resolve();
-        expect(getModelTransportContext()).toBe(transport);
-        if (timeline) {
-          expect(transport?.onRateLimitWait).toEqual(expect.any(Function));
-          expect(transport?.onRateLimitWait).not.toBe(outerWait);
+      mocks.complete.mockImplementationOnce(
+        async (_model, _context, options?: SimpleStreamOptions) => {
+          const transport = getModelTransportContext();
+          expect(transport).toMatchObject(identity);
+          await Promise.resolve();
+          expect(getModelTransportContext()).toBe(transport);
           transport?.onRateLimitWait?.(Date.now())?.();
-        } else {
+          options?.onProviderWait?.("response");
+          options?.onProviderWait?.(null);
           expect(transport?.onRateLimitWait).toBeUndefined();
-        }
-        return makeAssistantMessageFixture({ stopReason: "stop" });
-      });
+          expect(options?.onProviderWait).toBeUndefined();
+          return makeAssistantMessageFixture({ stopReason: "stop" });
+        },
+      );
     }
     try {
       await withEnvAsync(
@@ -262,9 +267,11 @@ it.each([false, true])(
       await waitForDiagnosticEventsDrained();
     } finally {
       stop?.();
+      stopAgentEvents();
       flushDiagnosticsTimeline();
     }
     expect(outerWait).not.toHaveBeenCalled();
+    expect(runStatus).not.toHaveBeenCalled();
     if (timeline) {
       const events = readFileSync(file, "utf8")
         .trim()

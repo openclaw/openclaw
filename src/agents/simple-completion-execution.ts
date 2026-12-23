@@ -193,6 +193,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
       nextCallId: () => requestId,
       suppressPluginHooks: true,
+      suppressRunStatusEvents: true,
       priority,
     },
     options: completionOptions,
