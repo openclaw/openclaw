@@ -315,6 +315,10 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   margin-top: 8px;
 }
 
+.agent-chat__suggestion:focus-visible {
+  outline-offset: -2px;
+}
+
 .agent-chat__suggestion {
   min-height: 40px;
   font-size: 13px;

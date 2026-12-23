@@ -32,6 +32,10 @@
     background 0.12s ease,
     box-shadow 0.12s ease;
 }
+.tabstrip-tab:focus-visible,
+.tabstrip-new:focus-visible {
+  outline-offset: -2px;
+}
 .tabstrip-tab:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 6%, transparent);

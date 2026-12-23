@@ -880,6 +880,10 @@ div.shell.shell--onboarding {
   z-index: 20;
 }
 
+.sidebar-resizer:focus-visible {
+  outline-offset: -2px;
+}
+
 .sidebar-resizer::before {
   left: 0;
   right: 0;
@@ -2364,9 +2368,9 @@ div.shell.shell--onboarding {
   background: color-mix(in srgb, var(--bg-hover) 84%, transparent);
 }
 
+.sidebar-shell__body .nav-item:focus-visible,
 .sidebar-online__person:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .sidebar-online__avatar {
