@@ -163,7 +163,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
         : "Control UI builds must bundle their browser dependencies.",
     );
   }
-  const owners = new Map<string, string | null>();
+  const owners = new Map<string, string[]>();
   if (
     backend &&
     isRecord(options.entryPoints) &&
@@ -174,7 +174,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
       const directory = dirname(start);
       const pending = new Set([start]);
       for (const file of pending) {
-        owners.set(file, owners.has(file) ? null : directory);
+        owners.set(file, [...(owners.get(file) ?? []), directory]);
         for (const item of outputPaths.get(file)?.imports ?? []) {
           if (!item.external) {
             pending.add(resolve(options.absWorkingDir, item.path));
@@ -184,13 +184,20 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
     }
   }
   for (const file of result.outputFiles) {
-    const family = owners.size ? owners.get(file.path) : dirname(file.path);
+    const families = owners.get(file.path) ?? [dirname(file.path)];
     if (
       file.path.endsWith(".js") &&
       hasUnbundledDynamicImport(
         parse(file.text, { ecmaVersion: "latest", sourceType: "module" }),
-        backend && family
-          ? (stem) => outputPaths.get(resolve(family, `${stem}.js`))?.exports
+        backend
+          ? (stem) => {
+              const modules = families.map((family) =>
+                outputPaths.get(resolve(family, `${stem}.js`)),
+              );
+              return modules.some(Boolean)
+                ? modules.flatMap((mod) => mod?.exports ?? [])
+                : undefined;
+            }
           : undefined,
         (specifier) =>
           (backend && isPluginBundleHostImport(specifier)) ||
@@ -253,7 +260,11 @@ function hasUnbundledDynamicImport(
       const properties = current.arguments[1].properties;
       const name = literalProperty(properties, "moduleName");
       const handlerName = literalProperty(properties, "exportName");
-      if (typeof name === "string" && name.includes("-operation-api")) {
+      if (
+        typeof name === "string" &&
+        (name.includes("-operation-api") ||
+          (typeof handlerName === "string" && /\.[cm]?[jt]s$/u.test(name)))
+      ) {
         if (handlerName === null || handlerName === "") {
           throwExpectedCliError(
             "Plugin state operations require moduleName and a nonempty exportName.",
