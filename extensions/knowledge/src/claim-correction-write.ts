@@ -43,7 +43,7 @@ export function claimCorrectionWrite(
       title: change.title ?? claimTitle(change.body),
       claim_kind: change.claim_kind ?? m.claim_kind!,
       entities: change.entities ?? (compact ? m.entities : undefined),
-      assertion_origin: change.assertion_origin ?? "source",
+      assertion_origin: change.assertion_origin ?? m.assertion_origin!,
       attribution,
       evidence,
     };

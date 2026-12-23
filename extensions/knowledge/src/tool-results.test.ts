@@ -805,13 +805,14 @@ it("binds a correction reference to the selected active record and its search sc
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
   const s = await seeded({
     claim_kind: "commitment",
+    assertion_origin: "agent_inference",
     body: "Delivery by May 15.",
     due_at: "2027-05-15",
   });
   const body = "Delivery by May 22.";
   const attribution = "Project notes";
   const page = await s.page("Updated schedule", "meeting", {
-    source: { text: `Schedule\n${body}`, attribution },
+    source: { text: "Schedule\nDelivery is due the day before the May 23 launch.", attribution },
   });
   const { evidence } = await s.tool("knowledge_record", { id: page.id, includeEvidence: true });
   const [hit] = (await s.tool("knowledge_grep", { query: "Delivery", kind: "claim" })).hits;
@@ -830,7 +831,7 @@ it("corrects a deadline from retained source lines and replays the generated rec
       supersedes: s.claim.id,
       claim_kind: "commitment",
       due_at: "2027-05-22",
-      assertion_origin: "source",
+      assertion_origin: "agent_inference",
       entities: [s.project.id, s.person.id],
       attribution,
       evidence: [{ ...citation, path: evidence[0].path, sha256: evidence[0].sha256, attribution }],

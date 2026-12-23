@@ -34,10 +34,12 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   `knowledge_record` and `includeEvidence: true`. Send
   `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
   Use the new evidence's `source` ID and the lines that support the change.
-  Knowledge looks up the file, hash and attribution. Supply `attribution` if
-  the citations lack a common attribution. The title defaults to the claim
-  text, `assertion_origin` to `source`, and `claim_kind` and `entities` to their
-  previous values. Include other fields you need, such as `due_at` for a deadline.
+  Knowledge looks up the file, hash and attribution. Include `attribution` on a
+  citation if the passage credits a different speaker. Supply the claim’s
+  `attribution` if the citations lack a common one. The title defaults to the claim
+  text. Knowledge keeps `claim_kind`, `assertion_origin` and `entities` by default.
+  Set `assertion_origin` if the basis changes, for example when a document
+  confirms an earlier inference. Include `due_at` for a deadline.
   With full file citations, include `entities` to retain subject links.
 
 - For a claim date change, send

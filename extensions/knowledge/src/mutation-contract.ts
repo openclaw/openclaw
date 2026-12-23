@@ -388,6 +388,7 @@ export const CorrectToolInput = Type.Object(
     replacement: Type.Object(
       {
         kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]),
+        due_at: ClaimInput.properties.due_at,
         userExcerpt: Type.Optional(ClaimUserStatement.properties.userExcerpt),
       },
       {

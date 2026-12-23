@@ -35,9 +35,12 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 
 ## Apply the right operation
 
-- **Claim or explicit relationship correction:** find the active record with
-  `knowledge_grep`. Call `knowledge_correct` with the selected hit's
-  `correctionRef` unchanged as the only target, a reason and a replacement.
+- **Claim or explicit relationship correction:** call `knowledge_correct` with
+  one target, a reason and a replacement. Copy the selected `knowledge_grep`
+  hit's `correctionRef` unchanged. For an exact target without a reference,
+  use `knowledge_record` for `id`, revision and hash, and `knowledge_status`
+  for the vault and ontology fingerprint. Pass `id`, `expectedRevision`,
+  `expectedHash`, `expectedVaultId` and `expectedOntologyFingerprint` together.
   Knowledge generates the request ID.
   To recover across calls after an interruption, supply a fresh UUID up front
   and reuse it with identical input. The operation supersedes the original and
@@ -45,19 +48,20 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   - For a saved document, cite the supporting lines from `knowledge_record`
     with `includeEvidence: true`. Use
     `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
-    This keeps the claim kind and subject links by default. Include any
-    other fields the new claim needs, such as `due_at` for a deadline.
+    Keep a passage’s own `attribution` if it differs from the document’s.
+    The claim kind, assertion origin and subject links carry over by default.
+    Include other fields the new claim needs, such as `due_at` for a deadline.
   - For a plain statement from the current user, use
     `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
-    Knowledge verifies the quote and keeps the claim kind and subject links.
+    Knowledge verifies the quote and saves it as a direct statement with the
+    same claim kind and subject links. Use a body and evidence for beliefs or
+    structured fields such as an owner or deadline.
   - For an event date alone, use `{kind: "claim", occurred_at: "YYYY-MM-DD"}`.
     This keeps the text and citations.
   - For other changes, use the same kind's create fields without inner fences.
     To reuse authored text, start at `offset: 0` and follow `nextOffset`.
     For full citations, omit `excerpt`, `excerptTruncated` and `verified`.
     Include `entities` to keep a claim's subject links with full citations.
-    Set `assertion_origin` for a belief or inference. It defaults to `source`
-    for a new claim body.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
   the existing claim as `by` and the earlier claims' fences in `superseded`
   instead of correcting, which would write a duplicate of the replacement. The
@@ -82,8 +86,8 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   by one. To undo a mistaken merge, call `knowledge_merge` with `undo: true`, a
   new request ID, a reason, and current revision/hash for `survivor` and `absorbed`.
 
-For a full replacement, cite the retained evidence supporting its new wording.
-Use `assertion_origin: user_belief` for the user's belief or `agent_inference`
+When the basis for a claim changes, set `assertion_origin` to `source` for a
+direct statement, `user_belief` for the user's belief or `agent_inference`
 for a conclusion drawn from retained premises.
 
 ## Resolve a handle or mistaken identity
