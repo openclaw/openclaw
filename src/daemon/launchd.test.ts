@@ -45,6 +45,7 @@ import {
   stageLaunchAgent,
 } from "./launchd-install.js";
 import {
+  capturePassThroughOutput,
   captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
@@ -770,7 +771,9 @@ describe("launchd uninstall", () => {
           port: 18789,
         }),
       });
+      const replacement = "export CUSTOM='keep'\n";
       if (kind === "program override") {
+        state.files.set(ENV_FILE, replacement);
         const args = ["ignored-argv-zero", ENV_FILE, "/usr/bin/node", entry, "gateway"];
         const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
           "<key>ProgramArguments</key>",
@@ -795,6 +798,9 @@ describe("launchd uninstall", () => {
         await uninstallLaunchAgent(control());
         expect(state.serviceLoaded).toBe(false);
         expect(state.files.has(PLIST)).toBe(false);
+        expect(state.files.has(WRAPPER)).toBe(false);
+        const expectedEnv = kind === "program override" ? replacement : undefined;
+        expect(state.files.get(ENV_FILE)).toBe(expectedEnv);
         expect(fsSync.existsSync(custom)).toBe(true);
       }
     },
@@ -859,6 +865,21 @@ describe("launchd uninstall", () => {
       "launchctl bootout failed: launchctl bootout permission denied",
     );
     expect(state.files.has(PLIST)).toBe(true);
+  });
+
+  it.each([
+    ["gateway", { OPENCLAW_PROFILE: "work" }, "gateway-work.log"],
+    ["node", { OPENCLAW_LOG_PREFIX: "node" }, "node.log"],
+  ] as const)("says where the %s service log stays", async (kind, extra, fileName) => {
+    let output = "";
+    const stdout = capturePassThroughOutput((text) => (output += text));
+    state.serviceLoaded = false;
+    state.files.clear();
+
+    await uninstallLaunchAgent({ env: { ...ENV, ...extra }, stdout }, kind);
+
+    expect(output).toContain("Service log is not removed");
+    expect(output).toContain(`/Users/test/Library/Logs/openclaw/${fileName}`);
   });
 
   it.each(["stopped symlink", "concurrently removed"])(

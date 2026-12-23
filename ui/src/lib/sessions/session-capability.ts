@@ -22,6 +22,7 @@ import type {
 export type * from "./session-types.ts";
 
 export type SessionCacheOptions = {
+  initialRosterVisible?: boolean;
   bootRecord?: BootRecord | null;
   connectionBootstrap?: ConnectionBootstrapCoordinator;
 };
@@ -78,6 +79,7 @@ export type SessionCapability = Pick<
     SessionRoster,
     | "list"
     | "listSnapshot"
+    | "setNavigationRosterVisible"
     | "subscribeList"
     | "observeList"
     | "refreshList"
@@ -95,6 +97,12 @@ export type SessionCapability = Pick<
     readonly eventSubscriptionError: string | null;
     readonly canonicalListError: string | null;
     readonly revision: number;
+    /**
+     * Moves, by value, when a per-row fact kept outside the rows changes: a pull request
+     * summary, the prepared-work flag, archive or deletion state, or a pending move to the
+     * sidebar roots. Several changes before one read move it once.
+     */
+    readonly sidebarFactsRevision: number;
     readonly presentation: Pick<SessionState, "result" | "agentId" | "resultCached"> & {
       profileId?: string | null;
     };

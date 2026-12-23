@@ -36,6 +36,7 @@
 ["memoryPage.overview.hero.disabledDescription","The selected memory engine is disabled. Re-enable it in Settings.","El motor de memòria seleccionat està desactivat. Torneu-lo a activar a Configuració.","2026-10-31T21:32:36.709Z"]
 ["memoryPage.overview.hero.hibernating","Memory is hibernating","La memòria està hibernant","2026-10-31T21:32:36.709Z"]
 ["memoryPage.overview.hero.keywordSearch","keyword search (no embeddings)","cerca per paraules clau (sense incrustacions vectorials)","2026-10-31T21:32:36.709Z"]
+["memoryPage.overview.hero.loadingDescription","Checking this agent’s memory engine.","S'està comprovant el motor de memòria d'aquest agent.","2026-12-21T04:41:47.049Z"]
 ["memoryPage.overview.hero.needsAttention","Memory needs attention","La memòria necessita atenció","2026-10-31T21:32:36.709Z"]
 ["memoryPage.overview.hero.offDescription","Choose a memory engine in Settings to wake it up.","Trieu un motor de memòria a Configuració per despertar-la.","2026-10-31T21:32:36.709Z"]
 ["memoryPage.overview.hero.refresh","Refresh status","Actualitza l'estat","2026-10-31T21:32:36.709Z"]

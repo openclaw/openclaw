@@ -1,128 +1,59 @@
 ---
-summary: Machine-checked security models for OpenClaw's highest-risk paths.
+summary: What OpenClaw's machine-checked security models claim, and their limits.
 title: Formal verification (security models)
 read_when:
   - Reviewing formal security model guarantees or limits
-  - Reproducing or updating TLA+/TLC security model checks
+  - Checking which security behaviors have a formal model
 permalink: /security/formal-verification/
 ---
 
-OpenClaw's formal security models (TLA+/TLC today) cover specific highest-risk paths: authorization, session isolation, tool gating, and misconfiguration safety. For each path, the models give a machine-checked argument that it enforces its intended policy, under explicit stated assumptions.
+OpenClaw has formal security models (TLA+/TLC) for its highest-risk paths: authorization, session isolation, tool gating, and exposure through misconfiguration. Each model checks that a path enforces its intended policy under stated assumptions.
 
-> Note: some older links may refer to the previous project name.
-
-## What this is
-
-An executable, attacker-driven security regression suite:
-
-- Each claim has a runnable model-check over a finite state space.
-- Many claims have a paired negative model that produces a counterexample trace for a realistic bug class.
-
-This is **not** a proof that OpenClaw is secure in all respects, and it does not verify the full TypeScript implementation.
-
-## Where the models live
-
-Models were maintained in a separate repo: `vignesh07/openclaw-formal-models`.
+This is **not** a proof that OpenClaw is secure. The models do not verify the TypeScript implementation.
 
 <Note>
-That repository is currently unreachable (GitHub returns "Repository not found" as of this writing). If it is still broken for you, ask in the OpenClaw maintainer channels for the current location before assuming the models were removed.
+The models repository, `vignesh07/openclaw-formal-models`, is not publicly reachable, so you cannot reproduce the results today. Ask in the OpenClaw maintainer channels for its current location.
 </Note>
+
+<a id="what-this-is" />
+<a id="where-the-models-live" />
+<a id="reproducing-results" />
 
 ## Caveats
 
-- These are models, not the full TypeScript implementation — drift between model and code is possible.
-- Results are bounded by the state space TLC explores. Green does not imply security beyond the modeled assumptions and bounds.
-- Some claims rely on explicit environment assumptions (for example, correct deployment and correct configuration inputs).
+- The code can drift from the models.
+- Results are limited to the states that TLC explores.
+- Some claims assume a correct deployment and correct configuration.
 
-## Reproducing results
-
-Reproduction instructions are unavailable while the previously documented models repository is not publicly reachable. Ask in the OpenClaw maintainer channels for a verified current location before attempting the targets below.
-
-There is no CI integration back into this repo yet. A future iteration could add CI-run models with public artifacts such as counterexample traces and run logs. It could also add a hosted "run this model" workflow for small bounded checks.
-
-## Claims and targets
-
-### Gateway exposure and open gateway misconfiguration
-
-**Claim:** binding beyond loopback without auth can make remote compromise possible and increases exposure. A token/password blocks unauthenticated attackers, per the model's assumptions.
-
-| Result         | Targets                                                          |
-| -------------- | ---------------------------------------------------------------- |
-| Green          | `make gateway-exposure-v2`, `make gateway-exposure-v2-protected` |
-| Red (expected) | `make gateway-exposure-v2-negative`                              |
-
-See also `docs/gateway-exposure-matrix.md` in the models repo.
-
-### Node exec pipeline (highest-risk capability)
-
-**Claim:** `exec host=node` requires (a) a node command allowlist plus declared commands and (b) live approval when configured. Approvals are tokenized to prevent replay, in the model.
-
-| Result         | Targets                                                         |
-| -------------- | --------------------------------------------------------------- |
-| Green          | `make nodes-pipeline`, `make approvals-token`                   |
-| Red (expected) | `make nodes-pipeline-negative`, `make approvals-token-negative` |
-
-### Pairing store (DM gating)
-
-**Claim:** pairing requests respect TTL and pending-request caps.
-
-| Result         | Targets                                              |
-| -------------- | ---------------------------------------------------- |
-| Green          | `make pairing`, `make pairing-cap`                   |
-| Red (expected) | `make pairing-negative`, `make pairing-cap-negative` |
-
-### Ingress gating (mentions and control-command bypass)
-
-**Claim:** in group contexts requiring mention, an unauthorized control command cannot bypass mention gating.
-
-| Result         | Targets                        |
-| -------------- | ------------------------------ |
-| Green          | `make ingress-gating`          |
-| Red (expected) | `make ingress-gating-negative` |
-
-### Routing and session-key isolation
-
-**Claim:** DMs from distinct peers do not collapse into the same session unless explicitly linked or configured.
-
-| Result         | Targets                           |
-| -------------- | --------------------------------- |
-| Green          | `make routing-isolation`          |
-| Red (expected) | `make routing-isolation-negative` |
-
-## v1++ models: concurrency, retries, trace correctness
-
-Follow-on models that tighten fidelity around real-world failure modes: non-atomic updates, retries, and message fan-out.
-
+<a id="claims-and-targets" />
+<a id="gateway-exposure-and-open-gateway-misconfiguration" />
+<a id="node-exec-pipeline-highest-risk-capability" />
+<a id="pairing-store-dm-gating" />
+<a id="ingress-gating-mentions-and-control-command-bypass" />
+<a id="routing-and-session-key-isolation" />
+<a id="v1++-models-concurrency-retries-trace-correctness" />
 <a id="pairing-store-concurrency-and-idempotency" />
-
-### Pairing store concurrency and duplicate prevention
-
-**Claim:** the pairing store enforces `MaxPending` and prevents duplicates even when requests overlap — check-then-write must be atomic/locked, and refresh must not create duplicates. Concretely: concurrent requests cannot exceed `MaxPending` for a channel, and repeated requests/refreshes for the same `(channel, sender)` do not create duplicate live pending rows.
-
-| Result         | Targets                                                                                                                                                                     |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Green          | `make pairing-race` (atomic/locked cap check), `make pairing-idempotency`, `make pairing-refresh`, `make pairing-refresh-race`                                              |
-| Red (expected) | `make pairing-race-negative` (non-atomic begin/commit cap race), `make pairing-idempotency-negative`, `make pairing-refresh-negative`, `make pairing-refresh-race-negative` |
-
+<a id="pairing-store-concurrency-and-duplicate-prevention" />
 <a id="ingress-trace-correlation-and-idempotency" />
+<a id="ingress-trace-correlation-and-duplicate-prevention" />
+<a id="routing-dmscope-precedence-and-identitylinks" />
 
-### Ingress trace correlation and duplicate prevention
+## Claims
 
-**Claim:** ingestion preserves trace correlation across fan-out and does not process provider retries twice. When one external event becomes multiple internal messages, every part keeps the same trace/event identity. If provider event IDs are missing, dedupe falls back to a safe key (for example trace ID) to avoid dropping distinct events.
+Many claims also have a negative model, which shows that the check fails when the protection is removed.
 
-| Result         | Targets                                                                                                                                     |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Green          | `make ingress-trace`, `make ingress-trace2`, `make ingress-idempotency`, `make ingress-dedupe-fallback`                                     |
-| Red (expected) | `make ingress-trace-negative`, `make ingress-trace2-negative`, `make ingress-idempotency-negative`, `make ingress-dedupe-fallback-negative` |
+| Area                     | Claim                                                                                                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gateway exposure         | Binding beyond loopback without auth can allow remote compromise. A token or password blocks unauthenticated attackers.                                                |
+| Node exec                | `exec host=node` requires an allowlisted and declared command, plus live approval when configured. Approvals cannot be replayed.                                       |
+| Pairing requests         | Requests respect their expiry and the pending-request cap. Overlapping or repeated requests cannot exceed the cap or create duplicates.                                |
+| Mention gating           | In groups that require a mention, an unauthorized control command cannot bypass that requirement.                                                                      |
+| Session isolation        | DMs from different people do not share a session unless you link or configure them to.                                                                                 |
+| Incoming provider events | Provider retries are not processed twice. When one event becomes several messages, each keeps the same trace identity.                                                 |
+| `dmScope`                | `main` shares one session across DMs. `per-peer`, `per-channel-peer`, and `per-account-channel-peer` keep DMs separate. Channel overrides win over the global setting. |
+| `identityLinks`          | Sessions merge only inside an explicitly linked group.                                                                                                                 |
 
-### Routing dmScope precedence and identityLinks
-
-**Claim:** `dmScope` precedence and identity links follow fixed rules. The default `main` scope shares one rolling session across a single owner's DMs (the personal-agent default). Any configured isolating scope (`per-peer`, `per-channel-peer`, `per-account-channel-peer`) keeps DM sessions strictly separated. Channel-specific `dmScope` overrides win over global defaults. `identityLinks` collapse sessions only within explicit linked groups, not across unrelated peers. Multi-user inboxes are expected to opt into an isolating scope (the runtime security audit recommends this when it detects multi-user DM traffic).
-
-| Result         | Targets                                                                   |
-| -------------- | ------------------------------------------------------------------------- |
-| Green          | `make routing-precedence`, `make routing-identitylinks`                   |
-| Red (expected) | `make routing-precedence-negative`, `make routing-identitylinks-negative` |
+If several people message your agent, choose an isolating `dmScope`. See [Session management](/concepts/session).
 
 ## Related
 

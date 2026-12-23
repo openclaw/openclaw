@@ -20,6 +20,7 @@ import {
   extractHumanNotesBlock,
   HUMAN_START_MARKER,
   HUMAN_END_MARKER,
+  OKF_FRONTMATTER_PATTERN,
   preserveHumanNotesBlock,
   parseWikiMarkdown,
   renderWikiMarkdown,
@@ -106,7 +107,7 @@ async function resolvePersistedOkfBundleKey(params: {
     let persistedKey: unknown;
     try {
       const raw = await readExistingWikiPageUtf8(vault, `concepts/${entryName}`, () => "");
-      persistedKey = asNullableRecord(parseWikiMarkdown(raw).frontmatter.okf)?.bundleKey;
+      persistedKey = asNullableRecord(parseWikiMarkdown(raw, "okf").frontmatter.okf)?.bundleKey;
     } catch {
       continue;
     }
@@ -174,7 +175,7 @@ function parseOkfMarkdown(
 } {
   const normalizedContent = content.replace(/\r\n/g, "\n");
   try {
-    return parseWikiMarkdown(normalizedContent);
+    return parseWikiMarkdown(normalizedContent, "okf");
   } catch (err) {
     return {
       frontmatter: {},
@@ -301,7 +302,7 @@ function rewriteOkfMarkdownLinks(params: {
 
 function normalizeOkfRenderedPageForComparison(content: string): string {
   const withoutRelated = content.replace(OKF_RELATED_SECTION_PATTERN, "\n");
-  const frontmatterMatch = withoutRelated.match(/^---\n([\s\S]*?)\n---\n?/);
+  const frontmatterMatch = withoutRelated.match(OKF_FRONTMATTER_PATTERN);
   if (!frontmatterMatch) {
     return withoutRelated.trimEnd();
   }
@@ -380,7 +381,7 @@ async function removeStaleOkfConceptPages(params: {
       continue;
     }
     const raw = await readExistingWikiPageUtf8(vault, pagePath, () => "");
-    const parsed = parseWikiMarkdown(raw);
+    const parsed = parseWikiMarkdown(raw, "okf");
     if (
       asNullableRecord(parsed.frontmatter.okf)?.bundleKey === params.bundleKey &&
       !extractHumanNotesBlock(raw, { producerMarkdown: true })

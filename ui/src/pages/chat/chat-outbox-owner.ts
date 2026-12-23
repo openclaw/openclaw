@@ -388,7 +388,7 @@ class ChatOutboxGatewayOwner {
     }
   }
   adoptSubscriptions(host: Composer): void {
-    const previous = subscriptions.get(host)?.owner;
+    const previous = subscriptions.get(host)?.binding.owner;
     if (!previous || previous === this) {
       return;
     }
@@ -397,7 +397,8 @@ class ChatOutboxGatewayOwner {
       if (outboxOwnerKey(pane) !== this.ownerGatewayKey) {
         continue;
       }
-      subscriptions.get(pane)!.owner = this;
+      const subscription = subscriptions.get(pane)!;
+      subscription.binding = { owner: this };
       previous.retireHost(pane);
       hostOwners.delete(pane);
       pane.chatQueue = [];
@@ -425,7 +426,7 @@ class ChatOutboxGatewayOwner {
     this.prune(host);
   }
   subscribe(host: Host, onDiscard?: (item: ChatQueueItem) => void): () => void {
-    const subscription = { owner: this, onDiscard };
+    const subscription = { binding: { owner: this }, onDiscard };
     subscriptions.set(host, subscription);
     this.attach(host);
     this.reconcile(host, this.state(host));
@@ -434,9 +435,17 @@ class ChatOutboxGatewayOwner {
       if (subscriptions.get(host) !== subscription) {
         return;
       }
-      subscriptions.delete(host);
-      subscription.owner.detach(host);
+      subscriptions.set(host, null);
+      subscription.binding.owner.detach(host);
     };
+  }
+  *paneBindings() {
+    for (const pane of owners.get(this.ownerGatewayKey)?.panes ?? []) {
+      const binding = chatOutboxPaneBinding(pane);
+      if (binding) {
+        yield binding;
+      }
+    }
   }
   private reconcile(host: Host, state: HostProjection): void {
     const outboxes = listOutboxes(host);
@@ -1012,10 +1021,15 @@ class ChatOutboxGatewayOwner {
 }
 const owners = new Map<string, ChatOutboxGatewayOwner>();
 const hostOwners = new WeakMap<Host, ChatOutboxGatewayOwner>();
+export type ChatOutboxPaneBinding = { readonly owner: ChatOutboxGatewayOwner };
 const subscriptions = new WeakMap<
   Composer,
-  { owner: ChatOutboxGatewayOwner; onDiscard?: (item: ChatQueueItem) => void }
+  { binding: ChatOutboxPaneBinding; onDiscard?: (item: ChatQueueItem) => void } | null
 >();
+export function chatOutboxPaneBinding(host: Host) {
+  const subscription = subscriptions.get(host);
+  return subscription ? subscription.binding : subscription;
+}
 export function chatOutboxOwner(host: Composer): ChatOutboxGatewayOwner {
   const key = outboxOwnerKey(host);
   const owner = owners.get(key) ?? new ChatOutboxGatewayOwner(key);

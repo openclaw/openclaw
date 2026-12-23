@@ -44,7 +44,7 @@ Options:
   -Help                   Show this help
 
 Support: https://community.openclaw.ai/
-FAQ: https://docs.openclaw.ai/start/faq
+FAQ: https://docs.openclaw.ai/help/faq
 "@ | Write-Output
     return
 }
@@ -1947,8 +1947,8 @@ function Install-OpenClaw {
                 Write-Host "Install Git for Windows, then reopen PowerShell and retry:" -ForegroundColor Yellow
                 Write-Host "  https://git-scm.com/download/win" -ForegroundColor Cyan
             } else {
-                Write-Host "Re-run with verbose output to see the full error:" -ForegroundColor Yellow
-                Write-Host '  powershell -c "irm https://openclaw.ai/install.ps1 | iex"' -ForegroundColor Cyan
+                Write-Host 'If the requested version is not published, or npm cannot reach the registry, run `npm.cmd view openclaw dist-tags` and retry with latest, beta, or an exact published version:' -ForegroundColor Yellow
+                Write-Host '  powershell -c "& ([scriptblock]::Create((irm https://openclaw.ai/install.ps1))) -Tag latest"' -ForegroundColor Cyan
             }
             Write-NpmInstallFailureDetails -Output $npmOutput -CacheRoots $npmDebugLogRoots
             return $false

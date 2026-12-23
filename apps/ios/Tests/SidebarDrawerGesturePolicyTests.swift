@@ -140,4 +140,14 @@ struct SidebarDrawerGesturePolicyTests {
             headerSidebarAction: header(show),
             startFirstGatewaySetup: {}))
     }
+
+    @Test func `changing the window toolbar axis updates the chat header`() {
+        let horizontal = ChatProTab(
+            hasVerticalToolbar: false,
+            headerSidebarAction: nil,
+            startFirstGatewaySetup: nil)
+        var vertical = horizontal
+        vertical.hasVerticalToolbar = true
+        #expect(horizontal != vertical)
+    }
 }

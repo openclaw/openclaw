@@ -37,6 +37,26 @@ it.each([
   expect(slugifyWikiSegment(input)).toBe(expected);
 });
 
+it.each(["\n", "\r\n"])("requires a complete closing frontmatter line with %j", (eol) => {
+  const header = ["---", "id: entity.example", "---draft: true", "title: Example"].join(eol);
+  expect(parseWikiMarkdown(header)).toEqual({
+    hasFrontmatter: false,
+    frontmatter: {},
+    body: header,
+  });
+  const frontmatter = { id: "entity.example", "---draft": true, title: "Example" };
+  expect(parseWikiMarkdown(header + eol + "---")).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "",
+  });
+  expect(parseWikiMarkdown([header, "---  ", "# Body"].join(eol))).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "# Body",
+  });
+});
+
 describe("human Notes blocks", () => {
   const start = "<!-- openclaw:human:start -->";
   const end = "<!-- openclaw:human:end -->";
@@ -119,20 +139,27 @@ describe("toWikiPageSummary", () => {
 
   it("parses and updates UTF-8 BOM frontmatter", () => {
     const raw =
-      "\uFEFF---\r\n# keep\r\npageType: entity\r\nid: entity.alpha\r\ntitle: Alpha\r\nstatus: active\r\n---\r\n\r\n# Alpha\r\n";
+      "\uFEFF---\r\n# keep\r\npageType: entity\r\n---draft: true\r\nid: entity.alpha\r\ntitle: Alpha\r\nstatus: active\r\n---\r\n\r\n# Alpha\r\n";
+    const frontmatter = {
+      pageType: "entity",
+      "---draft": true,
+      id: "entity.alpha",
+      title: "Alpha",
+      status: "active",
+    };
     expect(parseWikiMarkdown(raw)).toEqual({
       hasFrontmatter: true,
-      frontmatter: { pageType: "entity", id: "entity.alpha", title: "Alpha", status: "active" },
+      frontmatter,
       body: "\r\n# Alpha\r\n",
     });
     expect(scanWikiSummary(raw)).toMatchObject({ hasFrontmatter: true, id: "entity.alpha" });
     const updated = renderWikiMarkdown({
-      frontmatter: { pageType: "entity", id: "entity.alpha", title: "Alpha", status: "review" },
+      frontmatter: { ...frontmatter, status: "review" },
       body: "# Alpha\n",
       original: raw,
     });
     expect(updated).toContain("# keep\n");
-    expect(parseWikiMarkdown(updated).frontmatter.status).toBe("review");
+    expect(parseWikiMarkdown(updated).frontmatter).toEqual({ ...frontmatter, status: "review" });
     expect(() => parseWikiMarkdown("\uFEFF---\n- bad\n---\n")).toThrow("must be a YAML mapping");
   });
 });

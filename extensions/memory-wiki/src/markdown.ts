@@ -129,8 +129,13 @@ export function createWikiPageFilename(stem: string, extension = ".md"): string 
   return `${capWikiValueWithHash(stem, maxStemBytes, "page")}${normalizedExtension}`;
 }
 
-export function parseWikiMarkdown(content: string): ParsedWikiMarkdown {
-  const match = content.match(FRONTMATTER_PATTERN);
+export const OKF_FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
+export function parseWikiMarkdown(
+  content: string,
+  format: "wiki" | "okf" = "wiki",
+): ParsedWikiMarkdown {
+  const match = content.match(format === "okf" ? OKF_FRONTMATTER_PATTERN : FRONTMATTER_PATTERN);
   if (!match) {
     return { hasFrontmatter: false, frontmatter: {}, body: content };
   }
@@ -323,7 +328,7 @@ function findNotesHumanBlock(
   producerMarkdown = false,
 ): { start: number; end: number } | null {
   const bodyOffset = producerMarkdown
-    ? (page.match(FRONTMATTER_PATTERN)?.[0].length ?? 0)
+    ? (page.match(OKF_FRONTMATTER_PATTERN)?.[0].length ?? 0)
     : afterSourceContentFence(page);
   const searchable = maskMarkdownCode(page.slice(bodyOffset), true);
   const start = searchable.indexOf(HUMAN_START_MARKER);

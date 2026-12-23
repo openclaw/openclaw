@@ -1,4 +1,5 @@
 export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
+export const CHAT_SEND_REQUIRE_IDLE = "chat.send.requireIdle";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
@@ -9,6 +10,7 @@ export const GATEWAY_SERVER_CAPS = {
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
+  CHAT_SEND_REQUIRE_IDLE,
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
@@ -30,6 +32,7 @@ export const GATEWAY_SERVER_CAPS = {
   WORKTREES_RECOVER_REMOVAL_OWNER: "worktrees-recover-removal-owner-v1",
   WORKTREES_RETIRE_SNAPSHOT_OWNER: "worktrees-retire-snapshot-owner-v1",
   CHAT_CURSOR_SUBSCRIBE_PIPELINE: "chat-cursor-subscribe-pipeline-v1",
+  MODEL_CATALOG_REVISION: "model-catalog-revision",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   NODE_PERMISSION_ERRORS: "node-permission-errors",
   NODE_HOST_STATS_DETAILS: "node-host-stats-details-v1",
@@ -50,14 +53,17 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_PORTAL_STREAM: "node-worker-portal-stream-v1",
   NODE_WORKER_PROMPT_CONTEXT: "node-worker-prompt-context-v1",
   NODE_WORKER_REQUESTER_PROCESS_STOP: "node-worker-requester-process-stop-v1",
+  NODE_WORKER_SANDBOX_EXEC: "node-worker-sandbox-exec-v1",
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
   SKILL_PLUGIN_CATALOG_NAMES: "skill-plugin-catalog-names",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
+  PRESENCE_ON_DEMAND: "presence-on-demand",
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
   SESSION_ABORT_KEEPS_QUEUE,
   SESSION_APPROVAL_RECIPIENTS,
   SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
+  SESSION_SIDE_CHAT: "session-side-chat-v1",
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",
   PERSONAL_SESSION_PINS: "personal-session-pins",

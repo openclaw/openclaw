@@ -666,6 +666,22 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = performance.now();
+      if (transactions?.count) {
+        timing.admissionWaitMs = transactions.admissionWaitMs;
+        timing.lockWaitMs = transactions.lockWaitMs;
+        timing.commitMs = transactions.commitMs;
+        timing.nativeCommitMs = transactions.nativeCommitMs;
+        if (transactions.lockHolderOperation) {
+          reply.lockHolderOperation = transactions.lockHolderOperation;
+        }
+      }
+      const walCheckpointMs =
+        timing.received === undefined
+          ? undefined
+          : sqliteWalCheckpointOverlapMs(timing.received, timing.replied);
+      if (walCheckpointMs !== undefined) {
+        timing.walCheckpointMs = walCheckpointMs;
+      }
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;

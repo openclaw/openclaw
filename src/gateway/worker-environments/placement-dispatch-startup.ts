@@ -1,5 +1,4 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { workerWorkspaceDurabilitySchema } from "../../plugins/worker-retention.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
@@ -30,6 +29,7 @@ import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import { runWorkerProjectLifecycle } from "./project-setup-script.js";
 import { syncSessionRepositoryWorkspace } from "./repository-workspace-startup.js";
 import type {
+  WorkerDevicePlacementRequirement,
   WorkerPlacementAuthorization,
   WorkerPlacementDispatchRequest,
 } from "./service-contract.js";
@@ -44,11 +44,11 @@ export type WorkerDevicePlacementRequirementResolver = (
     WorkerPlacementDispatchRequest,
     "sessionId" | "sessionKey" | "agentId" | "executionMode"
   >,
-) => Promise<DevicePlacementRequirement>;
+) => Promise<WorkerDevicePlacementRequirement>;
 
 type WorkerNodePlacementAdmission = {
   node: NodeWorkerSupervisorNodeProof;
-  requirement: DevicePlacementRequirement;
+  requirement: WorkerDevicePlacementRequirement;
 };
 
 export function createWorkerPlacementDispatchStartup(options: {
@@ -82,7 +82,6 @@ export function createWorkerPlacementDispatchStartup(options: {
       environmentService: environments,
       deviceId: request.deviceId,
       requirement: await resolvePlacementRequirement(request),
-      executionMode: request.executionMode,
       config: getRuntimeConfig(),
     });
     if (!eligibility.ok) {
@@ -105,7 +104,6 @@ export function createWorkerPlacementDispatchStartup(options: {
       environmentService: environments,
       deviceId,
       requirement,
-      executionMode: request.executionMode,
       config: getRuntimeConfig(),
     });
     if (!eligibility.ok) {
@@ -181,11 +179,7 @@ export function createWorkerPlacementDispatchStartup(options: {
       assertCurrent();
       if (
         !admittedNode ||
-        !options.isCurrentNodePlacement?.(
-          admittedNode.node,
-          admittedNode.requirement,
-          params.request.executionMode,
-        )
+        !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
       ) {
         reportSkipped(environment.environmentId, "current node placement authority is unavailable");
         continue;
@@ -206,7 +200,7 @@ export function createWorkerPlacementDispatchStartup(options: {
         leaseId: environment.leaseId,
         bundleHash: expectedBuild.bundleHash,
         assertCurrent: composePlacementAuthorization(assertCurrent, () => {
-          if (!options.isCurrentNodePlacement?.(node, requirement, params.request.executionMode)) {
+          if (!options.isCurrentNodePlacement?.(node, requirement)) {
             throw new Error("Prepared worker lost its current node authority before binding");
           }
         }),
@@ -228,7 +222,7 @@ export function createWorkerPlacementDispatchStartup(options: {
               current?.state !== "provisioning" ||
               current.environmentId !== environment.environmentId ||
               current.generation !== placement.generation ||
-              !options.isCurrentNodePlacement?.(node, requirement, params.request.executionMode)
+              !options.isCurrentNodePlacement?.(node, requirement)
             ) {
               throw new Error("Prepared worker lost its claimed placement before refresh");
             }
@@ -313,8 +307,7 @@ export function createWorkerPlacementDispatchStartup(options: {
     if (
       params.workspace.kind === "device-folder" &&
       (params.environment.nodeDeviceId !== params.workspace.deviceId ||
-        request.deviceId !== params.workspace.deviceId ||
-        request.executionMode !== "worker-turn")
+        request.deviceId !== params.workspace.deviceId)
     ) {
       throw new Error("Device folders require an OpenClaw worker on their original paired device");
     }
@@ -363,11 +356,7 @@ export function createWorkerPlacementDispatchStartup(options: {
       }
       if (
         admittedNode &&
-        !options.isCurrentNodePlacement?.(
-          admittedNode.node,
-          admittedNode.requirement,
-          request.executionMode,
-        )
+        !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
       ) {
         throw new Error("Worker dispatch lost its current node authority before attachment");
       }
@@ -560,11 +549,7 @@ export function createWorkerPlacementDispatchStartup(options: {
         requireAttachedEnvironment();
         if (
           admittedNode &&
-          !options.isCurrentNodePlacement?.(
-            admittedNode.node,
-            admittedNode.requirement,
-            request.executionMode,
-          )
+          !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
         ) {
           throw new Error(
             "Worker dispatch lost its current node connection, pairing generation, or command authorization before activation",
