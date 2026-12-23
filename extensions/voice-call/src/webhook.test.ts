@@ -613,7 +613,7 @@ it("serves realtime stream XML for inbound Plivo answers on the plain webhook UR
     {
       ...provider,
       name: "plivo",
-      verifyWebhook: (ctx) => ({ ok: true, verifiedRequestKey: ctx.rawBody }),
+      verifyWebhook: (ctx) => ({ ok: true, bodyVerified: true, verifiedRequestKey: ctx.rawBody }),
       parseWebhookEvent,
     },
   );
@@ -648,6 +648,90 @@ it("serves realtime stream XML for inbound Plivo answers on the plain webhook UR
   expect(buildPlivoStreamPayload).toHaveBeenCalledOnce();
   expect(parseWebhookEvent).toHaveBeenCalledOnce();
   notCalled(processEvent);
+});
+
+const plivoRealtimeFixture = async (calls: CallRecord[] = []) => {
+  const authToken = "plivo-realtime-token";
+  const publicUrl = "https://example.test/voice/webhook";
+  const plivo = { authId: "MA000000000000000000", authToken };
+  const { server, processEvent } = fixture(
+    { provider: "plivo", plivo, realtime: { enabled: true }, inboundPolicy: "open" },
+    new PlivoProvider(plivo, { publicUrl }),
+    calls,
+    { getCall: (callId) => calls.find((call) => call.callId === callId) },
+  );
+  let issued = 0;
+  const build = vi.fn(() => streamResponse(`one-time-${++issued}`));
+  server.setRealtimeHandler({
+    buildPlivoStreamPayload: build,
+    close: async () => {},
+    getStreamPathPattern: () => "/voice/stream/realtime",
+  } as unknown as RealtimeCallHandler);
+  const url = await server.start();
+  const send = (version: "v2" | "v3", nonce: string, body: string, query = "") => {
+    const fields = [...new URLSearchParams(body)]
+      .toSorted(([left], [right]) => (left < right ? -1 : 1))
+      .map(([key, value]) => `${key}${value}`)
+      .join("");
+    const signed =
+      version === "v2"
+        ? `${publicUrl}${nonce}`
+        : `${publicUrl}?${query}${query ? "." : ""}${fields}.${nonce}`;
+    return post(query ? `${url}?${query}` : url, body, {
+      [`x-plivo-signature-${version}`]: crypto
+        .createHmac("sha256", authToken)
+        .update(signed)
+        .digest("base64"),
+      [`x-plivo-signature-${version}-nonce`]: nonce,
+    });
+  };
+  return { send, build, processEvent };
+};
+
+it("requires a Plivo signature that covers the call fields before issuing a stream", async () => {
+  const { send, build, processEvent } = await plivoRealtimeFixture();
+  const body = "CallUUID=plivo-v2&Direction=inbound&CallStatus=ringing&Event=StartApp";
+  expect(await reply(send("v2", "legacy-nonce", body))).toContain('<Hangup reason="rejected"');
+  const outbound = "CallUUID=plivo-v2&Direction=outbound&CallStatus=in-progress&Event=StartApp";
+  expect(
+    await reply(send("v2", "legacy-outbound", outbound, "callId=call-1&flow=answer")),
+  ).toContain('<Hangup reason="rejected"');
+  notCalled(build, processEvent);
+  expect(await reply(send("v3", "current-nonce", body))).toContain("one-time-1");
+});
+
+it("does not replay a one-time Plivo stream URL or its call events", async () => {
+  const { send, build, processEvent } = await plivoRealtimeFixture();
+  const answer = () =>
+    send(
+      "v3",
+      "retry-nonce",
+      "CallUUID=plivo-retry&Direction=outbound&CallStatus=in-progress&Event=StartApp",
+      "callId=call-1&flow=answer",
+    );
+  expect(await reply(answer())).toContain("one-time-1");
+  expect(await xml(answer())).toBe(emptyTwiML);
+  expect(await xml(answer())).toBe(emptyTwiML);
+  expect(build).toHaveBeenCalledOnce();
+  expect(processEvent).toHaveBeenCalledOnce();
+});
+
+it("answers outbound Plivo notify calls with carrier playback instead of a stream", async () => {
+  const { send, build, processEvent } = await plivoRealtimeFixture([
+    callRecord({ metadata: { mode: "notify", initialMessage: "Your order shipped." } }),
+  ]);
+  expect(
+    await xml(
+      send(
+        "v3",
+        "notify-nonce",
+        "CallUUID=plivo-notify&Direction=outbound&CallStatus=in-progress&Event=StartApp",
+        "callId=call-1&flow=answer",
+      ),
+    ),
+  ).toContain("<Wait");
+  notCalled(build);
+  expect(processEvent).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(

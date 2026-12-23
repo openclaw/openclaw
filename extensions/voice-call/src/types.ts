@@ -100,6 +100,8 @@ export type WebhookVerificationResult = {
   reason?: string;
   isReplay?: boolean;
   verifiedRequestKey?: string;
+  /** Set when verification covers the POST fields, not only the URL. */
+  bodyVerified?: boolean;
   releaseReplay?: () => void;
 };
 

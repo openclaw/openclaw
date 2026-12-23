@@ -26,6 +26,7 @@ function skipWebhookVerification(
   return {
     ok: true,
     reason: "verification skipped (dev mode)",
+    bodyVerified: true,
     ...reserveWebhookReplay(cache, replayKey),
   };
 }
@@ -527,6 +528,8 @@ function verifyPlivoSignature(params: {
   const replayKey = `plivo:${params.version}:${sha256Hex(`${params.baseUrl}\n${params.nonce}`)}`;
   return {
     ok: true,
+    // V2 signs only the URL and nonce; V3 also signs the POST fields.
+    bodyVerified: params.version === "v3",
     ...reserveWebhookReplay(plivoReplayCache, replayKey),
   };
 }

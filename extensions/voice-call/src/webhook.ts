@@ -84,7 +84,7 @@ function resolveForwardedClientIp(
   return realIp || undefined;
 }
 
-function buildTwilioResponse(content = ""): WebhookResponsePayload {
+function buildXmlResponse(content = ""): WebhookResponsePayload {
   return {
     statusCode: 200,
     headers: { "Content-Type": "text/xml" },
@@ -619,7 +619,7 @@ export class VoiceCallWebhookServer {
           return cachedResponse;
         }
         if (this.provider.name === "twilio") {
-          return buildTwilioResponse();
+          return buildXmlResponse();
         }
       }
 
@@ -644,7 +644,7 @@ export class VoiceCallWebhookServer {
         if (realtimeParams) {
           const callSid = realtimeParams.get("CallSid")?.trim();
           if (!callSid) {
-            return buildTwilioResponse('<Reject reason="rejected" />');
+            return buildXmlResponse('<Reject reason="rejected" />');
           }
           const direction = realtimeParams.get("Direction");
           const isInboundRealtimeRequest = !direction || direction === "inbound";
@@ -661,7 +661,7 @@ export class VoiceCallWebhookServer {
             }))
           ) {
             this.logger.info("Realtime inbound call rejected before stream setup");
-            return buildTwilioResponse('<Reject reason="rejected" />');
+            return buildXmlResponse('<Reject reason="rejected" />');
           }
           this.logger.info(
             `Serving realtime TwiML for Twilio call ${realtimeParams.get("CallSid") ?? "unknown"} (direction=${direction ?? "unknown"})`,
@@ -670,18 +670,23 @@ export class VoiceCallWebhookServer {
         }
 
         const plivoRealtimeParams =
-          this.realtimeHandler && this.provider.name === "plivo"
+          this.realtimeHandler && this.provider.name === "plivo" && !this.isNotifyCall(ctx)
             ? getRealtimePlivoParams(ctx)
             : null;
         if (plivoRealtimeParams) {
-          const plivoHangup = (reason: string): WebhookResponsePayload => ({
-            statusCode: 200,
-            headers: { "Content-Type": "text/xml" },
-            body: `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Hangup reason="${reason}" /></Response>`,
-          });
+          if (isReplay) {
+            // The first delivery owns the one-time stream URL and the call events.
+            return buildXmlResponse();
+          }
           const callUuid = plivoRealtimeParams.get("CallUUID")?.trim();
           if (!callUuid) {
-            return plivoHangup("rejected");
+            return buildXmlResponse('<Hangup reason="rejected" />');
+          }
+          if (!verification.bodyVerified) {
+            this.logger.warn(
+              "Plivo realtime call rejected: the webhook signature does not cover the call fields (V3 required)",
+            );
+            return buildXmlResponse('<Hangup reason="rejected" />');
           }
           const direction = plivoRealtimeParams.get("Direction");
           if (direction === "outbound") {
@@ -690,9 +695,7 @@ export class VoiceCallWebhookServer {
             const parsed = this.provider.parseWebhookEvent(ctx, {
               verifiedRequestKey: verification.verifiedRequestKey,
             });
-            if (!isReplay) {
-              await this.processParsedEvents(parsed.events);
-            }
+            await this.processParsedEvents(parsed.events);
           } else if (
             !(await acceptRealtimeInboundRequest({
               request: ctx,
@@ -705,12 +708,15 @@ export class VoiceCallWebhookServer {
             }))
           ) {
             this.logger.info("Realtime inbound Plivo call rejected before stream setup");
-            return plivoHangup("rejected");
+            return buildXmlResponse('<Hangup reason="rejected" />');
           }
           this.logger.info(
             `Serving realtime stream XML for Plivo call ${callUuid} (direction=${direction ?? "unknown"})`,
           );
-          return this.realtimeHandler!.buildPlivoStreamPayload(req, plivoRealtimeParams, callUuid);
+          return {
+            ...this.realtimeHandler!.buildPlivoStreamPayload(req, plivoRealtimeParams, callUuid),
+            singleUse: true,
+          };
         }
 
         const parsed = this.provider.parseWebhookEvent(ctx, {
@@ -739,6 +745,12 @@ export class VoiceCallWebhookServer {
     } finally {
       this.webhookInFlightLimiter.release(inFlightKey);
     }
+  }
+
+  // Notify calls play their message through carrier XML, so they never open a realtime stream.
+  private isNotifyCall(ctx: WebhookContext): boolean {
+    const callId = ctx.query?.callId;
+    return typeof callId === "string" && this.manager.getCall(callId)?.metadata?.mode === "notify";
   }
 
   private pruneReplayResponses(now: number): void {
@@ -782,7 +794,7 @@ export class VoiceCallWebhookServer {
       throw err;
     });
     const response = ownerResponse.then((payload) =>
-      this.provider.name === "twilio" ? buildTwilioResponse() : payload,
+      this.provider.name === "twilio" || payload.singleUse ? buildXmlResponse() : payload,
     );
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };
