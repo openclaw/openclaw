@@ -530,6 +530,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   let pending;
   let lastAcceptedRestartAt;
   let releaseActivation;
+  let requestedUpdate;
   let stoppingSignal;
   let child;
   let shutdownTimer;
@@ -572,6 +573,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           process.stderr.write(
             `openclaw: staged node runtime changed before restart: ${error.message}\n`,
           );
+          if (requestedUpdate) {
+            requestedUpdate.error = `The prepared update changed before restart: ${error.message}`;
+          }
           pending = undefined;
           releaseActivation?.();
           releaseActivation = undefined;
@@ -609,6 +613,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         if (candidate) {
           readyTimer = setTimeout(() => {
             candidateFailed = true;
+            if (requestedUpdate) {
+              requestedUpdate.error = `OpenClaw ${candidate.manifest.version} did not reconnect within five minutes, so the previous version was restored.`;
+            }
             process.stderr.write(
               "openclaw: updated node did not reconnect within five minutes; restoring the previous runtime.\n",
             );
@@ -672,6 +679,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                 process.stderr.write(
                   `openclaw: could not record the updated node runtime: ${error.message}. The connected candidate will keep running, but its selection was not persisted; the next launch may use the previous runtime.\n`,
                 );
+                if (requestedUpdate) {
+                  requestedUpdate.error = `OpenClaw ${candidate.manifest.version} is running now, but it could not be saved for the next start, which may use the previous version: ${error.message}`;
+                }
               }
               // Authenticated readiness already admits work; persistence failure cannot revoke it.
               active = candidate;
@@ -680,6 +690,10 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
               releaseActivation = undefined;
             }
             ready = true;
+            if (requestedUpdate) {
+              messages.send({ type: "openclaw.node.update-outcome", ...requestedUpdate }, () => {});
+              requestedUpdate = undefined;
+            }
             return;
           }
           if (message.type !== "openclaw.node.restart") {
@@ -695,7 +709,10 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
               throw new Error("The node restart request is missing its runtime identity.");
             }
             claimed = claimNodeHostRuntimeActivation(runtimeDirectory);
-            assertRestartInterval(runtimeDirectory, lastAcceptedRestartAt);
+            const requestId = typeof message.requestId === "string" ? message.requestId : undefined;
+            if (!requestId) {
+              assertRestartInterval(runtimeDirectory, lastAcceptedRestartAt);
+            }
             const next = resolveManagedRuntime(
               message.runtimeRoot,
               runtimeDirectory,
@@ -704,6 +721,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             assertCompatibleSchemas(active.manifest, next.manifest);
             assertCurrentVersionAdvances(next);
             pending = next;
+            requestedUpdate = requestId && { requestId, version: next.manifest.version };
             releaseActivation = claimed;
             lastAcceptedRestartAt = performance.now();
             messages.send({ type: "openclaw.node.restart-result", ok: true }, () => {});
@@ -741,6 +759,10 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         process.stderr.write(
           "openclaw: updated node failed to reconnect; restarting the previous runtime.\n",
         );
+        if (requestedUpdate) {
+          const exit = result.signal ? `signal ${result.signal}` : `code ${result.code}`;
+          requestedUpdate.error ??= `OpenClaw ${candidate.manifest.version} exited with ${exit} before it reconnected, so the previous version was restored.`;
+        }
         pending = undefined;
         releaseActivation?.();
         releaseActivation = undefined;

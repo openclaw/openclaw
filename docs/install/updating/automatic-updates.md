@@ -49,6 +49,26 @@ version could not be reset, the update itself completed but the node may still s
 its previous version. Resolve the reported issue and retry the version switch before
 restarting the node.
 
+### Update a node now
+
+In the Control UI, open New Session and point to a device that runs an older OpenClaw
+version than the Gateway or needs an update, then select **Update**. An older device that
+is still compatible stays available for chats. The device downloads the release right away, without waiting for the
+next hourly check or the 12-hour gap between restarts. It still waits for active work to
+finish, and it still refuses a release that would change the state database schema.
+
+The device installs the Gateway's version when that version is published, newer than its
+own, and allowed on its `update.channel`. Otherwise it installs the newest release on its
+channel. If an automatic update is already downloading or waiting, the device uses that one.
+It never downgrades. If the new version cannot reconnect, the device goes back
+to the previous one and the tooltip shows why. If the new version runs but cannot be saved
+for the next start, the tooltip says that the next start may use the previous version.
+
+For a device that needs an update but cannot update itself, the tooltip shows terminal
+commands instead. This happens, for example, because it runs an older OpenClaw version, a native app, or a limited
+`--commands` list. If updates are turned off on the device, the request fails and names
+the setting.
+
 To check a node's running version, run `openclaw nodes status --json` against its Gateway
 and read `nodes[].version`. `openclaw --version` shows the installed CLI version, which
 can differ.
