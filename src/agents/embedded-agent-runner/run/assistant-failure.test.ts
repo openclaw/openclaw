@@ -76,7 +76,7 @@ function makeExhaustedCredentialFailureInput() {
     runId: "run:credential-enoent",
   });
   input.runInput.agentDir = "/tmp/openclaw-assistant-failure-test";
-  input.preparedRuntime.attemptedThinking = new Set(["off"]);
+  input.runtime.attemptedThinking = new Set(["off"]);
   input.preparedRuntime.attemptAuthProfileStore = {
     version: 1,
     profiles: {
@@ -639,7 +639,7 @@ describe("handleEmbeddedAssistantFailure", () => {
         errorMessage: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',
       }),
     );
-    input.preparedRuntime.attemptedThinking = new Set(["low"]);
+    input.runtime.attemptedThinking = new Set(["low"]);
     input.runtime.canRetryThinkingLevel = (level) => level !== "high";
     expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
       action: "retry",

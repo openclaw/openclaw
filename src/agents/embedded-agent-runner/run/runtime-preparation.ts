@@ -531,7 +531,6 @@ export async function prepareEmbeddedRunTransport(input: {
       input.refreshTransport?.thinkingDecision ??
       resolveAttemptThinking(authState.profileIndex > 0);
     let retry: Extract<EmbeddedRunThinking, { kind: "resolved" }> | undefined;
-    const attemptedThinking = new Set<ThinkLevel>();
     const advanceAttemptAuthProfile = async () => {
       if (!(await advanceProfile())) {
         return false;
@@ -539,7 +538,6 @@ export async function prepareEmbeddedRunTransport(input: {
       decision = resolveAttemptThinking(true);
       decisionModel = models.effective;
       retry = undefined;
-      attemptedThinking.clear();
       return true;
     };
     input.markStartupStage("auth");
@@ -562,7 +560,6 @@ export async function prepareEmbeddedRunTransport(input: {
       profileFailureStore: attemptAuthProfileStore,
       genericCompactionRecoveryAllowed,
       pluginHarnessOwnsAuthBootstrap,
-      attemptedThinking,
       advanceAttemptAuthProfile,
       maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
       stopRuntimeAuthRefreshTimer: authController.close,
@@ -597,10 +594,13 @@ export async function prepareEmbeddedRunTransport(input: {
         // Recheck the next attempt once without changing a snapshot already in flight.
         if (decisionModel !== models.effective) {
           decision = resolveAttemptThinking(true);
-          decisionModel = models.effective;
-          if (retry && !decision.canRetryThinkingLevel(retry.level)) {
+          if (
+            decisionModel.baseUrl !== models.effective.baseUrl ||
+            (retry && !decision.canRetryThinkingLevel(retry.level))
+          ) {
             retry = undefined;
           }
+          decisionModel = models.effective;
         }
         const thinking = retry ?? decision.thinking;
         return {

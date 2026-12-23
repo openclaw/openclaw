@@ -480,6 +480,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
   });
 
   it("refreshes the delegated watchdog before delayed fallback setup", async () => {
+    resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+      const resolved = createCompactHooksResolvedModel(provider, modelId);
+      return { ...resolved, model: { ...resolved.model, reasoning: true } };
+    });
     const compactionTimeoutReset = vi.fn();
     const fallbackSetupStarted = createDeferred<number>();
     const fallbackSetupReleased = createDeferred();
@@ -500,13 +504,14 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
 
     const pending = compactDirect({ compactionTimeoutReset, thinkLevel: "off" });
     try {
-      expect(await fallbackSetupStarted.promise).toBe(3);
+      expect(await Promise.race([fallbackSetupStarted.promise, pending])).toBe(3);
     } finally {
       fallbackSetupReleased.resolve(undefined);
       await pending;
     }
 
     await expect(pending).resolves.toMatchObject(compacted);
+    expect(createAgentSessionMock.mock.calls[1]?.[0]).toMatchObject({ thinkingLevel: "minimal" });
     expect(compactionTimeoutReset).toHaveBeenCalledTimes(6);
   });
 

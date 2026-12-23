@@ -82,11 +82,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   providerOutcomes?: readonly ProviderCatalogOutcome[];
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "attemptedThinking"
-    | "attemptAuthProfileStore"
-    | "maybeRefreshRuntimeAuthForAuthError"
+    "provider" | "modelId" | "attemptAuthProfileStore" | "maybeRefreshRuntimeAuthForAuthError"
   > & { model: Pick<PreparedRuntime["model"], "id"> };
   normalizedAttempt: Pick<
     NormalizedEmbeddedRunAttempt,
@@ -98,7 +94,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   >;
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
-    "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport"
+    "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport" | "attemptedThinking"
   > &
     Partial<
       Pick<
@@ -161,7 +157,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: failedAssistant?.errorMessage,
-          attempted: preparedRuntime.attemptedThinking,
+          attempted: runtime.attemptedThinking,
           model: runtime.effectiveModel,
           canRetry: runtime.canRetryThinkingLevel,
         });

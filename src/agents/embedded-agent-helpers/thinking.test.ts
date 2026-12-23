@@ -94,6 +94,44 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBeUndefined();
   });
 
+  it("ranks mandatory retries by wire effort and skips a previously sent alias", () => {
+    const model = {
+      api: "openai-completions",
+      id: "test-model",
+      provider: "example",
+      reasoning: true,
+      thinkingLevelMap: { minimal: "high", low: "low" },
+    } as const;
+    const message =
+      'Reasoning is mandatory for this endpoint. Supported values are: "high", "low".';
+    expect(pickFallbackThinkingLevel({ message, model, attempted: new Set(["off"]) })).toBe("low");
+    expect(
+      pickFallbackThinkingLevel({
+        message: 'Reasoning is mandatory for this endpoint. Supported values are: "high".',
+        model,
+        attempted: new Set(["high"]),
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps punctuation within a quoted provider effort", () => {
+    const model = {
+      api: "openai-completions",
+      id: "test-model",
+      provider: "example",
+      reasoning: true,
+      thinkingLevelMap: { minimal: "provider.low" },
+    } as const;
+    expect(
+      pickFallbackThinkingLevel({
+        message:
+          'Reasoning is mandatory for this endpoint. Supported values are: "provider.low". Use this only.',
+        model,
+        attempted: new Set(["off"]),
+      }),
+    ).toBe("minimal");
+  });
+
   it("uses only the lowest advertised mandatory effort once", () => {
     const pick = (attempted: Set<"off" | "low" | "medium">) =>
       pickFallbackThinkingLevel({

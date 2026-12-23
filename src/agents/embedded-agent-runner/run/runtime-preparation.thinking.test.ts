@@ -258,7 +258,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
         })
         .mockResolvedValueOnce({ apiKey: "synthetic-second", baseUrl: PLATFORM });
       using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockReturnValue({
-        levels: [{ id: "low" }, { id: "high" }],
+        levels: [{ id: "low" }, { id: "high" }, { id: "xhigh" }],
         defaultLevel: "low",
       });
       if (scheduled) {
@@ -270,12 +270,13 @@ describe("selected route thinking metadata at runtime preparation", () => {
           const first = runtime.snapshot();
           expect(first.effectiveModel.baseUrl).toBe(SUBSCRIPTION);
           expect(first.thinkLevel).toBe("low");
-          runtime.attemptedThinking.add("low");
-          runtime.setThinkLevel("high");
+          first.attemptedThinking.add("low");
+          runtime.setThinkLevel("high", first);
           expect(runtime.snapshot().thinkLevel).toBe("high");
-          policy
-            .mockClear()
-            .mockReturnValue({ levels: [{ id: "medium" }], defaultLevel: "medium" });
+          policy.mockClear().mockReturnValue({
+            levels: [{ id: "medium" }, { id: "xhigh" }],
+            defaultLevel: "medium",
+          });
           if (scheduled) {
             await vi.advanceTimersByTimeAsync(RUNTIME_AUTH_REFRESH_MIN_DELAY_MS);
           } else {
@@ -287,12 +288,17 @@ describe("selected route thinking metadata at runtime preparation", () => {
           const next = runtime.snapshot();
           expect(next.effectiveModel.baseUrl).toBe(PLATFORM);
           expect(next.thinkLevel).toBe("medium");
-          expect(runtime.attemptedThinking).not.toContain("low");
+          expect(next.attemptedThinking).not.toContain("low");
           expect(next.canRetryThinkingLevel("high")).toBe(false);
           expect(first.canRetryThinkingLevel("high")).toBe(true);
           // Failure classification can inspect the refreshed owner before it
           // commits a suggestion chosen against the previous attempt.
-          runtime.setThinkLevel("high");
+          expect(first.canRetryThinkingLevel("xhigh")).toBe(true);
+          expect(next.canRetryThinkingLevel("xhigh")).toBe(true);
+          runtime.setThinkLevel("xhigh", first);
+          expect(runtime.snapshot().thinkLevel).toBe("medium");
+          expect(first.attemptedThinking).toContain("low");
+          runtime.setThinkLevel("high", first);
           expect(runtime.snapshot().thinkLevel).toBe("medium");
           expect(policy).toHaveBeenCalledOnce();
         } finally {
@@ -347,11 +353,11 @@ describe("selected route thinking metadata at runtime preparation", () => {
         expect(runtime.profileCandidates).toContain(profileId);
         expect(first.thinkLevel).toBe("low");
         expect(first.canRetryThinkingLevel("low")).toBe(true);
-        runtime.attemptedThinking.add("low");
+        first.attemptedThinking.add("low");
         if (retry) {
           expect(first.canRetryThinkingLevel(retry)).toBe(true);
         }
-        runtime.setThinkLevel(retry);
+        runtime.setThinkLevel(retry, first);
         if (!success) {
           credentials.mockRejectedValueOnce(new Error("synthetic refresh failure"));
         }
@@ -373,7 +379,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
         expect(next.lastProfileId).toBe(first.lastProfileId);
         expect(next.canRetryThinkingLevel("low")).toBe(!success);
         expect(next.thinkLevel).toBe(expected);
-        expect(runtime.attemptedThinking).toContain("low");
+        expect(next.attemptedThinking).toContain("low");
         expect(first.canRetryThinkingLevel("low")).toBe(true);
         expect(policy).toHaveBeenCalledTimes(success ? 1 : 0);
       } finally {
@@ -414,14 +420,14 @@ describe("selected route thinking metadata at runtime preparation", () => {
         expect(snapshot.canRetryThinkingLevel("low")).toBe(true);
         if (plan) {
           expect(runtime.profileCandidates.slice(0, 2)).toEqual(order);
-          runtime.attemptedThinking.add(expected);
-          runtime.setThinkLevel("medium");
+          snapshot.attemptedThinking.add(expected);
+          runtime.setThinkLevel("medium", snapshot);
           const advanced = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
             runtime.advanceAttemptAuthProfile(),
           );
           expect(advanced).toBe(true);
-          expect(runtime.attemptedThinking.size).toBe(0);
           const second = runtime.snapshot();
+          expect(second.attemptedThinking.size).toBe(0);
           expect(second.lastProfileId).toBe(order[1]);
           expect(second.effectiveModel.baseUrl).toBe(next === "platform" ? PLATFORM : SUBSCRIPTION);
           expect(second.canRetryThinkingLevel("off")).toBe(next === "platform");
@@ -624,7 +630,7 @@ describe("native V3 thinking ownership", () => {
             ...(initial.thinkLevel === undefined ? {} : { thinkLevel: initial.thinkLevel }),
           };
           await runAgentHarnessAttempt(attempt, runtime.nativeSessionRuntime);
-          runtime.setThinkLevel("medium");
+          runtime.setThinkLevel("medium", initial);
           expect(runtime.snapshot().thinking).toEqual(initial.thinking);
           const settled = await runAgentHarnessAttempt(attempt, runtime.nativeSessionRuntime);
           expect(received).toHaveLength(2);

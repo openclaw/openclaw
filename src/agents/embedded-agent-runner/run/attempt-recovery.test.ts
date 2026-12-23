@@ -220,7 +220,14 @@ function terminalRecoveryInput(
   attempt: ReturnType<typeof makeEmbeddedRunnerAttempt>,
   assistant: ReturnType<typeof buildEmbeddedRunnerAssistant>,
 ) {
+  const runtime = {
+    attemptedThinking: new Set(["off"]),
+    thinkLevel: "off",
+    agentHarness: { id: "codex" },
+    outerContextTokenMeta: {},
+  };
   return {
+    runtime,
     runInput: {
       runParams: { sessionId: `session:${id}`, runId: `run:${id}` },
       resolvedSessionKey: `agent:main:${id}`,
@@ -231,11 +238,7 @@ function terminalRecoveryInput(
       modelId: "synthetic-model",
       model: { id: "synthetic-model" },
       genericCompactionRecoveryAllowed: false,
-      snapshot: () => ({
-        thinkLevel: "off",
-        agentHarness: { id: "codex" },
-        outerContextTokenMeta: {},
-      }),
+      snapshot: () => runtime,
     },
     normalizedAttempt: {
       attempt,
@@ -1319,8 +1322,14 @@ describe("recoverEmbeddedRunAttempt", () => {
       itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
     });
     const input = terminalRecoveryInput("compaction-failure", attempt, assistant);
+    const runtime = {
+      ...input.runtime,
+      lastProfileId: "profile-1",
+      pluginHarnessOwnsTransport: false,
+    };
     const recovery = await recoverEmbeddedRunAttempt({
       ...input,
+      runtime,
       runInput: {
         ...input.runInput,
         runParams: { ...input.runInput.runParams, config: {}, agentId: "main" },
@@ -1328,11 +1337,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       preparedRuntime: {
         ...input.preparedRuntime,
         maybeRefreshRuntimeAuthForAuthError: promptFailover,
-        snapshot: () => ({
-          ...input.preparedRuntime.snapshot(),
-          lastProfileId: "profile-1",
-          pluginHarnessOwnsTransport: false,
-        }),
+        snapshot: () => runtime,
       },
       failoverRetryController,
       compactionRuntime: disabledCompactionRuntime,

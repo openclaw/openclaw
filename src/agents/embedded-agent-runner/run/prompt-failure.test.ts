@@ -26,10 +26,10 @@ type Params = Parameters<typeof handleEmbeddedPromptFailure>[0];
 
 type FixtureOptions = Partial<
   Params["terminal"] &
-    Pick<Params["runtime"], "pluginHarnessOwnsTransport" | "thinkLevel"> &
+    Pick<Params["runtime"], "pluginHarnessOwnsTransport" | "thinkLevel" | "attemptedThinking"> &
     Pick<
       Params["preparedRuntime"],
-      "provider" | "modelId" | "maybeRefreshRuntimeAuthForAuthError" | "attemptedThinking"
+      "provider" | "modelId" | "maybeRefreshRuntimeAuthForAuthError"
     > &
     Pick<Params["runInput"], "fallbackConfigured"> &
     Pick<Params["normalizedAttempt"], "activeErrorContext">
@@ -73,9 +73,9 @@ function makeParams(overrides: FixtureOptions = {}): Params {
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError:
         overrides.maybeRefreshRuntimeAuthForAuthError ?? vi.fn(async () => false),
-      attemptedThinking: overrides.attemptedThinking ?? new Set(),
     },
     runtime: {
+      attemptedThinking: overrides.attemptedThinking ?? new Set(),
       lastProfileId: "openai:p1",
       thinkLevel: overrides.thinkLevel ?? "low",
       pluginHarnessOwnsTransport: overrides.pluginHarnessOwnsTransport ?? false,
@@ -331,7 +331,7 @@ describe("handleEmbeddedPromptFailure", () => {
       expect(params.runInput.suspendForFailure).not.toHaveBeenCalled();
       expect(params.failover.advanceAuthProfile).not.toHaveBeenCalled();
       expect(params.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
-      expect(params.preparedRuntime.attemptedThinking).toEqual(new Set());
+      expect(params.runtime.attemptedThinking).toEqual(new Set());
       expect(params.traceAttempts).toEqual([]);
     },
   );

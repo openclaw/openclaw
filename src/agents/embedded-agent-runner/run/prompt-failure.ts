@@ -55,11 +55,7 @@ export async function handleEmbeddedPromptFailure(input: {
   >;
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "attemptAuthProfileStore"
-    | "maybeRefreshRuntimeAuthForAuthError"
-    | "attemptedThinking"
+    "provider" | "modelId" | "attemptAuthProfileStore" | "maybeRefreshRuntimeAuthForAuthError"
   >;
   normalizedAttempt: Pick<
     NormalizedEmbeddedRunAttempt,
@@ -71,7 +67,7 @@ export async function handleEmbeddedPromptFailure(input: {
   >;
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
-    "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport"
+    "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport" | "attemptedThinking"
   > &
     Partial<
       Pick<
@@ -282,7 +278,7 @@ export async function handleEmbeddedPromptFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: errorText,
-          attempted: preparedRuntime.attemptedThinking,
+          attempted: runtime.attemptedThinking,
           model: runtime.effectiveModel,
           canRetry: runtime.canRetryThinkingLevel,
         });

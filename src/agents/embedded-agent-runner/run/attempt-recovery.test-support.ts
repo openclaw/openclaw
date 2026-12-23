@@ -351,8 +351,19 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
   const onAgentEvent = vi.fn();
+  const runtime = {
+    attemptedThinking: new Set(["off"]),
+    thinkLevel: "off",
+    thinking: { kind: "resolved", level: "off" },
+    agentHarness: { id: "openclaw" },
+    outerContextTokenMeta: {},
+    contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
+    pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
+    providerRuntimeHandle: scenario.providerOwner ? { plugin: scenario.providerOwner } : undefined,
+  };
   const recover = () =>
     recoverEmbeddedRunAttempt({
+      runtime,
       runInput: {
         runParams: {
           config: scenario.config ?? {},
@@ -385,21 +396,10 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           agentId: "main",
         }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
-        attemptedThinking: new Set(["off"]),
         setThinkLevel: vi.fn(),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
         refreshTransportForConnectionError: vi.fn(async () => {}),
-        snapshot: () => ({
-          thinkLevel: "off",
-          thinking: { kind: "resolved", level: "off" },
-          agentHarness: { id: "openclaw" },
-          outerContextTokenMeta: {},
-          contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
-          pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
-          providerRuntimeHandle: scenario.providerOwner
-            ? { plugin: scenario.providerOwner }
-            : undefined,
-        }),
+        snapshot: () => runtime,
       },
       normalizedAttempt: {
         replayState: scenario.replayState ?? createEmbeddedRunReplayState(),
@@ -491,11 +491,11 @@ export function handleAssistantFailureAfterRecovery(
       provider: "openai",
       modelId: "synthetic-model",
       model: { id: "synthetic-model" },
-      attemptedThinking: new Set(["off"]),
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
     },
     runtime: {
+      attemptedThinking: new Set(["off"]),
       thinkLevel: "off",
       lastProfileId: undefined,
       pluginHarnessOwnsTransport: false,

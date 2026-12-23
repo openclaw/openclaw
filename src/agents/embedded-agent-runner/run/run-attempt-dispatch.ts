@@ -848,6 +848,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   continuationRetryCount.applyTo(rawAttempt);
   return {
     dispatchedAttempt: { rawAttempt, preparedAttempt: attemptParams },
+    runtime,
     runtimePlan,
     startupStagesEmitted: true,
   };

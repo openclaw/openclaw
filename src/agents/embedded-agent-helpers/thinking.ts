@@ -30,7 +30,9 @@ export function pickFallbackThinkingLevel(params: {
   ) {
     return undefined;
   }
-  const fragment = raw.match(/supported values(?: are)?:\s*([^\n.]+)/i)?.[1] ?? "";
+  // A provider's quoted effort can contain a period, as in "provider.low".
+  const fragment =
+    raw.match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]?.split(/\.(?=\s|$)/, 1)[0] ?? "";
   const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
   const supported = normalizeStringEntries(
     quoted.length > 0
@@ -40,29 +42,35 @@ export function pickFallbackThinkingLevel(params: {
   if (requiresReasoning) {
     // A mandatory endpoint gets one try at its lowest mutually supported level.
     // Never walk up the advertised list after that level has failed.
-    const advertised = supported.map((value) => normalizeThinkLevel(value) ?? value);
-    const { model } = params;
-    const accepts = (level: ThinkLevel) => {
-      if (level === "off" || params.canRetry?.(level) === false) {
-        return false;
+    const advertised = new Set(supported.map((value) => normalizeThinkLevel(value) ?? value));
+    const model = resolveOpenAIThinkingApi(params.model?.api) ? params.model : undefined;
+    const wireEffort = (level: ThinkLevel) => {
+      if (!model) {
+        return level;
       }
-      // An endpoint can advertise its wire name instead of the saved level.
-      // Use the request encoder's precedence for account and model mappings.
-      if (model && resolveOpenAIThinkingApi(model.api)) {
-        const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
-        if (!thinkingEnabled) {
-          return false;
-        }
-        return (
-          !advertised.length || advertised.includes(normalizeThinkLevel(effort) ?? effort ?? level)
-        );
-      }
-      return !advertised.length || advertised.includes(level);
+      const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
+      return thinkingEnabled ? (normalizeThinkLevel(effort) ?? effort ?? level) : undefined;
     };
-    const minimum = ALL_THINKING_LEVELS.filter(isProviderThinkLevel)
-      .toSorted((a, b) => THINKING_LEVEL_RANKS[a] - THINKING_LEVEL_RANKS[b])
-      .find(accepts);
-    return minimum && !params.attempted.has(minimum) ? minimum : undefined;
+    // Two allowed levels can encode the same effort or reverse their order.
+    // Compare what the endpoint saw, keeping the logical rank for opaque names.
+    let minimum: { level: ThinkLevel; effort: string; rank: number } | undefined;
+    for (const level of ALL_THINKING_LEVELS) {
+      if (!isProviderThinkLevel(level) || level === "off" || params.canRetry?.(level) === false) {
+        continue;
+      }
+      const effort = wireEffort(level);
+      if (!effort || effort === "off" || (advertised.size && !advertised.has(effort))) {
+        continue;
+      }
+      const rank = THINKING_LEVEL_RANKS[normalizeThinkLevel(effort) ?? level];
+      if (!minimum || rank < minimum.rank) {
+        minimum = { level, effort, rank };
+      }
+    }
+    if (minimum && !Array.from(params.attempted, wireEffort).includes(minimum.effort)) {
+      return minimum.level;
+    }
+    return undefined;
   }
   const canRetry = (level: ThinkLevel) =>
     !params.attempted.has(level) && params.canRetry?.(level) !== false;
