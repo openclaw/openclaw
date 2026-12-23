@@ -444,6 +444,27 @@ export function recoveryProducerRef(branch, sha, approvedSha) {
   return ref;
 }
 
+export function clawHubToolchainIdentity(lockBytes) {
+  const lock = JSON.parse(lockBytes.toString("utf8"));
+  const cli = lock?.packages?.["node_modules/clawhub"];
+  if (!cli) {
+    fail("Trusted ClawHub CLI package-lock.json is missing clawhub.");
+  }
+  return {
+    clawhubToolchainIntegrity: requirePattern(
+      cli.integrity,
+      SHA512_INTEGRITY_PATTERN,
+      "Trusted ClawHub CLI integrity",
+    ),
+    clawhubToolchainSha256: createHash("sha256").update(lockBytes).digest("hex"),
+    clawhubToolchainVersion: requirePattern(
+      cli.version,
+      TOOLCHAIN_VERSION_PATTERN,
+      "Trusted ClawHub CLI version",
+    ),
+  };
+}
+
 export function readClawHubProducerLock(sha) {
   requirePattern(sha, COMMIT_PATTERN, "producer workflow SHA");
   return execFileSync(

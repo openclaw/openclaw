@@ -1287,6 +1287,9 @@ describe("validateClawHubBootstrapEvidence", () => {
     expect(() =>
       validate({ ...recovered, evidence: { ...recovered.evidence, clawhubToolchainSha256 } }),
     ).toThrow("clawhubToolchainSha256 mismatch");
+    expect(() => validate({ ...recovered, readProducerLock: () => Buffer.from("{}") })).toThrow(
+      "missing clawhub",
+    );
     expect(validate(recovered).bootstrapEvidence).toMatchObject({
       producerRunId: "32",
       producerWorkflowSha,

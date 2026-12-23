@@ -153,6 +153,7 @@ jobs:
           fi
 
       - name: Setup Node environment
+        if: inputs.readback_run_id == ''
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
@@ -236,6 +237,7 @@ jobs:
           echo "sha=${TARGET_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted planning tooling
+        if: inputs.readback_run_id == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -244,6 +246,7 @@ jobs:
           fetch-depth: 1
 
       - name: Install trusted plugin tooling dependencies
+        if: inputs.readback_run_id == ''
         working-directory: .release-tooling
         env:
           CI: "true"
@@ -251,6 +254,7 @@ jobs:
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
 
       - name: Validate publishable plugin metadata
+        if: inputs.readback_run_id == ''
         env:
           TSX_TSCONFIG_PATH: ${{ github.workspace }}/.release-tooling/tsconfig.json
           RELEASE_PLUGINS: ${{ inputs.plugins }}

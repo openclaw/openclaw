@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  clawHubToolchainIdentity,
   downloadClawHubBootstrapArtifact,
   recoveryProducerRef,
   readClawHubProducerLock,
@@ -141,8 +141,6 @@ async function recover(env) {
     throw new Error("Expected one original bootstrap pack.");
   }
   const [artifact] = artifacts;
-  const lock = readClawHubProducerLock(run.head_sha);
-  const cli = JSON.parse(lock).packages["node_modules/clawhub"];
   const identity = {
     repository: env.GITHUB_REPOSITORY,
     targetSha: env.TARGET_SHA,
@@ -152,9 +150,7 @@ async function recover(env) {
     artifactName,
     artifactId: String(artifact.id),
     artifactDigest: artifact.digest.replace(/^sha256:/u, ""),
-    clawhubToolchainIntegrity: cli.integrity,
-    clawhubToolchainVersion: cli.version,
-    clawhubToolchainSha256: createHash("sha256").update(lock).digest("hex"),
+    ...clawHubToolchainIdentity(readClawHubProducerLock(run.head_sha)),
   };
   const artifactRoot = join(env.RUNNER_TEMP, "original-bootstrap");
   await downloadClawHubBootstrapArtifact({

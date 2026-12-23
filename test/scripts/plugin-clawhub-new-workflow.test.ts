@@ -282,9 +282,17 @@ esac
     expect(recovery.permissions).toEqual({ actions: "read", contents: "read" });
     expect(recovery.environment).toBe("clawhub-plugin-bootstrap");
     expect(job("publish_bootstrap_plugins").if).toContain("inputs.readback_run_id == ''");
-    expect(step(job("resolve_bootstrap_plan"), "Resolve plugin bootstrap plan").if).toBe(
-      "inputs.readback_run_id == ''",
-    );
+    for (const planningStep of [
+      "Setup Node environment",
+      "Checkout trusted planning tooling",
+      "Install trusted plugin tooling dependencies",
+      "Validate publishable plugin metadata",
+      "Resolve plugin bootstrap plan",
+    ]) {
+      expect(step(job("resolve_bootstrap_plan"), planningStep).if).toBe(
+        "inputs.readback_run_id == ''",
+      );
+    }
     const env = { READBACK_RUN_ID: "32", RELEASE_TAG: "v2026.7.1-beta.3", RELEASE_PARENT: "31/1" };
     const run = {
       id: 32,

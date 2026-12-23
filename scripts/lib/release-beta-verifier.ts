@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   linkSync,
   lstatSync,
@@ -25,7 +25,11 @@ import {
 } from "./actions-artifact-archive.mjs";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./arg-utils.mts";
 import { readBoundedResponseText } from "./bounded-response.mjs";
-import { readClawHubProducerLock, recoveryProducerRef } from "./clawhub-bootstrap-artifact.mjs";
+import {
+  clawHubToolchainIdentity,
+  readClawHubProducerLock,
+  recoveryProducerRef,
+} from "./clawhub-bootstrap-artifact.mjs";
 import { collectPublishableCorePackages } from "./npm-core-release-packages.mjs";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
 import { npmRegistryReadbackDeadline } from "./npm-publish-plan.mjs";
@@ -92,7 +96,6 @@ const CLAWHUB_BOOTSTRAP_READBACK_ARCHIVE_MAX_BYTES = 2 * 1024 * 1024;
 const COMMIT_SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const POSITIVE_INTEGER_PATTERN = /^[1-9][0-9]*$/u;
-const SHA512_INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]+={0,2}$/u;
 const TRUSTED_TOOLING_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const RELEASE_COMMAND_TIMEOUT_MS = 120_000;
 const RELEASE_COMMAND_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -524,31 +527,6 @@ function requireString(value: unknown, label: string): string {
     throw new Error(`${label} is missing.`);
   }
   return stringValue;
-}
-
-function readTrustedClawHubToolchainIdentity(producerLock?: Buffer) {
-  const lockPath = resolve(TRUSTED_TOOLING_ROOT, ".github/release/clawhub-cli/package-lock.json");
-  const lockBytes = producerLock ?? readFileSync(lockPath);
-  const lock = parseJson(lockBytes.toString("utf8"), "trusted ClawHub CLI package-lock.json");
-  if (!isJsonRecord(lock) || !isJsonRecord(lock.packages)) {
-    throw new Error("Trusted ClawHub CLI package-lock.json is invalid.");
-  }
-  const clawhub = lock.packages["node_modules/clawhub"];
-  if (!isJsonRecord(clawhub)) {
-    throw new Error("Trusted ClawHub CLI package-lock.json is missing clawhub.");
-  }
-  const clawhubToolchainIntegrity = requireString(
-    clawhub.integrity,
-    "trusted ClawHub CLI integrity",
-  );
-  if (!SHA512_INTEGRITY_PATTERN.test(clawhubToolchainIntegrity)) {
-    throw new Error("Trusted ClawHub CLI integrity is invalid.");
-  }
-  return {
-    clawhubToolchainIntegrity,
-    clawhubToolchainSha256: createHash("sha256").update(lockBytes).digest("hex"),
-    clawhubToolchainVersion: requireString(clawhub.version, "trusted ClawHub CLI version"),
-  };
 }
 
 export function runReleaseVerifierCommand(
@@ -1508,10 +1486,12 @@ export function validateClawHubBootstrapEvidence(params: {
     headSha: producerWorkflowSha,
     recoveryApproval: recovery?.approvedWorkflowSha,
   });
-  const expectedToolchain = readTrustedClawHubToolchainIdentity(
+  const expectedToolchain = clawHubToolchainIdentity(
     recovery
       ? (params.readProducerLock ?? readClawHubProducerLock)(producerWorkflowSha)
-      : undefined,
+      : readFileSync(
+          resolve(TRUSTED_TOOLING_ROOT, ".github/release/clawhub-cli/package-lock.json"),
+        ),
   );
   for (const [key, expected] of Object.entries(expectedToolchain)) {
     if (params.evidence[key] !== expected) {
