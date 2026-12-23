@@ -92,6 +92,7 @@ export type ReefOutboundOperations = {
           resendDisabled?: true;
         }
       | { kind: "continue"; cursor: ReefAuditCursor }
+      | { kind: "confirmed" }
       | ReefOutboundFailure;
   };
   finish: {
@@ -171,7 +172,7 @@ export function runReefOutboundOperation(
       if (saved?.kind === "continue") {
         return saved;
       }
-      if (!saved) {
+      if (saved?.kind !== "found") {
         return { kind: "review-expired" };
       }
       expiresAt = saved.expiresAt;
@@ -256,8 +257,11 @@ export function runReefOutboundOperation(
         input.audit,
         new Set(candidates.map(({ key }) => key)),
         input.cursor,
+        !input.resumeReview && !resumed.value.recipient
+          ? { id: input.id, bodyHash: proposalHash, signingKey: friend.ed25519PublicKey }
+          : undefined,
       );
-      if (saved?.kind === "continue") {
+      if (saved?.kind === "continue" || saved?.kind === "confirmed") {
         return saved;
       }
       if (!saved && !input.resumeReview) {

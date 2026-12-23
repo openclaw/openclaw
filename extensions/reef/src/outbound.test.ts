@@ -139,7 +139,7 @@ describe("reefOutboundAdapter", () => {
     }
   });
 
-  it("leaves a held message for the owner instead of queuing automatic retries", async () => {
+  it("keeps only held conversation turns queued for reply correlation", async () => {
     const { flow } = await createFlow({ verdicts: [{ ...allow, decision: "review" }] });
     const authority = createReefRuntimeAuthority();
     authority.activate({ flow, friends: {}, reviews: {} } as never);
@@ -149,7 +149,7 @@ describe("reefOutboundAdapter", () => {
           reefMessageAdapter.send.text({ ...message, preparedMessageId }),
         ).rejects.toMatchObject({
           cause: { reviewOutcome: "pending" },
-          retryable: false,
+          retryable: preparedMessageId !== undefined,
         });
       }
     } finally {

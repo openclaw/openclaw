@@ -5,6 +5,7 @@ import type {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAuditEntry, verifyChainSegment, type AuditEntry } from "../protocol/audit.js";
 import { REEF_ENVELOPE_MAX_AGE_SECONDS } from "../protocol/envelope.js";
+import { verifyReceipt } from "../protocol/receipts.js";
 import {
   REEF_AUDIT_HEAD_KEY,
   REEF_AUDIT_MIGRATION_KEY,
@@ -151,6 +152,7 @@ export function findReefProposal(
   config: ReefAuditOperationConfig,
   digests: ReadonlySet<string>,
   cursor?: ReefAuditCursor,
+  confirmation?: { id: string; bodyHash: string; signingKey: string },
 ) {
   const head = readAuditHead(tx, config);
   let { hash, seq } = cursor ?? head;
@@ -170,6 +172,18 @@ export function findReefProposal(
       throw new Error("invalid Reef audit chain state");
     }
     const { type, payload, ts } = entry.event;
+    if (
+      confirmation &&
+      type === "confirm_delivery" &&
+      isRecord(payload) &&
+      isRecord(payload.receipt) &&
+      payload.receipt.id === confirmation.id &&
+      verifyReceipt(payload.receipt, confirmation.signingKey) &&
+      payload.receipt.bodyHash === confirmation.bodyHash &&
+      payload.receipt.status === "accepted"
+    ) {
+      return { kind: "confirmed" as const };
+    }
     if (
       type === "proposal" &&
       isRecord(payload) &&

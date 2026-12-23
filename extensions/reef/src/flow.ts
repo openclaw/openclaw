@@ -103,7 +103,7 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
   if (!(error instanceof PipelineError)) {
     return false;
   }
-  if (error.stage === "deterministic" || error.reviewOutcome !== undefined) {
+  if (error.stage === "deterministic" || error.reviewOutcome === "denied") {
     return true;
   }
   return (
@@ -187,7 +187,11 @@ export class ReefMessageFlow {
             : "Reef couldn’t confirm the send. Check with your friend before sending again.",
         );
       }
-      if (error instanceof PipelineError && !isPermanentReefOutboundRejection(error)) {
+      if (
+        error instanceof PipelineError &&
+        error.stage === "guard" &&
+        !isPermanentReefOutboundRejection(error)
+      ) {
         throw new ReefReviewSendError(
           "Not sent. Reef couldn’t finish the safety check. Approve again to retry.",
         );
@@ -235,7 +239,7 @@ export class ReefMessageFlow {
     const approval = "approvalDigest" in message ? message : undefined;
     const proposed = "text" in message ? message : undefined;
     const id = approval?.id ?? context.messageId ?? prepareReefMessageId();
-    const pendingKey = `${peer}:${approval?.approvalDigest ?? id}`;
+    const pendingKey = `${peer}:${id}`;
     if (this.pendingOutbound.has(pendingKey)) {
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     }
@@ -323,6 +327,9 @@ export class ReefMessageFlow {
         preparation = await prepare(preparation.value.cursor);
       }
       preparation.assertCurrent();
+      if (preparation.value.kind === "confirmed") {
+        return id;
+      }
       if (preparation.value.kind !== "prepared") {
         return rejectOutcome(preparation.value, peer, id);
       }
