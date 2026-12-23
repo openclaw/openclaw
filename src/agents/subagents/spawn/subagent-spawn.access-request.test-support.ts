@@ -216,24 +216,29 @@ export function registerAccessRequestSpawnCases(
             provider: "openai",
             profileId: "openai:default",
             status: "ready" as const,
-            modelAccessPrograms: [
-              {
-                modelId: model.id,
-                runtimeId: "openclaw",
-                api: model.api,
-                baseUrl: model.baseUrl,
-                authRequirement: "subscription" as const,
-                requestTransportOverrides: "none" as const,
-                cyber:
-                  outcome === "unavailable"
-                    ? ["standard" as const]
-                    : selection === "default-red-only"
-                      ? ["daybreak_red" as const]
-                      : selection === "default-standard"
-                        ? ["standard" as const, "daybreak_blue" as const]
-                        : ["standard" as const, "daybreak_blue" as const, "daybreak_red" as const],
-              },
-            ],
+            modelAccessPrograms:
+              outcome === "unavailable"
+                ? []
+                : [
+                    {
+                      modelId: model.id,
+                      runtimeId: "openclaw",
+                      api: model.api,
+                      baseUrl: model.baseUrl,
+                      authRequirement: "subscription" as const,
+                      requestTransportOverrides: "none" as const,
+                      cyber:
+                        selection === "default-red-only"
+                          ? ["daybreak_red" as const]
+                          : selection === "default-standard"
+                            ? ["standard" as const, "daybreak_blue" as const]
+                            : [
+                                "standard" as const,
+                                "daybreak_blue" as const,
+                                "daybreak_red" as const,
+                              ],
+                    },
+                  ],
           },
         ],
       };
