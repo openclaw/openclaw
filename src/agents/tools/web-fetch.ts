@@ -232,6 +232,28 @@ function resolveFetchHeaders(fetch?: WebFetchConfig): Record<string, string> | u
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
+function webFetchFailureStatus(error: unknown): string {
+  if (!isRecord(error)) {
+    return "";
+  }
+  const status = error.status ?? error.statusCode;
+  if (
+    typeof status !== "number" ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    (status >= 200 && status < 300)
+  ) {
+    return error.code === "insufficient_quota" || error.code === "rate_limit_exceeded"
+      ? ": rate limit or quota"
+      : "";
+  }
+  if (error.code === "target_http_status") {
+    return `: target HTTP ${status}`;
+  }
+  return `: HTTP ${status}${status === 429 ? " (rate limit or quota)" : ""}`;
+}
+
 function unreadablePageNextStep(
   config: OpenClawConfig | undefined,
   canSuggestProvider: boolean,
@@ -707,18 +729,7 @@ export function createWebFetchTool(options?: {
               );
             } catch (error) {
               throwIfFetchAborted(signal);
-              const status = isRecord(error) ? (error.status ?? error.statusCode) : undefined;
-              const failure =
-                typeof status === "number" &&
-                Number.isInteger(status) &&
-                status >= 400 &&
-                status <= 599
-                  ? `: HTTP ${status}${status === 429 ? " (rate limit or quota)" : ""}`
-                  : error instanceof Error &&
-                      /quota|rate[ -]?limit|too many requests/i.test(error.message)
-                    ? ": rate limit or quota"
-                    : "";
-              unavailableFallbackHint = ` Fetch provider ${explicitProvider} failed${failure}.`;
+              unavailableFallbackHint = ` Fetch provider ${explicitProvider} failed${webFetchFailureStatus(error)}.`;
               throw new Error(
                 `Fetch provider ${explicitProvider} failed: ${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
                 { cause: error },

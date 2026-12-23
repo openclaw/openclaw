@@ -166,9 +166,11 @@ describe("firecrawl tools", () => {
 
   it("does not cache failed target statuses and observes recovery", async () => {
     const { fetchSpy } = mockJsonResponse({ success: true, data: scrapeData("missing", 404) });
-    await expect(scrape()).rejects.toThrow(
-      "Firecrawl fetch failed (404): target returned an unsuccessful HTTP status.",
-    );
+    await expect(scrape()).rejects.toMatchObject({
+      message: "Firecrawl fetch failed (404): target returned an unsuccessful HTTP status.",
+      status: 404,
+      code: "target_http_status",
+    });
     fetchSpy.mockResolvedValueOnce(Response.json({ success: true, data: scrapeData("recovered") }));
     const recovered = await scrape();
     expect(recovered).toMatchObject({ status: 200, text: expect.stringContaining("recovered") });

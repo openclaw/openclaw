@@ -587,8 +587,9 @@ export async function runFirecrawlScrape(params: {
   const rawStatus = parseFiniteNumber(metadata?.statusCode) ?? parseFiniteNumber(data.statusCode);
   const status = rawStatus === undefined ? undefined : Math.floor(rawStatus);
   if (status !== undefined && (status < 200 || status >= 300)) {
-    throw new Error(
+    throw new ProviderHttpError(
       `Firecrawl fetch failed (${status}): target returned an unsuccessful HTTP status.`,
+      { status, code: "target_http_status" },
     );
   }
   const markdown =

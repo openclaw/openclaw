@@ -529,6 +529,8 @@ describe("web_fetch extraction fallbacks", () => {
     ["disabled", "Readability disabled"],
     ["empty", "Fetch provider test-fetch returned no usable content."],
     ["quota", "Fetch provider test-fetch failed: HTTP 429 (rate limit or quota)."],
+    ["target", "Fetch provider test-fetch failed: target HTTP 403."],
+    ["untyped", "Fetch provider test-fetch failed."],
   ] as const)(
     "reports the reason when there is no readable HTML (%s)",
     async (scenario, expected) => {
@@ -540,6 +542,17 @@ describe("web_fetch extraction fallbacks", () => {
             throw Object.assign(new Error("upstream detail is not recovery guidance"), {
               status: 429,
             });
+          }
+          if (scenario === "target") {
+            throw Object.assign(new Error("upstream detail is not recovery guidance"), {
+              code: "target_http_status",
+              status: 403,
+            });
+          }
+          if (scenario === "untyped") {
+            throw new Error(
+              "upstream detail is not recovery guidance, even when it mentions quota",
+            );
           }
           return { text: "" };
         });
