@@ -269,6 +269,9 @@ module.exports = {
       OPENCLAW_GATEWAY_TOKEN: "synthetic-recovery-token",
       OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
       OPENCLAW_AGENT_RUNTIME: "codex",
+      // The exit gate intercepts the stdio Worker, not the Linux detached spawn broker.
+      // Use the hosted Gateway transport only for cases that hold physical exit.
+      ...(shutdown ? { OPENCLAW_GATEWAY_HOST_LIFELINE: "stdin" } : {}),
       OPENCLAW_SKIP_CHANNELS: "1",
       OPENCLAW_SKIP_GMAIL_WATCHER: "1",
       OPENCLAW_SKIP_CRON: "1",
