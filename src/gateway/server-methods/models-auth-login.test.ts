@@ -31,7 +31,8 @@ vi.mock("./models-list-result.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models-list-result.js")>()),
   buildModelsListResult: hooks.catalog,
 }));
-vi.mock("../../commands/models/auth-context.js", () => ({
+vi.mock("../../commands/models/auth-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/models/auth-context.js")>()),
   resolveModelsAuthContext: hooks.resolveContext,
 }));
 vi.mock("../../commands/models/auth.js", () => ({ runModelsAuthLoginFlowForGateway: hooks.login }));

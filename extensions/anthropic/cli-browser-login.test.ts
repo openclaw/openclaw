@@ -1,7 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerBundledLinuxProcessOwnerFixture, withTempDir } from "openclaw/plugin-sdk/test-env";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { runClaudeCodeBrowserLogin } from "./cli-browser-login.js";
 
 const CALLBACK = "https://platform.claude.com/oauth/code/callback";
@@ -12,7 +13,6 @@ const CODE = "fixture-code#fixture-state";
 
 async function withClaude(run: (env: NodeJS.ProcessEnv, dir: string) => Promise<void>) {
   await withTempDir("claude-browser-login-", async (dir) => {
-    await registerBundledLinuxProcessOwnerFixture(dir);
     const env = {
       PATH: dir,
       HOME: dir,
@@ -60,6 +60,16 @@ async function withClaude(run: (env: NodeJS.ProcessEnv, dir: string) => Promise<
 }
 
 describe.skipIf(process.platform === "win32")("private Claude Code browser login", () => {
+  // The registered process owner is shared by all cases, unlike each fake Claude home.
+  beforeAll(async () => {
+    if (process.platform !== "linux") {
+      return;
+    }
+    const dir = await mkdtemp(path.join(tmpdir(), "claude-login-owner-"));
+    await registerBundledLinuxProcessOwnerFixture(dir);
+    return () => rm(dir, { recursive: true, force: true });
+  });
+
   it("delivers the complete split link, writes the private answer only to stdin, and verifies the native store", async ({
     signal,
   }) => {
