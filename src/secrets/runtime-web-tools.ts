@@ -347,7 +347,7 @@ async function resolveBundledWebProviders(params: {
     if (bundled && bundled.length > 0) {
       return bundled;
     }
-  } else if (!params.inspectionMode && !params.hasCustomPluginRisk) {
+  } else if (!params.hasCustomPluginRisk) {
     const artifacts = await loadRuntimeWebToolsPublicArtifacts();
     const resolve =
       params.kind === "search"
@@ -356,6 +356,7 @@ async function resolveBundledWebProviders(params: {
     const bundled = resolve({
       config: params.sourceConfig,
       env,
+      ...(params.inspectionMode ? { independent: true as const } : {}),
       manifestRecords: params.context.manifestRegistry?.plugins,
     });
     if (bundled && bundled.length > 0) {

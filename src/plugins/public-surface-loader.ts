@@ -23,6 +23,7 @@ export function loadValidatedPublicSurfaceModule(params: {
   origin: PluginOrigin;
   pluginId?: string;
   capturedSource?: true;
+  useRuntimeRecord?: boolean;
 }): object {
   const boundary = {
     boundaryLabel: "plugin root",

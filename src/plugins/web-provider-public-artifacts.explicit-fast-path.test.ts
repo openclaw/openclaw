@@ -85,3 +85,9 @@ it("resolves explicit web-fetch-contract-api.js without manifest scans", () => {
   expect(providers).toEqual([expect.objectContaining({ pluginId: "firecrawl" })]);
   expect(providers?.[0]?.createTool({ config: {} as never })).toBeNull();
 });
+
+it("passes independent loading through the bundled artifact factory", () => {
+  resolveFetch({ onlyPluginIds: ["firecrawl"], independent: true });
+
+  expect(loadCandidates).toHaveBeenCalledWith(expect.objectContaining({ independent: true }));
+});

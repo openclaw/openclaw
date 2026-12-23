@@ -60,6 +60,7 @@ export function loadBundledPublicArtifactEntries<T extends object>(
     artifactCandidates: params.artifactCandidates,
     env: params.env,
     owner: params.owner,
+    ...(params.independent ? { independent: true } : {}),
   });
   if (!mod) {
     return null;

@@ -332,6 +332,22 @@ describe("runtime web tools resolution", () => {
     expect(fallbackFetch).not.toHaveBeenCalled();
   });
 
+  it("uses bundled web-provider artifacts for unpinned inspection before runtime registration", async () => {
+    await runRuntimeWebTools({
+      config: asConfig({
+        ...webTool("search", { enabled: true }),
+        plugins: { entries: {} },
+      }),
+      env: {
+        BRAVE_API_KEY: "brave-key", // pragma: allowlist secret
+      },
+      inspectPluginContracts: true,
+    });
+
+    expect(bundledSearch).toHaveBeenCalledWith(expect.objectContaining({ independent: true }));
+    expect(fallbackSearch).not.toHaveBeenCalled();
+  });
+
   it("does not auto-select a keyless provider when no credentials are configured", async () => {
     const { metadata } = await runRuntimeWebTools({
       config: asConfig({ ...webTool("search", { enabled: true }) }),

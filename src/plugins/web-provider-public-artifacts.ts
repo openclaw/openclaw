@@ -20,6 +20,7 @@ type BundledWebProviderPublicArtifactParams = {
   env?: PluginLoadOptions["env"];
   onlyPluginIds?: readonly string[];
   manifestRecords?: readonly PluginManifestRecord[];
+  independent?: boolean;
 };
 
 function filterAllowlistedBundledPluginIds(
@@ -91,6 +92,7 @@ function resolveBundledWebProvidersFromPublicArtifacts<TProvider>(params: {
     onlyPluginIds: candidates.pluginIds,
     env: params.resolution.env,
     manifestRecords,
+    ...(params.resolution.independent ? { independent: true } : {}),
   };
   const explicitProviders = params.loadExplicit(explicit);
   if (explicitProviders || manifestRecords) {
