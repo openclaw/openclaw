@@ -104,4 +104,57 @@ describe.each(["managed", "signed-parts"] as const)("Google runtime context (%s)
       userParts(temporalContext),
     ]);
   });
+
+  it("projects audio inlineData for google-vertex only when audio input is declared", () => {
+    const audio = { type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" };
+    const invalid = { type: "audio" as const, mimeType: "audio/ogg", data: "T2dnUw==" };
+    const messages: ProviderContext["messages"] = [
+      { role: "user", content: [{ type: "text", text: "listen" }, audio, invalid], timestamp: 1 },
+    ];
+    const historicalAudio = new WeakSet<object>();
+    const withAudio = projectGoogleMessages({
+      model: {
+        id: "gemini-2.5-flash",
+        api: "google-vertex",
+        provider: "google-vertex",
+        input: ["text", "image", "audio"],
+      },
+      messages: [
+        { role: "user", content: [audio], timestamp: 1 },
+        { role: "user", content: [{ type: "text", text: "now" }, audio, invalid], timestamp: 2 },
+      ],
+      replay,
+      historicalAudio,
+      requiresToolCallSignature: false,
+    });
+    expect(withAudio[0]?.parts).toEqual([
+      { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+    ]);
+    const historicalPart = withAudio[0]?.parts[0];
+    expect(historicalPart && historicalAudio.has(historicalPart)).toBe(true);
+    expect(withAudio[1]?.parts).toEqual([
+      { text: "now" },
+      { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+      { text: "(audio omitted: expected WAV or MP3 audio)" },
+    ]);
+    const currentPart = withAudio[1]?.parts[1];
+    expect(currentPart && historicalAudio.has(currentPart)).toBe(false);
+
+    const withoutAudio = projectGoogleMessages({
+      model: {
+        id: "gemini-2.5-flash",
+        api: "google-vertex",
+        provider: "google-vertex",
+        input: ["text", "image"],
+      },
+      messages,
+      replay,
+      requiresToolCallSignature: false,
+    });
+    expect(withoutAudio[0]?.parts).toEqual([
+      { text: "listen" },
+      { text: "(audio omitted: provider does not support audio input)" },
+      { text: "(audio omitted: provider does not support audio input)" },
+    ]);
+  });
 });

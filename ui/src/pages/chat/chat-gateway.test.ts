@@ -10,6 +10,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createState } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -18,6 +19,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   getChatSessionProjection,
   publishChatSessionProjection,
@@ -157,12 +159,10 @@ it("replaces only the stopped reply when its saved row arrives after a browser r
   receive(live, "aborted", {
     runId,
     seq: 2,
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text }],
-      timestamp: 123,
-      __openclaw: { runId, idempotencyKey: "stopped:assistant" },
-    },
+    message: nativeMessage("assistant", [{ type: "text", text }], 123, {
+      runId,
+      idempotencyKey: "stopped:assistant",
+    }),
   });
   expect(live.chatMessages).toHaveLength(3);
   const prepared = await createSnapshotRecord(live.sessionKey, {
@@ -1468,13 +1468,11 @@ describe("loadChatHistory filtering", () => {
 
 describe("loadChatHistory retry handling", () => {
   it("expires shared startup readers together and allows an explicit retry", async () => {
-    const unavailable = new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "chat.history unavailable during gateway startup",
-      details: { method: "chat.history" },
-      retryable: true,
-      retryAfterMs: 59_000,
-    });
+    const unavailable = gatewayRequestError(
+      "UNAVAILABLE",
+      "chat.history unavailable during gateway startup",
+      { details: { method: "chat.history" }, retryable: true, retryAfterMs: 59_000 },
+    );
     const secondAttempt = createDeferred<unknown>();
     const request = vi
       .fn()
@@ -1593,12 +1591,12 @@ describe("loadChatHistory retry handling", () => {
 
   it("clears live tool cards for recorded content-block results", async () => {
     const persistedUser = userText("latest ask", { seq: 1 });
-    const persistedToolResult = {
-      role: "assistant",
-      content: [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
-      timestamp: 2,
-      __openclaw: { seq: 2 },
-    };
+    const persistedToolResult = nativeMessage(
+      "assistant",
+      [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
+      2,
+      { seq: 2 },
+    );
     const state = createLiveToolHistoryState(
       [persistedUser, persistedToolResult],
       "Still answering.",

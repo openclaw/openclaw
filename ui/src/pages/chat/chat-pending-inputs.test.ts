@@ -34,11 +34,13 @@ import { readChatQueueForScope } from "./chat-queue.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "./history-merge.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
@@ -126,6 +128,28 @@ afterEach(() => {
 });
 
 describe("server-owned pending input display", () => {
+  it("releases only the optimistic run parked behind an automation", () => {
+    const host = createTestPageState(makeChatHost(pendingScope));
+    adoptStartedChatRun(host, "human", 100);
+    const queued = { ...input, state: "queued", queued: true } as const;
+    applyChatPendingInputs(host, {
+      waitingFor: "automation",
+      items: [{ ...queued, runId: "other" }],
+      total: 1,
+      queuedCount: 1,
+    });
+    expect(host.chatRunId).toBe("human");
+    applyChatPendingInputs(host, {
+      waitingFor: "automation",
+      items: [{ ...queued, runId: "human" }],
+      total: 1,
+      queuedCount: 1,
+    });
+    expect(host.chatRunId).toBeNull();
+    expect(getChatPendingInputs(host)?.queuedInputs).toMatchObject([
+      { runId: "human", waitingFor: "automation" },
+    ]);
+  });
   it("publishes custody changes through the run projection while retaining the pending view", () => {
     const rendered: (readonly string[])[] = [];
     const { host, dispose } = createRoot((stop) => {
@@ -340,6 +364,51 @@ describe("server-owned pending input display", () => {
     expectReceiptQuery(host, ["source-50"]);
   });
 
+  it.each([true, false])(
+    "refreshes the off-page wait reason (visible queue entry: %s)",
+    (visible) => {
+      const host = createTestPageState(makeChatHost(pendingScope));
+      const older = {
+        ...input,
+        id: "older",
+        runId: "older",
+        queued: true,
+        state: "queued",
+      } as const;
+      const newer = {
+        ...input,
+        id: "newer",
+        runId: "newer",
+        queued: true,
+        state: "queued",
+      } as const;
+      applyChatPendingInputs(host, {
+        items: [older],
+        total: 1,
+        queuedCount: 1,
+        waitingFor: "automation",
+      });
+      applyChatPendingInputs(
+        host,
+        {
+          items: [visible ? newer : { ...newer, state: "cancelled", queued: undefined }],
+          total: 2,
+          queuedCount: visible ? 2 : 1,
+          nextBefore: 2,
+        },
+        {
+          receipts: [{ runId: "older", state: "pending", queued: true }],
+          queriedRunIds: ["older"],
+        },
+      );
+      const retained = getChatPendingInputs(host)?.queuedInputs.find(
+        (item) => item.runId === "older",
+      );
+      expect(retained?.queued).toBe(true);
+      expect(retained?.waitingFor).toBeUndefined();
+    },
+  );
+
   it("keeps an off-page live queue in a full receipt request", async () => {
     const host = makeChatHost({
       ...pendingScope,
@@ -397,16 +466,14 @@ describe("server-owned pending input display", () => {
       const acceptedPage =
         custody === "consumed"
           ? emptyPage
-          : pendingPage(custody, {
-              role: "user",
-              content: "Keep my accepted input",
-              timestamp: 90,
-              __openclaw: {
+          : pendingPage(
+              custody,
+              nativeMessage("user", "Keep my accepted input", 90, {
                 id: `pending:${input.id}`,
                 senderName: "Authoritative Author",
                 media: [{ url: "media://inbound/initial.png", contentType: "image/png" }],
-              },
-            });
+              }),
+            );
       const receipts =
         custody === "consumed"
           ? [
@@ -514,11 +581,9 @@ describe("server-owned pending input display", () => {
         acceptedAt: input.acceptedAt,
         state: input.state,
         runId,
-        message: {
-          role: "user",
-          content: "Keep my accepted input",
-          __openclaw: { media: [{ url: "media://inbound/another.png" }] },
-        },
+        message: untimedMessage("user", "Keep my accepted input", {
+          media: [{ url: "media://inbound/another.png" }],
+        }),
       }));
       applyChatPendingInputs(host, {
         ...acceptedPage,

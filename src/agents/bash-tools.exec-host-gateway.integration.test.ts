@@ -78,6 +78,42 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
+  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+    const cwd = fs.realpathSync(root);
+    const script = path.join(cwd, "job.sh");
+    const shell = path.join(binDir, "sh");
+    fs.symlinkSync("/bin/sh", shell);
+    fs.writeFileSync(script, "# inert");
+    fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "full", ask: "always", askFallback: "allowlist" },
+      agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }] } },
+    });
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "timeout" }
+        : { decision: null },
+    );
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "full",
+      ask: "always",
+      cwd,
+      safeBins: [],
+      messageProvider: "webchat",
+    });
+    const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
+    expect((await run("changed")).details.status).toBe("failed");
+    expect(spawn).not.toHaveBeenCalled();
+    expect((await run("report")).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
+      `${fs.realpathSync(shell)} ./job.sh report`,
+    );
+  });
+
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);
     const subdir = path.join(workdir, "sub");

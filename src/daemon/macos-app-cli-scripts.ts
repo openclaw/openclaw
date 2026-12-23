@@ -27,6 +27,7 @@ fi
 `;
   const legacyProfile = profile === "default" ? "" : `export OPENCLAW_PROFILE=${quote(profile)}\n`;
   return {
+    current,
     packageRoot,
     serviceBun,
     releaseLauncher,

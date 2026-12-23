@@ -25,20 +25,18 @@ extension DashboardManager {
         error: Error, joinedClaw: Bool, issue: MacOpenClawIDConnectionIssue? = nil) -> DashboardFailureCopy
     {
         if let issue {
-            let detail: String? = switch issue {
-            case .signInEnded: nil
-            case .renewalUnavailable: String(localized: "Choose Reload to try again now.")
-            case .trustUnavailable: nil
-            }
-            return .init(title: issue.title, message: issue.message, detail: detail, offersSignIn: issue.offersSignIn)
+            return .init(
+                title: issue.title,
+                message: issue.message,
+                detail: issue.details.joined(separator: " ").nonEmpty,
+                issue: issue)
         }
         if case ControlChannelError.unreadableRemoteSignIn = error {
             return .init(
                 title: "Dashboard unavailable",
                 message: String(localized:
                     "OpenClaw can't connect because this app can't read its saved sign-in details."),
-                detail: String(localized: "Choose Reload to try again now."),
-                offersSignIn: false)
+                detail: String(localized: "Choose Reload to try again now."))
         }
         let superseded = error is CancellationError
         let title = superseded ? "Reconnecting to the Gateway" : "Dashboard unavailable"
@@ -49,7 +47,7 @@ extension DashboardManager {
             ? "This Mac reaches its claw over OpenClaw ID. Check that the claw is online and that this Mac is " +
             "still allowed on its Access page."
             : "Open Connection or use Debug → Reset Remote Tunnel, then try again."
-        return .init(title: title, message: message, detail: detail, offersSignIn: false)
+        return .init(title: title, message: message, detail: detail)
     }
 }
 
@@ -57,6 +55,9 @@ struct DashboardFailureCopy: Equatable {
     let title: String
     let message: String
     let detail: String?
-    /// Sign In again replaces Reload as the page's primary action.
-    let offersSignIn: Bool
+    /// Its action replaces Reload as the page's primary action.
+    var issue: MacOpenClawIDConnectionIssue?
+    var offersSignIn: Bool {
+        self.issue?.offersSignIn == true
+    }
 }

@@ -145,6 +145,8 @@ describe("system.info", () => {
     if (!validateSystemInfoResult(payload)) {
       throw new Error("system.info returned an invalid payload");
     }
+    expect(payload.runtime).toBe(process.versions.bun ? "bun" : "node");
+    expect(payload.nodeVersion).toBe(process.version);
     expect(payload.cpuCount).toBeGreaterThanOrEqual(1);
     expect(payload.memoryTotalBytes).toBeGreaterThan(0);
     expect(payload.memoryFreeBytes).toBe(4096);

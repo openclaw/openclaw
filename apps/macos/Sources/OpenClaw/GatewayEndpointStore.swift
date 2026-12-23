@@ -558,9 +558,11 @@ actor GatewayEndpointStore {
                 } catch is CancellationError {
                 } catch {
                     guard await self.sourceIsCurrent(source, generation: generation) else { return }
+                    let issue = await MainActor.run { MacOpenClawIDConnectionIssue.current(error) }
                     self.setState(.unavailable(
                         mode: .remote,
-                        reason: "This Mac can’t reach its claw over OpenClaw ID yet. Check that the claw is online " +
+                        reason: issue?.message ??
+                            "This Mac can’t reach its claw over OpenClaw ID yet. Check that the claw is online " +
                             "and that this Mac is still allowed on its Access page."))
                 }
                 return
@@ -833,7 +835,7 @@ actor GatewayEndpointStore {
             source: source,
             url: operatorRoute.logicalOrigin,
             routeAuthority: operatorRoute.generation,
-            openClawIDSession: operatorRoute.sessionBox)
+            openClawIDTransport: operatorRoute.transport)
     }
 
     @discardableResult
@@ -841,15 +843,15 @@ actor GatewayEndpointStore {
         source: SourceSnapshot,
         url: URL,
         routeAuthority: UInt64? = nil,
-        openClawIDSession: WebSocketSessionBox? = nil) -> GatewayConnection.EndpointSnapshot
+        openClawIDTransport: GatewayConnection.OpenClawIDTransport? = nil) -> GatewayConnection.EndpointSnapshot
     {
         // SourceSnapshot owns route credentials and identity. Publish every ready
         // path through one derivation so local, direct, and tunnel routes cannot drift.
         // The OpenClaw ID tunnel key is the credential; configured shared secrets belong
         // to whatever Gateway they were saved for and never travel to the claw.
         let credentials = try? self.remoteCredentials?.get()
-        let token = openClawIDSession == nil ? source.token ?? credentials?.token : nil
-        let password = openClawIDSession == nil ? source.password ?? credentials?.password : nil
+        let token = openClawIDTransport == nil ? source.token ?? credentials?.token : nil
+        let password = openClawIDTransport == nil ? source.password ?? credentials?.password : nil
         let mode: AppState.ConnectionMode = source.mode == .local ? .local : .remote
         let tls = GatewayTLSRoute.resolve(
             url: url,
@@ -874,7 +876,7 @@ actor GatewayEndpointStore {
             routeAuthority: routeAuthority,
             deviceAuthGatewayID: source.deviceAuthGatewayID,
             revision: self.routeRevision,
-            openClawIDSession: openClawIDSession)
+            openClawIDTransport: openClawIDTransport)
         self.resolvedEndpoint = endpoint
         self.setState(.ready(
             mode: mode,

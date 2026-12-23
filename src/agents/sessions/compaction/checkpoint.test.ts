@@ -715,6 +715,11 @@ describe("checkpoint compaction", () => {
       { supportsTools: false },
       ["user", "assistant", "assistant", "toolResult", "user"],
     ],
+    [
+      "strict message keys",
+      { strictMessageKeys: true },
+      ["user", "assistant", "assistant", "toolResult", "user"],
+    ],
   ] as const)(
     "pairs a result recorded after a delivery message with its call for %s replay",
     async (_label, compat, roles) => {
@@ -1174,6 +1179,54 @@ describe("checkpoint compaction", () => {
     expect(results.map((message) => message.toolCallId)).toEqual(["call_A", "call_B"]);
     expect(JSON.stringify(results[0])).toContain("OUTPUT_call_A");
     expect(JSON.stringify(results[1])).toContain("[tool result omitted: read, message e3]");
+  });
+
+  it("sends less history after the provider rejects the cold request body (413)", async () => {
+    const pathEntries = Array.from({ length: 12 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const sentCounts: number[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sentCounts.push(context.messages.length);
+      const stream = createAssistantMessageEventStream();
+      const rejected = sentCounts.length === 1;
+      const message = {
+        role: "assistant",
+        content: rejected ? [] : [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: rejected ? "error" : "stop",
+        ...(rejected ? { errorMessage: "413 request entity too large" } : {}),
+        timestamp: 1,
+      } as AssistantMessage;
+      if (rejected) {
+        stream.push({ type: "error", reason: "error", error: message });
+      } else {
+        stream.push({ type: "done", reason: "stop", message });
+      }
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 100_000,
+    });
+
+    await run({ cold });
+
+    expect(sentCounts).toHaveLength(2);
+    expect(sentCounts[1]).toBeLessThan(Math.max(...sentCounts));
   });
 
   it("sends earlier images to the cold request as text stubs", async () => {

@@ -625,6 +625,10 @@ export function ApplicationShell(props: {
               errors: view().overlaySnapshot.approvalErrors,
               nodeNames: view().overlaySnapshot.approvalNodeNames,
               sessions: sessionRows().read(),
+              describeSourceSession: (key) =>
+                view()
+                  .context.sessions.describe({ key, includeDerivedTitles: true })
+                  .then(({ session }) => session),
               currentSessionKey: view().sessionRoute ? props.host.activeSessionKey : undefined,
               onDecision: (
                 approvalId: string,
@@ -639,6 +643,8 @@ export function ApplicationShell(props: {
         <DevicePairSetup
           props={{
             open: view().overlaySnapshot.devicePairSetupOpen,
+            disconnected: !view().gatewayConnected,
+            sshConfig: view().activeRoute === "devices" ? view().context.runtimeConfig : undefined,
             lifecycle: view().overlaySnapshot.devicePairSetupLifecycle,
             nowMs: view().nowMs,
             pendingCount: view().overlaySnapshot.devicePairPendingCount,

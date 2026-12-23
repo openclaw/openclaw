@@ -1,6 +1,10 @@
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
+import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
-import { resolveFailedAssistantReplay } from "@openclaw/ai/internal/shared";
+import {
+  matchesContextOverflowMessage,
+  resolveFailedAssistantReplay,
+} from "@openclaw/ai/internal/shared";
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
@@ -15,7 +19,6 @@ import type {
 } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -674,11 +677,7 @@ function nativeToolNames(
   tools: readonly Tool[] | undefined,
   deferred: ReadonlySet<string> | undefined,
 ): NativeToolReplay | undefined {
-  if (model.api !== "openai-completions") {
-    return undefined;
-  }
-  const compat = isRecord(model.compat) ? model.compat : undefined;
-  if (compat?.supportsTools === false || compat?.strictMessageKeys === true) {
+  if (!canReplayCompletionsTools(model)) {
     return undefined;
   }
   const projection = tools?.length ? projectOpenAITools(tools) : undefined;
@@ -717,8 +716,8 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    // Pin the deferred catalog so selection and serialization see the same one.
     const deferred =
+      // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
       (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
@@ -757,7 +756,9 @@ export function createColdCheckpointRequest(params: {
       response.stopReason === "error" &&
       !isProviderRefusalAssistantError(response) &&
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
+      (isContextOverflow(response) ||
+        isContextOverflowErrorFromTables(response.errorMessage) ||
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
       extractObservedOverflowTokenCount(response.errorMessage) === undefined
     ) {
       const sentHistory = messages.reduce(

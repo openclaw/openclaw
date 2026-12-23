@@ -39,6 +39,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { setDisplayName } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import {
   identifiedClient,
@@ -73,10 +74,7 @@ function invalidateFacts(projection: Projection, query: { agentId: string; key: 
 }
 
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 function holdRowFacts(once: boolean) {
   const entered = createDeferredCore();
@@ -122,6 +120,40 @@ it("materializes updated rows across worker batches", async () => {
         expect.objectContaining({ sessionId: entry.sessionId, label: `latest-${index}` }),
       );
     }
+  }, true);
+});
+
+it("keeps exact-read plugin and tool state out of resident rows", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const query = { agentId: "main", key: "agent:main:exact-only-row-fields" };
+    const scope = { agentId: query.agentId, sessionKey: query.key };
+    const exactFields = {
+      pluginDebugEntries: [{ pluginId: "fixture", lines: ["Stored diagnostic"] }],
+      pluginExtensionSlotKeys: { fixture: { state: "fixture-namespace" } },
+      toolUsageRankingSeed: { version: 1 as const, at: 1, orderedToolIds: ["read"] },
+    };
+    const entry = { sessionId: "exact-only-row-fields", updatedAt: 1, label: "Original" };
+    seedRow(query, { ...entry, ...exactFields });
+    const projection = await create({ cfg: {}, modelCatalog: [] });
+    await projection.ensureMaterialized();
+
+    function expectProjected(label: string) {
+      const row = projection.capture(query);
+      expect(row?.storedEntry).toMatchObject({ sessionId: entry.sessionId, label });
+      expect(row?.storedEntry).not.toHaveProperty("pluginDebugEntries");
+      expect(row?.storedEntry).not.toHaveProperty("pluginExtensionSlotKeys");
+      expect(row?.storedEntry).not.toHaveProperty("toolUsageRankingSeed");
+      expect(projection.snapshot(query).row).toMatchObject({ label });
+      expect(loadSessionEntry(scope)).toMatchObject({ ...exactFields, label });
+    }
+
+    expectProjected("Original");
+    seedRow(query, { ...entry, ...exactFields, updatedAt: 2, label: "Renamed" });
+    await projection.ensureMaterialized();
+    expectProjected("Renamed");
+    invalidateFacts(projection, query);
+    await projection.ensureMaterialized();
+    expectProjected("Renamed");
   }, true);
 });
 

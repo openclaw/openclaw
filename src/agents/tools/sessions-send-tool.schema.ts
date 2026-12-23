@@ -30,6 +30,11 @@ export const SessionsSendToolSchema = Type.Object({
   ),
 });
 
+export const WorkerSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode"]).properties,
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
+});
+
 const SessionsSendDeliverySchema = Type.Object(
   {
     status: Type.Union([Type.Literal("pending"), Type.Literal("skipped")]),

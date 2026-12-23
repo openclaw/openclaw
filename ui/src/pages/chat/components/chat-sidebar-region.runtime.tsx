@@ -212,21 +212,6 @@ function Region(props: RegionProps, host: RegionElement) {
       await finishClose();
       return;
     }
-    if (props.presentation === "desktop" && active.slot === "companion") {
-      const clear = props.panelDefinitions.find((definition) => definition.slot === "companion")
-        ?.view?.onClearCompanion;
-      if (
-        !clear ||
-        !(await clear()) ||
-        !host.isConnected ||
-        props.panelIdPrefix !== scope ||
-        sidebarActivePanel(props.layout)?.id !== active.id ||
-        !props.layout.open ||
-        !props.callbacks
-      ) {
-        return;
-      }
-    }
     props.callbacks.closeSlot(active.slot);
     refreshHostedTabs();
     await finishClose();
@@ -523,7 +508,6 @@ function Region(props: RegionProps, host: RegionElement) {
       }
       previousLock = props.sideFocusLocked;
       const transitionLocked = props.sideFocusLocked;
-      const transitionManaged = props.sideFocusManaged;
       const transitionOrigin = props.sideFocusOrigin;
       const transitionOpen = props.layout.open === true;
       const side = props.elements?.outlet;
@@ -535,9 +519,6 @@ function Region(props: RegionProps, host: RegionElement) {
         const origin = active && region?.contains(active) && !inSide ? active : given;
         if (origin) {
           focusBeforeSideLock = origin;
-          if (transitionManaged) {
-            return;
-          }
           if (focusFrame !== null) {
             cancelAnimationFrame(focusFrame);
           }
@@ -647,7 +628,6 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
       callbacks: { default: null, attribute: false },
       narrow: { default: false },
       sideFocusLocked: { default: false },
-      sideFocusManaged: { default: false },
       sideFocusOrigin: { default: undefined, attribute: false },
       availableWidth: { default: 0 },
       onPanelReady: { default: undefined, attribute: false },

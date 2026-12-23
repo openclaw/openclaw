@@ -35,6 +35,8 @@ import {
 } from "./model-input.js";
 import {
   materializeConfiguredProviderModelRows,
+  recordDefaultedInput,
+  recordDefaultedReasoning,
   recordModelThinkingDefaults,
 } from "./model-provider-rows.js";
 import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
@@ -54,8 +56,8 @@ type ProviderPolicyDefaultsOptions = {
 let warnedAboutMainKey = false;
 
 export const DEFAULT_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  opus: "anthropic/claude-opus-5-5",
-  sonnet: "anthropic/claude-sonnet-5-5",
+  opus: "anthropic/claude-opus-5-6",
+  sonnet: "anthropic/claude-sonnet-5-6",
 
   gpt: "openai/gpt-5.4",
   "gpt-mini": "openai/gpt-5.4-mini",
@@ -207,10 +209,10 @@ function buildManifestCatalogModelLookup(
           for (const model of provider.models) {
             const key = keyFor(catalogProviderId, model.id);
             if (!index.has(key)) {
-              // SAFETY: ModelCatalogModel's seed fields are a structural subset of ModelDefinitionConfig; only the picked metadata fields are read from this entry.
-              const metadata = model as Partial<CatalogSeedModel>;
               index.set(key, {
-                ...metadata,
+                ...model,
+                input: model.input?.filter((item) => item !== "document"),
+                cost: model.cost && resolveModelCost(model.cost),
                 api: model.api ?? provider.api,
                 baseUrl: model.baseUrl ?? provider.baseUrl,
               });
@@ -283,7 +285,7 @@ export function applyModelDefaults(
 
         const api = raw.api ?? providerApi;
         const exact = resolveCatalogModel(providerId, id);
-        const vendor = !exact && api === "openai-completions" ? resolveVendorAlias(id) : undefined;
+        const vendor = exact ? undefined : resolveVendorAlias(id, { api });
         const defaults =
           vendor &&
           projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
@@ -406,6 +408,12 @@ export function applyModelDefaults(
         }
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);
+        }
+        if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
+          recordDefaultedReasoning(result);
+        }
+        if (raw.input === undefined) {
+          recordDefaultedInput(result);
         }
         return result;
       });

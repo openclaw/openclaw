@@ -30,6 +30,8 @@ export const AGENT_TOOLS_SETTINGS = defineSettingsPage({
   settings: {
     "agent.tools.access.*": { label: "Tool access" },
     "agent.tools.profile": { label: "Tool presets" },
+    "agent.tools.ssh": { label: "SSH machines" },
+    "agent.tools.ssh.*": { label: "SSH machine access" },
   },
 });
 

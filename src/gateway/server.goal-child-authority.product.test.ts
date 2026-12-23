@@ -34,6 +34,7 @@ import {
   listenProvider,
   writeToolCall,
 } from "./gateway-provider-fixture.test-support.js";
+import type { GatewaySessionRow } from "./session-utils.types.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
@@ -90,6 +91,7 @@ function createScenario(index: number, scenario: (typeof cases)[number]) {
     forbiddenTask: "FORBIDDEN_EFFECT_" + marker,
     childRelease: createDeferredCore(),
     childStarted: createDeferredCore(),
+    goalUpdates: [] as unknown[],
     yielded: createDeferredCore(),
     committed: createDeferredCore(),
     held: createDeferredCore(),
@@ -211,6 +213,9 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
   const receive = (recipient: string) => (event: { event?: string; payload?: unknown }) => {
     const payload = asOptionalRecord(event.payload);
     const target = scenarios.find((scenario) => scenario.sessionKey === payload?.sessionKey);
+    if (target && recipient === target.email && event.event === "sessions.changed") {
+      target.goalUpdates.push(asOptionalRecord(payload?.session)?.goalRunState);
+    }
     if (target && event.event === "agent" && payload?.stream === "tool") {
       target.toolEffects.push({ recipient, payload });
     }
@@ -432,6 +437,13 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
         const wait = <T>(promise: Promise<T>) =>
           withinTest(Promise.race([promise, scenario.failed.promise]), signal);
         const child = () => scenario.receipt && getSubagentRunByRunId(scenario.receipt.runId);
+        const describeGoal = () =>
+          client
+            .request<{ session: GatewaySessionRow }>("sessions.describe", {
+              key: scenario.sessionKey,
+              agentId: "main",
+            })
+            .then(({ session }) => session.goalRunState);
         const hasGoalCustody = () => {
           const queue = getExistingFollowupQueue(scenario.sessionKey);
           return Boolean(
@@ -505,6 +517,9 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
               createdActor: { type: "human", source: "profile", id: scenario.profileId },
             },
           );
+          if (scenario.gate === "dispatch") {
+            await client.request("sessions.subscribe", {});
+          }
           await client.request("sessions.messages.subscribe", { key: scenario.sessionKey });
           const accepted = await client.request<{ status: string; runId: string }>("chat.send", {
             sessionKey: scenario.sessionKey,
@@ -519,6 +534,11 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
           expect(
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal?.status,
           ).toBe("active");
+          await expect.poll(describeGoal).toBe("waiting");
+          if (scenario.gate === "dispatch") {
+            await expect.poll(() => scenario.goalUpdates, { timeout: 5_000 }).toContain("waiting");
+            scenario.goalUpdates.length = 0;
+          }
           scenario.childRelease.resolve();
           if (scenario.gate !== "none") {
             await wait(scenario.held.promise);
@@ -530,6 +550,12 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
               hasGoalCustody(),
               "gate distinguishes pre-enqueue read from queued dispatch",
             ).toBe(scenario.gate === "dispatch");
+            if (scenario.gate === "dispatch") {
+              expect(await describeGoal()).toBe("continuing");
+              await expect
+                .poll(() => scenario.goalUpdates, { timeout: 5_000 })
+                .toContain("continuing");
+            }
             const effects = () => ({
               requests: scenario.requests,
               replies: scenario.replyEffects.length,

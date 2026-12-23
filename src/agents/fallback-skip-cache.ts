@@ -123,8 +123,16 @@ function getFallbackCandidateSkipEntry(params: SkipLookup): SkipEntry | undefine
   return bucket.get(candidateKey(params.provider, params.model, params.authScope));
 }
 
-export function isFallbackCandidateSkipped(params: SkipLookup): boolean {
-  return getFallbackCandidateSkipEntry(params) !== undefined;
+export function isFallbackCandidateSkipped(
+  params: SkipLookup,
+  onExpiry?: (at: number) => void,
+): boolean {
+  const entry = getFallbackCandidateSkipEntry(params);
+  if (!entry) {
+    return false;
+  }
+  onExpiry?.(entry.expiresAtMs);
+  return true;
 }
 
 export function getFallbackCandidateSkipReason(params: SkipLookup): string | undefined {
