@@ -97,7 +97,12 @@ After an update blocked by `ENAMETOOLONG`, rerun `openclaw update repair`.
 If an update stops because you have a large chat history, your current version
 keeps running. Plan some downtime. Use the Doctor command printed by the update.
 It runs the new package separately, so you can import even if your installed
-Doctor can't handle the history.
+Doctor can't handle the history. If the update names a folder Doctor can't
+read, restore access for the service account and retry before stopping OpenClaw.
+For a bundled app, use the full commands printed by the update. In the status
+and start commands below, replace `openclaw` with everything before `gateway stop`
+in the printed stop command, including any profile. This uses the bundled
+runtime without a separate npm installation.
 
 1. Run `openclaw gateway status --deep` before stopping the service. Use the
    [service account and environment](/cli/doctor/recovery#externally-supervised-gateways)
