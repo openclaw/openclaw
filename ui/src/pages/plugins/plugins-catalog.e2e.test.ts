@@ -20,6 +20,63 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
 
+  it.each(["unsupported", "unavailable", "bounded"] as const)(
+    "explains a %s capability window",
+    async (scenario) => {
+      const local = {
+        ...matrixDiscoveryPlugin,
+        catalog: {
+          ...matrixDiscoveryPlugin.catalog,
+          name: "Local Page Reader",
+          categories: ["web"],
+        },
+      };
+      const later = {
+        ...local,
+        id: "ch_published",
+        catalog: { ...local.catalog, name: "Published Reader" },
+      };
+      const response =
+        scenario === "bounded"
+          ? { items: [local], manualContinuation: true, nextCursor: "later" }
+          : { items: [], capabilityFilterIncomplete: scenario };
+      const { page, gateway } = await setupPluginPage({
+        "plugins.list": inventory([]),
+        "plugins.catalog.browse": {
+          cases: [
+            { match: { cursor: "later" }, response: { items: [later] } },
+            { match: { category: "web", capabilities: "web-fetch" }, response },
+            { match: { category: "web" }, response: { items: [later] } },
+          ],
+        },
+      });
+      await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
+      const remove = page.getByRole("button", { name: "Remove web-fetch" });
+      await remove.waitFor();
+      if (scenario === "bounded") {
+        await page.getByRole("link", { name: "Local Page Reader", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Show more", exact: true }).waitFor();
+      } else {
+        await page.getByText(/Results may be incomplete/).waitFor();
+        expect(await page.getByText("No plugins found.", { exact: true }).count()).toBe(0);
+      }
+      await captureScreenshot(page, "review-after-" + scenario + ".png", "content");
+      if (scenario === "bounded") {
+        expect(await gateway.getRequests("plugins.catalog.browse")).not.toContainEqual(
+          expect.objectContaining({ params: expect.objectContaining({ cursor: "later" }) }),
+        );
+        await page.getByRole("button", { name: "Show more", exact: true }).click();
+      } else if (scenario === "unsupported") {
+        await remove.click();
+      } else {
+        await gateway.setMethodResponse("plugins.catalog.browse", { items: [later] });
+        await page.getByRole("button", { name: "Try again", exact: true }).click();
+      }
+      await page.getByRole("link", { name: "Published Reader", exact: true }).waitFor();
+      expect(await page.getByText(/Results may be incomplete/).count()).toBe(0);
+    },
+  );
+
   it("removes a linked web capability without losing the category", async () => {
     const items = [
       ["Page Reader", "Fetch the contents of a web page."],

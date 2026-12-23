@@ -519,7 +519,7 @@ function CatalogContinuation(props: CatalogResultsState): JSX.Element {
           keyed
         >
           {(cursor) =>
-            props.manualContinuation ? (
+            props.result?.manualContinuation ? (
               <button type="button" class="btn btn--sm" onClick={() => props.onLoadMore()}>
                 {t("chat.messages.showMore")}
               </button>
@@ -562,7 +562,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
   return (
     <>
       {items().length === 0 && !props.result?.nextCursor ? (
-        !props.remoteError && renderCatalogEmptyState(Boolean(props.result?.items.length), true)
+        !props.remoteError &&
+        !props.result?.capabilityFilterIncomplete &&
+        renderCatalogEmptyState(Boolean(props.result?.items.length), true)
       ) : (
         <>
           {props.query.trim() && official().length > 0 && community().length > 0 ? (
@@ -764,6 +766,16 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         {connected() && props.remoteError
           ? renderError(props.remoteError, props.onRetry, true)
           : undefined}
+        {connected() &&
+        props.hasCurrentResult &&
+        props.result?.capabilityFilterIncomplete === "unavailable"
+          ? renderError(t("pluginsPage.capabilityVerificationUnavailable"), props.onRetry, true)
+          : undefined}
+        {connected() &&
+        props.hasCurrentResult &&
+        props.result?.capabilityFilterIncomplete === "unsupported" ? (
+          <InlineAlert tone="warning">{t("pluginsPage.capabilityFilterUnsupported")}</InlineAlert>
+        ) : undefined}
         <Loading
           on={[
             query(),

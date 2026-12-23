@@ -19,8 +19,6 @@ import {
   fetchClawHubPluginCategories,
   fetchClawHubPluginDetail,
   fetchClawHubPluginOverview,
-  type ClawHubPluginCatalogEntry,
-  type ClawHubPluginCategory,
 } from "../../infra/clawhub-plugin-catalog.js";
 import { fetchClawHubPluginSkill } from "../../infra/clawhub-plugin-skills.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -356,11 +354,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const capabilities = parsePluginCapabilities(params.capabilities);
       const overviewRequest =
         intent === "all" && !query && !params.category && !params.cursor && !capabilities.length;
-      const remoteRequest: Promise<{
-        items: ClawHubPluginCatalogEntry[];
-        categories?: ClawHubPluginCategory[];
-        nextCursor?: string;
-      }> = overviewRequest
+      const remoteRequest: ReturnType<typeof fetchClawHubPluginCatalog> = overviewRequest
         ? fetchClawHubPluginOverview()
         : intent === "bundled"
           ? Promise.resolve({ items: [] })
@@ -404,6 +398,10 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             items,
             ...(overviewRequest ? { categories: remote.categories } : {}),
             ...(remote.nextCursor ? { nextCursor: remote.nextCursor } : {}),
+            ...(remote.manualContinuation ? { manualContinuation: true } : {}),
+            ...(remote.capabilityFilterIncomplete
+              ? { capabilityFilterIncomplete: remote.capabilityFilterIncomplete }
+              : {}),
           },
           undefined,
         );

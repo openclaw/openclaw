@@ -519,20 +519,33 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
 
 it("can continue an empty filtered window before and after results arrive", async () => {
   const { discovery, read } = setup([
-    { items: [], nextCursor: "a" },
+    {
+      items: [entry(1)],
+      nextCursor: "a",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unsupported",
+    },
     { items: [entry(1)], nextCursor: "b" },
-    { items: [], nextCursor: "c" },
+    {
+      items: [],
+      nextCursor: "c",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unavailable",
+    },
     { items: [entry(2)] },
   ]);
   await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
-  expect(read().manualContinuation).toBe(true);
+  expect(read().result?.manualContinuation).toBe(true);
   await discovery.loadMore();
-  expect(read().manualContinuation).toBe(false);
+  expect(read().result?.manualContinuation).toBeUndefined();
   await discovery.loadMore();
-  expect(read().manualContinuation).toBe(true);
+  expect(read().result?.manualContinuation).toBe(true);
   expect(read().result?.items).toEqual([entry(1)]);
   await discovery.loadMore();
-  expect(read().result).toEqual({ items: [entry(1), entry(2)] });
+  expect(read().result).toEqual({
+    items: [entry(1), entry(2)],
+    capabilityFilterIncomplete: "unavailable",
+  });
 });
 
 it("replaces a first-page local placeholder with later published Media metadata", async () => {

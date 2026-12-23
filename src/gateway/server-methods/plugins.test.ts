@@ -697,6 +697,21 @@ describe("plugin management Gateway handlers", () => {
       expect.objectContaining({ capabilities: "web-fetch,web-search" }),
     );
     expect(catalogMocks.overview).not.toHaveBeenCalled();
+    catalogMocks.browse.mockResolvedValueOnce({
+      items: [],
+      nextCursor: "sparse",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unavailable",
+    });
+    await expectBrowse(
+      { capabilities: "web-fetch,web-search" },
+      {
+        items: [{ catalog: { name: "Memory Bundle" } }],
+        nextCursor: "sparse",
+        manualContinuation: true,
+        capabilityFilterIncomplete: "unavailable",
+      },
+    );
   });
 
   it("keeps enabled Media membership through browse pages and registry failure", async () => {

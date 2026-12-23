@@ -86,8 +86,7 @@ describe("renderPluginCatalogResults", () => {
   it("offers a continuation instead of an empty state after a bounded sparse read", async () => {
     const props = baseProps({
       capabilities: "web-fetch",
-      result: { items: [], nextCursor: "sparse" },
-      manualContinuation: true,
+      result: { items: [], nextCursor: "sparse", manualContinuation: true },
     });
     const { container } = await mount(props);
     const more = Array.from(container.querySelectorAll("button")).find(

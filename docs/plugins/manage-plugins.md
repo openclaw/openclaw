@@ -27,7 +27,7 @@ Open **Plugins** in the Control UI, or `/plugins` under the configured base path
 | `/settings/plugins`                                    | The searchable installed inventory. Its **Advanced** tab has the global loading policy, allow and deny lists, load paths, and capability slots |
 | `/settings/plugins/<plugin-id>`                        | One plugin's configuration, effective access, and **Lifecycle** actions (source, version, **Reload**, uninstall)                               |
 
-Use `/plugins?category=web&capabilities=web-fetch` to find web plugins that can fetch pages. Separate capabilities with commas to require all of them, or select a capability chip to remove it. Unknown capabilities are ignored. If the registry has more pages to check, choose **Show more** to continue.
+Use `/plugins?category=web&capabilities=web-fetch` to find web plugins that can fetch pages. Separate capabilities with commas to require all of them, or select a capability chip to remove it. Unknown capabilities are ignored. If the registry has more pages to check, choose **Show more** to continue. If results are incomplete, retry a failed capability check or remove a filter the registry doesn’t support.
 
 **Installed plugins** shows up to 12 plugins, starting with those that are enabled or
 need attention. Choose **Show all** for the rest.

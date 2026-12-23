@@ -24,7 +24,6 @@ export type PluginDiscoveryState = PluginDiscoverySelection & {
   featured: readonly PluginDiscoveryEntry[];
   trending: readonly PluginDiscoveryEntry[];
   loadMoreError: string | null;
-  manualContinuation?: boolean;
   query: string;
   readonly reads: {
     browse: Promise<PageReadResult> | null;
@@ -156,7 +155,13 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
         entries.set(item.id, item);
       }
       const items = [...entries.values()];
+      const incomplete =
+        state.result.capabilityFilterIncomplete === "unavailable"
+          ? "unavailable"
+          : (page.capabilityFilterIncomplete ?? state.result.capabilityFilterIncomplete);
       state.result = {
+        ...(incomplete ? { capabilityFilterIncomplete: incomplete } : {}),
+        ...(page.manualContinuation ? { manualContinuation: true } : {}),
         items:
           state.intent === "all" && !committedQuery
             ? items.toSorted((left, right) =>
@@ -167,9 +172,6 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
           ? { nextCursor: page.nextCursor }
           : {}),
       };
-      state.manualContinuation = Boolean(
-        page.selection.capabilities && !page.items.length && page.nextCursor,
-      );
       state.loadMoreError = page.remoteError ?? null;
     },
     onError: (error) => {
@@ -200,11 +202,12 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     }
     state.result = {
       items: page.overview && previews ? previews.items : page.items,
+      ...(page.capabilityFilterIncomplete
+        ? { capabilityFilterIncomplete: page.capabilityFilterIncomplete }
+        : {}),
+      ...(page.manualContinuation ? { manualContinuation: true } : {}),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
-    state.manualContinuation = Boolean(
-      page.selection.capabilities && !page.items.length && page.nextCursor,
-    );
     resultSelection = page.selection;
     state.remoteError = page.remoteError ?? null;
     if (page.overview) {
@@ -231,7 +234,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     },
   ): Promise<CatalogPageLoad & { requestedCursor?: string }> {
     const groupedOverview = !params.cursor && isGroupedOverview(params, params.query);
-    const page = await params.client.request<PluginDiscoveryResult>(
+    const { nextCursor, ...page } = await params.client.request<PluginDiscoveryResult>(
       "plugins.catalog.browse",
       {
         intent: params.intent,
@@ -251,6 +254,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
           )
         : page.items;
     return {
+      ...page,
       items,
       overview: groupedOverview,
       selection: {
@@ -259,9 +263,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
         capabilities: params.capabilities,
         query: params.query,
       },
-      ...(page.categories ? { categories: page.categories } : {}),
-      ...(page.nextCursor && !params.query ? { nextCursor: page.nextCursor } : {}),
-      ...(page.remoteError ? { remoteError: page.remoteError } : {}),
+      ...(nextCursor && !params.query ? { nextCursor } : {}),
       ...(params.cursor ? { requestedCursor: params.cursor } : {}),
     };
   }

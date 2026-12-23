@@ -5,7 +5,6 @@ import type {
   PluginsInspectResult,
   PluginsListResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveConfigWidePluginMetadataSnapshot } from "../config/io.plugin-metadata.js";
 import { resolveIsConfigReadOnly } from "../config/paths.js";
@@ -500,9 +499,6 @@ export const listManagedPlugins = withManagedPluginCache(
         ...(description ? { description } : {}),
         ...(version ? { version } : {}),
         ...(kind ? { kind } : {}),
-        ...(manifest?.contracts
-          ? { capabilities: declaredPluginCapabilities(manifest.contracts) }
-          : {}),
         origin: "official",
         installed: false,
         enabled: false,

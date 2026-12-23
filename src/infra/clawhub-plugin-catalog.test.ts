@@ -267,6 +267,9 @@ it.each(["verified", "legacy", "partial"] as const)(
         query,
         capabilities: requested.join(","),
       });
+      expect(result.capabilityFilterIncomplete).toBe(
+        mode === "verified" ? undefined : "unsupported",
+      );
       expect(result.items.map((item) => item.packageName)).toEqual(
         mode === "verified" ? ["matched", "server-filtered"] : ["matched"],
       );
@@ -274,6 +277,32 @@ it.each(["verified", "legacy", "partial"] as const)(
     expect(urls.filter((url) => url.pathname.endsWith("/capabilities"))).toHaveLength(1);
   },
 );
+
+it("retries a failed vocabulary check and distinguishes incomplete ranked search from no matches", async () => {
+  const source = {
+    baseUrl: "https://recovering.example",
+    query: "reader",
+    capabilities: "web-fetch",
+  };
+  let probes = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname.endsWith("/capabilities")) {
+      return ++probes === 1
+        ? new Response("Unavailable", { status: 503 })
+        : jsonResponse({ capabilities: [{ contractKey: "webFetchProviders", slug: "web-fetch" }] });
+    }
+    return jsonResponse({ results: [{ package: remotePlugin }] });
+  });
+  expect(await fetchClawHubPluginCatalog(source)).toEqual({
+    items: [],
+    capabilityFilterIncomplete: "unavailable",
+  });
+  const retry = await fetchClawHubPluginCatalog(source);
+  expect(retry.capabilityFilterIncomplete).toBeUndefined();
+  expect(retry.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
+  expect(probes).toBe(2);
+});
 
 it("advances sparse filtered pages with the same filters, bounded work and a resumable cursor", async () => {
   const cursors: Array<string | null> = [];
@@ -301,7 +330,7 @@ it("advances sparse filtered pages with the same filters, bounded work and a res
   });
   const options = { ...registry, category: "web", capabilities: "web-fetch", limit: 5 };
   const first = await fetchClawHubPluginCatalog(options);
-  expect(first).toEqual({ items: [], nextCursor: "8" });
+  expect(first).toEqual({ items: [], nextCursor: "8", manualContinuation: true });
   const next = await fetchClawHubPluginCatalog({ ...options, cursor: first.nextCursor });
   expect(next.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
   expect(next.nextCursor).toBeUndefined();

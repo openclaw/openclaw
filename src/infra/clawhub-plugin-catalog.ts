@@ -8,6 +8,7 @@ import type {
 import type {
   PluginDiscoveryDetail,
   PluginDiscoveryCategory,
+  PluginsCatalogBrowseResult,
   PluginInstallTrust,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import {
@@ -19,6 +20,7 @@ import { validatePluginCategories } from "../../packages/plugin-package-contract
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
 import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
 import {
+  ClawHubRequestError,
   fetchClawHubJson,
   isClawHubTelemetryDisabled,
   isDefaultClawHubBaseUrl,
@@ -474,16 +476,18 @@ type CatalogReadParams = ClawHubReadOptions & {
   cursor?: string;
   limit?: number;
 };
-type CatalogReadResult = ClawHubConnectionEvidence & {
-  items: ClawHubPluginCatalogEntry[];
-  categories?: ClawHubPluginCategory[];
-  nextCursor?: string;
-};
+type CatalogReadResult = ClawHubConnectionEvidence &
+  Pick<PluginsCatalogBrowseResult, "capabilityFilterIncomplete" | "manualContinuation"> & {
+    items: ClawHubPluginCatalogEntry[];
+    categories?: ClawHubPluginCategory[];
+    nextCursor?: string;
+  };
 
 const capabilityVocabularies = createStaleWhileRevalidateCache<ReadonlySet<string>>({
   maxEntries: 16,
   ttlMs: 300_000,
-  errorTtlMs: () => 30_000,
+  errorTtlMs: (error) =>
+    error instanceof ClawHubRequestError && error.status === 404 ? 30_000 : 0,
 });
 const MAX_CAPABILITY_PAGES_PER_READ = 8;
 
@@ -491,7 +495,7 @@ async function registryFiltersCapabilities(
   baseUrl: string,
   requested: readonly string[],
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<"supported" | NonNullable<CatalogReadResult["capabilityFilterIncomplete"]>> {
   try {
     const { value } = await capabilityVocabularies.read(
       baseUrl,
@@ -516,10 +520,12 @@ async function registryFiltersCapabilities(
       },
       { allowStale: false, signal },
     );
-    return requested.every((slug) => value.has(slug));
-  } catch {
+    return requested.every((slug) => value.has(slug)) ? "supported" : "unsupported";
+  } catch (error) {
     signal?.throwIfAborted();
-    return false;
+    return error instanceof ClawHubRequestError && error.status === 404
+      ? "unsupported"
+      : "unavailable";
   }
 }
 
@@ -533,6 +539,7 @@ export async function fetchClawHubPluginCatalog(
   const baseUrl = resolveClawHubBaseUrl(params.baseUrl);
   const capabilities = requested.join(",");
   const visited = new Set<string>();
+  let support: Awaited<ReturnType<typeof registryFiltersCapabilities>> | undefined;
   let cursor = params.cursor;
   for (let page = 1; ; page++) {
     if (cursor) {
@@ -544,17 +551,23 @@ export async function fetchClawHubPluginCatalog(
       capabilities,
       cursor,
     });
-    const verifiedRegistry =
-      items.some((item) => item.capabilities === undefined) &&
-      (await registryFiltersCapabilities(baseUrl, requested, params.signal));
+    if (!support && items.some((item) => item.capabilities === undefined)) {
+      support = await registryFiltersCapabilities(baseUrl, requested, params.signal);
+    }
     const matches = items.filter(({ capabilities: declared }) =>
       declared === undefined
-        ? verifiedRegistry
+        ? support === "supported"
         : requested.every((slug) => declared.includes(slug)),
     );
     const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
     if (matches.length || !next || page >= MAX_CAPABILITY_PAGES_PER_READ) {
-      return { ...facts, items: matches, ...(next ? { nextCursor: next } : {}) };
+      return {
+        ...facts,
+        items: matches,
+        ...(next ? { nextCursor: next } : {}),
+        ...(support && support !== "supported" ? { capabilityFilterIncomplete: support } : {}),
+        ...(next && !matches.length ? { manualContinuation: true } : {}),
+      };
     }
     cursor = next;
   }
