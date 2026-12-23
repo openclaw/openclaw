@@ -211,7 +211,7 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
-    liveCaptions: realtimeConversation.hasEntries(),
+    liveCaptions: realtimeConversation.hasConversation(),
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
