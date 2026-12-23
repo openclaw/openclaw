@@ -1,20 +1,30 @@
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { collectTextContentBlocks } from "../agents/content-blocks.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import {
   appendTranscriptMessage,
   loadTranscriptEventsSync as loadEvents,
 } from "../config/sessions/session-accessor.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { findTalkConsultReply } from "../gateway/talk/client-transcript.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { ensureClientVoiceAgentSessionEntry } from "./client-voice-session-write.js";
 import {
+  appendClientVoiceTranscript,
   appendRelayVoiceTranscript as appendRelay,
+  closeClientVoiceSession,
   createOrResumeClientVoiceSession as createVoiceSession,
+  registerClientVoiceConsultRun,
 } from "./client-voice-session.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -30,10 +40,12 @@ function readMessageTexts(scope: Parameters<typeof loadEvents>[0]): string[] {
   });
 }
 
-async function prepareConsultTurn(label: string) {
+async function prepareConsultTurn(label: string, agentStore = false) {
   const dir = tempDirs.make(`openclaw-${label}-`);
   setTestEnvValue("OPENCLAW_STATE_DIR", dir);
-  const storePath = path.join(dir, "sessions.sqlite");
+  const storePath = agentStore
+    ? resolveOpenClawAgentSqlitePath({ agentId, env: process.env })
+    : path.join(dir, "sessions.sqlite");
   const sessionKey = `agent:${agentId}:${label}`;
   const sessionId = await ensureClientVoiceAgentSessionEntry({ agentId, sessionKey, storePath });
   const scope = { agentId, sessionId, sessionKey, storePath };
@@ -44,13 +56,13 @@ async function prepareConsultTurn(label: string) {
   if (!anchor) {
     throw new Error("missing current-turn anchor");
   }
-  const appendConsultReply = () =>
+  const appendConsultReply = (text = CONSULT_REPLY, runId?: string) =>
     runWithSessionTranscriptReadFence({ ...anchor, logicalTurnId: label, role: "user" }, () =>
       SessionManager.openBounded(scope, { cwd: dir, maxBytes: 8192, maxEvents: 16 }).appendMessage(
-        makeAgentAssistantMessage({
-          content: [{ type: "text", text: CONSULT_REPLY }],
-          timestamp: 5,
-        }),
+        Object.assign(
+          makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp: 5 }),
+          runId ? { __openclaw: { runId } } : {},
+        ),
       ),
     );
   return { appendConsultReply, scope, sessionKey, storePath };
@@ -103,3 +115,118 @@ it.each([
     expect(readMessageTexts(scope)).not.toContain(CONSULT_REPLY);
   },
 );
+
+describe("spoken copy of a consult reply", () => {
+  const runId = "talk-realtime-consult-spoken";
+  const reply =
+    "I found five files: AGENTS.md, BOOTSTRAP.md, IDENTITY.md, SOUL.md, and USER.md. There are also two hidden folders: .git and .openclaw.";
+  const spoken =
+    "I found five files: AGENTS, BOOTSTRAP, IDENTITY, SOUL, and USER, all Markdown files. There are also two hidden folders: .git and .openclaw.";
+  const config = {} as OpenClawConfig;
+
+  beforeEach(() => setRuntimeConfigSnapshot(config));
+  afterEach(() => clearRuntimeConfigSnapshot());
+
+  async function speakAfterConsultReply(
+    label: string,
+    line: { role: "user" | "assistant"; text: string; consultDelivery?: { runId?: string } },
+    agentStore = false,
+    consultReply: string | null = reply,
+    findConsultReply: typeof findTalkConsultReply = findTalkConsultReply,
+  ) {
+    const { appendConsultReply, scope, sessionKey, storePath } = await prepareConsultTurn(
+      label,
+      agentStore,
+    );
+    const voiceSessionId = await createVoiceSession({
+      agentId,
+      sessionKey,
+      origin: "client",
+      provider: "realtime",
+    });
+    const release = await registerClientVoiceConsultRun({
+      agentId,
+      sessionKey,
+      voiceSessionId,
+      runId,
+    });
+    const replyId = consultReply ? appendConsultReply(consultReply, runId) : undefined;
+    const target = {
+      agentId,
+      sessionKey,
+      sessionTarget: { sessionKey, storePath },
+      voiceSessionId,
+    };
+    const result = await appendClientVoiceTranscript({
+      ...target,
+      ...line,
+      entryId: "1",
+      findConsultReply,
+    });
+    release();
+    await closeClientVoiceSession({ ...target, config });
+    return { replyId, result, messages: readMessageTexts(scope) };
+  }
+
+  it.each([
+    ["a tool-call delivery in a separate", { runId }, false],
+    ["a tool-call delivery in the agent", { runId }, true],
+    ["a delegated delivery in a separate", {}, false],
+  ] as const)(
+    "keeps the consult reply once for %s store and reports the spoken copy as a duplicate",
+    async (label, consultDelivery, agentStore) => {
+      const { replyId, result, messages } = await speakAfterConsultReply(
+        `voice-consult-${label.replaceAll(" ", "-")}`,
+        { role: "assistant", text: spoken, consultDelivery },
+        agentStore,
+      );
+
+      expect(result).toEqual({ duplicateOf: replyId });
+      expect(messages).toEqual(["earlier question", QUESTION, reply]);
+    },
+  );
+
+  it.each([
+    ["an untagged assistant line", { role: "assistant", text: spoken }],
+    [
+      "a line tagged with another run",
+      { role: "assistant", text: spoken, consultDelivery: { runId: "other" } },
+    ],
+    ["a tagged user line", { role: "user", text: reply, consultDelivery: { runId } }],
+  ] as const)("saves %s", async (label, line) => {
+    const { result, messages } = await speakAfterConsultReply(
+      `voice-consult-${label.replaceAll(" ", "-")}`,
+      line,
+    );
+
+    expect(result).toBeUndefined();
+    expect(messages).toEqual(["earlier question", QUESTION, reply, line.text]);
+  });
+
+  it("saves the spoken delivery of a consult run that has no reply", async () => {
+    const { result, messages } = await speakAfterConsultReply(
+      "voice-consult-no-reply",
+      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      false,
+      null,
+    );
+
+    expect(result).toBeUndefined();
+    expect(messages).toEqual(["earlier question", QUESTION, spoken]);
+  });
+
+  it("saves the spoken delivery when the consult reply lookup fails", async () => {
+    const { result, messages } = await speakAfterConsultReply(
+      "voice-consult-lookup-failure",
+      { role: "assistant", text: spoken, consultDelivery: { runId } },
+      false,
+      reply,
+      async () => {
+        throw new Error("transcript read unavailable");
+      },
+    );
+
+    expect(result).toBeUndefined();
+    expect(messages).toEqual(["earlier question", QUESTION, reply, spoken]);
+  });
+});
