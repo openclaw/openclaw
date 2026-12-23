@@ -19,6 +19,7 @@ it("reports all deferred and failed outcomes after issue details fill up", () =>
     eligibleCount: 0,
     deferredCount: 72,
     failedCount: 1,
+    failuresByStage: { idle: 1 },
     protectedCount: 71,
   });
   expect(progress.result.issues).toHaveLength(64);
@@ -37,10 +38,77 @@ it("keeps the first failures when failures alone fill the report", () => {
     progress.error("limits", new Error("removal failed"), `candidate-${index}`);
   }
 
-  expect(progress.result.failedCount).toBe(70);
+  progress.error("snapshots", new Error("snapshot failed"), "late");
+  expect(progress.result.failedCount).toBe(71);
+  expect(progress.result.failuresByStage).toEqual({ limits: 70, snapshots: 1 });
+  expect(formatWorktreeGcResult(progress.result)).toContain("snapshots (1 failed)");
   expect(progress.result.issues.map((issue) => issue.id)).toEqual(
     Array.from({ length: 64 }, (_, index) => `candidate-${index}`),
   );
+});
+
+it("keeps new failures visible when retained creations fill the report", () => {
+  const progress = new WorktreeGcProgress();
+  progress.error("orphans", new Error("repository missing"), "repository");
+  for (let index = 0; index < 67; index += 1) {
+    progress.error(
+      "orphans",
+      new Error("creation interrupted"),
+      `held-${index}`,
+      "retained-creation",
+    );
+  }
+  progress.protect("idle", "active", "live-owner");
+  progress.error("orphans", new Error("registration changed"), "current");
+  progress.error("snapshots", new Error("snapshot failed"), "snapshot");
+
+  expect(progress.result).toMatchObject({
+    outcome: "partial",
+    issueCount: 71,
+    failedCount: 70,
+    failuresByStage: { orphans: 69, snapshots: 1 },
+    deferredCount: 1,
+    protectedCount: 1,
+  });
+  expect(progress.result.issues.map((issue) => issue.id)).toEqual([
+    "repository",
+    ...Array.from({ length: 61 }, (_, index) => `held-${index}`),
+    "current",
+    "snapshot",
+  ]);
+  expect(formatWorktreeGcResult(progress.result)).toContain("plus 7 more");
+});
+
+it("groups retained creations by cause while keeping each path in the cleanup report", () => {
+  const progress = new WorktreeGcProgress();
+  for (let index = 0; index < 67; index++) {
+    const path = index === 0 ? "/w/owner is active" : `/w/checkout-${index}`;
+    progress.result.retiredCheckoutPaths.push(path);
+    progress.error(
+      "orphans",
+      new Error(`Interrupted worktree creation retained at ${path}`),
+      `held-${index}`,
+      "retained-creation",
+    );
+  }
+  progress.error(
+    "orphans",
+    new Error("Interrupted worktree creation retained at /w/other"),
+    "other",
+  );
+  const before = JSON.stringify(progress.result);
+  const monitor = createWorktreeGcStallMonitor();
+  expect(monitor(progress.result, 0)).toBeUndefined();
+  const warning = monitor(progress.result, 1);
+  expect(warning).toContain(
+    "top reason (63): Interrupted worktree creation awaiting manual recovery",
+  );
+  expect(warning).toContain("based on 64 of 68 issues");
+  expect(warning).toContain("sample: held-0");
+  expect(warning).not.toContain("/w/");
+  expect(JSON.stringify(progress.result)).toBe(before);
+  expect(formatWorktreeGcResult(progress.result)).toContain("preserved checkout: /w/checkout-66");
+  expect(progress.result.issues.at(-1)?.id).toBe("other");
 });
 
 it("warns once when reclamation stops making progress and again after it recovers", () => {
@@ -77,11 +145,15 @@ it("warns once when reclamation stops making progress and again after it recover
   expect(monitor(stalled(), 7)).toContain("stalled for 2 passes");
 });
 
-it("warns when the retired backlog keeps growing for an hour", () => {
-  const monitor = createWorktreeGcStallMonitor();
-  const pass = (directories: number, at: number) => {
+it("reports retired backlog growth separately from a later reclamation stall", () => {
+  const growth: string[] = [];
+  const monitor = createWorktreeGcStallMonitor((message) => growth.push(message));
+  const pass = (directories: number, at: number, removed = true) => {
     const progress = new WorktreeGcProgress();
-    progress.result.removed.push("progress");
+    if (removed) {
+      progress.result.removed.push("progress");
+    }
+    progress.protect("idle", "other-checkout", "branch-moved");
     progress.result.retiredCheckoutBacklog = {
       directories,
       directoriesComplete: true,
@@ -92,9 +164,18 @@ it("warns when the retired backlog keeps growing for an hour", () => {
   };
   expect(pass(10, 0)).toBeUndefined();
   expect(pass(20, 30 * 60_000)).toBeUndefined();
-  expect(pass(30, 90 * 60_000)).toContain("retired backlog grew for 90 min to 30 directories");
+  expect(pass(30, 90 * 60_000)).toBeUndefined();
+  const [warning] = growth;
+  expect(warning).toContain("retired backlog grew for 90 min to 30 directories");
+  expect(warning).toContain("Retired checkout deletion batch");
+  expect(warning).not.toMatch(/branch-moved|other-checkout|openclaw worktrees gc/);
+  expect(pass(31, 100 * 60_000, false)).toBeUndefined();
+  const stall = pass(32, 110 * 60_000, false);
+  expect(stall).toContain("stalled for 2 passes");
+  expect(stall).toContain("branch-moved");
   expect(pass(25, 120 * 60_000)).toBeUndefined();
   expect(pass(26, 150 * 60_000)).toBeUndefined();
+  expect(growth).toHaveLength(1);
 });
 
 it("detects an actionable deferral hidden behind 64 live protections", () => {
@@ -112,7 +193,8 @@ it("detects an actionable deferral hidden behind 64 live protections", () => {
 });
 
 it("ignores incomplete backlog counts when tracking growth", () => {
-  const monitor = createWorktreeGcStallMonitor();
+  const growth: string[] = [];
+  const monitor = createWorktreeGcStallMonitor((message) => growth.push(message));
   const pass = (directories: number, directoriesComplete: boolean, at: number) => {
     const progress = new WorktreeGcProgress();
     progress.result.removed.push("progress");
@@ -128,4 +210,5 @@ it("ignores incomplete backlog counts when tracking growth", () => {
   expect(pass(20, true, 30 * 60_000)).toBeUndefined();
   expect(pass(40, false, 60 * 60_000)).toBeUndefined();
   expect(pass(30, true, 120 * 60_000)).toBeUndefined();
+  expect(growth).toEqual([]);
 });

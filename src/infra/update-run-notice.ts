@@ -1,7 +1,9 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   formatSharedInstallGatewayFailure,
-  formatUpdateFailureFact,
+  formatUpdateFailureCause,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
 import {
@@ -63,35 +65,54 @@ export const UNKNOWN_FAILED_PHASE = "before completion";
 export const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
+const ERROR_LINE = /^(?:\s*ERROR\s+|\[openclaw\] Reason: *|\w*Error(?: \[[^\]]+\])?: *)+/u;
+const NOISE_LINE =
+  /^\s+at |^Node\.js v\d|^\s*\^+\s*$|^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:|error:)/iu;
 
 export function createPluginMaintenanceRetry(
   action: "update" | "reload",
   ids: readonly unknown[],
   consent = false,
 ) {
-  const prefix = `openclaw plugins ${action}`;
-  const reload = action === "reload";
-  const format = (command: string, plugins: string) =>
-    consent
-      ? `${plugins} new permissions: run \`${command}\` to review and approve.`
-      : `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
   const safeIds = ids.filter(
     (id): id is string =>
       typeof id === "string" &&
       /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
   );
-  let command = ids.length > 0 && safeIds.length === ids.length ? `${prefix} ${ids.join(" ")}` : "";
-  let message = format(
-    command,
-    `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`,
-  );
-  if (!command || message.length > 200) {
-    command = `${prefix} ${reload ? "--help" : "--all"}`;
-    message = reload
-      ? `Run \`${command}\` for reload options.`
-      : format(command, "Some plugins want");
+  const named = ids.length > 0 && safeIds.length === ids.length;
+  let message = "";
+  if (action === "reload") {
+    const command = formatCliCommand(`openclaw plugins reload ${ids.join(" ")}`);
+    message = named ? `Run \`${command}\` to retry activation.` : "";
+    if (!message || message.length > 200) {
+      message = `Run \`${formatCliCommand("openclaw plugins reload --help")}\` for reload options.`;
+    }
+  } else {
+    const purpose = consent ? "to review and approve" : "to retry";
+    const withConsent = (plugins: string, hint: string) =>
+      consent ? `${plugins} new permissions. ${hint}` : hint;
+    if (named) {
+      const plugins = `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`;
+      message =
+        [
+          withConsent(plugins, formatOfflinePluginUpdateHint(safeIds, { purpose })),
+          formatOfflinePluginUpdateHint(safeIds, {
+            purpose: consent ? "to review and approve new permissions" : purpose,
+          }),
+          `${consent ? "New permissions needed. " : ""}Stop the Gateway, run \`${formatCliCommand(`openclaw plugins update ${safeIds.join(" ")}`)}\`, then start it again either way.`,
+        ].find((candidate) => candidate.length <= 200) ?? "";
+    }
+    if (!message) {
+      const count = `${ids.length} ${ids.length === 1 ? "plugin" : "plugins"} ${consent ? `${ids.length === 1 ? "needs" : "need"} approval` : "failed"}. `;
+      const prefix = ids.length > 0 ? count : "";
+      message = `${prefix}${formatOfflinePluginUpdateHint(["--all"], { purpose })}`;
+      if (message.length > 200) {
+        // A long profile name must not push out the restart step.
+        message = `${prefix}Stop the Gateway, run \`${formatCliCommand("openclaw plugins update --all")}\`, then start it again either way.`;
+      }
+    }
   }
-  return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
+  return { fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
 export function renderUpdateRunSummary(
@@ -119,7 +140,7 @@ export function renderUpdateRunSummary(
   const headline = success
     ? `✅ ${success}.`
     : repairRun && run.status === "failed"
-      ? `⚠️ OpenClaw repair failed: ${run.reason ?? "unknown reason"}.`
+      ? "⚠️ OpenClaw couldn't finish the repair."
       : run.status === "running" && run.phase
         ? `⬆️ OpenClaw update in progress: ${run.phase}.`
         : run.status !== "skipped"
@@ -134,29 +155,56 @@ export function renderUpdateRunSummary(
         : UPDATE_RUN_DETAILS;
   const selected = updateFailureReportSteps(run.steps);
   const failedStep = lastFailedReportStep(selected);
-  const diagnostics = new Set<string>();
+  const values: string[] = run.reason?.includes(" ") ? [run.reason] : [];
   for (const step of selected) {
     if (step.step === "plugins") {
       continue;
     }
     const observed = updateStepDiagnostics(step);
-    for (const value of [
-      step.detail,
-      observed.reasonDetails,
-      ...observed.tails,
-      ...(step.failureFacts?.map(formatUpdateFailureFact) ?? []),
-    ]) {
-      const text = value?.replace(/\s+/gu, " ").trim();
-      if (text) {
-        diagnostics.add(text);
+    const raw = [step.detail, observed.reasonDetails, ...observed.tails].map((value) =>
+      (value ?? "")
+        .split(/\r?\n/u)
+        .map((line) => line.replace(/^npm (?:error|ERR!) ?/u, ""))
+        .filter((line) => !NOISE_LINE.test(line))
+        .map((line) => line.replace(ERROR_LINE, ""))
+        .join(" "),
+    );
+    values.push(...raw, ...(step.failureFacts ?? []).map(formatUpdateFailureCause));
+  }
+  const diagnostics = new Set<string>();
+  for (const value of [...values, run.verification?.rollbackOutcome?.reason ?? ""]) {
+    const text = value.replace(/\s+/gu, " ").trim();
+    if (text && ![...diagnostics].some((seen) => seen.includes(text))) {
+      for (const seen of diagnostics) {
+        if (text.includes(seen)) {
+          diagnostics.delete(seen);
+        }
       }
+      diagnostics.add(text);
     }
   }
-  const rollbackReason = run.verification?.rollbackOutcome?.reason?.replace(/\s+/gu, " ").trim();
-  if (rollbackReason) {
-    diagnostics.add(rollbackReason);
-  }
   const detail = [...diagnostics].join(" ");
+  const migrations =
+    run.status === "succeeded" || (run.status === "skipped" && run.reason === "already-current")
+      ? [
+          ...new Set(
+            run.steps?.flatMap((step) =>
+              step.status === "completed" &&
+              step.configChange?.kind === "migration" &&
+              step.configChange.message !==
+                "Saved a config migration stage; remaining repairs are still pending."
+                ? [step.configChange.message]
+                : [],
+            ),
+          ),
+        ]
+      : [];
+  const settingsChanges = migrations.length
+    ? [
+        "Settings changed:",
+        ...migrations.map((message) => `- ${message.replace(/\s+/gu, " ").trim()}`),
+      ]
+    : [];
   if (failedStep && (run.status === "succeeded" || run.status === "skipped")) {
     const pluginRetry =
       failedStep.step === "plugins"
@@ -164,7 +212,8 @@ export function renderUpdateRunSummary(
         : undefined;
     return [
       success ? `⚠️ ${success}.` : headline,
-      `Failed step: ${failedStep.step}.${detail ? ` ${detail}` : ""}`,
+      `${failedStep.step === "plugins" ? "Plugin maintenance" : "Some update work"} didn't finish.${detail ? ` ${detail}` : ""}`,
+      ...settingsChanges,
       run.origin?.nextAction
         ? `Next: ${run.origin.nextAction}`
         : pluginRetry && !options.manualCommand
@@ -174,9 +223,7 @@ export function renderUpdateRunSummary(
   }
   if ((run.status === "failed" || run.status === "rolled-back") && run.steps) {
     const { phase, keptServing, serving } = updateRunFailureObservation(run);
-    const reason = run.reason ?? (repairRun ? "repair-failed" : "update-failed");
     const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
-    const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,
       ...(serving && serving === run.before?.version
@@ -188,7 +235,7 @@ export function renderUpdateRunSummary(
         : []),
       sharedGatewayBlocker
         ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
-        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
+        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}${detail ? `. ${detail}` : run.reason ? ` (${run.reason}).` : "."}`,
       sharedGatewayBlocker && !options.manualCommand
         ? UPDATE_RUN_DETAILS
         : run.origin?.nextAction && !options.manualCommand
@@ -203,6 +250,7 @@ export function renderUpdateRunSummary(
   return [
     headline,
     ...(repairRun && repaired ? [`Repaired update: ${repaired}`] : []),
+    ...settingsChanges,
     nextStep,
   ].join("\n");
 }

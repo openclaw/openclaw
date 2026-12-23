@@ -19,6 +19,7 @@ export type UsageCostTranscriptFile = {
   eventCount?: number;
   maxSeq?: number;
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   cold?: boolean;
 };
 
@@ -102,6 +103,7 @@ export type SessionUtcQuarterHourMessageCounts = SessionMessageCounts & {
 export type SessionUtcQuarterHourTokenUsage = {
   date: string;
   quarterIndex: number;
+  cacheUnmeasuredInput?: number;
   input: number;
   output: number;
   cacheRead: number;

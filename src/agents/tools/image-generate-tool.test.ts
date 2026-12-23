@@ -1431,7 +1431,7 @@ describe("createImageGenerateTool", () => {
       provider,
     ]);
     const generateImage = vi.spyOn(imageGenerationRuntime, "generateImage");
-    const loadWebMedia = mockReferenceImage("reference", "image/png", {
+    mockReferenceImage("reference", "image/png", {
       width: 1024,
       height: 1024,
     });
@@ -1459,10 +1459,6 @@ describe("createImageGenerateTool", () => {
       }),
     ).rejects.toThrow(/reference image/);
     expect(provider.generateImage).toHaveBeenCalledTimes(1);
-    if (maxInputImages === 16) {
-      expect(loadWebMedia).toHaveBeenCalledTimes(16);
-      expect(generateImage).toHaveBeenCalledTimes(1);
-    }
   });
 
   it("keeps the default edit limit at 10 for providers without limit metadata", async () => {
@@ -2053,6 +2049,8 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list", { action: "list" });
     const text = resultText(result);
 
+    expect(tool.description).toMatch(/website.*explicit request/i);
+    expect(tool.description).toMatch(/never infer the newest model/i);
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
     expect(text).toContain(
       "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",

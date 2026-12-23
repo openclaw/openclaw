@@ -101,21 +101,20 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
-  if (
-    !schedulingInputsChanged &&
-    job.state.runningAtMs === undefined &&
+  const retryEdited =
     job.state.restartRetryConsumed &&
     resolveCronJobConfigRevision(job) !==
       resolveCronJobConfigRevision({
         ...nextJob,
+        enabled: job.enabled,
         name: job.name,
         displayName: job.displayName,
         description: job.description,
         ...(resolveForcePreservedOneShotAtMs(job) !== undefined
           ? { activeHours: job.activeHours, idleOnly: job.idleOnly }
           : {}),
-      })
-  ) {
+      });
+  if (retryEdited && !schedulingInputsChanged && job.state.runningAtMs === undefined) {
     delete nextJob.state.restartRetryConsumed;
     delete nextJob.state.startupCatchupAtMs;
     delete nextJob.state.admissionDeferred;
@@ -124,17 +123,19 @@ export function finalizeUpdatedJob(params: {
       nextJob.enabled = false;
     }
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now, { preserveEveryAnchor: true });
+  } else if (retryEdited) {
+    nextJob.state.restartRetryConsumed = true;
   }
 
   const deferred = nextJob.state.admissionDeferred;
   const activeHoursChanged = !isDeepStrictEqual(job.activeHours, nextJob.activeHours);
-  const activeHoursEligibilityChanged = activeHoursChanged || job.enabled !== nextJob.enabled;
+  const oneShotEligibilityChanged =
+    nextJob.schedule.kind === "at" && (activeHoursChanged || job.enabled !== nextJob.enabled);
   if (
     (deferred || activeHoursChanged) &&
-    nextJob.schedule.kind === "at" &&
-    (activeHoursEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
+    (oneShotEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
   ) {
-    if (activeHoursEligibilityChanged) {
+    if (oneShotEligibilityChanged) {
       const sinceMs =
         deferred?.activeHoursEligibleAtMs ??
         job.state.nextRunAtMs ??

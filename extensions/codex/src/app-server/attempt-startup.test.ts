@@ -144,12 +144,17 @@ async function bindToRetiredLeasedOwner() {
     .mockResolvedValueOnce(owner.client)
     .mockResolvedValueOnce(healthy.client)
     .mockRejectedValue(new Error("unexpected replacement app-server"));
+  const onAgentEvent = vi.fn();
   const startOn = (harness: ClientHarness, signal?: AbortSignal, startupTimeoutMs = 5_000) =>
     startThreadWithHarness(startupTimeoutMs, signal, {
       paths,
       harness,
       skipStartSpy: true,
-      buildAttemptParams: () => ({ ...createAttemptParams(paths), disableTools: false }),
+      buildAttemptParams: () => ({
+        ...createAttemptParams(paths),
+        disableTools: false,
+        onAgentEvent,
+      }),
     }).run;
   const bound = await startOn(owner);
   expect(
@@ -177,6 +182,7 @@ async function bindToRetiredLeasedOwner() {
     start,
     startOn,
     ownerExitCodesAtResume,
+    onAgentEvent,
     exitWaitStarted: exitWaitStarted.promise,
     releaseOwnerPeer: () => releaseOwnerPeer?.(),
   };
@@ -353,29 +359,56 @@ describe("startCodexAttemptThread", () => {
     continued.releaseSharedClientLease();
   });
 
-  it("keeps the healthy startup client when a stop ends its wait for a retired owner's exit", async () => {
-    const fixture = await bindToRetiredLeasedOwner();
-    const stop = new AbortController();
-    const stopped = readError(fixture.startOn(fixture.healthy, stop.signal));
-    await fixture.exitWaitStarted;
-    stop.abort();
-
-    expect(isCodexAppServerStartupError(await stopped, "aborted")).toBe(true);
-    expect(fixture.owner.process.exitCode).toBeNull();
-    expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
-    expect(fixture.healthy.stdinDestroyed).toBe(false);
-
-    const successor = fixture.startOn(fixture.healthy);
-    fixture.releaseOwnerPeer();
-    const resumed = await successor;
-    expect(resumed.client).toBe(fixture.healthy.client);
-    expect(resumed.thread.threadId).toBe("bound-thread");
-    expect(fixture.ownerExitCodesAtResume).toEqual([0]);
-    expect(fixture.start).toHaveBeenCalledTimes(2);
-    expect(fixture.healthy.stdinDestroyed).toBe(false);
-    resumed.turnRoute.release();
-    resumed.releaseSharedClientLease();
-  });
+  it.each([
+    { budget: 5_000, reason: "aborted" },
+    { budget: 1_000, reason: "timed_out" },
+    { budget: 60_000, reason: "timed_out" },
+  ] as const)(
+    "reuses the healthy client after a retired-owner wait ($reason, $budget ms startup budget)",
+    async ({ budget, reason }) => {
+      const fixture = await bindToRetiredLeasedOwner();
+      const stop = new AbortController();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const outcome = readError(fixture.startOn(fixture.healthy, stop.signal, budget));
+      try {
+        await fixture.exitWaitStarted;
+        expect(fixture.onAgentEvent.mock.calls).toEqual([
+          [{ stream: "run_status", data: { phase: "waiting_for_state" } }],
+        ]);
+        if (reason === "aborted") {
+          stop.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(Math.min(budget, 10_000));
+        }
+        const error = await outcome;
+        expect(isCodexAppServerStartupError(error, reason)).toBe(true);
+        if (reason === "timed_out") {
+          expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+          expect(error).toMatchObject({
+            userMessage:
+              "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
+            summaryAsTitle: true,
+          });
+        } else {
+          expect(error).not.toBeInstanceOf(AgentHarnessPreflightError);
+        }
+        expect(fixture.owner.process.exitCode).toBeNull();
+        expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
+        expect(fixture.healthy.stdinDestroyed).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        fixture.releaseOwnerPeer();
+      }
+      const resumed = await fixture.startOn(fixture.healthy);
+      expect(resumed.client).toBe(fixture.healthy.client);
+      expect(resumed.thread.threadId).toBe("bound-thread");
+      expect(fixture.ownerExitCodesAtResume).toEqual([0]);
+      expect(fixture.start).toHaveBeenCalledTimes(2);
+      expect(fixture.healthy.stdinDestroyed).toBe(false);
+      resumed.turnRoute.release();
+      resumed.releaseSharedClientLease();
+    },
+  );
 
   it("resumes after seven-second thread closure while the retired owner's peer stays alive", async () => {
     const fixture = await bindToRetiredLeasedOwner();
@@ -393,6 +426,10 @@ describe("startCodexAttemptThread", () => {
       expect(error).toBeUndefined();
       expect(resumed?.thread.threadId).toBe("bound-thread");
       expect(fixture.ownerExitCodesAtResume).toEqual([null]);
+      expect(fixture.onAgentEvent.mock.calls).toEqual([
+        [{ stream: "run_status", data: { phase: "waiting_for_state" } }],
+        [{ stream: "run_status", data: { phase: "preparing_context" } }],
+      ]);
       expect(fixture.healthy.stdinDestroyed).toBe(false);
       resumed?.turnRoute.release();
       resumed?.releaseSharedClientLease();
@@ -400,28 +437,6 @@ describe("startCodexAttemptThread", () => {
       fixture.releaseOwnerPeer();
     }
   });
-
-  it.each([
-    { budget: 1_000, retiresClient: true },
-    { budget: 60_000, retiresClient: false },
-  ])(
-    "bounds retired-owner handoff with a $budget ms startup budget",
-    async ({ budget, retiresClient }) => {
-      const fixture = await bindToRetiredLeasedOwner();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const timedOut = readError(fixture.startOn(fixture.healthy, undefined, budget));
-      try {
-        await fixture.exitWaitStarted;
-        await vi.advanceTimersByTimeAsync(Math.min(budget, 10_000));
-        expect(fixture.owner.process.exitCode).toBeNull();
-        expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
-      } finally {
-        fixture.releaseOwnerPeer();
-      }
-      expect(isCodexAppServerStartupError(await timedOut, "timed_out")).toBe(true);
-      expect(fixture.healthy.stdinDestroyed).toBe(retiresClient);
-    },
-  );
 
   it.each([
     {

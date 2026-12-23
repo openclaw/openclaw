@@ -55,11 +55,7 @@ export async function handleEmbeddedPromptFailure(input: {
   >;
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "attemptAuthProfileStore"
-    | "maybeRefreshRuntimeAuthForAuthError"
-    | "attemptedThinking"
+    "provider" | "modelId" | "attemptAuthProfileStore" | "maybeRefreshRuntimeAuthForAuthError"
   >;
   normalizedAttempt: Pick<
     NormalizedEmbeddedRunAttempt,
@@ -71,9 +67,14 @@ export async function handleEmbeddedPromptFailure(input: {
   >;
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
-    "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport"
+    "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport" | "attemptedThinking"
   > &
-    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking">>;
+    Partial<
+      Pick<
+        ReturnType<PreparedRuntime["snapshot"]>,
+        "thinking" | "canRetryThinkingLevel" | "retryOnLevel" | "effectiveModel"
+      >
+    >;
   terminal: Pick<
     ReturnType<typeof projectAgentRunAttemptTerminal>,
     "promptError" | "promptErrorSource" | "aborted" | "externalAbort" | "timedOutByRunBudget"
@@ -119,6 +120,7 @@ export async function handleEmbeddedPromptFailure(input: {
         ? {
             timeoutPhase: terminalOutcome.timeoutPhase,
             providerStarted: terminalOutcome.providerStarted,
+            retryCount: input.failover.transientRetryCount,
           }
         : undefined,
   };
@@ -144,7 +146,7 @@ export async function handleEmbeddedPromptFailure(input: {
   ) {
     return {
       action: "retry",
-      thinkLevel: runtime.thinkLevel,
+      thinkLevel: input.getThinkLevel(),
       authRetryPending: true,
       lastRetryFailoverReason: input.previousRetryFailoverReason,
     };
@@ -276,7 +278,11 @@ export async function handleEmbeddedPromptFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: errorText,
-          attempted: preparedRuntime.attemptedThinking,
+          thinkingExplicit: runInput.runParams.thinkingExplicit,
+          attempted: runtime.attemptedThinking,
+          model: runtime.effectiveModel,
+          canRetry: runtime.canRetryThinkingLevel,
+          retryOnLevel: runtime.retryOnLevel,
         });
   if (fallbackThinking) {
     log.warn(

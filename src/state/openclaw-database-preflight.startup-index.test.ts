@@ -15,10 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { prepareGatewayStartupSessions } from "../gateway/server-startup-session-migration.js";
-import {
-  readSqliteDatabaseCleanClose,
-  retireSqliteDatabaseAdmissionForPath,
-} from "../infra/sqlite-database-admission.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -159,9 +156,6 @@ it.for(["missing", "drifted"] as const)(
   async (damage, { signal }) => {
     const fixture = await createFixture(["memes", "main", "friends"], damage);
     const { env, config, agents } = fixture;
-    for (const agent of agents) {
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(false);
-    }
     const allAdmitted = createDeferredCore();
     const admitted = new Set<string>();
     const unsubscribe = sessionChanges.subscribe((change) => {

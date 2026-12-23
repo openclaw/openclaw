@@ -1,17 +1,13 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 
 it.for(["visible", "native"] as const)(
   "keeps spawn runtimes cold and honors cancellation during the shared %s import",
   async (stage, { signal }) => {
     vi.resetModules();
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     let suspend = false;
     const spawn = vi
       .fn<typeof import("../subagents/spawn/subagent-spawn.js").spawnSubagentDirect>()
@@ -26,8 +22,7 @@ it.for(["visible", "native"] as const)(
       .mockResolvedValue(undefined);
     const loadNative = vi.fn(async () => {
       if (suspend && stage === "native") {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return {
         ...(await import("../subagents/spawn/subagent-spawn.types.js")),
@@ -36,8 +31,7 @@ it.for(["visible", "native"] as const)(
     });
     const loadVisible = vi.fn(async () => {
       if (suspend && stage === "visible") {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return { maybeSpawnVisibleSession: visible };
     });
@@ -67,12 +61,9 @@ it.for(["visible", "native"] as const)(
         tool.execute("aborted", { task: "cancelled child" }, controller.signal),
         tool.execute("live", { task: "live child" }),
       ]);
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, settlement, "spawn import was not reached"),
-        signal,
-      );
+      await gate.waitForEntry(settlement, "spawn import was not reached", signal);
       controller.abort(cancellation);
-      release.resolve();
+      gate.release();
       const [aborted, live] = await withinTest(settlement, signal);
       expect(aborted).toEqual({ status: "rejected", reason: cancellation });
       expect(live).toMatchObject({
@@ -84,7 +75,7 @@ it.for(["visible", "native"] as const)(
       expect(loadNative).toHaveBeenCalledOnce();
       expect(loadVisible).toHaveBeenCalledOnce();
     } finally {
-      release.resolve();
+      gate.release();
       await settlement;
       clearConfig?.();
       vi.doUnmock("../subagents/spawn/subagent-spawn.js");

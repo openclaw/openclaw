@@ -7,7 +7,7 @@ read_when:
 title: "Configuration — chat commands"
 ---
 
-The `commands.*` block: which chat command surfaces are registered, and who may use them.
+`commands.*` controls which chat commands are available and who can use them. For the commands themselves, see [Slash commands](/tools/slash-commands).
 
 ## Commands (chat command handling)
 
@@ -33,34 +33,57 @@ The `commands.*` block: which chat command surfaces are registered, and who may 
 }
 ```
 
-<Accordion title="Command details">
+<a id="command-details" />
 
-- This block configures command surfaces. For the current built-in + bundled command catalog, see [Slash Commands](/tools/slash-commands).
-- This page is a **config-key reference**, not the full command catalog. Channel/plugin-owned commands such as QQ Bot `/bot-ping` `/bot-help` `/bot-logs`, LINE `/card`, device-pair `/pair`, memory `/dreaming`, and Talk `/voice` are documented in their channel/plugin pages plus [Slash Commands](/tools/slash-commands).
-- Text commands must be **standalone** messages with leading `/`.
-- `native: "auto"` turns on native commands for Discord/Telegram, leaves Slack off.
-- `nativeSkills: "auto"` turns on native skill commands for Discord/Telegram, leaves Slack off.
-- Override per channel: `channels.discord.commands.native` (bool or `"auto"`). For Discord, `false` skips native command registration and cleanup during startup.
-- Override native skill registration per channel with `channels.<provider>.commands.nativeSkills`.
-- `channels.telegram.customCommands` adds extra Telegram bot menu entries.
-- `bash: true` enables `! <cmd>` for host shell. Requires `tools.elevated.enabled` and sender in `tools.elevated.allowFrom.<channel>`.
-- `config: true` enables `/config` (reads/writes `openclaw.json`). For gateway `chat.send` clients, persistent `/config set|unset` writes also require `operator.admin`; read-only `/config show` stays available to normal write-scoped operator clients.
-- `mcp: true` enables `/mcp` for OpenClaw-managed MCP server config under `mcp.servers`.
-- `plugins: true` enables `/plugins` for plugin discovery, install, and enable/disable controls.
-- `channels.<provider>.configWrites` gates config mutations per channel (default: true).
-- For multi-account channels, `channels.<provider>.accounts.<id>.configWrites` also gates writes that target that account (for example `/allowlist --config --account <id>` or `/config set channels.<provider>.accounts.<id>...`).
-- `restart: false` disables `/restart` and external `SIGUSR2` restart requests. Default: `true`.
-- `ownerAllowFrom` is the explicit owner allowlist for owner-only commands and owner-gated channel actions. It is separate from `allowFrom`. Feishu operator permissions require the sender's Open ID (`ou_...`); alternate user IDs keep ordinary allowlist matching.
-- A sender in `ownerAllowFrom` on a channel whose transport proves who sent the message is the Gateway owner. Its turns get the same permissions as the owner's Control UI turns, including operator tools and pull request actions. These channels prove the sender: Discord, Feishu, Telegram, Slack (Socket Mode and HTTP Events; not relay mode), Signal, WhatsApp, Matrix, Microsoft Teams, Google Chat, Mattermost, X, LINE, Nextcloud Talk, Zalo, Zalo Personal, Synology Chat, Nostr, Buzz, Twitch and ClickClack. On other channels (for example iMessage, whose path also carries SMS, IRC or SMS), the listed sender keeps owner-only commands and tools but gets no operator permissions; for operator work, use the Control UI, Discord or Telegram. A listed sender stays the owner when its channel identity is also linked to a user profile. A linked identity that is not listed gets its profile's Control UI permissions.
-- FaceTime callers use `facetime:<handle>` entries (a lowercase email address, or a phone number with only `+` and digits). A listed caller gets owner tools in its voice consults; a caller only in the FaceTime plugin's `allowedCallers` can call but is not the owner. See [FaceTime](/plugins/facetime).
-- `allowFrom` is per-provider. When set, it is the **only** authorization source for commands and directives. Exception: Gateway clients admitted with `operator.admin` pass it, because they can edit `allowFrom` themselves.
-- When `allowFrom` is unset, command authorization follows channel allowlists and pairing state. Access-group entries in channel allowlists are resolved automatically.
-- Command docs map:
-  - built-in + bundled catalog: [Slash Commands](/tools/slash-commands)
-  - channel-specific command surfaces: [Channels](/channels)
-  - QQ Bot commands: [QQ Bot](/channels/qqbot)
-  - pairing commands: [Pairing](/channels/pairing)
-  - LINE card command: [LINE](/channels/line)
-  - memory dreaming: [Dreaming](/concepts/dreaming)
+| Key              | Default  | Description                                                                                                                                 |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native`         | `"auto"` | Register native commands. `"auto"` turns them on for Discord and Telegram, off for Slack.                                                   |
+| `nativeSkills`   | `"auto"` | Same, for skill commands.                                                                                                                   |
+| `text`           | `true`   | Parse `/commands` in messages. The message must start with `/` and contain only the command.                                                |
+| `bash`           | `false`  | Allow `! <cmd>` to run a host shell command. Also requires `tools.elevated.enabled` and the sender in `tools.elevated.allowFrom.<channel>`. |
+| `config`         | `false`  | Allow `/config` to read and write `openclaw.json`.                                                                                          |
+| `mcp`            | `false`  | Allow `/mcp` to manage `mcp.servers`.                                                                                                       |
+| `plugins`        | `false`  | Allow `/plugins` to find, install, enable, and disable plugins.                                                                             |
+| `debug`          | `false`  | Allow `/debug`.                                                                                                                             |
+| `restart`        | `true`   | Allow `/restart` and external `SIGUSR2` restart requests.                                                                                   |
+| `ownerAllowFrom` | unset    | Senders who are the Gateway owner.                                                                                                          |
+| `allowFrom`      | unset    | Senders allowed to use commands, by channel.                                                                                                |
 
-</Accordion>
+Per-channel settings:
+
+| Key                                             | Description                                              |
+| ----------------------------------------------- | -------------------------------------------------------- |
+| `channels.<channel>.commands.native`            | Override `native` (`true`, `false`, or `"auto"`).        |
+| `channels.<channel>.commands.nativeSkills`      | Override `nativeSkills`.                                 |
+| `channels.<channel>.configWrites`               | Allow config changes from this channel. Default: `true`. |
+| `channels.<channel>.accounts.<id>.configWrites` | Allow config changes that target this account.           |
+| `channels.telegram.customCommands`              | Extra entries in the Telegram bot menu.                  |
+
+Gateway clients need `operator.admin` for `/config set` and `/config unset`.
+`/config show` works with write access.
+
+### Who can run commands
+
+When `allowFrom` is set, only those senders can use commands and directives.
+Gateway clients with `operator.admin` can always use them. When it is unset, the
+channel allowlists and pairing decide.
+
+### Owners
+
+`ownerAllowFrom` is separate from `allowFrom`. It lists who can run owner-only
+commands and channel actions.
+
+On channels that prove who sent a message, a listed sender also gets the owner's
+Control UI permissions, including operator tools and pull request actions. These
+are Buzz, ClickClack, Discord, Feishu, Google Chat, LINE, Matrix, Mattermost,
+Microsoft Teams, Nextcloud Talk, Nostr, Signal, Slack (not relay mode), Synology
+Chat, Telegram, Twitch, WhatsApp, X, Zalo, and Zalo Personal.
+
+On other channels, such as iMessage, IRC, and SMS, a listed sender gets owner-only
+commands and tools but no operator permissions.
+
+A sender who is linked to a user profile but not listed gets that profile's
+permissions.
+
+- For Feishu, list the sender's Open ID (`ou_...`).
+- For FaceTime, use `facetime:<handle>`, with a lowercase email address or a phone number of only `+` and digits. A caller listed only in the plugin's `allowedCallers` can call but is not the owner. See [FaceTime](/plugins/facetime).

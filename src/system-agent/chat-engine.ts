@@ -4,6 +4,7 @@ import type {
   WizardAnswer,
 } from "../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   cleanupSystemAgentSession,
@@ -13,6 +14,7 @@ import {
   type SystemAgentTurnRunner,
 } from "./agent-turn.js";
 import type { SystemAgentAssistantTurn } from "./assistant.js";
+import { reviewChannelBotSetting } from "./channel-bot-setting.js";
 import { SystemAgentChatHistory } from "./chat-history.js";
 import {
   ChatWizardHost,
@@ -80,11 +82,14 @@ export { SystemAgentWizardAnswerError } from "./chat-wizard-host.js";
 
 export type SystemAgentChatTurnOptions = {
   uiContext?: SystemAgentChatParams["context"];
+  askWorker?: (message: string) => Promise<string>;
+  assertCurrent?: () => void;
 };
 
 export type SystemAgentChatEngineOptions = {
   readonly verifiedInference?: SystemAgentVerifiedInferenceBinding;
   prepareInference?: () => Promise<SystemAgentVerifiedInferenceBinding>;
+  disposeWorkerSession?: () => Promise<void>;
   yes?: boolean;
   deps?: SystemAgentCommandDeps;
   runAgentTurn?: SystemAgentTurnRunner;
@@ -117,7 +122,7 @@ export class SystemAgentChatEngine {
 
   constructor(private readonly options: SystemAgentChatEngineOptions) {
     const binding = options?.verifiedInference;
-    if (!binding && !options?.prepareInference) {
+    if (!binding && !options?.prepareInference && !options?.disposeWorkerSession) {
       throw new SystemAgentInferenceUnavailableError("conversation");
     }
     if (binding) {
@@ -210,9 +215,13 @@ export class SystemAgentChatEngine {
   }
 
   async dispose(): Promise<void> {
-    this.wizard.dispose();
-    if (this.inference) {
-      await cleanupSystemAgentSession(this.inference.session);
+    try {
+      this.wizard.dispose();
+      if (this.inference) {
+        await cleanupSystemAgentSession(this.inference.session);
+      }
+    } finally {
+      await this.options.disposeWorkerSession?.();
     }
   }
 
@@ -237,7 +246,7 @@ export class SystemAgentChatEngine {
         !this.wizard.active &&
         this.options.operatorApprovalOnly &&
         this.getPendingOperatorProposal();
-      if (!exactConfig && !delegatedApprovalPending) {
+      if (!exactConfig && !delegatedApprovalPending && !options?.askWorker) {
         await this.requireVerifiedInference();
       }
       const sensitiveTurn = this.wizard.sensitiveInputPending;
@@ -427,7 +436,7 @@ export class SystemAgentChatEngine {
         : await this.runOperation(configCommand, true);
     }
     const typed = parseSystemAgentOperation(text);
-    if (isSystemAgentNavigationOperation(typed)) {
+    if (!options?.askWorker && isSystemAgentNavigationOperation(typed)) {
       return await this.runOperation(typed);
     }
 
@@ -437,7 +446,7 @@ export class SystemAgentChatEngine {
         if (!this.pendingExactConfig) {
           await this.requireVerifiedInference();
         }
-        return await this.applyPendingProposal(this.pending);
+        return await this.applyPendingProposal(this.pending, options?.assertCurrent);
       }
     }
     if (intent === "decline") {
@@ -449,6 +458,10 @@ export class SystemAgentChatEngine {
           action: "none",
         };
       }
+    }
+    if (options?.askWorker) {
+      const question = formatSystemAgentTurnInput(text, null, undefined, options.uiContext);
+      return { text: await options.askWorker(question), action: "none" };
     }
     return await this.resolveAssistantTurn(
       text,
@@ -463,11 +476,18 @@ export class SystemAgentChatEngine {
     return hasProposal ? classifySystemAgentApprovalText(text) : "other";
   }
 
-  private async applyPendingProposal(pending: SystemAgentOperation): Promise<SystemAgentChatReply> {
+  private async applyPendingProposal(
+    pending: SystemAgentOperation,
+    assertCurrent?: PersistentApplyGuard,
+  ): Promise<SystemAgentChatReply> {
     const exactConfig = this.pendingExactConfig;
     this.clearPendingProposals();
     this.proposalResolution = "approved";
-    return await this.applyApprovedPersistentOperation(pending, undefined, exactConfig);
+    return await this.applyApprovedPersistentOperation(
+      pending,
+      pending.kind === "channel-bot-setting" ? assertCurrent : undefined,
+      exactConfig,
+    );
   }
 
   private async applyApprovedPersistentOperation(
@@ -546,6 +566,15 @@ export class SystemAgentChatEngine {
       this.pendingDescription = undefined;
     }
     await this.requireVerifiedInference();
+    const proposed = this.inferenceRuntime.session.proposalRef.operation;
+    if (!loopReply.directive && proposed?.kind === "channel-bot-setting") {
+      this.clearPendingProposals();
+      try {
+        this.pending = await reviewChannelBotSetting(proposed, this.options.deps);
+      } catch (error) {
+        return { text: `No change was made. ${formatErrorMessage(error)}`, action: "none" };
+      }
+    }
     const reply = await applyTurnDirective({
       loopReply,
       runOperation: (operation) => this.runOperation(operation),

@@ -732,6 +732,61 @@ it.each([false, true])(
   },
 );
 
+it("answers an inbound callback without the original requester's limits", async () => {
+  const callback = callRecord({
+    direction: "inbound",
+    sessionKey: "agent:main:voice:15550002222",
+    metadata: {
+      callbackOfCallId: "call-placed",
+      requesterSessionKey: "agent:main:telegram:group:-1",
+    },
+  });
+  const { server } = fixture(
+    {},
+    provider,
+    [callback],
+    {
+      getCall: () => callback,
+      speak: vi.fn(async () => ({ success: true })),
+    },
+    true,
+  );
+  mocks.generate.mockReset().mockResolvedValueOnce({ text: "ok", deliveredEarly: false });
+  await internals(server).handleInboundResponse(callback.callId, "leave a message");
+  expect(mocks.generate.mock.calls[0]?.[0]).toMatchObject({
+    sessionKey: callback.sessionKey,
+    toolPolicyCeilingSessionKey: undefined,
+  });
+});
+
+it.each([
+  ["a call placed from a callee turn", "agent:main:telegram:group:-1"],
+  ["a call stored before the origin was recorded", undefined],
+])("answers %s under its originating conversation", async (_name, originRequesterSessionKey) => {
+  const placed = callRecord({
+    sessionKey: "agent:main:voice:15550002222",
+    metadata: {
+      requesterSessionKey: originRequesterSessionKey
+        ? "agent:main:voice:15550001111"
+        : "agent:main:telegram:group:-1",
+      ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
+    },
+  });
+  const { server } = fixture(
+    {},
+    provider,
+    [placed],
+    { getCall: () => placed, speak: vi.fn(async () => ({ success: true })) },
+    true,
+  );
+  mocks.generate.mockReset().mockResolvedValueOnce({ text: "ok", deliveredEarly: false });
+  await internals(server).handleInboundResponse(placed.callId, "run this for me");
+  expect(mocks.generate.mock.calls[0]?.[0]).toMatchObject({
+    sessionKey: placed.sessionKey,
+    toolPolicyCeilingSessionKey: "agent:main:telegram:group:-1",
+  });
+});
+
 it("coalesces starts, reuses its listening URL, and restarts after stop", async () => {
   const { server } = fixture();
   const checkUrl = (url: string) => {

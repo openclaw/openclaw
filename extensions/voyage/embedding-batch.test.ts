@@ -9,7 +9,6 @@ import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { createStreamingResponse } from "../test-support/streaming-error-response.js";
 import { runVoyageEmbeddingBatches } from "./embedding-batch.js";
 import { voyageMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
-
 type VoyageBatchOptions = Parameters<typeof runVoyageEmbeddingBatches>[0];
 const batchResponses = {
   files: { id: "input-0" },
@@ -182,6 +181,7 @@ it("keeps query, indexing, batch and cache dimensions in sync", async () => {
   const defaults = (await create()).runtime?.cacheKeyData;
   expect(defaults).not.toHaveProperty("outputDimensionality");
   expect(runtime.cacheKeyData).toEqual({ ...defaults, outputDimensionality: 256 });
+  expect(voyageMemoryEmbeddingProviderAdapter.resolveIndexModel?.("voyage/x")).toBe("x");
   expect((await create(512)).runtime?.cacheKeyData).toEqual({
     ...defaults,
     outputDimensionality: 512,

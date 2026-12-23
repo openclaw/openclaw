@@ -82,11 +82,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   providerOutcomes?: readonly ProviderCatalogOutcome[];
   preparedRuntime: Pick<
     PreparedRuntime,
-    | "provider"
-    | "modelId"
-    | "attemptedThinking"
-    | "attemptAuthProfileStore"
-    | "maybeRefreshRuntimeAuthForAuthError"
+    "provider" | "modelId" | "attemptAuthProfileStore" | "maybeRefreshRuntimeAuthForAuthError"
   > & { model: Pick<PreparedRuntime["model"], "id"> };
   normalizedAttempt: Pick<
     NormalizedEmbeddedRunAttempt,
@@ -98,9 +94,14 @@ export async function handleEmbeddedAssistantFailure(input: {
   >;
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
-    "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport"
+    "thinkLevel" | "lastProfileId" | "pluginHarnessOwnsTransport" | "attemptedThinking"
   > &
-    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking">>;
+    Partial<
+      Pick<
+        ReturnType<PreparedRuntime["snapshot"]>,
+        "thinking" | "canRetryThinkingLevel" | "retryOnLevel" | "effectiveModel"
+      >
+    >;
   providerOwner: PreparedProviderFailoverOwner | undefined;
   getThinkLevel: () => ThinkLevel | undefined;
   runtimeAuthRetry: boolean;
@@ -156,7 +157,12 @@ export async function handleEmbeddedAssistantFailure(input: {
       ? undefined
       : pickFallbackThinkingLevel({
           message: failedAssistant?.errorMessage,
-          attempted: preparedRuntime.attemptedThinking,
+          responseApi: failedAssistant?.api,
+          thinkingExplicit: runInput.runParams.thinkingExplicit,
+          attempted: runtime.attemptedThinking,
+          model: runtime.effectiveModel,
+          canRetry: runtime.canRetryThinkingLevel,
+          retryOnLevel: runtime.retryOnLevel,
         });
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);
@@ -250,6 +256,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       assistant: failedAssistant,
     });
   if (
+    runInput.runParams.retryTransientErrors !== false &&
     replaySafeSilentErrorFailure &&
     unclassifiedError &&
     input.emptyErrorRetries < MAX_EMPTY_ERROR_RETRIES
@@ -310,6 +317,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   ) {
     return buildOutcome(input, {
       action: "retry",
+      thinkLevel: input.getThinkLevel(),
       authRetryPending: true,
       assistantProfileFailureReason,
     });
@@ -342,6 +350,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       fallbackConfigured: runInput.fallbackConfigured,
       failoverFailure,
       failoverReason: assistantFailoverReason,
+      failoverCode: failedAssistant?.errorCode,
       errorMessage: failedAssistant?.errorMessage,
       harnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
       listedModelRejected: listedModelRejection,
@@ -587,6 +596,7 @@ export async function handleEmbeddedAssistantFailure(input: {
           ? {
               timeoutPhase: terminalOutcome.timeoutPhase,
               providerStarted: terminalOutcome.providerStarted,
+              retryCount: input.failover.transientRetryCount,
             }
           : undefined,
       suspend:

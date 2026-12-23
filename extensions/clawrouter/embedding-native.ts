@@ -386,7 +386,9 @@ function prepareNativeEmbeddingRequests(
         usage: (payload) =>
           directCohere
             ? usage(asOptionalRecord(asOptionalRecord(payload.meta)?.billed_units)?.input_tokens)
-            : spec.family === "titan-v1" || spec.family === "titan-v2"
+            : spec.family === "titan-v1" ||
+                spec.family === "titan-v2" ||
+                spec.family === "titan-image"
               ? usage(payload.inputTextTokenCount)
               : undefined,
       });

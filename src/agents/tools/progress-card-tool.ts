@@ -22,9 +22,13 @@ const ProgressCardToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const INVISIBLE_PROGRESS_CARD_NOTE =
+  "Progress cards are not visible in this chat surface; send a visible reply if the user needs an update.";
+
 type ProgressCardToolOptions = {
   agentSessionKey?: string;
   agentId?: string;
+  visibleInChat?: boolean;
   onPlanSaved?: (unfinished: boolean) => void;
 };
 
@@ -69,15 +73,19 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
       const total = result.card?.steps?.length ?? 0;
       recordProgressCardWrite(result.card !== null);
       options.onPlanSaved?.(completed < total);
+      const visibleInChat = options.visibleInChat !== false;
       const payload = {
         revision: result.card?.revision ?? null,
         steps: total > 0 ? { completed, total } : null,
+        ...(result.card && !visibleInChat ? { visibleInChat: false as const } : {}),
       };
       if (result.card && !total) {
         return textResult(
           JSON.stringify({
             ...payload,
-            next: "No checklist saved. If authorized steps can still advance, include them in plan with the status and continue. Leave paused or blocked work in markdown only.",
+            next: `${
+              !visibleInChat ? `${INVISIBLE_PROGRESS_CARD_NOTE} ` : ""
+            }No checklist saved. If authorized steps can still advance, include them in plan with the status and continue. Leave paused or blocked work in markdown only.`,
           }),
           payload,
         );
@@ -90,7 +98,9 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
             type: "text",
             text: !result.card
               ? "Progress card cleared"
-              : `Progress card updated (rev ${result.card.revision}, ${completed}/${total} done)`,
+              : !visibleInChat
+                ? `Progress card saved internally (rev ${result.card.revision}, ${completed}/${total} done). ${INVISIBLE_PROGRESS_CARD_NOTE}`
+                : `Progress card updated (rev ${result.card.revision}, ${completed}/${total} done)`,
           },
           ...json.content,
         ],

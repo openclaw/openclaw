@@ -35,7 +35,7 @@ import {
 import {
   applyOllamaSetupLimits,
   buildOllamaModelsConfig,
-  createOllamaSetupModelLookup,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
   mergeUniqueModelNames,
@@ -143,7 +143,7 @@ function applyOllamaProviderConfig(
       ? existing
       : undefined;
   const providerMaxTokens = current?.maxTokens;
-  const configuredModel = createOllamaSetupModelLookup(current?.models ?? [], baseUrl);
+  const configuredModel = createOllamaModelLookup(current?.models ?? [], baseUrl);
   return {
     ...cfg,
     models: {
@@ -158,12 +158,20 @@ function applyOllamaProviderConfig(
           // Auth patches keep omitted fields. Clear the old default explicitly
           // when setup connects to a different server.
           ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
-          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) =>
-            applyOllamaSetupLimits(model, baseUrl, {
-              configuredMaxTokens: configuredModel(model.id)?.maxTokens,
+          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) => {
+            if (
+              OLLAMA_SUGGESTED_MODELS_LOCAL.includes(model.id) &&
+              !discoveredModelsByName?.has(model.id)
+            ) {
+              const saved = existing?.models?.find((row) => row.id === model.id);
+              model.input = saved?.input ?? model.input;
+            }
+            return applyOllamaSetupLimits(model, baseUrl, {
+              configuredModel: configuredModel(model.id),
+              providerApi: current?.api,
               providerMaxTokens,
-            }),
-          ),
+            });
+          }),
         },
       },
     },
@@ -615,13 +623,26 @@ export async function ensureOllamaModelPulled(
   if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
   }
-  if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
+  if (
+    !params.modelIdsBeforeSetup ||
+    !row ||
+    (row.api ?? provider?.api) !== "ollama" ||
+    row.baseUrl
+  ) {
     return;
   }
-  if (row && (row.api ?? provider?.api) === "ollama" && !row.baseUrl) {
-    const info = await queryOllamaModelShowInfo(baseUrl, modelName);
-    if (info.capabilities?.includes("vision")) {
-      row.input = ["text", "image"];
-    }
+  const existing = params.modelIdsBeforeSetup.includes(modelName);
+  if (
+    existing &&
+    (!OLLAMA_SUGGESTED_MODELS_LOCAL.includes(modelName) || !row.input?.includes("image"))
+  ) {
+    return;
+  }
+  const { capabilities } = await queryOllamaModelShowInfo(baseUrl, modelName);
+  const vision = capabilities?.includes("vision");
+  if (existing && vision === false) {
+    row.input = row.input.filter((input) => input !== "image");
+  } else if (!existing && vision) {
+    row.input = ["text", "image"];
   }
 }

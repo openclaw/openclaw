@@ -479,17 +479,30 @@ async function resolveAutoProviderModelEntry(
   };
 }
 
-export async function runCapability(
-  params: Omit<AutoModelSelectionParams, "providerRegistry"> & {
-    ctx: MsgContext;
-    attachments: MediaAttachmentCache;
-    media: MediaAttachment[];
-    providerRegistry: LazyProviderRegistry;
-    assertCurrent?: () => void;
-    execution?: MediaExecutionContext;
-    config?: MediaUnderstandingConfig;
-    request?: MediaRequestOverrides;
-  },
+type RunCapabilityParams = Omit<AutoModelSelectionParams, "providerRegistry"> & {
+  ctx: MsgContext;
+  attachments: MediaAttachmentCache;
+  media: MediaAttachment[];
+  providerRegistry: LazyProviderRegistry;
+  assertCurrent?: () => void;
+  execution?: MediaExecutionContext;
+  config?: MediaUnderstandingConfig;
+  request?: MediaRequestOverrides;
+};
+
+export async function runCapability(params: RunCapabilityParams): Promise<RunCapabilityResult> {
+  return runCapabilityForAttachments(params, false);
+}
+
+export async function runNativeAudioCaptions(
+  params: RunCapabilityParams,
+): Promise<RunCapabilityResult> {
+  return runCapabilityForAttachments(params, true);
+}
+
+async function runCapabilityForAttachments(
+  params: RunCapabilityParams,
+  deferOrdinaryAudio: boolean,
 ): Promise<RunCapabilityResult> {
   const { capability, cfg, ctx } = params;
   const config: MediaUnderstandingConfig = params.config ?? cfg.tools?.media?.[capability] ?? {};
@@ -499,6 +512,9 @@ export async function runCapability(
     previousDecisions: ctx.MediaUnderstandingDecisions,
     policy: config.attachments,
   });
+  if (deferOrdinaryAudio) {
+    selection.selected = selection.selected.filter(({ index }) => ctx.media?.[index]?.nativeAudio);
+  }
   const selectedAttachmentIndexes = selection.selected.map((attachment) => attachment.index);
   const attachmentProcessing: Record<number, MediaAttachmentProcessing> = Object.fromEntries(
     [...selectedAttachmentIndexes, ...selection.droppedAttachmentIndexes].map((index) => [
@@ -589,7 +605,11 @@ export async function runCapability(
   }
 
   if (selection.selected.length === 0) {
-    return await buildResult("no-attachment", [], {});
+    return await buildResult(
+      "no-attachment",
+      [],
+      createAttachmentDispositions(selection.droppedAttachmentIndexes, { kind: "not-selected" }),
+    );
   }
 
   if (resolveScopeDecision({ scope: config?.scope, ctx }) === "deny") {

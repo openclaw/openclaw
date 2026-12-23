@@ -1,14 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  admitAgentWorkspaceMemoryResource,
-  registerAgentWorkspaceAccess,
-} from "../../src/agents/workspace-access.js";
 import { runCliProcessChild } from "../../src/cli/cli-process-child.test-helpers.js";
 import { resourceWorkspaceKey } from "../../src/memory/memory-artifact-identity.js";
-import { recordMemoryArtifactWriteProvenance } from "../../src/memory/memory-artifact-provenance.js";
 import { createCorePluginStateKeyedStore } from "../../src/plugin-state/plugin-state-store.js";
 import { openOpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../src/test-utils/database-cleanup.js";
@@ -18,7 +15,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("Doctor JSON runtime failures", () => {
-  it("keeps memory provenance inspection read-only for mapped and uninitialized workspaces", async ({
+  it("reports retired quarantine without changing mapped or uninitialized history", async ({
     onTestFinished,
   }) => {
     await withOpenClawTestState(
@@ -51,66 +48,51 @@ describe("Doctor JSON runtime failures", () => {
           },
         });
         openOpenClawStateDatabase({ env: state.env });
-        await recordMemoryArtifactWriteProvenance({
-          workspaceDir: main,
-          resourceId: null,
-          relativePath: "MEMORY.md",
-          contentBefore: "",
-          contentBeforeExists: false,
-          contentAfter: imported,
-          originClass: "untrusted",
-          observedAt: 1,
-        });
-        const id = `doctor-mapped:${main}`;
-        const release = registerAgentWorkspaceAccess(state.path("workspaces", "remote"), {
-          memoryResource: { version: 1, id, hostRoot: main },
-          bridge: {
-            readFile: ({ filePath }) => fs.readFile(path.join(main, filePath)),
-            writeFile: async () => {},
-            stat: async () => null,
-          },
-        });
-        try {
-          await admitAgentWorkspaceMemoryResource(id);
-        } finally {
-          release();
-        }
-        const markers = () =>
-          createCorePluginStateKeyedStore<{ version: 1 }>({
+        const archive = (namespace: string) =>
+          createCorePluginStateKeyedStore<unknown>({
             ownerId: "core:memory-artifact-provenance",
-            namespace: "workspace-legacy-snapshots",
+            namespace,
             maxEntries: 50_000,
             overflowPolicy: "reject-new",
           });
-        expect(await markers().lookup(resourceWorkspaceKey(main, null))).toEqual({ version: 1 });
+        const id = `doctor-mapped:${main}`;
+        const resourceKey = resourceWorkspaceKey("", id);
+        const localKey = resourceWorkspaceKey(main, null);
+        const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+        await archive("workspace-resource-identities").register(resourceKey, {
+          version: 1,
+          id,
+          hostRoot: main,
+        });
+        await archive(`workspace-resource-${resourceKey}`).register(
+          `${resourceKey}:${sha256("MEMORY.md")}`,
+          {
+            version: 1,
+            workspaceKey: resourceKey,
+            relativePath: "MEMORY.md",
+            fileHash: sha256(imported),
+            originClass: "untrusted",
+            observedAt: 1,
+          },
+        );
+        const markers = () => archive("workspace-legacy-snapshots");
+        await markers().register(localKey, { version: 1 });
+        const before = await archive(`workspace-resource-${resourceKey}`).entries();
         expect(await markers().lookup(resourceWorkspaceKey(ops, null))).toBeUndefined();
         await closeStateDatabaseForTest();
 
         const result = await runCliProcessChild({
-          nodeArgs: [
-            path.resolve("dist/entry.js"),
-            "doctor",
-            "--lint",
-            "--only",
-            "core/doctor/memory-provenance",
-            "--json",
-          ],
+          nodeArgs: [path.resolve("dist/entry.js"), "doctor", "--non-interactive"],
           cwd: state.root,
           env: state.env,
           onTestFinished,
         });
-        const report = JSON.parse(result.stdout);
-        expect(report.checksRun, result.stderr).toBeGreaterThan(0);
-        expect(report.findings, JSON.stringify(report.findings)).toEqual([
-          expect.objectContaining({
-            checkId: "core/doctor/memory-provenance",
-            severity: "warning",
-            path: path.join(main, "MEMORY.md"),
-            message: expect.stringContaining("untrusted"),
-          }),
-        ]);
+        expect(stripVTControlCharacters(result.stdout).replace(/\s+/g, " ")).toContain(
+          "Workspace memory files are no longer automatically quarantined.",
+        );
         expect(result.signal).toBeNull();
-        expect(result.code, result.stderr).toBe(1);
+        expect(result.code, result.stderr).toBe(0);
+        expect(await archive(`workspace-resource-${resourceKey}`).entries()).toEqual(before);
         expect(await markers().lookup(resourceWorkspaceKey(ops, null))).toBeUndefined();
       },
     );

@@ -181,6 +181,7 @@ export async function prepareSessionPrincipalRunAuthority(
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
+        identity,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,

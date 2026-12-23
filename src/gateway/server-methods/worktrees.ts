@@ -51,7 +51,10 @@ import {
   resolveAuthorizedWorktreeRepository,
   resolveWriteScopedWorktreeRepository,
 } from "../worktree-authorization.js";
-import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
+import {
+  requestGatewayWorktreeMaintenance,
+  WorktreeCleanupRetryConflictError,
+} from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -385,6 +388,8 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         respond(true, { removed: false, snapshotError: error.snapshotError }, undefined);
         return;
       }
+      const { UnstagedWorkspacePathError } =
+        await import("../worker-environments/local-workspace-checkpoint.js");
       const context = readingCleanupStatus
         ? "Cleanup status could not be read."
         : "Finalization reported an error.";
@@ -394,7 +399,9 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
-          : {}),
+          : !recorded && error instanceof UnstagedWorkspacePathError
+            ? { details: { code: "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE" } }
+            : {}),
         retryable: false,
       });
       return;
@@ -526,10 +533,22 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     commitGuard?.();
-    const receipt = requestGatewayWorktreeMaintenance(context.getRuntimeConfig, {
-      jobId: params.jobId,
-      retryDeferred: params.retryDeferred,
-    });
+    let receipt;
+    try {
+      receipt = requestGatewayWorktreeMaintenance(context.getRuntimeConfig, {
+        jobId: params.jobId,
+        retryDeferred: params.retryDeferred,
+      });
+    } catch (error) {
+      if (!(error instanceof WorktreeCleanupRetryConflictError)) {
+        throw error;
+      }
+      respondError(respond, ErrorCodes.UNAVAILABLE, error.message, {
+        details: { mutationAccepted: false },
+        retryable: false,
+      });
+      return;
+    }
     respond(true, receipt, undefined);
   }),
   "worktrees.recoverFile": worktreeHandler(

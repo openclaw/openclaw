@@ -8,6 +8,7 @@ import {
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import { resolveAgentHarnessBeforePromptBuildResult } from "./prompt-compaction-hook-helpers.js";
@@ -62,13 +63,7 @@ async function observeHostTool(
       runSessionKey: KEY,
       runtimeToolAllowlist: ["file_fetch"],
       includeCoreTools: false,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: true,
-      },
+      toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
     }) ?? [];
   if (promptHook) {
     initializeGlobalHookRunner(

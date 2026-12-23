@@ -334,6 +334,45 @@ describe("sanitizeSessionHistory", () => {
     }
   });
 
+  it("quotes a scheduler notice only when the user replies to it directly", async () => {
+    const policy = makeAnthropicReplayPolicy({ dropReasoningFromHistory: false });
+    const notice = {
+      ...assistant([text("PAUSED_FLEET_JOB was paused.")]),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+    };
+    const backgroundResult = {
+      ...assistant([text("Nightly report: all green.")]),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: "openclaw",
+      model: "automation-result",
+      openclawAutomation: { kind: "cron", jobId: "job-2", runId: "run-2" },
+    };
+    const render = async (messages: AgentMessage[]) =>
+      (await sanitizeAnthropic(messages, { policy }))
+        .filter((message): message is UserMessage => message.role === "user")
+        .map((message) =>
+          typeof message.content === "string"
+            ? message.content
+            : message.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
+        )
+        .join("\n");
+
+    const direct = await render(castAgentMessages([user("watch"), notice, user("Fix it")]));
+    expect(direct.split("Scheduler notice shown to the user")).toHaveLength(2);
+    expect(direct).toContain("PAUSED_FLEET_JOB");
+
+    const interrupted = await render(
+      castAgentMessages([user("watch"), notice, backgroundResult, user("Fix it")]),
+    );
+    expect(interrupted).not.toContain("Scheduler notice shown to the user");
+    expect(interrupted).not.toContain("PAUSED_FLEET_JOB");
+    expect(interrupted).toContain("[OpenClaw background result]");
+    expect(interrupted).toContain("Nightly report: all green.");
+  });
+
   it("preserves existing usage cost while normalizing token fields", async () => {
     const cost = {
       input: 1.25,
@@ -653,7 +692,6 @@ describe("sanitizeSessionHistory", () => {
     const second = extractToolCallsFromAssistant(sanitized[4] as AssistantMessage)[0]?.id;
     expect(first).not.toBe("call1");
     expect(second).toBe("call1");
-    expect(first).not.toBe(second);
     expect(sanitized[2]).toMatchObject({ toolCallId: first });
     expect(sanitized[5]).toMatchObject({ toolCallId: "call1" });
     expect(assistantContent(validated, 4)).toEqual(signed);

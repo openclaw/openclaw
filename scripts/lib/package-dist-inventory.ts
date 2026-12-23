@@ -12,6 +12,7 @@ import {
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   collectPackageDistInventory,
 } from "../../src/infra/package-dist-inventory.ts";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./bundled-development-files.mjs";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
   BUNDLED_REPAIR_HEADER_BYTES,
@@ -122,7 +123,7 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       skipDirectory: (entry) => entry.dirent.name === "node_modules",
     });
     for (const { relativePath, dirent } of entries) {
-      if (dirent.isFile()) {
+      if (dirent.isFile() && !BUNDLED_DEVELOPMENT_FILE_PATTERN.test(relativePath)) {
         const source = path.join(packageDir, relativePath);
         const [bytes, stat] = await Promise.all([fs.readFile(source), fs.stat(source)]);
         files.push({

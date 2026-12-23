@@ -16,6 +16,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import {
@@ -384,4 +385,45 @@ describe("prompt-build hook context input provenance", () => {
       expectOneEnvelope(worker);
     },
   );
+
+  it("quotes a trailing scheduler notice for the prepared worker reply", async () => {
+    const { attempt, assembly } = await assembleWithCapturedHookCtx({});
+    const mirror = {
+      openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+    };
+    const notice: AgentMessage = {
+      ...makeAgentAssistantMessage({
+        content: [{ type: "text", text: "PAUSED_FLEET_JOB was paused." }],
+        api: "openclaw-transcript",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        timestamp: 1_000,
+      }),
+      ...mirror,
+    };
+    let replaced: AgentMessage[] | undefined;
+    await prepareEmbeddedAttemptPromptContext({
+      attempt,
+      capabilityToolNames: new Set(),
+      includeBoundaryTimestamp: false,
+      isRawModelRun: false,
+      messages: [notice],
+      preparedUserTurnMessage: { role: "user", content: "Fix it", timestamp: 2_000 },
+      prompt: assembly,
+      replaceSessionMessages: (messages) => {
+        replaced = messages;
+      },
+      sessionAgentId: "main",
+      systemPromptText: "Base system prompt",
+      toolResultPromptProjectionState: {
+        replacements: new Map(),
+        frozen: new Set(),
+        ambiguousBaseKeys: new Set(),
+        restoredCacheTtl: new Map(),
+        sourceHashByKey: new Map(),
+      },
+    });
+    expect(replaced).toMatchObject([{ role: "user", synthetic: true }]);
+    expect(JSON.stringify(replaced)).toContain("PAUSED_FLEET_JOB");
+  });
 });

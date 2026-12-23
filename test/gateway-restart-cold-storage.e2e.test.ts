@@ -32,7 +32,7 @@ import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it.skipIf(process.platform === "win32")(
-  "seals the databases after canceling a cold selection inside a native SQLite call",
+  "closes the databases after canceling a cold selection inside a native SQLite call",
   { timeout: 120_000 },
   async ({ signal }) => {
     const fixture = tempDirs.make("gateway-cold-storage-selection-");
@@ -153,8 +153,8 @@ it.skipIf(process.platform === "win32")(
         expect(existsSync(flag("selection-returned"))).toBe(false);
         await vi.waitFor(
           () => {
-            expect(existsSync(flag("openclaw-agent.sqlite.seal")), instance.logs()).toBe(true);
-            expect(existsSync(flag("openclaw.sqlite.seal")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw-agent.sqlite.closed")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw.sqlite.closed")), instance.logs()).toBe(true);
           },
           { timeout: 30_000 },
         );
@@ -168,7 +168,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "seals both databases after SIGUSR2 revokes an in-flight cold archive transaction",
+  "closes both databases after SIGUSR2 revokes an in-flight cold archive transaction",
   { timeout: 120_000 },
   async ({ signal, onTestFinished }) => {
     const fixture = tempDirs.make("gateway-cold-storage-transaction-");
@@ -279,8 +279,8 @@ it.skipIf(process.platform === "win32")(
         await writeFile(flag("release"), "");
         await vi.waitFor(
           () => {
-            expect(existsSync(flag("openclaw-agent.sqlite.seal")), instance.logs()).toBe(true);
-            expect(existsSync(flag("openclaw.sqlite.seal")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw-agent.sqlite.closed")), instance.logs()).toBe(true);
+            expect(existsSync(flag("openclaw.sqlite.closed")), instance.logs()).toBe(true);
           },
           { timeout: 30_000 },
         );

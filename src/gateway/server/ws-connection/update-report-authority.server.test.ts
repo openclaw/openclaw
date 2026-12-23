@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -207,12 +208,10 @@ describe("update report live authority boundary", () => {
       client.internal = { ...client.internal, agentRuntimeIdentity: identity };
       const validateAuthority = createAgentRuntimeApprovalAuthorityValidator();
       const { harness, waitForNextHandler, preview, submit } = createReportHarness(client);
-      const entered = createDeferredCore();
-      const released = createDeferredCore();
+      const gate = createEnteredGate();
       const runGh = vi.fn<RunGithubCli>(async (args) => {
         if (args[0] === "auth") {
-          entered.resolve();
-          await released.promise;
+          await gate.hold();
           return { started: true, status: 0, stdout: Buffer.alloc(0) };
         }
         if (args[0] === "issue") {
@@ -236,11 +235,11 @@ describe("update report live authority boundary", () => {
         const previewDigest = await preview("runtime-preview");
         const finished = waitForNextHandler();
         const dispatch = submit("runtime-submit", previewDigest);
-        await entered.promise;
+        await gate.entered;
         expect(validateAuthority(identity)).toBe(true);
         expect(client.invalidated).not.toBe(true);
         expect(client.connectionSignal?.aborted).not.toBe(true);
-        released.resolve();
+        gate.release();
         await finished;
         await dispatch;
 
@@ -252,7 +251,7 @@ describe("update report live authority boundary", () => {
         expect(response).toMatchObject(createdResponse);
         expect(harness.close).not.toHaveBeenCalled();
       } finally {
-        released.resolve();
+        gate.release();
         releaseAgentRunDelegatedAuthority(claim);
       }
     },

@@ -1,7 +1,7 @@
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -28,15 +28,13 @@ it.each(["completed", "replaced"] as const)(
     const original = createActiveRun(sessionKey, { sessionId, agentId: "main" });
     const successor = createActiveRun(sessionKey, { sessionId, agentId: "main" });
     rpcSourceTesting.set("run", original);
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const read = sessionUtils.loadGatewaySessionEntryReadOnlyInWorker;
     const metadata = vi
       .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
       .mockImplementationOnce(async (params) => {
         const snapshot = await read(params);
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return snapshot;
       });
     const respond = vi.fn();
@@ -51,16 +49,12 @@ it.each(["completed", "replaced"] as const)(
       (error: unknown) => error,
     );
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        stopping,
-        "Stop settled before metadata read",
-      );
+      await gate.waitForEntry(stopping, "Stop settled before metadata read");
       expect(rpcSourceTesting.deleteExpected("run", original)).toBe(true);
       if (disposition === "replaced") {
         rpcSourceTesting.set("run", successor);
       }
-      resume.resolve();
+      gate.release();
       const error = await stopping;
       if (disposition === "completed") {
         expect(error).toBeUndefined();
@@ -74,7 +68,7 @@ it.each(["completed", "replaced"] as const)(
       expect(context.broadcast).not.toHaveBeenCalled();
       expect(context.nodeSendToSession).not.toHaveBeenCalled();
     } finally {
-      resume.resolve();
+      gate.release();
       await stopping;
       metadata.mockRestore();
     }

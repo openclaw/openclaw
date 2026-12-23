@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
@@ -34,6 +35,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
+import { completeWithPreparedSimpleCompletionModel } from "../../simple-completion-execution.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -74,7 +76,7 @@ function makeExhaustedCredentialFailureInput() {
     runId: "run:credential-enoent",
   });
   input.runInput.agentDir = "/tmp/openclaw-assistant-failure-test";
-  input.preparedRuntime.attemptedThinking = new Set(["off"]);
+  input.runtime.attemptedThinking = new Set(["off"]);
   input.preparedRuntime.attemptAuthProfileStore = {
     version: 1,
     profiles: {
@@ -342,32 +344,85 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
-  it("surfaces a rejected local speed tier as a format failure without empty-error retries", async () => {
-    const errorMessage = "gpt-test does not support Ultrafast. Choose a supported speed.";
-    const input = makeAssistantFailureInput({
-      provider: "openai",
-      model: "gpt-test",
-      content: [],
-      errorMessage,
-      errorType: "invalid_request_error",
-    });
-    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(FailoverError);
-    expect(error).toMatchObject({ reason: "format" });
-    const message = formatErrorMessage(error);
-    const failoverFacts = resolveReplyFailoverFacts(error, message);
-    expect(
-      buildExternalRunFailureReply(
-        { message, error },
+  it.each([
+    ["tagged tier", "unsupported_service_tier", true, true],
+    ["tier without fallback", "unsupported_service_tier", false, false],
+    ["untagged tier", undefined, true, false],
+    ["schema", "invalid_schema", true, false],
+  ] as const)(
+    "handles a rejected %s without same-model retries or credential cooldown",
+    async (kind, errorCode, fallbackConfigured, shouldFallback) => {
+      const errorMessage =
+        kind === "schema"
+          ? "Tool schema is invalid."
+          : "gpt-test does not support Ultrafast. Choose a supported speed.";
+      const input = makeAssistantFailureInput(
         {
-          failoverFacts,
-          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+          provider: "openai",
+          model: "gpt-test",
+          content: [],
+          errorMessage,
+          errorCode,
+          errorType: "invalid_request_error",
         },
-      ).text,
-    ).toBe(
-      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
-    );
-  });
+        { fallbackConfigured, profileId: "openai:primary" },
+      );
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const run = vi.fn(async (_provider: string, model: string) => {
+        if (model === "gpt-backup") {
+          return "Fallback answered";
+        }
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Expected the rejected request to leave the current model immediately");
+      });
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "openai",
+        model: "gpt-test",
+        fallbacksOverride: fallbackConfigured ? ["openai/gpt-backup"] : [],
+        skipAuthProfileRuntime: true,
+        run,
+      }).catch((error: unknown) => error);
+      expect(run.mock.calls.map(([provider, model]) => provider + "/" + model)).toEqual(
+        shouldFallback ? ["openai/gpt-test", "openai/gpt-backup"] : ["openai/gpt-test"],
+      );
+      expect(input.emptyErrorRetries).toBe(0);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      if (shouldFallback) {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "openai",
+          model: "gpt-backup",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      expect(result).toMatchObject({ reason: "format" });
+      const message = formatErrorMessage(result);
+      const failoverFacts = resolveReplyFailoverFacts(result, message);
+      expect(
+        buildExternalRunFailureReply(
+          { message, error: result },
+          {
+            failoverFacts,
+            failureSummary: resolveReplyFailureSummary({
+              error: result,
+              message,
+              facts: failoverFacts,
+            }),
+          },
+        ).text,
+      ).toBe(
+        kind === "schema"
+          ? String.raw`LLM request rejected: Tool schema is invalid\.`
+          : String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+      );
+    },
+  );
 
   it.each(["none", "succeeds", "fails"] as const)(
     "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
@@ -554,6 +609,66 @@ describe("handleEmbeddedAssistantFailure", () => {
         stage: "assistant",
       },
     ]);
+  });
+
+  it("keeps the newly committed effort after an assistant auth refresh", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: "401 invalid API key",
+      }),
+    );
+    input.runtime.thinkLevel = "high";
+    input.getThinkLevel = () => "low";
+    input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      authRetryPending: true,
+      thinkLevel: "low",
+    });
+  });
+
+  it("uses the responding API for an effort retry after a native tool redirect", async () => {
+    const model = makeProviderModelFixture({
+      provider: "openai",
+      id: "gpt-6.2-astra",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["xhigh", "max"] },
+    });
+    const input = makeAssistantFailureInput({
+      provider: model.provider,
+      model: model.id,
+      api: "openai-responses",
+      errorMessage: "Unsupported reasoning_effort. Supported values are: xhigh.",
+    });
+    input.runtime.effectiveModel = model;
+    input.runtime.attemptedThinking = new Set(["max"]);
+    input.runtime.canRetryThinkingLevel = (level) => level === "xhigh" || level === "max";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "xhigh",
+    });
+  });
+
+  it("skips a disallowed effort suggested by an assistant failure", async () => {
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({
+        provider: "fixture",
+        model: "primary",
+        stopReason: "error",
+        errorMessage: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',
+      }),
+    );
+    input.runtime.attemptedThinking = new Set(["low"]);
+    input.runtime.canRetryThinkingLevel = (level) => level !== "high";
+    expect(await handleEmbeddedAssistantFailure(input)).toMatchObject({
+      action: "retry",
+      thinkLevel: "medium",
+    });
   });
 
   it("uses the prepared OpenAI owner for structured Responses failures", async () => {
@@ -776,6 +891,7 @@ describe("handleEmbeddedAssistantFailure", () => {
       const fixture = makeIdleTimeoutFailureInput({ replaySafe: true });
       fixture.input.normalizedAttempt.attempt.terminal = { kind: "timeout", phase, source: "idle" };
       fixture.input.normalizedAttempt.attempt.promptTimeoutOutcome = { providerStarted };
+      fixture.input.failover = { ...fixture.input.failover, transientRetryCount: 6 };
       fixture.input.normalizedAttempt.terminalState = resolveEmbeddedRunAttemptTerminalState({
         attempt: fixture.input.normalizedAttempt.attempt,
         assistant: fixture.input.normalizedAttempt.currentAttemptAssistant,
@@ -795,6 +911,7 @@ describe("handleEmbeddedAssistantFailure", () => {
 
       expect(failure).toBeInstanceOf(FailoverError);
       expect(fixture.input.failover.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(failure).toMatchObject({ timeout: { ...expectedTimeout, retryCount: 6 } });
       const lifecycleFields = resolveAgentRunErrorLifecycleFields(failure, undefined);
       expect(lifecycleFields).toEqual({ stopReason: "timeout", ...expectedTimeout });
       expect(
@@ -980,6 +1097,133 @@ describe("assistant failure fallback guards", () => {
   beforeEach(() => {
     providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockReset();
   });
+
+  const degradedMessage =
+    "Function id '00000000-0000-4000-8000-000000000001': DEGRADED function cannot be invoked";
+  it.each([
+    ["nvidia", { detail: degradedMessage }, true, false],
+    ["nvidia", { detail: degradedMessage }, true, true],
+    [
+      "nvidia",
+      { detail: "Invalid schema for function 'lookup': parameters must be an object" },
+      false,
+      false,
+    ],
+    ["nvidia", { detail: `Invalid value "${degradedMessage}" for parameter 'mode'` }, false, false],
+    ["nvidia", { error: { code: "unknown_parameter", detail: degradedMessage } }, false, false],
+    ["nvidia", { error: { type: "invalid_request_error", detail: degradedMessage } }, false, false],
+    ["nvidia", { error: { detail: degradedMessage, param: "mode" } }, false, false],
+    [
+      "nvidia",
+      { error: { message: JSON.stringify({ detail: degradedMessage }), param: "mode" } },
+      false,
+      false,
+    ],
+    [
+      "nvidia",
+      {
+        error: {
+          message: "Unknown parameter",
+          param: `400 ${JSON.stringify({ detail: degradedMessage })}`,
+        },
+      },
+      false,
+      false,
+    ],
+    ["openai", { detail: degradedMessage }, false, false],
+  ] as const)(
+    "handles %s HTTP 400: %j (fallback=%s, simple=%s)",
+    async (provider, body, shouldFallback, simple) => {
+      const { default: plugin } = await loadBundledPluginFacade<{
+        default: OpenClawPluginDefinition;
+      }>({ pluginId: "nvidia", artifactBasename: "index.js" });
+      const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
+      plugin.register?.(api);
+      const server = http.createServer((request, response) => {
+        request.resume();
+        response.writeHead(400, {
+          "content-type": "application/problem+json",
+          ...(simple ? { "retry-after": "1" } : {}),
+        });
+        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
+      });
+      try {
+        const model = makeProviderModelFixture<"openai-completions">({
+          provider,
+          id: simple
+            ? "nvidia/nemotron-3.5-lightning-30b-a3b"
+            : "nvidia/nemotron-3-ultra-550b-a55b",
+          api: "openai-completions",
+          baseUrl: await listenLoopback(server),
+        });
+        const owner = providers.find((candidate) => candidate.id === provider);
+        const context: Context = {
+          messages: [{ role: "user", content: "Hello", timestamp: 0 }],
+        };
+        let assistant: AssistantMessage | undefined;
+        if (simple) {
+          assistant = await completeWithPreparedSimpleCompletionModel({
+            model,
+            auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+            cfg: { plugins: { allow: ["nvidia"] } },
+            context,
+          });
+          expect(assistant.retryAfterMs).toBe(1_000);
+        } else {
+          const base = createOpenClawTransportStreamFnForModel(model);
+          assert(base);
+          const stream =
+            owner?.wrapStreamFn?.({
+              provider,
+              modelId: model.id,
+              model,
+              sourceApi: model.api,
+              streamFn: base,
+            }) ?? base;
+          const response = await stream(model, context, { apiKey: "synthetic-key" });
+          for await (const event of response) {
+            if (event.type === "error") {
+              assistant = event.error;
+            }
+          }
+        }
+        assert(assistant);
+        const input = makeAssistantFailureInput(assistant);
+        input.providerOwner = owner;
+        const run = vi.fn(async (current: string) => {
+          if (current === "google") {
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected the failed request to leave the current model");
+        });
+        const result = await runWithModelFallback({
+          cfg: createModelFallbackConfig(`${provider}/${model.id}`, ["google/fallback-model"]),
+          provider,
+          model: model.id,
+          skipAuthProfileRuntime: true,
+          run,
+        }).catch((error: unknown) => error);
+        if (shouldFallback) {
+          expect(result).toMatchObject({
+            outcome: "completed",
+            result: "Fallback answered",
+            attempts: [{ provider, reason: "server_error", status: 400 }],
+          });
+        } else {
+          expect(result).toBeInstanceOf(FailoverError);
+          expect(result).toMatchObject({
+            reason: "format",
+            status: 400,
+            code: "error" in body && "code" in body.error ? body.error.code : "400",
+          });
+          expect(run).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
 
   it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(
     "surfaces llama.cpp cache repair once without empty-error retries: %s",

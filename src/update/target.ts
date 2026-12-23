@@ -32,7 +32,7 @@ import {
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
-import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
+import { fetchGitUpdateTarget, resolveChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -51,14 +51,8 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export function localGitCommit(opts: {
-  restart: boolean;
-  channel?: UpdateChannel | null;
-  sha?: string;
-}) {
-  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
-    ? opts.sha
-    : undefined;
+export function localGitCommit(opts: { sha?: string }) {
+  return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
 }
 
 export function resolveGitReleaseTag({
@@ -154,7 +148,7 @@ export async function gitTargetSupportsReleaseUpdates(
   const marker = "src/update/check-release.ts";
   const deadline = Date.now() + timeoutMs;
   const git = (args: string[]) =>
-    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+    runCommandWithTimeout(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {
       timeoutMs: Math.max(1, deadline - Date.now()),
     });
   const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
@@ -179,7 +173,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
-  npm?: string;
+  npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -241,8 +235,8 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
-    const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
-    const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
+    const npm = params.npm ? [params.npm.command] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm?.node ?? process.execPath);
     const runCommand: NpmMetadataCommandRunner | undefined =
       params.npm || process.versions.bun || resolveExecutablePath("npm")
         ? (argv, options) =>
@@ -284,7 +278,7 @@ export async function resolveTarget(params: {
       killProcessTree: true,
     });
   const git = async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), {});
+    const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
       if (result.code === 0) {
         return result.stdout.trim();
@@ -330,7 +324,7 @@ export async function resolveTarget(params: {
     explicit ??
     (params.channel === "dev"
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+      : await resolveChannelTag(runCommand, checkout, timeoutMs, params.channel));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }

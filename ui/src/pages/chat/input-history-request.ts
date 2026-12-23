@@ -3,6 +3,7 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureOlderHistoryWindow } from "./chat-history-request.ts";
+import { canRecallChatInput } from "./chat-history-state.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   handleChatInputHistoryKey,
@@ -45,6 +46,7 @@ export function createInputHistoryNavigation(
       state.chatInputRecall === round &&
       round.pending?.controller === controller &&
       state.chatMessage === chatMessage &&
+      canRecallChatInput(state, "continue") &&
       page.ownsChat() &&
       resolveChatAgentId(state) === agentId;
     const result = (async () => {
@@ -72,5 +74,6 @@ export function createInputHistoryNavigation(
     };
     return result;
   };
-  return (input) => handleChatInputHistoryKey(state, input, read);
+  return (input) =>
+    handleChatInputHistoryKey(state, input, read, canRecallChatInput(state, "start"));
 }

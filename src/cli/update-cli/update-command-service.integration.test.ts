@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { afterAll, afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { buildLaunchAgentPlist } from "../../daemon/launchd-plist.js";
 import { decodeLaunchAgentPlistFixture } from "../../daemon/launchd-plist.test-support.js";
 import {
@@ -385,7 +385,6 @@ afterEach(async () => {
   await servingOwner.release();
   await closeOpenClawStateDatabaseAsync();
   envSnapshot.restore();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });

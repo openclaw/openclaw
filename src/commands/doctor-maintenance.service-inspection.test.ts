@@ -10,6 +10,7 @@ import { readGatewayServiceState, resolveGatewayService } from "../daemon/servic
 import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { openSystemdPrivatePeer } from "../daemon/systemd-peer-native.js";
 import { defaultRuntime } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 
@@ -47,10 +48,7 @@ vi.mock("./doctor-service-repair-policy.js", async (importOriginal) => ({
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   {

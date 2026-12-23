@@ -1,10 +1,14 @@
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import {
+  chatAttachmentDraftSignature,
+  goalEditDrafts,
+  normalizeChatComposerDraft,
+} from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -33,7 +37,7 @@ export function captureChatComposerDraftSnapshot(
       previous.owner,
     );
   const durableScope = replaced ? (previous.durable?.scope ?? null) : candidateDurableScope;
-  const scope = resolveUiConversationIdentity(state, state.sessionKey);
+  const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
   const draft = chatDraftForPersistence(state);
   const text = normalizeChatComposerDraft(draft.chatMessage);
   const input = {
@@ -42,6 +46,7 @@ export function captureChatComposerDraftSnapshot(
     replyTarget: state.chatReplyTarget ?? undefined,
   };
   const attachments = state.chatAttachments ?? [];
+  const goalAttachments = input.goalMode && goalEditDrafts.get(input.goalMode)?.chatAttachments;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -60,6 +65,9 @@ export function captureChatComposerDraftSnapshot(
         text,
         ...input,
         storedAttachments: captureDurableChatAttachments(attachments),
+        ...(goalAttachments?.length
+          ? { storedGoalAttachments: captureDurableChatAttachments(goalAttachments) }
+          : {}),
         writeId,
       }
     : undefined;

@@ -18,8 +18,10 @@ import type { CompactionRequestBudget } from "../../sessions/compaction/preparat
 import type { RunToolUsageRecorder } from "../../tool-usage-recorder.js";
 import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
+import type { prepareEmbeddedThinking } from "../utils.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
@@ -53,6 +55,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
@@ -68,8 +71,8 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
+  requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
   preparedTtsPreferences?: PreparedTtsPreferences;
-  assertModelInput?: (model: Pick<Model, "input">) => void;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
   onAttemptTerminalReplaced?: () => void;
@@ -119,6 +122,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "onMemoryFlushModelProgress"
     | "beforeRecoveryCompaction"
   > & {
+    preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     resumeAfterEngineCompaction?: true;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;

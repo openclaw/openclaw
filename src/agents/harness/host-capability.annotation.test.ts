@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { convertMessages } from "../../../packages/ai/src/openai-completions-messages.js";
 import { resolveOpenAICompletionsCompat } from "../../../packages/ai/src/transports/openai-completions-compat.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -288,6 +288,93 @@ describe("host-owned current admission annotation", () => {
       { cronBaseKey },
     );
   });
+
+  it.each([
+    "annotated",
+    "provenance",
+    "writer",
+    "lifecycle",
+    "edited",
+    "late-writer",
+    "retired-host",
+  ] as const)(
+    "confirms only the still-admitted recording after native annotation (%s)",
+    async (scenario) => {
+      await withAdmission(
+        async (f) => {
+          expect(f.recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+          if (scenario === "writer") {
+            f.patchSession({ activeWriterRunId: "successor" });
+          } else if (scenario === "lifecycle") {
+            f.patchSession({ lifecycleRevision: "successor" });
+          } else if (scenario === "edited") {
+            await sessionMessageRewrite.rewritePreparedTranscriptMessageAtAnchor(
+              f.receipt(),
+              () => ({ ...f.recorder.getPersistedMessage?.(), content: "edited" }),
+            );
+          }
+          if (
+            scenario === "annotated" ||
+            scenario === "late-writer" ||
+            scenario === "retired-host"
+          ) {
+            await f.annotate();
+            expect(f.recorder.getPersistedMessage?.()).toMatchObject({
+              excludeFromContext: true,
+              __openclaw: nativeAnnotation(),
+            });
+            if (scenario === "late-writer") {
+              f.patchSession({ activeWriterRunId: "successor" });
+            } else if (scenario === "retired-host") {
+              f.closeHost();
+              const replacement = f.createHost();
+              onTestFinished(replacement.close);
+              const annotate = expectDefined(
+                replacement.capabilities.annotateCurrentUserTurn,
+                "replacement annotation",
+              );
+              await annotate(nativeAnnotation());
+              await f.expectRefused(undefined, "no longer active");
+            }
+          } else {
+            await f.expectRefused(
+              scenario === "provenance" ? nativeAnnotation("different") : nativeAnnotation(),
+            );
+          }
+          const held = await loadTranscriptEvents(f.target);
+          f.recorder.markSentToProvider?.();
+          await f.recorder.waitForRuntimePersistence();
+          const stored = await loadTranscriptEvents(f.target);
+          if (
+            scenario !== "annotated" &&
+            scenario !== "provenance" &&
+            scenario !== "retired-host"
+          ) {
+            expect(stored).toEqual(held);
+            return;
+          }
+          const confirmed = f.recorder.getPersistedMessage?.();
+          expect(confirmed?.excludeFromContext).toBeUndefined();
+          expect(stored.at(-1)).toMatchObject({ message: confirmed });
+          if (scenario === "annotated" || scenario === "retired-host") {
+            expect(confirmed).toMatchObject({ __openclaw: nativeAnnotation() });
+          }
+        },
+        {
+          beforeMessageWrite: ({ message }) => ({
+            ...message,
+            __openclaw: {
+              ...message["__openclaw"],
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/test.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          }),
+        },
+      );
+    },
+  );
 
   it("refreshes only the admitted collected input while preserving source custody", async () => {
     const hook = vi.fn<NonNullable<CreateUserTurnTranscriptRecorderParams["beforeMessageWrite"]>>(
@@ -672,7 +759,10 @@ describe("host-owned current admission annotation", () => {
         sessionId: f.target.sessionId,
         ownerEpoch: 7,
       });
-      let placement = await placements.startDispatch(f.target);
+      let placement = await placements.startDispatch({
+        ...f.target,
+        executionMode: "worker-turn",
+      });
       for (const [from, to, patch] of [
         ["requested", "provisioning", { environmentId: "annotation-worker" }],
         ["provisioning", "syncing", { workerBundleHash: "a".repeat(64) }],

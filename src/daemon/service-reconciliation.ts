@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { GatewayServiceMutationRefusalError } from "../infra/gateway-supervision.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { recordUpdateRunStep } from "../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -242,9 +243,12 @@ export async function reconcileGatewayServiceDefinition(params: {
             "recovery-pending",
           );
         }
-        return deny(
-          `Service definition refresh failed; the previous definition was ${recoveryResult ? "restored" : "left unchanged"}: ${String(error)}`,
-        );
+        const message = `Service definition refresh failed; the previous definition was ${recoveryResult ? "restored" : "left unchanged"}: ${String(error)}`;
+        if (error instanceof GatewayServiceMutationRefusalError) {
+          warn(message);
+          throw error;
+        }
+        return deny(message);
       }
     });
   });

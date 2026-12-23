@@ -73,11 +73,21 @@ vi.mock("../gateway/call.js", () => ({
 }));
 
 const prompterMocks = vi.hoisted(() => ({
+  intro: vi.fn(),
+  select: vi.fn(),
+  outro: vi.fn(),
   confirm: vi.fn(async () => true),
 }));
 
 vi.mock("../wizard/clack-prompter.js", () => ({
   createClackPrompter: () => prompterMocks,
+}));
+
+const terminalMocks = vi.hoisted(() => ({ isTerminalInteractive: vi.fn(() => true) }));
+
+vi.mock("../cli/terminal-interactivity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/terminal-interactivity.js")>()),
+  isTerminalInteractive: terminalMocks.isTerminalInteractive,
 }));
 
 const runtime = createTestRuntime();
@@ -137,10 +147,42 @@ describe("channelsRemoveCommand", () => {
     );
     registryRefreshMocks.refreshPluginRegistryAfterConfigMutation.mockClear();
     gatewayMocks.callGateway.mockClear();
+    prompterMocks.select.mockReset();
+    prompterMocks.outro.mockClear();
     prompterMocks.confirm.mockClear();
+    terminalMocks.isTerminalInteractive.mockReset().mockReturnValue(true);
     gatewayMocks.callGateway.mockResolvedValue({ stopped: true });
     setActivePluginRegistry(createTestRegistry());
   });
+
+  it.each([false, true])(
+    "skips empty removal pickers (channel present: %s)",
+    async (hasChannel) => {
+      configMocks.readConfigFileSnapshot.mockResolvedValue(createTestConfigSnapshot({}));
+      if (hasChannel) {
+        const plugin = createExternalChatDeletePlugin();
+        plugin.config.listAccountIds = () => [];
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]),
+        );
+        prompterMocks.select.mockResolvedValueOnce(plugin.id);
+      }
+
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      await channelsRemoveCommand({}, runtime, { hasFlags: false });
+
+      expect(prompterMocks.select).toHaveBeenCalledTimes(hasChannel ? 1 : 0);
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining(hasChannel ? "No accounts available" : "No channels available"),
+      );
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining("openclaw --profile default channels list"),
+      );
+      expect(prompterMocks.confirm).not.toHaveBeenCalled();
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+      expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks users to add an external channel plugin before removing its account", async () => {
     configMocks.readConfigFileSnapshot.mockResolvedValue(
@@ -229,11 +271,13 @@ describe("channelsRemoveCommand", () => {
     const defaultAccountId = vi.fn(() => "work");
     plugin.config.defaultAccountId = defaultAccountId;
     mockInstalledPlugin(plugin);
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
 
     await channelsRemoveCommand({ channel: "external-chat", delete: true }, runtime, {
       hasFlags: true,
     });
 
+    expect(prompterMocks.confirm).not.toHaveBeenCalled();
     expect(plugin.config.deleteAccount).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: "default" }),
     );
@@ -314,6 +358,27 @@ describe("channelsRemoveCommand", () => {
     const onAccountConfigChanged = vi.fn();
     plugin.lifecycle = { onAccountConfigChanged };
 
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
+    await channelsRemoveCommand({ channel: "external-chat", agent: "main" }, runtime, {
+      hasFlags: true,
+    });
+    expect(prompterMocks.confirm).not.toHaveBeenCalled();
+    expect(plugin.config.setAccountEnabled).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    const refusal = runtime.error.mock.calls[0]?.[0];
+    expect(refusal).toContain("needs a TTY to confirm");
+    expect(refusal).toContain(
+      "openclaw --profile default channels remove --agent main --channel external-chat --account default",
+    );
+    expect(refusal).toContain("interactive terminal");
+    expect(refusal).toContain("--delete");
+    expect(refusal).not.toContain("config set channels.");
+
+    terminalMocks.isTerminalInteractive.mockReturnValue(true);
+    runtime.error.mockClear();
+    runtime.exit.mockClear();
     await channelsRemoveCommand({ channel: "external-chat" }, runtime, { hasFlags: true });
 
     expect(firstWrittenChannelsConfig()?.channels?.["external-chat"]).toEqual({

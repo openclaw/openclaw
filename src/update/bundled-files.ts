@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { gunzipSync } from "node:zlib";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -28,32 +27,20 @@ export async function restoreBundledFiles(rootDir: string): Promise<number> {
   if (!changed.some(Boolean)) {
     return 0;
   }
-  const packed = await optional(contract.PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
-  const maxOutputLength = contract.BUNDLED_REPAIR_MAX_BYTES;
-  const data = packed && resolveZstdCodec().decompress(packed, maxOutputLength);
-  let legacy: Record<string, { base64: string; mode: number }> = {};
-  if (!data) {
-    const gzip = await read(contract.LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
-    legacy = JSON.parse(gunzipSync(gzip, { maxOutputLength }).toString());
-  }
+  const packed = await read(contract.PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
+  const data = resolveZstdCodec().decompress(packed, contract.BUNDLED_REPAIR_MAX_BYTES);
   const replacements = [];
   let offset = 0;
   const messagePrefix = "Bundled repair destination";
   for (const [i, { path: name, sha256 }] of files.entries()) {
-    const entry = legacy[name];
-    const rawMode = data ? data.readUInt16LE(offset + 4) : entry?.mode;
-    let content;
-    if (data) {
-      const size = data.readUInt32LE(offset);
-      offset += contract.BUNDLED_REPAIR_HEADER_BYTES;
-      content = data.subarray(offset, offset + size);
-      offset += size;
-    } else if (typeof entry?.base64 === "string") {
-      content = Buffer.from(entry.base64, "base64");
-    }
+    const rawMode = data.readUInt16LE(offset + 4);
+    const size = data.readUInt32LE(offset);
+    offset += contract.BUNDLED_REPAIR_HEADER_BYTES;
+    const content = data.subarray(offset, offset + size);
+    offset += size;
     if (changed[i]) {
       const mode = asSafeIntegerInRange(rawMode, { min: 0, max: 0o777 });
-      if (!content || mode === undefined || sha256Hex(content) !== sha256) {
+      if (mode === undefined || sha256Hex(content) !== sha256) {
         throw new Error("the bundled repair payload does not match " + name);
       }
       const targetPath = path.join(rootDir, name);
@@ -61,7 +48,7 @@ export async function restoreBundledFiles(rootDir: string): Promise<number> {
       replacements.push({ filePath: targetPath, content, mode });
     }
   }
-  if (data && offset !== data.length) {
+  if (offset !== data.length) {
     throw new Error("Unexpected bundled repair payload length");
   }
   for (const file of replacements) {

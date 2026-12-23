@@ -5,12 +5,17 @@ import type { ApplicationConfigCapability } from "../../app/config.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../../app/overlays-types.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
-import type { ChatAttachment, ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatGuardianNotice,
+  ChatQueueItem,
+  ChatReplyTarget,
+} from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
-import type { ChatDraftWithRecall } from "./input-history.ts";
+import type { ChatDraftWithRecall, ChatInputHistoryState } from "./input-history.ts";
 import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
@@ -48,6 +53,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatSubmissions?: ApplicationChatSubmissions;
   reconcileApprovalTerminals?: ApplicationOverlays["reconcileApprovalTerminals"];
   hasPendingInitialTurn?: (sessionKey: string) => boolean;
+  hasPendingStoredInitialTurn?: (sessionKey: string) => boolean;
   isRouteSessionPending?: () => boolean;
   connectionEpoch: number;
   mediaPolicyEpoch?: number;
@@ -70,6 +76,8 @@ export type ChatState = StreamCausalBoundaryState & {
   chatRunLifecycleGeneration?: number;
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;
+  guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   chatStream: string | null;
   chatStreamStartedAt: number | null;
   chatReasoning?: ChatReasoning | null;
@@ -82,6 +90,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatReplyTarget?: ChatReplyTarget | null;
   agentsError?: string | null;
   resetChatInputHistoryNavigation?: () => void;
+  chatLocalInputHistoryBySession?: ChatInputHistoryState["chatLocalInputHistoryBySession"];
   assistantAgentId?: string | null;
   agentsList?: ChatAgentsListSnapshot | null;
   agentsSelectedId?: string | null;

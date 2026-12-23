@@ -119,6 +119,7 @@ vi.mock("./agent.shared.js", () => ({
         profileCtx: typeof routeState.profileCtx;
         tab: { targetId: string; url: string; wsUrl: string; wsLookup: typeof tabLookup };
         cdpUrl: string;
+        signal: AbortSignal;
       }) => Promise<void>;
     }) =>
       await params.run({
@@ -130,6 +131,7 @@ vi.mock("./agent.shared.js", () => ({
           wsLookup: tabLookup,
         },
         cdpUrl: "http://127.0.0.1:18800",
+        signal: new AbortController().signal,
       }),
   ),
 }));
@@ -205,6 +207,7 @@ describe("local-managed browser snapshot routes", () => {
     const response = await snapshot({
       format: "ai",
       maxChars: 123,
+      limit: 3,
       depth: 2,
       timeoutMs: 3_000_000_000,
     });
@@ -215,6 +218,7 @@ describe("local-managed browser snapshot routes", () => {
       expect.objectContaining({
         recurseIframes: false,
         maxChars: 123,
+        limit: 3,
         timeoutMs: 2_147_483_647,
         options: { interactive: undefined, compact: undefined, maxDepth: 2 },
       }),
@@ -282,6 +286,7 @@ describe("local-managed browser snapshot routes", () => {
       { maxChars: 40_000 },
     ],
     ["an explicit zero cap", { maxChars: "0" }, {}],
+    ["an explicit node cap", { limit: "3" }, { maxChars: 40_000, limit: 3 }],
   ])("forwards %s to Playwright AI snapshots", async (_name, query, expected) => {
     const { snapshotRoleViaPlaywright } = createPwModule();
     const response = await snapshot(query);
