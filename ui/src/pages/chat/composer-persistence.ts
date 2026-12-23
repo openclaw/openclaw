@@ -587,16 +587,21 @@ export class ChatComposerPersistence {
     );
   }
 
+  #observeUnverifiedOwner(state: DurableChatComposerPersistenceState) {
+    if (state.connected && state.client && !state.client.recoveryScopeReady) {
+      this.#unverifiedOwner ??= captureChatComposerOwner(state);
+    }
+    return this.#unverifiedOwner;
+  }
+
   #snapshotEdit(state: DurableChatComposerPersistenceState) {
     this.#latestDraftRevision = nextDraftRevision(
       Math.max(this.#latestDraftRevision, this.#pending?.draftRevision ?? 0),
     );
     const snapshot = this.#snapshot(state);
-    if (state.connected && state.client && !state.client.recoveryScopeReady) {
-      this.#unverifiedOwner ??= captureChatComposerOwner(state);
-    }
-    if (this.#unverifiedOwner) {
-      snapshot.owner = this.#unverifiedOwner;
+    const unverified = this.#observeUnverifiedOwner(state);
+    if (unverified) {
+      snapshot.owner = unverified;
       snapshot.durable = undefined;
     }
     return snapshot;
@@ -654,7 +659,7 @@ export class ChatComposerPersistence {
     if (!this.#ready || !state || this.#publishing) {
       return;
     }
-    const unverified = this.#unverifiedOwner;
+    const unverified = this.#observeUnverifiedOwner(state);
     if (unverified && !state.client?.recoveryScopeReady) {
       return;
     }

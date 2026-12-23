@@ -134,3 +134,82 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["start", "account-a"],
+  ["start", "account-b"],
+  ["update", "account-a"],
+  ["update", "account-b"],
+] as const)(
+  "holds the first offline edit after observing unverified %s until %s is verified",
+  async (observation, verified) => {
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const database = new IDBFactory();
+    vi.stubGlobal("indexedDB", database);
+    const write = vi.spyOn(drafts, "writeDurableComposerDraft");
+    const client = createTestGatewayClient(async () => ({}));
+    const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("account-a");
+    const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+    vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue("account-a");
+    const htmlStyle = document.documentElement.style.cssText;
+    const { pane, state } = createTestChatPane({ client });
+    const owner = pane.chatState.composerPersistence;
+    try {
+      state.connected = false;
+      const original = owner.durableScope!;
+      if (observation === "update") {
+        owner.start();
+        await owner.restoring;
+      }
+      state.connected = true;
+      if (observation === "start") {
+        owner.start();
+      } else {
+        owner.persistChangedState();
+      }
+      await owner.restoring;
+      state.connected = false;
+      state.handleChatDraftChange("first edit after interruption");
+      owner.persistNow();
+      expect(loadChatComposerState(state, state.sessionKey).snapshot).toBeNull();
+      expect(await drafts.readDurableComposerDraft(original)).toMatchObject({
+        status: "not-found",
+      });
+      expect(write).not.toHaveBeenCalled();
+      account.mockReturnValue(verified);
+      ready.mockReturnValue(true);
+      state.connected = true;
+      owner.persistChangedState();
+      await owner.restoring;
+      if (observation === "start" || verified === "account-a") {
+        const target = owner.durableScope!;
+        expect(target.recoveryScope).toBe(verified);
+        await expect
+          .poll(() => drafts.readDurableComposerDraft(target))
+          .toMatchObject({
+            status: "found",
+            draft: { text: "first edit after interruption" },
+          });
+        expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft).toBe(
+          "first edit after interruption",
+        );
+        if (verified !== "account-a") {
+          expect(await drafts.readDurableComposerDraft(original)).toMatchObject({
+            status: "not-found",
+          });
+        }
+      } else {
+        expect(state.chatMessage).toBe("");
+        expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft ?? "").toBe("");
+        expect(await drafts.readDurableComposerDraft(original)).toMatchObject({
+          status: "not-found",
+        });
+        expect(write).not.toHaveBeenCalled();
+      }
+    } finally {
+      owner.stop();
+      document.documentElement.style.cssText = htmlStyle;
+      await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+    }
+  },
+);
