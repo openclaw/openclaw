@@ -1,6 +1,6 @@
 import { isAcpSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
-import { finalDeliveriesSettled } from "./session-entry-patch-operation.js";
+import { finalDeliveriesSettled, resumableCronRun } from "./session-entry-patch-operation.js";
 import { isCompletedRestartResumeSelection } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -53,6 +53,9 @@ export function assertIdleArchive(
       !isCompletedRestartResumeSelection(entry, marker)) ||
     ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
       (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
+    (entry.cronRunContinuation &&
+      (entry.cronRunContinuation.basePersisted !== true ||
+        !resumableCronRun(entry, guard.sessionId))) ||
     (entry.pendingFinalDelivery && !finalDeliveriesSettled(deliveries)) ||
     queued
   ) {

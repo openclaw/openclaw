@@ -3,6 +3,7 @@ import type {
   ErrorShape,
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
 import {
   resolveSessionModelRef,
@@ -16,8 +17,13 @@ import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/sessio
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { IDLE_ARCHIVE_BUSY } from "../../config/sessions/session-idle-archive.js";
+import { readPendingSessionDeliveryKeys } from "../../infra/session-delivery-queue-storage.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
-import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
+import {
+  isSessionControllerWorkActive,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -78,6 +84,41 @@ import { preparePersonalModelSelection } from "./users-model-account-access.js";
 const { resolveSessionUnreadAck, validateSessionUnreadAck } = sessionUnreadAck;
 
 type ArchiveTransition = Awaited<ReturnType<typeof prepareSessionPatchArchiveTransition>>;
+
+async function readArchiveDeliveryBlockers(targets: PreparedPatchTarget[]) {
+  const guarded = targets.filter((target) => target.archivePreparation?.drain.idleArchive);
+  if (!guarded.length) {
+    return;
+  }
+  const blocked = new Set(
+    guarded.filter(
+      (target) =>
+        isSessionControllerWorkActive(
+          target.storePath,
+          target.lifecycleIdentities,
+          target.targetAgentId,
+        ) || hasPendingGeneratedMediaTaskForSessionKey(target.canonicalKey, target.targetAgentId),
+    ),
+  );
+  try {
+    const keys = (target: PreparedPatchTarget) => [
+      target.canonicalKey,
+      ...target.initialTarget.storeKeys,
+    ];
+    const pending = await readPendingSessionDeliveryKeys(
+      captureOpenClawStateWorkerContext(),
+      guarded.flatMap(keys),
+    );
+    for (const target of guarded) {
+      if (pending.has(null) || keys(target).some((key) => pending.has(key))) {
+        blocked.add(target);
+      }
+    }
+    return blocked;
+  } catch {
+    return undefined;
+  }
+}
 
 export async function executeSessionPatchMutations(params: ExecuteSessionPatchMutationsParams) {
   const { client } = params;
@@ -277,10 +318,16 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
         run: async () => {
           timing?.mark();
           try {
+            const deliveryBlockers = await readArchiveDeliveryBlockers(activePrepared);
             await patchGroups.runSessionPatchGroups(activePrepared, async (group) => {
               const first = group[0]!;
               const idle = first.archivePreparation?.drain.idleArchive;
-              if (first.fullPatch.requireIdle && idle?.sessionKey !== first.canonicalKey) {
+              if (
+                first.fullPatch.requireIdle &&
+                (idle?.sessionKey !== first.canonicalKey ||
+                  !deliveryBlockers ||
+                  deliveryBlockers.has(first))
+              ) {
                 outcomes[first.index] = {
                   ok: false,
                   error: unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY)),

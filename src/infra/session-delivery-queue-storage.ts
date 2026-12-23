@@ -322,6 +322,18 @@ export async function loadPendingSessionDelivery(
   return entry;
 }
 
+export async function readPendingSessionDeliveryKeys(
+  context: OpenClawStateWorkerContext,
+  keys: readonly string[],
+) {
+  const pending = await executeSessionDelivery(context, {
+    type: "sessionDelivery.pendingKeys",
+    input: [...keys],
+  });
+  context.admission.assertCurrent();
+  return new Set(pending);
+}
+
 export async function loadPendingSessionDeliveries(
   context: OpenClawStateWorkerContext,
 ): Promise<QueuedSessionDelivery[]> {

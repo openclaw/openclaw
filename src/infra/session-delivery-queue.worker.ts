@@ -8,6 +8,7 @@ import type {
 } from "../state/worker-operation-registry.js";
 import {
   type bindDeliveryQueueEntry,
+  deliveryQueueEntriesQuery,
   loadDeliveryQueueEntryInDatabase,
   upsertBoundDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite-bound.js";
@@ -21,6 +22,7 @@ import {
   updateDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite.kernel.js";
 import type { DeliveryQueueStoredStatus } from "./delivery-queue-sqlite.kernel.js";
+import { executeSqliteQuerySync } from "./kysely-sync.js";
 import {
   SESSION_DELIVERY_QUEUE_NAME,
   type QueuedSessionDelivery,
@@ -267,6 +269,16 @@ export const sessionDeliveryOperations = {
   },
   "sessionDelivery.load": (input: { id: string }, { open }) =>
     readSessionDelivery(open(), input.id),
+  "sessionDelivery.pendingKeys": (keys: string[], { open }) => {
+    const database = open();
+    const pending = deliveryQueueEntriesQuery(database, [SESSION_DELIVERY_QUEUE_NAME], "pending")
+      .clearSelect()
+      .select("session_key");
+    return executeSqliteQuerySync(
+      database.db,
+      pending.where("session_key", "in", keys).union(pending.where("session_key", "is", null)),
+    ).rows.map((row) => row.session_key);
+  },
   "sessionDelivery.list": (_input: undefined, { open }) => {
     const database = open();
     const entries = loadDeliveryQueueEntriesInDatabase(database, SESSION_DELIVERY_QUEUE_NAME);
