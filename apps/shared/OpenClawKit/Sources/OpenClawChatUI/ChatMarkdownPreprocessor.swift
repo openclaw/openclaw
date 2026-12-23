@@ -103,23 +103,29 @@ enum ChatMarkdownPreprocessor {
         }
     }
 
-    static func completingLink(in prefix: String, from candidate: String) -> String {
-        guard prefix.contains("["), candidate.contains("]("), candidate.hasPrefix(prefix) else { return prefix }
+    static func accessibleExcerpt(_ prefix: String, from candidate: String) -> String {
+        guard prefix.contains("["), candidate.hasPrefix(prefix) else { return prefix }
         let boundary = candidate.index(candidate.startIndex, offsetBy: prefix.count)
         let source = MarkdownSourceMap(candidate)
-        func endOfLink(_ node: any Markup) -> String.Index? {
-            if node is Markdown.Link, let range = node.range.flatMap({ source.range(for: $0) }),
-               range.contains(boundary), range.lowerBound < boundary
+        var result = ""
+        var cursor = candidate.startIndex
+        func collect(_ node: any Markup) {
+            if let link = node as? Markdown.Link, let range = link.range.flatMap({ source.range(for: $0) }),
+               range.lowerBound >= cursor, range.lowerBound < boundary
             {
-                return range.upperBound
+                result += candidate[cursor..<range.lowerBound]
+                let raw = candidate[range]
+                result += raw.hasSuffix("]") ? link.format() : String(raw)
+                cursor = range.upperBound
+                return
             }
             for child in node.children {
-                if let end = endOfLink(child) { return end }
+                collect(child)
             }
-            return nil
         }
-        guard let end = endOfLink(Document(parsing: candidate)) else { return prefix }
-        return String(candidate[..<end])
+        collect(Document(parsing: candidate))
+        if cursor < boundary { result += candidate[cursor..<boundary] }
+        return result
     }
 
     private struct MarkdownImageCollector: MarkupWalker {

@@ -47,7 +47,14 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(preview.hasSuffix("forecast"))
         #expect(preview.utf16.count <= 1400)
         let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
-        #expect(ChatMarkdownPreprocessor.completingLink(in: prefix, from: preview) ==
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: preview) ==
             "[Trail](https://example.org/ \"\(title)\")")
+    }
+
+    @Test func `accessible links keep destinations defined beyond the visible excerpt`() {
+        let prefix = "[Trail][route] is open"
+        let text = prefix + " past the ridge.\n\n[route]: https://example.org/trail"
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) ==
+            "[Trail](https://example.org/trail) is open")
     }
 }
