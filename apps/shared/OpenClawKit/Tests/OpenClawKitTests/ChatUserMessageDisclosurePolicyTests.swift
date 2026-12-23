@@ -120,6 +120,8 @@ struct ChatUserMessageDisclosurePolicyTests {
         let link = "[Trail map](https://example.org/" + String(repeating: "x", count: 3000) + ")"
         let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(link))
         #expect(preview.utf16.count <= 1400)
+        let leadingBreak = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview("\n" + link))
+        #expect(!leadingBreak.isEmpty)
         let start = String(repeating: "x", count: 700)
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(start + " " + link) == start)
     }

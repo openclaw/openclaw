@@ -823,7 +823,7 @@ enum ChatUserMessageDisclosurePolicy {
             let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
             let link = ChatMarkdownPreprocessor.lastPreviewLink(in: text, before: end)
             if let link, link.upperBound > end {
-                if link.lowerBound > text.startIndex { end = link.lowerBound }
+                if text[..<link.lowerBound].contains(where: { !$0.isWhitespace }) { end = link.lowerBound }
             } else if !text[end].isWhitespace {
                 let boundary = max(space, link?.upperBound ?? text.startIndex)
                 if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
