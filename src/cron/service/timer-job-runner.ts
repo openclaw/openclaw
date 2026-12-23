@@ -262,20 +262,23 @@ async function executeJobCoreWithTimeoutUnfinalized(
       })
     : undefined;
   let firedTrigger: CronCoreRunOutcome["triggerEval"];
-  const operatorCancellationMarker = Symbol("cron-operator-cancelled");
-  const operatorCancellation = createDeferredCore<typeof operatorCancellationMarker>();
+  const interrupted = createDeferredCore<"cancelled" | "replacement-failed">();
   const createInterruptionOutcome = async (
-    interruption: CronRunTimeout | "cancelled",
+    interruption: CronRunTimeout | "cancelled" | "replacement-failed",
     execution?: CronAgentExecutionStarted,
     watchdog?: ReturnType<typeof createCronAgentWatchdog>,
   ): Promise<CronCoreRunOutcome> => {
     const error =
-      interruption === "cancelled"
+      typeof interruption === "string"
         ? abortErrorMessage(runAbortController.signal)
         : interruption.reason;
-    const deliveryError = `cron webhook delivery ${interruption === "cancelled" ? "cancelled" : "timed out"}: ${error}`;
+    const deliveryError = `cron webhook delivery ${interruption === "replacement-failed" ? "failed" : interruption === "cancelled" ? "cancelled" : "timed out"}: ${error}`;
     const errorClassification: CronRunErrorClassification =
-      interruption === "cancelled" ? { kind: "aborted" } : { kind: "reason", reason: "timeout" };
+      interruption === "replacement-failed"
+        ? { kind: "permanent", recovery: "schedule" }
+        : interruption === "cancelled"
+          ? { kind: "aborted" }
+          : { kind: "reason", reason: "timeout" };
     const settled = resolveInterruptedRunProgress({
       progress,
       job,
@@ -285,7 +288,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     if (settled) {
       return settled;
     }
-    if (interruption !== "cancelled" && committedReminder) {
+    if (typeof interruption !== "string" && committedReminder) {
       const reminderDeliveryError =
         "The reminder reply was saved, but delivery timed out. Check the conversation and the destination before retrying.";
       return {
@@ -298,7 +301,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         },
       };
     }
-    if (interruption !== "cancelled") {
+    if (typeof interruption !== "string") {
       await settleTimedOutCronRun(state, job, interruption.timeoutMs, execution, commandSettlement);
       if (commandSettlement) {
         const settledAfterCleanup = resolveInterruptedRunProgress({
@@ -313,7 +316,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       }
     }
     const isolatedAgentSetupTimeout =
-      interruption !== "cancelled" &&
+      typeof interruption !== "string" &&
       job.sessionTarget === "isolated" &&
       isSetupTimeoutErrorText(error) &&
       !watchdog?.observedLaneWait()
@@ -336,7 +339,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         sessionKey: execution.sessionKey,
       }),
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
-      ...(interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
+      ...(typeof interruption !== "string" && watchdog?.executionDeadlineExceeded()
         ? { failureNotificationDetail: { kind: "scheduler-execution-deadline" } as const }
         : {}),
       diagnostics: createCronRunDiagnosticsFromError("cron-setup", error, {
@@ -353,13 +356,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
     runId: opts?.runId ?? `cron-active:${job.id}`,
     controller: runAbortController,
     activeJobMarker: opts?.activeJobMarker,
-    onCancel: () => operatorCancellation.resolve(operatorCancellationMarker),
+    onCancel: () => interrupted.resolve("cancelled"),
   });
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
   const cancelRun = (reason: unknown) => {
     if (!runAbortController.signal.aborted) {
       runAbortController.abort(reason);
-      operatorCancellation.resolve(operatorCancellationMarker);
+      interrupted.resolve("cancelled");
     }
   };
   const onIdleSourceAbort = () => cancelRun(opts?.idleAdmission?.signal.reason);
@@ -436,7 +439,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
-      waitForReplacement: createCronReplacementWait(watchdog, cancelRun),
+      waitForReplacement: createCronReplacementWait(watchdog, (reason) => {
+        if (!runAbortController.signal.aborted) {
+          interrupted.resolve("replacement-failed");
+          runAbortController.abort(reason);
+        }
+      }),
       onReplyCommitted:
         job.schedule.kind === "at" && job.payload.kind === "systemEvent"
           ? (result) => {
@@ -515,13 +523,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
     );
     try {
-      const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
-      const cancelled = first === operatorCancellationMarker;
-      const completed = !cancelled && "status" in first;
+      const first = await Promise.race([runPromise, timeout.promise, interrupted.promise]);
+      const cancelled = first === "cancelled";
+      const completed = typeof first !== "string" && "status" in first;
       const result = completed
         ? first
         : await createInterruptionOutcome(
-            cancelled ? "cancelled" : first,
+            first,
             watchdog?.activeExecution() ?? untimedExecution,
             watchdog,
           );

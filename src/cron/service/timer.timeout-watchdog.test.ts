@@ -737,6 +737,10 @@ it.each(["setup", "replacement"] as const)(
           budget === "setup" ? "setup timed out" : "replacement timed out",
         ),
         triggerEval: { fired: true },
+        errorClassification:
+          budget === "replacement"
+            ? { kind: "permanent", recovery: "schedule" }
+            : { kind: "reason", reason: "timeout" },
       });
       expect(prepare).toHaveBeenCalledOnce();
     } finally {

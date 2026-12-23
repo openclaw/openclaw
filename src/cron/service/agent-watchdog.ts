@@ -58,18 +58,18 @@ function readSetupCpuMs() {
 
 export function createCronReplacementWait(
   watchdog: ReturnType<typeof createCronAgentWatchdog> | undefined,
-  cancel: (reason: Error) => void,
+  fail: (reason: Error) => void,
 ) {
   let remainingMs = 10 * 60_000;
   return async (pending: Promise<void>) => {
     const startedAt = monotonicNow();
-    const expire = () => cancel(new Error("cron: Gateway runtime replacement timed out"));
+    const expire = () => fail(new Error("cron: Gateway runtime replacement timed out"));
     const timer = setTimeout(expire, remainingMs);
     watchdog?.noteReplacementWait(true);
     try {
       await pending;
     } catch (cause) {
-      cancel(new Error("cron: Gateway runtime replacement failed", { cause }));
+      fail(new Error("cron: Gateway runtime replacement failed", { cause }));
       throw cause;
     } finally {
       clearTimeout(timer);
@@ -248,6 +248,8 @@ export function createCronAgentWatchdog(params: {
     },
     noteLaneAdmitted: () => {
       waitingForLane = false;
+      setupElapsedMs = 0;
+      setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
       startTimeout();
       startSetupTimeout();
       startPreExecutionTimeout();

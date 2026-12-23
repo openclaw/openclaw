@@ -165,13 +165,13 @@ export class PreparedReplyDispatchPublicationOwner {
       } else if (pendingOwner?.pending) {
         assertPreparedModelRuntimeAdmissionCanWait(pendingOwner);
       }
+      if (replacement && params.waitForReplacement) {
+        await params.waitForReplacement(racePromiseWithAbortSignal(replacement, abortSignal));
+        continue;
+      }
       if (!demandPrepared) {
         await this.host.ensureReady(params);
         demandPrepared = true;
-        continue;
-      }
-      if (replacement && params.waitForReplacement) {
-        await params.waitForReplacement(racePromiseWithAbortSignal(replacement, abortSignal));
         continue;
       }
       const pending = replacement ?? pendingOwner?.pending;
