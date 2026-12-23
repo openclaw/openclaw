@@ -53,7 +53,7 @@ it(
     let calls = 0;
     let release = "";
     let unit = "";
-    let lastInput = "";
+    let toolItems: string[] = [];
     // The history a model request carries, so a repeated result shows up as a second notice.
     const noticeCounts: number[] = [];
     const resultCounts: number[] = [];
@@ -66,9 +66,10 @@ it(
         if (agentTurn) {
           calls += 1;
           const items = Array.isArray(body.input) ? body.input : [];
-          lastInput = JSON.stringify(
-            items.filter((item) => JSON.stringify(item).includes("function_call")),
-          );
+          // Names only: a failure message must not print commands or their output.
+          toolItems = items
+            .filter((item) => String(item?.type).startsWith("function_call"))
+            .map((item) => `${item.type} ${item.name ?? ""}`.trim());
           noticeCounts.push(input.match(NOTICE)?.length ?? 0);
           resultCounts.push(input.match(RESULT)?.length ?? 0);
         }
@@ -166,7 +167,10 @@ it(
         await send(START);
         await withinTest(Promise.race([launched.promise, failed.promise]), signal);
         const launchedRecord = processRecord();
-        assert(launchedRecord, `the command must be a service: ${lastInput}`);
+        assert(
+          launchedRecord,
+          `the command must be a service, no record found; ${toolItems.join(", ")}`,
+        );
         unit = JSON.parse(launchedRecord.record_json).unitName;
         expect(unit).toMatch(/^openclaw-proc-[a-f0-9]{64}\.service$/);
         expect(systemctl("show", "--property=ActiveState,SubState", "--", unit).stdout).toBe(
