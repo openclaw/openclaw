@@ -81,9 +81,9 @@ worker, so a paired host remains eligible when all worker slots are occupied.
 The command must still be effectively invocable: declaring it without the
 approved pairing surface and Gateway allowlist is insufficient.
 
-Approval grants access to any process or file available to the node's operating
-system account. The verified placement workspace sets the working directory
-and reconciliation scope; it does not sandbox or confine that access. Pair only
+Launch approval lets the exec-server start. It does not override Codex permissions
+or managed requirements. The verified placement workspace sets the working
+directory and reconciliation scope; it is not an OS sandbox. Pair only
 trusted devices, and run the node under a separate least-privilege OS account
 when isolation is required.
 
@@ -128,6 +128,18 @@ yet bound to paired-device placement and fail with an actionable explanation.
 See [Cloud workers and paired-device placement](/gateway/cloud-workers) and
 [Node command policy](/nodes/command-policy#command-policy).
 
+### Native execution permissions
+
+On paired devices and enrolled cloud nodes, Codex keeps the configured permissions
+when starting or resuming a thread. In `read-only` mode, native commands cannot
+write files. In `workspace-write` mode, Codex maps the session root into the
+admitted node workspace. Writes are limited to permitted roots and any temporary
+directories Codex allows. Both modes restrict command network access. With
+`appServer.networkProxy`, the selected profile supplies filesystem and network
+rules instead. If the node cannot enforce the policy, execution can fail even
+after launch approval. Check write locations and network dependencies against
+the session policy; a previous turn does not grant access to the next one.
+
 ## Run Codex on a cloud worker
 
 The bundled Crabbox provider supports both OpenClaw `worker-turn` and Codex
@@ -158,9 +170,8 @@ including the cloud node's local exec policy and approvals floors.
 Codex runs its managed exec-server over the enrolled node's authenticated
 outbound connection without starting an OpenClaw worker child or consuming a
 worker slot. Its app-server, model connection, provider authentication, and
-transcript remain Gateway-owned. Process and filesystem access still have the
-node operating-system account's permissions, and only credential-free HTTP is
-forwarded. Workspace changes reconcile to the Gateway-owned worktree or an
+transcript remain Gateway-owned. [Native execution permissions](#native-execution-permissions)
+apply on the node, and only credential-free HTTP is forwarded. Workspace changes reconcile to the Gateway-owned worktree or an
 immutable repository checkpoint. A failed or disconnected attempt is terminal
 and requires a fresh attempt; it never resumes the remote process or falls back
 to Gateway-local or SSH execution.

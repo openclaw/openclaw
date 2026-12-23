@@ -43,6 +43,7 @@ import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import { resolveCodexNativeHookRelayEvents } from "./native-hook-relay.js";
 import { createCodexWorkerClientFactory } from "./node-app-server-transport.js";
 import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
+import { mapCodexAppServerRemoteWorkspacePath } from "./remote-workspace-path.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { ensureCodexWorkspaceDirOnce } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptInput } from "./run-attempt-types.js";
@@ -332,9 +333,10 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       "Codex supervision is disabled; refusing to open a native user-home supervised session",
     );
   }
-  const resolveRuntimeOptionsForBinding = async (
+  type ModelSelection = { modelProvider?: string; model?: string };
+  const optionsForBinding = async (
     binding: CodexAppServerThreadBinding | undefined,
-    selection: { modelProvider?: string; model?: string },
+    selection: ModelSelection,
   ) =>
     (
       await resolveCodexBindingAppServerConnection({
@@ -416,10 +418,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   };
   let reviewerPolicyContext = resolveReviewerPolicyContext(startupBinding);
   preDynamicStartupStages.mark("auth-profile");
-  let configuredAppServer = await resolveRuntimeOptionsForBinding(
-    startupBinding,
-    reviewerPolicyContext,
-  );
+  let configuredAppServer = await optionsForBinding(startupBinding, reviewerPolicyContext);
   const effectiveWorkspace =
     workerHostedCloud && sandbox
       ? sandbox.containerWorkdir
@@ -446,15 +445,28 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     await ensureCodexWorkspaceDirOnce(effectiveWorkspace);
   }
   preDynamicStartupStages.mark("effective-workspace");
+  const nativeNodeWorkspace =
+    !workerHostedCloud &&
+    sandbox?.backendId === "node" &&
+    isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)
+      ? sandbox.containerWorkdir
+      : undefined;
   const resolveFinalAppServer = (
     configured: typeof configuredAppServer,
-    selection: { modelProvider?: string; model?: string },
+    selection: ModelSelection,
   ) => {
     const session = applyCodexSessionPermissionPolicy({
       appServer: configured,
       permissionMode: params.permissionMode,
-      sessionRoot: params.sessionRoot,
-      defaultRoot: effectiveWorkspace,
+      sessionRoot:
+        nativeNodeWorkspace && params.permissionMode && params.sessionRoot
+          ? mapCodexAppServerRemoteWorkspacePath({
+              value: resolveUserPath(params.sessionRoot),
+              localWorkspaceRoot: effectiveWorkspace,
+              remoteWorkspaceRoot: nativeNodeWorkspace,
+            })
+          : params.sessionRoot,
+      defaultRoot: nativeNodeWorkspace ?? effectiveWorkspace,
       pluginConfig,
       canUseAutoReview: canUseCodexModelBackedApprovalsReviewerForModel({
         modelProvider: selection.modelProvider,
@@ -555,10 +567,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     // cleared or replaced native thread changes its model, policy, or connection.
     if (startupBinding !== startupBindingBeforeRotation) {
       reviewerPolicyContext = resolveReviewerPolicyContext(startupBinding);
-      configuredAppServer = await resolveRuntimeOptionsForBinding(
-        startupBinding,
-        reviewerPolicyContext,
-      );
+      configuredAppServer = await optionsForBinding(startupBinding, reviewerPolicyContext);
       appServer = resolveFinalAppServer(configuredAppServer, reviewerPolicyContext);
     }
     const sessionPermissionPolicy = resolveCodexEffectiveSessionPermissionPolicy({
@@ -593,14 +602,8 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       // best available sample for sizing the fresh thread's continuity projection.
       continuityCalibration: startupBindingBeforeRotation?.continuityCalibration,
     };
-    const resolveRuntimeOptionsForCurrentBinding = async (selection: {
-      modelProvider?: string;
-      model?: string;
-    }) =>
-      resolveFinalAppServer(
-        await resolveRuntimeOptionsForBinding(mutable.startupBinding, selection),
-        selection,
-      );
+    const resolveRuntimeOptionsForCurrentBinding = async (selection: ModelSelection) =>
+      resolveFinalAppServer(await optionsForBinding(mutable.startupBinding, selection), selection);
     assertCurrent();
     // Host capabilities are identity-keyed; carry generation proof separately.
     sandboxTransferred = true;
