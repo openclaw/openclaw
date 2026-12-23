@@ -42,7 +42,10 @@ import { readAttemptNestedToolActivity } from "./attempt-nested-tool-activity.js
 import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-executor.js";
 
 const callGatewayToolMock = vi.hoisted(() => vi.fn());
-vi.mock("../../tools/gateway.js", () => ({ callGatewayTool: callGatewayToolMock }));
+vi.mock("../../tools/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tools/gateway.js")>()),
+  callGatewayTool: callGatewayToolMock,
+}));
 
 afterEach(() => vi.restoreAllMocks());
 
