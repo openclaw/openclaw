@@ -223,7 +223,7 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
-  onProcessReused?: () => void;
+  onProcessActivated?: (reused: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
@@ -429,9 +429,7 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
-      if (handle !== startedHandle) {
-        params.onProcessReused?.();
-      }
+      params.onProcessActivated?.(handle !== startedHandle);
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
     },

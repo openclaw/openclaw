@@ -184,6 +184,8 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 
 - Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
   characters of output. If there is more, the message includes `Full output: <path>`.
+- If all Claude CLI sessions are busy, OpenClaw retries the notification for up to 10 minutes without running the command again.
+  If no slot opens, ask the agent to check the result with `process log`.
 - Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
   [30 days without activity](/tools#large-tool-results) in it. Files of running commands stay. Sandboxes and nodes have no output file.
 - To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
