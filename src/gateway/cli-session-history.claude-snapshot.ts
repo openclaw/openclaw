@@ -13,6 +13,7 @@ import {
   resolveClaudeCliSessionFilePathAsync,
 } from "./cli-session-history.claude.js";
 import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
+import { isNativeToolResultMessage } from "./cli-session-history.merge-aggregates.js";
 
 const OVERSIZED_JSONL_LINE_CHARS = 1024 * 1024;
 const OVERSIZED_HISTORY_PLACEHOLDER =
@@ -176,7 +177,7 @@ export async function visitClaudeCliSessionMessages(
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
-  let previousResponseId: string | undefined;
+  let heldResponseId: string | undefined;
   let lastMessageUuid: unknown;
   let turnExternalId: unknown;
   const complete = await visitClaudeCliProjectEntries(
@@ -227,20 +228,24 @@ export async function visitClaudeCliSessionMessages(
       } catch {}
       if (parsedMessage) {
         appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
-        if (messages.length > 1) {
-          visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
-        }
-        previousResponseId =
+        const responseId =
           decoded.type === "assistant" && typeof decoded.message?.id === "string"
             ? decoded.message.id
             : undefined;
+        const sameResponse = responseId !== undefined && responseId === heldResponseId;
+        if (!sameResponse && !isNativeToolResultMessage(parsedMessage)) {
+          for (const message of messages.splice(0, messages.length - 1)) {
+            visit(redactClaudeCliHistoryMessage(message), heldResponseId);
+          }
+          heldResponseId = responseId;
+        }
       }
     },
     byteLength,
   );
   if (complete) {
     for (const message of messages) {
-      visit(redactClaudeCliHistoryMessage(message), previousResponseId);
+      visit(redactClaudeCliHistoryMessage(message), heldResponseId);
     }
   }
   return complete;

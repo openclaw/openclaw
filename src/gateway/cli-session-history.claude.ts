@@ -17,7 +17,12 @@ import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { resolveClaudeCliProjectsDir } from "../agents/command/claude-cli-project-dir.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
-import { isToolCallBlock, isToolResultBlock, resolveToolUseId } from "../chat/tool-content.js";
+import {
+  isToolCallBlock,
+  isToolResultBlock,
+  resolveToolUseId,
+  type ToolContentBlock,
+} from "../chat/tool-content.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import {
   getCliSessionBinding,
@@ -173,35 +178,34 @@ function normalizeClaudeCliContent(
   });
 }
 
+function readToolRowBlocks(message: TranscriptLikeMessage): ToolContentBlock[] {
+  const blocks =
+    message.role === "assistant" && Array.isArray(message.content) ? message.content : [];
+  return blocks.every((block) => isToolCallBlock(block) || isToolResultBlock(block)) ? blocks : [];
+}
+
 export function appendCoalescedClaudeCliToolMessage(
   messages: TranscriptLikeMessage[],
   message: TranscriptLikeMessage,
 ): void {
-  const prior = messages.at(-1);
-  const callBlocks =
-    prior?.role === "assistant" && Array.isArray(prior.content) ? prior.content : [];
-  const resultBlocks =
+  const results: ToolContentBlock[] =
     message.role === "user" && Array.isArray(message.content) ? message.content : [];
-  if (
-    callBlocks.length > 0 &&
-    callBlocks.every(isToolCallBlock) &&
-    resultBlocks.length > 0 &&
-    resultBlocks.every(isToolResultBlock)
-  ) {
-    const callIds = new Set(
-      callBlocks.map(resolveToolUseId).filter((id): id is string => Boolean(id)),
-    );
-    const allResultsMatch = resultBlocks.every((block) => {
-      const toolUseId = resolveToolUseId(block);
-      return Boolean(toolUseId && callIds.has(toolUseId));
-    });
-    if (allResultsMatch) {
-      messages[messages.length - 1] = {
-        ...prior,
-        content: [...callBlocks, ...resultBlocks],
-      };
-      return;
+  const callRows = results.map((result) => {
+    const id = isRecord(result) && isToolResultBlock(result) ? resolveToolUseId(result) : undefined;
+    return id === undefined
+      ? -1
+      : messages.findLastIndex((prior) =>
+          readToolRowBlocks(prior).some(
+            (block) => isToolCallBlock(block) && resolveToolUseId(block) === id,
+          ),
+        );
+  });
+  if (results.length > 0 && !callRows.includes(-1)) {
+    for (const [index, row] of callRows.entries()) {
+      const prior = messages[row]!;
+      messages[row] = { ...prior, content: [...readToolRowBlocks(prior), results[index]] };
     }
+    return;
   }
   messages.push(message);
 }

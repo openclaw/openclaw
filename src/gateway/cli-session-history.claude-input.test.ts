@@ -289,6 +289,22 @@ it("collects valid turns through the HOME-resolved session store despite null ro
   expect(seed?.summaryText).toBeUndefined();
 });
 
+it("keeps parallel tool results with their calls in the fallback seed", async () => {
+  const call = (id: string) => ({
+    type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: {} }] },
+  });
+  const result = (id: string) =>
+    claudeUser([{ type: "tool_result", tool_use_id: id, content: id + " output" }]);
+  const seed = await readSeed([call("a"), call("b"), result("b"), result("a")]);
+  expect(seed?.recentTurns).toMatchObject(
+    ["a", "b"].map((id) => ({
+      role: "assistant",
+      content: [{ id }, { tool_use_id: id, content: id + " output" }],
+    })),
+  );
+});
+
 it("seeds from the latest explicit summary", async () => {
   expect(
     await readSeed([
