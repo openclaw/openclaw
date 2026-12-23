@@ -431,12 +431,14 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   }
 
   const filenames = files.map((file) => file.filename);
+  const title = pullRequest.title ?? "";
   const body = pullRequest.body ?? "";
-  const rawText = `${pullRequest.title ?? ""}\n${body}`;
-  const linkedReference = hasLinkedReference(rawText);
-  const text = stripPullRequestTemplateBoilerplate(rawText);
+  const linkedReference = hasLinkedReference(`${title}\n${body}`);
+  const description = stripPullRequestTemplateBoilerplate(body).trim();
+  const text = `${title}\n${description}`;
   const concreteBehaviorContext =
     linkedReference ||
+    (description.length > 0 && /^fix(?:\([^)]+\))?:/i.test(title)) ||
     /\b(repro|regression|root cause|crash|bug|failure|failing|broken|behavior|scenario|fixes)\b/i.test(
       text,
     );
@@ -481,9 +483,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
 
   if (
     !concreteBehaviorContext &&
-    /^(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(
-      pullRequest.title?.trim() ?? "",
-    )
+    /^(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(title.trim())
   ) {
     labelsToAdd.push(candidateLabels.refactorOnly);
   }
@@ -499,7 +499,8 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   if (
     !clearDesignContext &&
     (addsPluginManifest ||
-      /\b(third[- ]party|external plugin|community plugin|clawhub)\b/i.test(text))
+      (!description &&
+        /\b(third[- ]party|external plugin|community plugin|clawhub)\b/i.test(title)))
   ) {
     labelsToAdd.push(candidateLabels.externalPluginCandidate);
   }

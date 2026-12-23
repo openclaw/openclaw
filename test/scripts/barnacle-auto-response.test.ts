@@ -501,6 +501,31 @@ describe("barnacle-auto-response", () => {
     expectNoActions(calls, ["addLabels", "createComment", "update"]);
   });
 
+  it.each([
+    "Installed plugins disappeared after restarting the gateway.",
+    "## What Problem This Solves\n\nInstalled plugins disappeared after restarting the gateway.\n\n## Evidence\n\nRestarted twice and both plugins loaded.",
+  ])("does not close a core loader repair as a plugin submission: %s", async (body) => {
+    const calls = await runBarnacle(
+      barnacleContext(
+        { title: "fix: load third-party plugins after restart", body },
+        ["trigger-response"],
+        labelEvent("trigger-response"),
+      ),
+      [file("src/plugins/loader.ts")],
+    );
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
+  });
+
+  it("distinguishes a plugin mentioned in prose from a new plugin manifest", () => {
+    const change = pr("Load third-party plugins after restart", "Installed plugins disappeared.");
+    expect(classifyPullRequestCandidateLabels(change, [file("src/plugins/loader.ts")])).toEqual([]);
+    expect(
+      classifyPullRequestCandidateLabels(change, [
+        file("extensions/example/openclaw.plugin.json", "added"),
+      ]),
+    ).toEqual([candidateLabels.externalPluginCandidate]);
+  });
+
   it("retires old template labels without closing the PR or changing review labels", async () => {
     const retired = ["triage: blank-template", "triage: needs-pr-context"];
     const calls = await runBarnacle(
