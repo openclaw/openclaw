@@ -953,7 +953,7 @@ it.for([
               }
             }
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
-              "notification" in scenario || "messageTool" in scenario
+              ("notification" in scenario && !lateOneShot) || "messageTool" in scenario
                 ? []
                 : [`${labelResults ? `[${job.name}]\n` : ""}Reasoning for the report.`, summary],
             );
