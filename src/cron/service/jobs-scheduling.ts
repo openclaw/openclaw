@@ -5,7 +5,10 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { firstCronActiveTimeInRange, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronJobActive } from "../active-jobs.js";
-import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
+import {
+  CRON_REPLACEMENT_EDITED,
+  STARTUP_INTERRUPTED_ERROR,
+} from "../execution-error-constants.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
@@ -187,6 +190,7 @@ export function resolveJobErrorBackoffUntilMs(
 ): number | undefined {
   if (
     resolveJobLastRunStatus(job) !== "error" ||
+    (isRecurringTimeSchedule(job.schedule) && job.state.lastError === CRON_REPLACEMENT_EDITED) ||
     (isRecurringTimeSchedule(job.schedule) &&
       (job.state.lastRunAtMs ?? 0) < (job.state.scheduleActivatedAtMs ?? 0))
   ) {

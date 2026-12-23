@@ -740,6 +740,19 @@ it.each([
   expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
 });
 
+it("admits the next scheduled tick after an edit cancels a reload wait", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "cron", expr: "0,18 * * * * *", tz: "UTC", staggerMs: 0 },
+  });
+  apply({
+    status: "error",
+    error: "Cron job edited while waiting for Gateway reload.",
+    errorClassification: { kind: "aborted" },
+  });
+  expect(job.state.nextRunAtMs).toBe(startedAt + 18_000);
+  expect(isRunnableJob({ job, nowMs: startedAt + 18_000 })).toBe(true);
+});
+
 it.each([
   { kind: "at", at: new Date(startedAt).toISOString() },
   { kind: "every", everyMs: 3_600_000, anchorMs: startedAt },
