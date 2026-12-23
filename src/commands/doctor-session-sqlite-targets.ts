@@ -53,6 +53,13 @@ import {
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
 
+export function resolveSessionMigrationPath(filePath: string, env: NodeJS.ProcessEnv) {
+  const state = resolveStateDir(env);
+  return isPathInside(state, filePath)
+    ? path.join(resolvePathViaExistingAncestorSync(state), path.relative(state, filePath))
+    : filePath;
+}
+
 function selectImportTargets(
   candidates: SessionStoreTarget[],
   cfg: OpenClawConfig,
@@ -127,13 +134,10 @@ export async function prepareDoctorSessionSqliteTargets(
       params.authority &&
       !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)
     ) {
-      const state = resolveStateDir(params.env);
-      const physical = resolvePathViaExistingAncestorSync(state);
-      const targets = resolved.targets.map((target) =>
-        physical !== state && isPathInside(state, target.storePath)
-          ? { ...target, storePath: path.join(physical, path.relative(state, target.storePath)) }
-          : target,
-      );
+      const targets = resolved.targets.map((target) => ({
+        ...target,
+        storePath: resolveSessionMigrationPath(target.storePath, params.env),
+      }));
       const sources = bulkSessionSources(targets, "import");
       if (sources) {
         params.authority.assertCurrent();

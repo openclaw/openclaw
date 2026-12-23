@@ -172,7 +172,9 @@ it("checks existing chat backups and resumes an interrupted index archive on ret
   expect(fs.readFileSync(path.join(backup, "history.jsonl.bak"))).toEqual(transcript);
   const archivedIndex = result.targets[0]!.archivedLegacyStoreFiles![0]!;
   fs.linkSync(archivedIndex, storePath);
-  expect((await retry()).totals).toMatchObject({
+  const resumed = await retry();
+  expect(resumed.targets[0]!.issues).toEqual([]);
+  expect(resumed.totals).toMatchObject({
     validatedEntries: 1,
     validatedTranscriptEvents: 2,
   });

@@ -37,6 +37,7 @@ import {
 import { verifyCanonicalSessionTranscriptSources } from "../infra/session-sqlite-transcript-verification.js";
 import type { LegacySessionRecord } from "./doctor-session-sqlite-discovery.js";
 import type { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
+import { resolveSessionMigrationPath } from "./doctor-session-sqlite-targets.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 import { normalizePersistedSessionEntryShape } from "./doctor/shared/session-entry-shape.js";
 
@@ -259,8 +260,12 @@ function prepareRestoredSessionIndex(
   if (!hasSelectedOwner) {
     throw new Error(`Restored session index evidence cannot be verified: ${storePath}`);
   }
+  const databasePath = resolveSessionMigrationPath(sqlitePath, params.env);
   const assertCurrent = () => {
-    for (const filePath of [storePath, sqlitePath, ...evidence.keys()]) {
+    if (resolveSessionMigrationPath(sqlitePath, params.env) !== databasePath) {
+      throw new Error(`Session restore path changed: ${sqlitePath}`);
+    }
+    for (const filePath of [storePath, databasePath, ...evidence.keys()]) {
       if (hasSymbolicLinkInDirectoryPath(path.dirname(filePath))) {
         throw new Error(`Session restore path changed: ${filePath}`);
       }
