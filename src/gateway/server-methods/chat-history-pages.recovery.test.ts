@@ -698,6 +698,40 @@ describe("historical page recovery context", () => {
     );
   });
 
+  it.each([
+    ["delivered a reply", { provider: "openclaw", model: "delivery-mirror" }, false],
+    ["only worked", { stopReason: "toolUse", content: "Checking the jobs." }, true],
+  ])(
+    "checks whether the run %s before a joined session message on the newest page",
+    async (_name, earlier, unanswered) => {
+      const run = { __openclaw: { runId: "busy-run" } };
+      await withTranscript(
+        [
+          ["user", user],
+          ["earlier", { ...answer, ...run, ...earlier }],
+          ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+          [
+            "sent",
+            {
+              role: "user",
+              content: "Which job is stuck?",
+              idempotencyKey: "sent-run:user",
+              provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+              __openclaw: { steerTargetRunId: "busy-run" },
+            },
+          ],
+          ["end", { ...answer, ...run, content: "NO_REPLY" }],
+        ],
+        async ({ read }) => {
+          const { messages } = await read();
+          expect(messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
+          const meta = messages[0]?.["__openclaw"] as Record<string, unknown> | undefined;
+          expect(meta?.silentTurnInput === true).toBe(unanswered);
+        },
+      );
+    },
+  );
+
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(
       [

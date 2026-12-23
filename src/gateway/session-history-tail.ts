@@ -539,7 +539,10 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (
       newestPageSeq === undefined ||
       (offset === 0 &&
-        !result.projected.some((row) => asOptionalRecord(row["__openclaw"])?.silentTurnActivity))
+        !result.projected.some((row) => {
+          const meta = asOptionalRecord(row["__openclaw"]);
+          return meta?.silentTurnActivity || meta?.silentTurnInput;
+        }))
     ) {
       return result;
     }
