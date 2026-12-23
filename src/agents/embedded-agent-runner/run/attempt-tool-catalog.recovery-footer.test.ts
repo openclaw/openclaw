@@ -99,6 +99,6 @@ it("renders the recovery footer when Code Mode defers the session tools", async 
   );
 
   expect(compacted?.result.summary).toContain(
-    'use the `sessions_search` tool (`sessionKey: "current"`)',
+    "use the `sessions_search` tool (`recoverCurrent: true`)",
   );
 });
