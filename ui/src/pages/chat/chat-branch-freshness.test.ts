@@ -78,6 +78,10 @@ describe("chat branch freshness", () => {
       expect(chatBranchesScopeKey(state)).toBe(scope);
       const joined = loadChatBranches(state);
       expect(list).toHaveBeenCalledOnce();
+      state.sessionKey = "  AGENT:MAIN:MATRIX:DIRECT:PEER:THREAD:$Ab  ";
+      expect(chatBranchesScopeKey(state)).toBe(scope);
+      const whitespaceJoined = loadChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
 
       state.sessionKey = to;
       expect(chatBranchesScopeKey(state)).not.toBe(scope);
@@ -91,7 +95,7 @@ describe("chat branch freshness", () => {
         [to, {}],
       ]);
       first.resolve(oldRows);
-      await Promise.all([initial, joined]);
+      await Promise.all([initial, joined, whitespaceJoined]);
       expect(displayedChatSessionBranches(state)).toEqual(newRows);
       expect(getChatBranchesQueryState(state).status).toBe("ready");
     },

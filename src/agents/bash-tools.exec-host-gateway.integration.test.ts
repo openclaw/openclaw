@@ -9,9 +9,15 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
+import {
+  endLoopbackToolWaitsUntilRead,
+  runLoopbackTool,
+} from "./cli-runner/loopback-tool-interruption.js";
+import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
@@ -78,6 +84,42 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
+  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+    const cwd = fs.realpathSync(root);
+    const script = path.join(cwd, "job.sh");
+    const shell = path.join(binDir, "sh");
+    fs.symlinkSync("/bin/sh", shell);
+    fs.writeFileSync(script, "# inert");
+    fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "full", ask: "always", askFallback: "allowlist" },
+      agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }] } },
+    });
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "timeout" }
+        : { decision: null },
+    );
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "full",
+      ask: "always",
+      cwd,
+      safeBins: [],
+      messageProvider: "webchat",
+    });
+    const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
+    expect((await run("changed")).details.status).toBe("failed");
+    expect(spawn).not.toHaveBeenCalled();
+    expect((await run("report")).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
+      `${fs.realpathSync(shell)} ./job.sh report`,
+    );
+  });
+
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);
     const subdir = path.join(workdir, "sub");
@@ -117,6 +159,69 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     );
     expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: subdir }));
     expect(approved.details).toMatchObject({ status: "completed", exitCode: 0 });
+  });
+
+  it.each([
+    { approval: "human", outcome: "allowed" },
+    { approval: "auto", outcome: "allowed" },
+    { approval: "auto", outcome: "denied" },
+    { approval: "auto", outcome: "permissions changed" },
+  ] as const)(
+    "a Claude CLI message during $approval approval leaves the decision alone ($outcome)",
+    async ({ approval, outcome }) => {
+      const permissions = new AbortController();
+      const tool = wrapToolWithAbortSignal(
+        makeTool(approval === "auto" ? "auto" : "ask"),
+        permissions.signal,
+      );
+      const steer = () => {
+        endLoopbackToolWaitsUntilRead("steered-run")();
+        if (outcome === "permissions changed") {
+          permissions.abort(new Error("permissions changed"));
+        }
+      };
+      autoReviewer.mockImplementation(async () => {
+        steer();
+        return {
+          decision: outcome === "denied" ? "deny" : "allow-once",
+          risk: "low",
+          rationale: "reviewed",
+        };
+      });
+      vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+        if (method === "exec.approval.waitDecision") {
+          steer();
+          return { decision: "allow-once" };
+        }
+        return { status: "accepted", id: "steered-approval" };
+      });
+
+      const result = await runLoopbackTool(tool, "steered-run", "steered", {
+        command: "ls",
+      }).catch(String);
+      const ran = outcome === "allowed";
+      expect(JSON.stringify(result).includes("do not start it again")).toBe(ran);
+      expect(spawn).toHaveBeenCalledTimes(ran ? 1 : 0);
+    },
+  );
+
+  it("starts a command before a message sent at the same moment ends its wait", async () => {
+    const tool = createLazyExecTool({
+      agentId: "main",
+      host: "gateway",
+      mode: "auto",
+      autoReviewer,
+      cwd: root,
+      pathPrepend: [binDir, "/usr/bin", "/bin"],
+      runId: "steered-run",
+      sessionId: "dispatch-session",
+      messageProvider: "webchat",
+    });
+    const running = runLoopbackTool(tool, "steered-run", "steered", { command: "ls" });
+    endLoopbackToolWaitsUntilRead("steered-run")();
+
+    expect((await running).interrupted).toBe(true);
+    expect(spawn).toHaveBeenCalledOnce();
   });
 
   it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {

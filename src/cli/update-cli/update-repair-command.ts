@@ -28,7 +28,9 @@ import { ManagedHandoffCustodyRetainedError } from "../../infra/update-managed-s
 import { POST_CORE_UPDATE_ENV } from "../../infra/update-post-core-context.js";
 import { inspectUpdateRepairDriverAdmission } from "../../infra/update-repair-driver-admission.js";
 import {
+  formatUpdateRunOwnership,
   inspectNewerRecoveryHistory,
+  isPendingUpdateRunActivation,
   needsPostCoreRepair,
   isFreshUnacknowledgedAbandonedUpdateRun,
   recordedUpdateRunDrivers,
@@ -109,6 +111,9 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
     for (const run of activeRuns) {
+      if (isPendingUpdateRunActivation(run)) {
+        continue;
+      }
       const reconciled = await reconcileAbandonedUpdateRunsAsync(
         { explicit: true, runIds: [run.runId] },
         { ...options, repairOwnership },
@@ -144,6 +149,10 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
         });
       await reconcileUnderRepairOwnership(repairOwnership);
     });
+  }
+  const pendingActivation = activeRuns.find(isPendingUpdateRunActivation);
+  if (pendingActivation) {
+    throw new Error(formatUpdateRunOwnership(pendingActivation));
   }
   if (admission.kind === "conflict") {
     throw new Error(admission.message);

@@ -1,6 +1,6 @@
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-export const AGENT_SESSION_RESET_COMMAND_RE = /^\/(new|reset)(?:\s+([\s\S]*))?$/i;
+const AGENT_SESSION_RESET_COMMAND_RE = /^\/(new|reset)(?:\s+([\s\S]*))?$/i;
 
 export function isAgentSessionResetCommand(message: unknown): boolean {
   return typeof message === "string" && AGENT_SESSION_RESET_COMMAND_RE.test(message);

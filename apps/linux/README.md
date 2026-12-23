@@ -686,7 +686,7 @@ AppImage's existing compatibility floor.
 macOS Tauri stages its own runtime, separately from the native macOS app.
 Windows stages its signed fork payload from the same
 pin; release builds install the CLI through Bun. Unsigned dry-run builds are not
-eligible. See [Bun compatibility](https://docs.openclaw.ai/install/bun-compatibility) for runtime
+eligible. See [Bun](https://docs.openclaw.ai/install/bun) for runtime
 admission and the shared pin's repin gates.
 
 JIT builds on Linux, Windows, and macOS stage the same source commit's core

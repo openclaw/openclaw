@@ -114,10 +114,10 @@ export async function updateInstallationMismatch(
   const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry, "update"]
+  const command = [process.execPath, entry]
     .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
     .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${command}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(
@@ -406,5 +406,5 @@ export async function resolveInstalledPackageFrontend(
   const automatic = !followSelection && !opts.tag && !opts.channel && !opts.sha;
   const newer = order === 1 || (order === 0 && !sameBuild && !action);
   const installedTarget = automatic && newer ? `file:${path.resolve(root)}` : undefined;
-  return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
+  return { root, ...target, active, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

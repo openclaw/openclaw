@@ -730,7 +730,8 @@
                 {
                   "group": "Uppdatering",
                   "pages": [
-                    "sv/cli/update/status-and-history"
+                    "sv/cli/update/repair-and-recovery",
+                    "sv/cli/update/how-updates-run"
                   ]
                 }
               ]
@@ -819,24 +820,6 @@
           "group": "RPC och API",
           "pages": [
             "sv/reference/rpc"
-          ]
-        },
-        {
-          "group": "Referens för Codex körmiljö",
-          "pages": [
-            "sv/plugins/codex-harness-reference",
-            {
-              "group": "Referens för Codex harness",
-              "pages": [
-                "sv/plugins/codex-harness-reference/supervision"
-              ]
-            },
-            {
-              "group": "Körmiljö för Codex harness",
-              "pages": [
-                "sv/plugins/codex-harness-runtime/recovery"
-              ]
-            }
           ]
         },
         {
@@ -971,24 +954,6 @@
         {
           "group": "Testning och CI",
           "pages": [
-            {
-              "group": "CI",
-              "pages": [
-                "sv/ci/pipeline",
-                {
-                  "group": "Omfattning och routning",
-                  "pages": [
-                    "sv/ci/scope-and-routing/selection"
-                  ]
-                },
-                {
-                  "group": "Utgåvevalidering",
-                  "pages": [
-                    "sv/ci/release-validation/full-release-validation"
-                  ]
-                }
-              ]
-            },
             {
               "group": "QA-verktyg",
               "pages": [

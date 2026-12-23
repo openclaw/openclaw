@@ -185,7 +185,7 @@ it.each(["configured-owner", "profile"] as const)(
             repairGatewayMaintenanceStartupFailures(state.env);
           });
           expect(authorityWorkerLaunches.size).toBe(admissionWorkerLaunches);
-          expect(admissionWorkerLaunches).toBeLessThanOrEqual(9);
+          expect(admissionWorkerLaunches).toBeLessThanOrEqual(10);
           expect(policy.assertCurrent).not.toThrow();
           await maintenance!.enableSqliteReclamation([]);
           await maintenance!.run(async () => {

@@ -64,22 +64,22 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   },
 );
 
-it("retains the live stage files when close fails and removes them after a successful close", () => {
+it("retains the live stage file when close fails and removes it after a successful close", () => {
   const databasePath = stagePath();
   using database = openLegacyMeetingTranscriptStage(databasePath);
-  const files = [databasePath, `${databasePath}-shm`, `${databasePath}-wal`];
-  const filesExist = () => files.map((file) => fsSync.existsSync(file));
+  // Doctor creates this file in the state directory, which can be a bind mount where WAL is unsafe.
+  const stageFiles = () => fsSync.readdirSync(path.dirname(databasePath));
   using close = vi.spyOn(database, "close").mockImplementationOnce(() => {
     throw new Error("native close failed");
   });
-  expect(filesExist()).toEqual([true, true, true]);
+  expect(stageFiles()).toEqual(["stage.sqlite"]);
 
   const warnings = disposeLegacyMeetingTranscriptStage({ database, databasePath });
 
   expect(warnings).toEqual([
     expect.stringContaining("Could not close the meeting transcript migration stage database"),
   ]);
-  expect(filesExist()).toEqual([true, true, true]);
+  expect(stageFiles()).toEqual(["stage.sqlite"]);
   expect(warnings[0]).toContain(`Left stage files in place at ${databasePath}`);
   expect(database.prepare("SELECT COUNT(*) AS count FROM staged_utterances").get()).toEqual({
     count: 0,
@@ -88,7 +88,7 @@ it("retains the live stage files when close fails and removes them after a succe
   close.mockRestore();
   expect(disposeLegacyMeetingTranscriptStage({ database, databasePath })).toEqual([]);
   expect(database.isOpen).toBe(false);
-  expect(filesExist()).toEqual([false, false, false]);
+  expect(stageFiles()).toEqual([]);
 });
 
 it("turns a failed stage removal into a warning", () => {

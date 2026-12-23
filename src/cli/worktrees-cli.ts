@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Option, type Command } from "commander";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -17,6 +18,7 @@ import type {
   RemoveManagedWorktreeResult,
 } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { defaultRuntime } from "../runtime.js";
 import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -53,6 +55,28 @@ function mutateWorktree<T>(
     const { WorktreeRecordNotFoundError } = await import("../agents/worktrees/errors.js");
     if (error instanceof WorktreeRecordNotFoundError) {
       throwExpectedCliError(error.message);
+    }
+    if (method === "worktrees.remove") {
+      const { UnstagedWorkspacePathError } =
+        await import("../gateway/worker-environments/local-workspace-checkpoint.js");
+      const { isGatewayClientRequestError } = await import("../gateway/call.js");
+      const remote = collectNestedErrorCandidates(error).find(isGatewayClientRequestError);
+      if (
+        error instanceof UnstagedWorkspacePathError ||
+        (isRecord(remote?.details) && remote.details.code === "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE")
+      ) {
+        const { formatCliJsonFailure } = await import("./failure-output.js");
+        const message = formatCliJsonFailure(error).error.message;
+        throw new ExpectedCliError({
+          message,
+          humanOutput:
+            "A file or folder name prevents removal. Your pending changes are kept.\n" +
+            "Rename the unsupported entry in the workspace, then retry removal.\n" +
+            "Learn more: https://docs.openclaw.ai/concepts/managed-worktrees#snapshots-cleanup-and-restore",
+          machineOutput: message,
+          cause: error,
+        });
+      }
     }
     throw error;
   });

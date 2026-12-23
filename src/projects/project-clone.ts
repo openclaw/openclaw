@@ -67,7 +67,12 @@ function projectLeaseStarter(
 
 export async function materializeProjectClone(
   input: { cfg: OpenClawConfig; gitUrl: string; name?: string; requiredCommit?: string },
-  options: ProjectCloneOperationOptions = {},
+  options: ProjectCloneOperationOptions & {
+    observeFreshClone?: (
+      project: ProjectRegistryRecord,
+      assertOwned: () => Promise<void>,
+    ) => Promise<void>;
+  } = {},
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
@@ -186,7 +191,7 @@ export async function materializeProjectClone(
               originUrl: parsed.url,
               source: "cloned",
             });
-            return await registerPreparedProjectRegistry(
+            const project = await registerPreparedProjectRegistry(
               prepared,
               [checkoutLease, lease],
               context,
@@ -195,6 +200,17 @@ export async function materializeProjectClone(
               },
               assertCloneCurrent,
             );
+            if (options.observeFreshClone && project.repoRoot === repoRoot) {
+              const assertOwned = async () => {
+                await lease.assertOwned();
+                await checkoutLease.assertOwned();
+                assertCloneCurrent();
+                checkoutLease.assertCurrent();
+              };
+              await assertOwned();
+              await options.observeFreshClone(project, assertOwned);
+            }
+            return project;
           } catch (error) {
             if (
               registered ||

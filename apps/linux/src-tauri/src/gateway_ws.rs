@@ -606,6 +606,18 @@ impl GatewayClient {
         GatewayGeneration(self.inner.config_generation.load(Ordering::SeqCst))
     }
 
+    pub(crate) fn configuration(
+        &self,
+        generation: GatewayGeneration,
+    ) -> Result<GatewayWsConfig, String> {
+        self.with_config_state(generation, |state| {
+            state
+                .config
+                .clone()
+                .ok_or_else(|| "Gateway configuration is unavailable.".to_string())
+        })
+    }
+
     pub(crate) fn with_generation<T>(
         &self,
         generation: GatewayGeneration,
@@ -2633,6 +2645,13 @@ pub(crate) mod tests {
             let generation = self.client.generation();
             let socket = connect_test_session(&url).await;
             self.driver = Self::start_driver(&self.client, generation.0, socket);
+        }
+
+        pub(crate) async fn restart(&mut self) {
+            let config = self.client.inner.config.lock().unwrap().config.clone();
+            self.client.replace_configuration(None);
+            self.client.replace_configuration(config);
+            self.reconnect().await;
         }
 
         pub(crate) async fn request(

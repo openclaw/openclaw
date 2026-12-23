@@ -27,9 +27,9 @@ diff against the target merge base. Read the request and existing evidence.
 2. Check the remaining design. Keep policy in one place, preserve distinct
    transport behavior and migrations, and remove unrelated changes. Keep a
    shared change together with the callers it migrates.
-3. Keep tests for distinct observable failures and independent contracts.
-   Remove duplicate cases and obsolete scaffolding. Investigate failing
-   assertions before dropping any coverage.
+3. Keep distinct failures and independent contracts. Check what a fixture
+   actually does, including helpers called indirectly. Simplify setup before
+   cutting a useful assertion. Investigate failures before dropping coverage.
 4. Repeat the reproduction and affected checks after edits. Verify that retired
    paths are unreachable and remaining callers still work. Reuse evidence for
    unchanged inputs.
@@ -204,7 +204,7 @@ before asking for another review.
 
 Useful evidence includes focused test output, CI results, screenshots,
 recordings, terminal output, live observations, redacted logs, or artifact
-links. For visual changes, include before and after screenshots when practical.
+links. For visual changes, follow the [screenshot completion gate](../../.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate).
 For proof files, prefer linking CI artifacts, GitHub-uploaded screenshots or
 recordings, or a short redacted log excerpt. Do not commit generated proof files
 unless they are part of the actual docs, tests, or product change.
@@ -215,7 +215,7 @@ to review production-path, provider-request, and failure/reconstruction evidence
 Redacting sensitive data is the contributor's responsibility. Remove secrets,
 tokens, private URLs, user data, and unrelated logs before posting proof.
 
-OpenClaw also uses a separate [Barnacle inactivity lifecycle](https://docs.openclaw.ai/ci/scheduled-workflows#barnacle-inactivity-lifecycle).
+OpenClaw also uses a separate [Barnacle inactivity lifecycle](../ci/scheduled-workflows.md#barnacle-inactivity-lifecycle).
 Its human-activity clock, full notice grace and durable holds apply independently
 of advisory review labels. Coordinate with the maintainer working on an active item.
 
@@ -349,4 +349,4 @@ Projects that want similar review automation can study or fork ClawSweeper:
 ## Related
 
 - [Contributing](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md)
-- [CI pipeline](https://docs.openclaw.ai/ci)
+- [CI pipeline](../ci.md)

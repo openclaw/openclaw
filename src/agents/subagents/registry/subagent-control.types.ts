@@ -47,6 +47,7 @@ export type SubagentAdminKillResult =
   | {
       found: true;
       killed: boolean;
+      continuationRetired?: true;
       runId: string;
       sessionKey: string;
       cascadeKilled: number;
@@ -63,6 +64,7 @@ export type SubagentAdminKillParams = {
   expectedTaskRunId?: string;
   expectedGeneration?: number;
   expectedOwnerKey?: string;
+  suppressTaskDelivery?: boolean;
   onResult?: (result: SubagentAdminKillResult) => undefined;
 };
 

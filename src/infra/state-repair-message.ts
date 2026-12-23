@@ -6,6 +6,7 @@ import {
   isSqliteCorruptionError,
 } from "./sqlite-error-diagnostics.js";
 import { SqliteIntegrityError } from "./sqlite-integrity.js";
+import { UnsafeTempDirectoryError } from "./tmp-openclaw-dir.js";
 
 export function formatDoctorStateRepairFailure(problem: string, recovery: string): string {
   return `Doctor cannot repair this state: ${problem}. ${recovery}`;
@@ -16,11 +17,19 @@ export function describeUnreadableStateDatabase(
   reason: string,
   options?: ErrorOptions,
 ): { problem: string; recovery: string } {
+  const causes = collectNestedErrorCandidates(options?.cause);
+  const unsafeTempDirectory = causes.find(
+    (cause): cause is UnsafeTempDirectoryError => cause instanceof UnsafeTempDirectoryError,
+  );
+  if (unsafeTempDirectory) {
+    return {
+      problem: `shared state database inspection found no safe temp directory for ${path}`,
+      recovery: `${unsafeTempDirectory.message} Then rerun the command. The database was left unchanged.`,
+    };
+  }
   const corrupted =
     isSqliteCorruptionError(options?.cause) ||
-    collectNestedErrorCandidates(options?.cause).some(
-      (cause) => cause instanceof SqliteIntegrityError && cause.findings !== undefined,
-    );
+    causes.some((cause) => cause instanceof SqliteIntegrityError && cause.findings !== undefined);
   if (!corrupted) {
     const ioFailure = classifyGatewayStorageFailure(options?.cause) === "SQLITE_IOERR";
     return {

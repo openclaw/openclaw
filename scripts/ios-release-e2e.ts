@@ -155,12 +155,28 @@ export class OperationError extends Error {
           this.diagnostic.context.push(`xctest-${status}`);
         }
       }
-      const locations = [...output.matchAll(IOS_RELEASE_TEST_FAILURE_LOCATION)].map(
-        (match) => `${match[1]}:${match[2]}`,
-      );
+      const failures = [...output.matchAll(IOS_RELEASE_TEST_FAILURE_LOCATION)];
+      const locations = failures.map((match) => `${match[1]}:${match[2]}`);
       this.diagnostic.context.push(
         ...[...new Set(locations)].slice(0, 8).map((location) => `xctest-location:${location}`),
       );
+      // XCTest can report an interaction error at the same source line as a failed assertion.
+      const reasons = new Set<string>();
+      for (const failure of failures.slice(0, 8)) {
+        const start = failure.index + failure[0].length;
+        const message = output.slice(start, start + 1024).split(/\r?\n/u, 1)[0] ?? "";
+        for (const [pattern, reason] of [
+          [/XCTAssertTrue failed/u, "assert-true"],
+          [/multiple matching elements|multiple matches/iu, "multiple-matches"],
+          [/failed to get matching snapshot/iu, "snapshot-failed"],
+          [/application is not running|application crashed/iu, "app-not-running"],
+        ] as const) {
+          if (pattern.test(message)) {
+            reasons.add(`xctest-reason:${reason}`);
+          }
+        }
+      }
+      this.diagnostic.context.push(...reasons);
     }
   }
 }

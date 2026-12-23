@@ -15,37 +15,21 @@ read_when:
 
 ## When to use
 
-- You run OpenClaw behind an **identity-aware proxy** (Pomerium, Caddy + OAuth, nginx + oauth2-proxy, Traefik + forward auth).
-- Your proxy handles all authentication and passes user identity via headers.
-- You're in a Kubernetes or container environment where the proxy is the only path to the Gateway.
-- You're hitting WebSocket `1008 unauthorized` errors because browsers can't pass tokens in WS payloads.
+Use it when all of these hold:
+
+- An **identity-aware proxy** (Pomerium, Caddy + OAuth, nginx + oauth2-proxy, Traefik + forward auth) authenticates every user and passes identity in a header.
+- The proxy is the only path to the Gateway.
+
+It also fixes WebSocket `1008 unauthorized` errors where browsers can't pass tokens.
 
 ## When NOT to use
 
 - Your proxy doesn't authenticate users (just a TLS terminator or load balancer).
-- There's any path to the Gateway that bypasses the proxy (firewall holes, internal network access).
-- You're unsure whether your proxy correctly strips/overwrites forwarded headers.
-- You only need personal single-user access (consider Tailscale Serve + loopback instead).
+- Any path to the Gateway bypasses the proxy.
+- You're unsure whether the proxy strips or overwrites forwarded headers.
+- You only need personal single-user access. Use Tailscale Serve + loopback instead.
 
-## How it works
-
-<Steps>
-  <Step title="Proxy authenticates the user">
-    Your reverse proxy authenticates users (OAuth, OIDC, SAML, etc.).
-  </Step>
-  <Step title="Proxy adds an identity header">
-    Proxy adds a header with the authenticated user identity (e.g., `x-forwarded-user: nick@example.com`).
-  </Step>
-  <Step title="Gateway verifies trusted source">
-    OpenClaw checks that the request came from a **trusted proxy IP** (`gateway.trustedProxies`). Loopback sources require explicit `allowLoopback` consent; other Gateway-local interface addresses are rejected.
-  </Step>
-  <Step title="Gateway extracts identity">
-    OpenClaw reads the required headers, then the user identity from the configured header.
-  </Step>
-  <Step title="Authorize">
-    If everything checks out, and the user passes `allowUsers` (when set), the request is authorized.
-  </Step>
-</Steps>
+<a id="how-it-works" />
 
 ## Configuration
 
@@ -87,107 +71,49 @@ read_when:
 }
 ```
 
-<Warning>
-**Runtime rules, in order of evaluation**
+The Gateway checks each request in this order:
 
-1. Proxy-shaped traffic is attributed before Gateway auth. The request's source IP must match `gateway.trustedProxies` (CIDR-aware), and its client-address headers must resolve to a non-loopback client. Otherwise Gateway-authenticated routes reject it with `proxy_attribution_required` before identity headers are accepted. Plugin-authenticated webhook routes may still handle the request, but they ignore the untrusted forwarded address and use the socket source for their own limits.
-2. The proxy must overwrite `X-Forwarded-For` with a safe chain. If `gateway.allowRealIpFallback = true`, an overwritten `X-Real-IP` is also accepted when `X-Forwarded-For` is absent. Do not enable that fallback unless the proxy removes client-supplied `X-Real-IP`.
-3. Loopback-source requests (`127.0.0.1`, `::1`) are rejected unless `gateway.auth.trustedProxy.allowLoopback = true` and the loopback address is also in `trustedProxies` (`trusted_proxy_loopback_source`). This check runs before header checks, so a loopback source fails this way even if required headers are also missing.
-4. Non-loopback sources that match one of the Gateway host's own local network interface addresses are rejected as a spoofing guard (`trusted_proxy_local_interface_source`). If interface discovery itself fails, the request is rejected too (`trusted_proxy_local_interface_check_failed`).
+1. The source IP must match `gateway.trustedProxies`, and the client-address headers must resolve to a non-loopback client. Otherwise it rejects with `proxy_attribution_required`. Plugin-authenticated webhook routes may still handle the request, using the socket address for limits.
+2. The proxy must overwrite `X-Forwarded-For`. With `gateway.allowRealIpFallback = true`, `X-Real-IP` is accepted when `X-Forwarded-For` is absent; enable this only if the proxy removes client-supplied `X-Real-IP`.
+3. Loopback sources (`127.0.0.1`, `::1`) need `allowLoopback = true` and the loopback address in `trustedProxies` (`trusted_proxy_loopback_source`).
+4. Other addresses of the Gateway host itself are rejected (`trusted_proxy_local_interface_source`, or `trusted_proxy_local_interface_check_failed` when the check cannot run).
 5. `requiredHeaders` and `userHeader` must be present and non-blank.
-6. `allowUsers`, if non-empty, must include the extracted user.
+6. `allowUsers`, if non-empty, must include the user.
 
-**Forwarded-header evidence overrides loopback locality for local-direct fallback.** If a request arrives on loopback but carries a `Forwarded`, any `X-Forwarded-*`, or `X-Real-IP` header, that evidence disqualifies it from local-direct password fallback and device-identity gating, even though it still fails trusted-proxy auth as loopback.
-
-The same restriction always applies to Tailscale identity headers. While OpenClaw ID
-is on (`gateway.openclawId.enabled`), it also applies to Cloudflare Access identity
-headers, `Remote-User`, `X-Remote-User`, and the configured `userHeader` or
-`requiredHeaders`: an identity-only request without a usable forwarded client
-address is rejected, not treated as the local operator. This protects OpenClaw
-ID's local-only linking; see [access coexistence](/gateway/remote#openclaw-id-alongside-existing-access).
-With OpenClaw ID off, those headers do not change loopback locality.
-
-`allowLoopback` trusts local processes on the Gateway host to the same degree as the reverse proxy. Enable it only when the Gateway is still firewalled from direct remote access and the local proxy strips or overwrites client-supplied identity headers.
-
-Internal Gateway clients that do not travel through the reverse proxy should use `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD`, not trusted-proxy identity headers. `openclaw gateway status` selects this local password automatically when no `--url` override is supplied, including with `--json`. For browser access, omit `gateway.controlUi.allowedOrigins` to use `gateway.publicOrigin` as the default, or configure an explicit list that overrides it.
-
-Browser OAuth sign-in can use the HTTPS origin from `gateway.publicOrigin` on a
-trusted-proxy-authenticated connection even when the proxy rewrites `Host` to an
-internal Gateway address. The browser must still pass the configured origin
-policy, and operator MCP sign-in requires administrator access. An additional
-allowlisted origin alone does not qualify as an OAuth callback address.
-
-Update and restart health checks can also reuse the local CLI's existing paired device credentials when no shared credential is configured. These checks read existing identity and token state without creating an identity or saving replacement credentials.
+<Warning>
+With `allowLoopback`, any local process that can connect to the Gateway can impersonate the proxy by sending identity headers. Enable it only when the proxy is the sole local listener for user traffic, direct Gateway access is firewalled, and you trust local processes. The proxy must strip or overwrite client-supplied identity headers; required headers alone do not distinguish it from another process.
 </Warning>
+
+**Local clients.** Clients that bypass the proxy should use `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD`. `openclaw gateway status` uses that password automatically without `--url`. Update and restart health checks can also reuse the CLI's existing paired device credentials. A loopback request that carries `Forwarded`, any `X-Forwarded-*`, `X-Real-IP`, or Tailscale identity headers does not count as local. While OpenClaw ID is on (`gateway.openclawId.enabled`), the same applies to Cloudflare Access identity headers, `Remote-User`, `X-Remote-User`, and the configured `userHeader` and `requiredHeaders`; see [access coexistence](/gateway/remote#openclaw-id-alongside-existing-access).
+
+**Browser origins.** Omit `gateway.controlUi.allowedOrigins` to use `gateway.publicOrigin`, or set an explicit list that overrides it. Browser OAuth sign-in uses the HTTPS `gateway.publicOrigin`, even when the proxy rewrites `Host`; another allowlisted origin does not qualify as a callback address. Operator MCP sign-in requires administrator access.
 
 ### Configuration reference
 
-<ParamField path="gateway.trustedProxies" type="string[]" required>
-  Array of proxy IP addresses (or CIDRs) to trust. Requests from other IPs are rejected.
-  IPv4 ranges may be written plainly (`10.0.0.0/8`) or in IPv4-mapped IPv6 form (`::ffff:10.0.0.0/104`); the two are equivalent, and both match a peer connecting as `10.1.2.3` or as `::ffff:10.1.2.3`. A mapped prefix counts the 96 leading mapped bits, so `::ffff:0:0/96` denotes all of IPv4 — including loopback, which still requires `gateway.auth.trustedProxy.allowLoopback`. Native IPv6 peers never match a mapped range.
-</ParamField>
-<ParamField path="gateway.auth.mode" type="string" required>
-  Must be `"trusted-proxy"`.
-</ParamField>
-<ParamField path="gateway.auth.identityScopes" type="record<string, string[]>">
-  Connection-only operator scopes granted to verified trusted-proxy or Tailscale identities. Email keys match case-insensitively; unknown scope names fail config validation.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.userHeader" type="string" required>
-  Header name containing the authenticated user identity.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.requiredHeaders" type="string[]">
-  Additional headers that must be present for the request to be trusted.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.allowUsers" type="string[]">
-  Allowlist of user identities. Email-shaped identities (containing `@`) match case-insensitively; non-email identities match exactly. Empty means allow all authenticated users.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.allowLoopback" type="boolean" default="false">
-  Opt-in support for same-host loopback reverse proxies.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.deviceAutoApprove.enabled" type="boolean" default="false">
-  Automatically approve new browser and native UI operator devices and same-key scope upgrades after trusted-proxy authentication.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.deviceAutoApprove.scopes" type="string[]" default='["operator.read", "operator.write", "operator.approvals", "operator.questions"]'>
-  Maximum scopes granted to an auto-approved operator device. Explicitly listing `operator.admin` lets every proxy-authenticated user request an automatic full-admin device grant, makes scope-less requests receive full admin automatically, and triggers the CRITICAL `gateway.trusted_proxy_device_auto_approve_admin` security audit finding plus a Gateway startup warning.
-</ParamField>
-<ParamField path="gateway.auth.trustedProxy.narrowToDeviceGrant" type="boolean" default="false">
-  Lets approved CLI and TUI devices connect within their paired scopes instead of filing a scope-upgrade request, and issues the TUI a device token. See [Approved CLI and TUI grants](#approved-cli-and-tui-grants).
-</ParamField>
-
-<Warning>
-Any local process that can connect to the Gateway can impersonate a loopback reverse proxy by sending identity headers. Only enable `allowLoopback` when the reverse proxy is the sole local listener for incoming user traffic, direct Gateway access is locked down, and you trust local processes. The proxy must authenticate users and strip or overwrite client-supplied identity headers; required headers alone do not distinguish the proxy from another local process.
-</Warning>
+| Key                                                   | Type                       | Default                                                                           | Meaning                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gateway.trustedProxies`                              | `string[]`                 | Required                                                                          | Proxy IPs or CIDRs to trust. IPv4 ranges may use the mapped IPv6 form (`::ffff:10.0.0.0/104` equals `10.0.0.0/8`). `::ffff:0:0/96` covers all of IPv4, including loopback, which still needs `allowLoopback`. Native IPv6 peers never match a mapped range. |
+| `gateway.auth.mode`                                   | `string`                   | Required                                                                          | Must be `"trusted-proxy"`.                                                                                                                                                                                                                                  |
+| `gateway.auth.identityScopes`                         | `record<string, string[]>` | None                                                                              | Session-only operator scopes per verified identity. Unknown scope names fail validation. See [per-identity scope grants](#per-identity-scope-grants).                                                                                                       |
+| `gateway.auth.trustedProxy.userHeader`                | `string`                   | Required                                                                          | Header with the authenticated user identity.                                                                                                                                                                                                                |
+| `gateway.auth.trustedProxy.requiredHeaders`           | `string[]`                 | None                                                                              | Additional headers that must be present.                                                                                                                                                                                                                    |
+| `gateway.auth.trustedProxy.allowUsers`                | `string[]`                 | Empty                                                                             | Allowed users; empty allows all authenticated users. Email-shaped identities (containing `@`) match case-insensitively, others exactly.                                                                                                                     |
+| `gateway.auth.trustedProxy.allowLoopback`             | `boolean`                  | `false`                                                                           | Allow a same-host loopback proxy.                                                                                                                                                                                                                           |
+| `gateway.auth.trustedProxy.deviceAutoApprove.enabled` | `boolean`                  | `false`                                                                           | Auto-approve operator devices. See [automatic device approval](#automatic-device-approval).                                                                                                                                                                 |
+| `gateway.auth.trustedProxy.deviceAutoApprove.scopes`  | `string[]`                 | `["operator.read", "operator.write", "operator.approvals", "operator.questions"]` | Maximum scopes for an auto-approved device.                                                                                                                                                                                                                 |
+| `gateway.auth.trustedProxy.narrowToDeviceGrant`       | `boolean`                  | `false`                                                                           | Connect approved CLI and TUI devices within their grant. See [approved CLI and TUI grants](#approved-cli-and-tui-grants).                                                                                                                                   |
 
 ### Configure with the wizard
 
-Run `openclaw configure --section gateway` and select **Trusted Proxy**. Entering an address or CIDR that matches a loopback source under the Gateway's runtime rules shows the security warning above and asks whether to allow loopback authentication. This includes ranges containing loopback, even when their base address is not loopback. The default is **No** for a new configuration. **Yes** saves `gateway.auth.trustedProxy.allowLoopback: true`; **No** leaves it unset and warns that loopback proxy requests will fail with `trusted_proxy_loopback_source`, with a link back to this page.
+Run `openclaw configure --section gateway` and select **Trusted Proxy**. If an address or range includes loopback, the wizard shows the security warning and asks whether to allow loopback authentication. **Yes** saves `gateway.auth.trustedProxy.allowLoopback: true`. **No** (the default for a new configuration) leaves it unset, or revokes it when reconfiguring, and loopback proxy requests fail with `trusted_proxy_loopback_source`. `deviceAutoApprove` is preserved.
 
-When reconfiguring an existing trusted-proxy setup, the prompt defaults to the existing `allowLoopback` opt-in. Choosing **No** revokes it. If no entered address or range matches a loopback source, the wizard leaves the existing value unchanged. Same-mode reconfiguration also preserves `deviceAutoApprove` verbatim; device enrollment policy is not changed by this prompt. Switching from another auth mode does not restore dormant trusted-proxy opt-ins.
+### Changes that apply without a restart
 
-With live configuration reload enabled, changes to `gateway.trustedProxies`,
-`gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`,
-`gateway.auth.identityScopes`, and `gateway.auth.trustedProxy` apply without a
-Gateway restart. Transport policy changes require clients to reconnect while
-preserving accepted runs and queued inputs whose access grants are unchanged.
-This includes proxy headers, OIDC mapping, device auto-approval, and trusted proxy
-addresses. Removing a connected identity from `allowUsers`, disabling its auth
-method, or changing its own identity-scope grant still revokes accepted work.
-Restoring the grant does not revive revoked work. Identity-scope edits for other
-identities leave existing connections and work unchanged; clients without verified
-operator identities also ignore those edits. HTTP requests and plugin auth cookies
-do not use identity-scope grants and are unaffected by those scope edits.
-A configuration writer receives its accepted result before its connection closes.
-Pending handshakes and HTTP requests recheck the policy applicable to their authority
-after asynchronous waits.
+With live configuration reload, changes to `gateway.trustedProxies`, `gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`, `gateway.auth.identityScopes`, and `gateway.auth.trustedProxy` apply without a restart. Clients may need to reconnect; accepted runs continue if their access is unchanged. Removing an identity from `allowUsers`, disabling its auth method, or changing its own scope grant revokes its accepted work, and restoring the grant does not revive it.
 
 ## Enterprise browser delegation
 
-OpenClaw Enterprise (OCE) can authorize each browser request without copying its
-user roster into `allowUsers`. When native browser access is enabled for an
-OCE-managed Agent, OCE automatically configures `gateway.auth.trustedProxy`,
-prepares a private credential for each Agent revision, and mounts its file only
-in the Gateway. No manual OpenClaw configuration is required. The following
-example shows the generated settings:
+OpenClaw Enterprise (OCE) can authorize each browser request without copying its user roster into `allowUsers`. When native browser access is enabled for an OCE-managed Agent, OCE generates these `gateway.auth.trustedProxy` settings and mounts the credential file in the Gateway. No manual configuration is required:
 
 ```json5
 {
@@ -198,57 +124,23 @@ example shows the generated settings:
 }
 ```
 
-The file contains 32 random bytes encoded as 64 lowercase hexadecimal characters,
-with an optional final newline. The proxy sends that value in
-`x-occ-browser-key`, the verified subject in `x-occ-identity`, and exactly
-`operator.admin` or `operator.sessions.write` in `x-openclaw-scopes`. Existing
-trusted-source, required-header, and browser-origin checks still apply. Ingress
-must strip client-supplied headers; only the private OCE browser route may assert
-a reserved OCE subject and revision credential.
+The file contains 64 lowercase hexadecimal characters (32 random bytes). The proxy sends:
 
-The `oce` authority and `oce:v1:` subject prefix are fixed protocol values, not
-configuration settings. The subject contains 64 lowercase hexadecimal characters
-derived by OCE from its Installation and Principal. It resolves to a durable Gateway-local
-profile through an external identity binding, separate from email aliases.
-Native linking and merges cannot change that binding. An OCE account with
-multiple linked sign-in methods keeps one profile. Display-name changes do not
-change identity. Retain Gateway storage to retain profiles and attribution.
+| Header              | Value                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `x-occ-browser-key` | The credential file's value.                                                              |
+| `x-occ-identity`    | The verified subject: the fixed prefix `oce:v1:` and 64 lowercase hexadecimal characters. |
+| `x-openclaw-scopes` | Exactly `operator.admin` or `operator.sessions.write`.                                    |
 
-Delegated scopes are both the initial grant and the maximum authority. Native
-roles and session-sharing rules can narrow them. Static `identityScopes`, device
-grants, and `deviceAutoApprove` cannot widen them; delegated connections never
-enroll devices or issue device tokens or ambient plugin-auth cookies. Session-only operators can read their own
-profile and use authorized sessions, but cannot invoke administrative methods.
-Separate profiles do not isolate Agent tools, files, or credentials.
-
-Missing credentials, invalid reserved subjects, unsupported scope values, and
-profile-store failures refuse access. Reserved claims cannot fall back to
-password, token, device, or other ingress authentication. Static non-OCE users
-retain the normal trusted-proxy behavior. OCE checks its live session and Agent
-permissions; the Gateway checks its own live profile and authorization policy.
-Credential-file replacement or removal invalidates admitted grants when the
-one-second credential-file poll observes the change. Reconnect with a current grant;
-restoring a previous key does not revive old connections.
+- Trusted-source, required-header, and browser-origin checks still apply. Ingress must strip client-supplied copies of these headers.
+- Delegated scopes are the maximum authority. Roles and session sharing can narrow them; `identityScopes`, device grants, and `deviceAutoApprove` cannot widen them. Delegated connections never enroll devices or issue device tokens.
+- Session-only operators can use authorized sessions and read their own profile, but not administrative methods. Separate profiles do not isolate Agent tools, files, or credentials.
+- Each OCE account keeps one Gateway profile, even with several sign-in methods. Keep Gateway storage to keep profiles and attribution.
+- Invalid credentials, subjects, or scopes are refused with no fallback to other authentication. Replacing or removing the credential file ends existing connections; reconnect with a current grant.
 
 ## Organization co-author defaults
 
-Optionally import a commit-credit name/email pair from your existing identity-aware
-proxy. This works with authenticated profiles that have no verified GitHub account.
-It preserves the principal from `userHeader`; credit fields never grant access,
-create sign-in aliases, or establish GitHub account ownership.
-
-For an OpenClaw Enterprise Agent, set `nameHeader` to `x-occ-git-coauthor-name`,
-`emailHeader` to `x-occ-git-coauthor-email`, and `emailVerifiedHeader` to
-`x-occ-git-coauthor-email-verified` in the Agent's `gitCoauthor` configuration.
-The Gateway imports organization credit for a delegated connection only when this
-reserved mapping is active and Enterprise supplies a valid signed claim for that
-user and Agent revision. Users can sign in with their existing profiles even if the
-claim is missing or invalid. The verified full name becomes the default on new
-profiles and replaces generated names on existing profiles. Settings → Profile
-shows the address from the current sign-in as a read-only SSO email, separate
-from linked email identities, even if the account has no usable name for Git
-credit. The first verified pair requires fresh consent before the Gateway adds it
-to commits. This choice is independent of what the user sees on their own profile.
+You can import a commit-credit name and email from your identity-aware proxy, including for people without a verified GitHub account. Credit fields never grant access, create sign-in aliases, or prove GitHub account ownership.
 
 ```json5
 {
@@ -268,49 +160,22 @@ to commits. This choice is independent of what the user sees on their own profil
 }
 ```
 
-Keep your existing proxy trust, allowlist, origin, and scope configuration alongside
-this example. Header names are case-insensitive HTTP field names. Both name and
-email must be present and valid. If configured, `emailVerifiedHeader` must contain
-exactly `true`; omit that setting only when your organization accepts the proxy's
-email assertion without a separate verification claim.
+Add this to your existing trust, allowlist, origin, and scope configuration. Name and email must both be present and valid. If configured, `emailVerifiedHeader` must contain exactly `true`; omit the setting only when your organization accepts the proxy's email without a verification claim.
+
+For an OpenClaw Enterprise Agent, set `nameHeader` to `x-occ-git-coauthor-name`, `emailHeader` to `x-occ-git-coauthor-email`, and `emailVerifiedHeader` to `x-occ-git-coauthor-email-verified` in the Agent's `gitCoauthor` configuration. Organization credit is imported only with this exact mapping and a valid signed claim. Sign-in still works without it. The verified name replaces generated profile names, and Settings → Profile shows the SSO email read-only.
 
 For Keycloak with OAuth2 Proxy:
 
-1. Populate each user's first name, last name, and email. Configure client scopes
-   or protocol mappers to emit `name`, `email`, and, when required, `email_verified`.
-   Dedicated administrator-managed commit-name/email claims are also suitable.
-2. Configure OAuth2 Proxy to overwrite the three configured upstream headers from
-   those authenticated claims on HTTP requests and WebSocket upgrades. Strip any
-   client-supplied copies. Keep the existing issuer-qualified subject as the
-   authenticated principal; email is not an authorization input.
+1. Populate each user's name and email, and emit `name`, `email`, and, when required, `email_verified` claims.
+2. Configure OAuth2 Proxy to overwrite the three headers from those claims on HTTP requests and WebSocket upgrades, and strip client-supplied copies. Keep the issuer-qualified subject as the principal.
 3. Configure the matching `gitCoauthor` header names in OpenClaw and sign in again.
-   Profile shows the imported organization pair read-only.
-4. Each person explicitly enables **Git co-author credit** before their supplied
-   address is published in commit history. Importing claims does not enable it.
+4. Each person must enable **Git co-author credit** before their address is published in commits. Importing claims does not enable it.
 
-Successful profile admission refreshes the organization pair. Missing, malformed,
-partial, or unverified configured claims clear that pair. Unchanged claims do not
-invalidate pending credit. Removing the mapping stops using stored organization
-defaults and leaves the existing GitHub fallback. Profile does not offer manual
-name/email entry or per-user identity overrides. Imported details are bound to the
-configured principal and credit header mapping. A replacement mapping withholds
-old details until the next successful sign-in and requires renewed disclosure
-consent. A stale Profile page cannot enable a pair it has not observed; it refreshes
-the details and asks for a new choice. Later email updates under the same mapping
-retain the profile-wide credit preference.
-
-Organization defaults use one protected metadata slot outside the 128-key user
-preference allowance. Importing them does not consume a user preference slot or
-block sign-in at that limit.
-
-These are organization-supplied credit details. An `email_verified` claim reflects
-the provider's email-verification policy, not proof of a GitHub account. See
-[Git co-author credit](/concepts/user-model#gateway-profile-and-github-credit).
+Each sign-in refreshes the pair; missing or unverified claims clear it. Removing the mapping returns to the GitHub fallback. Changing it requires a new sign-in and renewed consent. See [Git co-author credit](/concepts/user-model#gateway-profile-and-github-credit).
 
 ## Per-identity scope grants
 
-Use `gateway.auth.identityScopes` to give selected verified users additional
-operator scopes without widening their persistent device grant:
+Use `gateway.auth.identityScopes` to give verified users additional operator scopes without widening their persistent device grant:
 
 ```json5
 {
@@ -329,25 +194,13 @@ operator scopes without widening their persistent device grant:
 }
 ```
 
-The map key is the verified trusted-proxy identity or Tailscale WhoIs login.
-Email matching is case-insensitive; non-email identities match exactly. On each
-connection, OpenClaw adds the matching identity scopes to the device-authorized
-scopes, then applies an explicit `x-openclaw-scopes` connection cap.
+The key is the verified trusted-proxy identity or Tailscale WhoIs login. Email matching is case-insensitive; other identities match exactly. On each connection, OpenClaw adds these scopes to the device's scopes, then applies any `x-openclaw-scopes` cap.
 
-These grants are session-only. They do not create or update device pairing
-records and do not trigger device scope-upgrade requests. Token, password, and
-no-auth connections do not carry a verified identity and never receive a grant.
-
-Each connection receiving additional identity scopes emits an `info` security
-audit record with the verified identity, added scopes, authentication method,
-and connection id. Reconnects retain their own records so the log can account
-for every application of the grant. Keep `logging.level` at `info` or more
-verbose to retain these records; applying a configured session grant is not a
-warning. This connection log is separate from the [activity audit ledger](/gateway/audit).
+Grants are session-only and create no pairing records. Token, password, and no-auth connections never receive one. Each grant writes an `info` security log record with the identity, added scopes, method, and connection id, so keep `logging.level` at `info` or more verbose. This log is separate from the [activity audit ledger](/gateway/audit).
 
 ## Automatic device approval
 
-Trusted-proxy auth can optionally use the proxy identity as the approval boundary for new browser and native UI operator devices and same-key scope upgrades:
+Trusted-proxy auth can use the proxy identity to approve new browser and native UI operator devices and same-key scope upgrades:
 
 ```json5
 {
@@ -367,24 +220,18 @@ Trusted-proxy auth can optionally use the proxy identity as the approval boundar
 }
 ```
 
-The default is `enabled: false`. When enabled, all of these rules apply:
-
-1. The WebSocket must have authenticated through the `trusted-proxy` method with a non-empty user identity that passed `allowUsers` when an allowlist is configured. Token, password, Tailscale, and unauthenticated connections never use this policy.
-2. New browser operator devices (including Control UI and WebChat), native macOS, Linux, iOS, and Android clients in UI mode, and scope upgrades from an existing device with the same paired public key resolve automatically. Native clients must supply a signed device identity and authenticate through the proxy on each connection. Node-role connections, role upgrades, and changes to pinned platform or device-family metadata are not eligible for this auto-approval policy. If the existing grant already covers the automatically approvable scopes, the session narrows to that grant without a pairing request or audit entry; otherwise, `deviceAutoApprove.scopes` can automatically approve the widened intersection. A connection claiming an existing device ID with a different public key is rejected before a pairing request is created.
-3. The device is approved with role `operator`. With an explicit `deviceAutoApprove.scopes` list, requested scopes are intersected with that list; a request that omits scopes receives the list. When the list is unset, it defaults to `operator.read`, `operator.write`, `operator.approvals`, and `operator.questions`. During auto-approval with this default list, OpenClaw also adds `operator.questions` even if an older UI client does not request it. An explicit scope list is never widened. The resulting grant is then additionally capped by the connection's [`x-openclaw-scopes`](#control-ui-pairing-behavior) proxy header when present, so a proxy that narrows a user's scopes also limits the **persistent** device grant, not just the session — a present-but-empty header yields no scopes. This cap applies even when the client omits its own scope list.
-4. `operator.admin` is allowed only through explicit listing in `deviceAutoApprove.scopes`. When listed, every proxy-authenticated user can request and automatically receive full admin on a new operator device; requests without scopes receive full admin automatically. `openclaw security audit` reports the CRITICAL `gateway.trusted_proxy_device_auto_approve_admin` finding, and the Gateway logs a warning once at startup. Prefer a targeted [`identityScopes`](#per-identity-scope-grants) admin grant when selected verified users need session admin without a persistent admin device grant.
+- **Who qualifies:** connections authenticated through `trusted-proxy` by a user that passes `allowUsers`. Token, password, Tailscale, and unauthenticated connections never do.
+- **What qualifies:** browser operator devices (Control UI, WebChat), native macOS, Linux, iOS, and Android clients in UI mode with a signed device identity, and scope upgrades for the same device key. Node connections, role upgrades, and changes to pinned platform or device-family metadata do not. A known device ID with a different key is rejected.
+- **Granted scopes:** the requested scopes that are also in `deviceAutoApprove.scopes`. A request without scopes receives the whole list. With the default list, `operator.questions` is added even when an older client does not request it. An [`x-openclaw-scopes`](#control-ui-pairing-behavior) header also limits the **persistent** grant; an empty header yields no scopes.
+- **Admin:** `operator.admin` is granted only when you list it. Every proxy-authenticated user can then receive full admin, including requests without scopes. `openclaw security audit` reports the CRITICAL `gateway.trusted_proxy_device_auto_approve_admin` finding, and the Gateway warns at startup. Prefer a targeted [`identityScopes`](#per-identity-scope-grants) admin grant.
 
 <Warning>
-Enabling this option delegates new browser and native UI operator device enrollment entirely to the reverse-proxy identity. A compromised proxy account can enroll a persistent device with every configured scope. Listing `operator.admin` makes that device a full administrator without manual approval. Keep the Gateway reachable only through the proxy, require strong proxy authentication, overwrite identity headers, and use a narrow `allowUsers` list.
+This delegates operator device enrollment to the reverse-proxy identity. A compromised proxy account can enroll a persistent device with every configured scope. Keep the Gateway reachable only through the proxy, require strong proxy authentication, overwrite identity headers, and use a narrow `allowUsers` list.
 </Warning>
 
 ## Approved CLI and TUI grants
 
-An administrator can approve a CLI or TUI device for fewer scopes than its
-client requests, for example a guest approved for only
-`operator.sessions.write`. By default, each connection that requests more files
-a scope-upgrade request. Set `narrowToDeviceGrant` to connect within the
-approved grant instead:
+An administrator can approve a CLI or TUI device for fewer scopes than its client requests, for example a guest with only `operator.sessions.write`. By default, each such connection files a scope-upgrade request. Set `narrowToDeviceGrant` to connect within the approved grant instead:
 
 ```json5
 {
@@ -400,85 +247,39 @@ approved grant instead:
 }
 ```
 
-With this setting, a connection from an approved device whose request exceeds
-its grant receives the intersection of the two, with no pairing request and no
-audit entry. The hello reply reports the resulting scopes, so a newly approved
-device learns its grant on its first connection. The TUI also receives a device
-token, as the CLI already does, and stores the grant for later starts. The
-option is off by default, and without it a trusted-proxy Gateway issues the TUI
-no device token. When [named operator roles](/gateway/operator-scopes#named-operator-roles)
-are enforced, a human operator identified by the proxy receives no device token
-either way; that device's CLI and TUI still connect within the grant without
-storing it.
-The setting applies only to operator devices
-whose paired key matches and that send no browser `Origin`; browser clients and
-new device enrollment keep their existing behavior. A connection never receives
-more than the grant. Because `operator.admin` implies every operator scope, a
-request that includes it always overlaps the grant and connects within it. Only a
-request that shares no scope with the grant, such as `operator.pairing` alone
-against a session-only grant, files the upgrade request as before.
+- The connection receives only scopes in both the request and the grant, with no pairing request or audit entry. A request that shares no scope with the grant still files the upgrade request.
+- It applies only to operator devices whose paired key matches and that send no browser `Origin`.
+- The TUI also receives and stores a device token, as the CLI already does. When [named operator roles](/gateway/operator-scopes#named-operator-roles) are enforced, a human identified by the proxy receives none but still connects within the grant.
+- Set `gateway.roles.default` only to limit people across all their devices.
 
-This setup needs no [named operator roles](/gateway/operator-scopes#named-operator-roles):
-the approved device grant alone sets what a guest's CLI or TUI can do. Set
-`gateway.roles.default` only when you want to limit people by who they are,
-across all their devices, rather than by each device's grant.
-
-The TUI's device token, like the CLI's, authenticates a direct Gateway
-connection without the proxy identity until the device or token is revoked.
-`openclaw security audit` reports the warn-level
-`gateway.trusted_proxy_narrow_to_device_grant` finding while the option is on.
-Keep the proxy as the only Gateway ingress, and remove a guest's device with
-`openclaw devices remove <deviceId>` when their access ends.
+<Warning>
+The device token authenticates a direct Gateway connection without the proxy identity until it is revoked. Keep the proxy as the only ingress, and run `openclaw devices remove <deviceId>` when a guest's access ends. `openclaw security audit` reports `gateway.trusted_proxy_narrow_to_device_grant` while the option is on.
+</Warning>
 
 ## Control UI pairing behavior
 
-Browsers attach a device identity on every origin, including plain HTTP, so first connects follow the standard pairing flow: automatic approval when [`deviceAutoApprove`](#automatic-device-approval) is enabled, otherwise a one-time approval on the Gateway host. When `gateway.auth.mode = "trusted-proxy"` is active and the request passes trusted-proxy checks, only Control UI sessions from browsers that cannot supply a device identity at all are admitted device-less.
+Browsers attach a device identity on every origin, including plain HTTP. A first connection is approved by [`deviceAutoApprove`](#automatic-device-approval), or once on the Gateway host. Only browsers that cannot supply a device identity connect without one; their requested scopes are cleared to `[]`, and they receive only a matching `identityScopes` grant.
 
-Scope implications:
+If methods fail with `missing scope` after connecting, reload so the browser pairs its device identity, or approve the pending request. See [Control UI insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
 
-- Device-less Control UI WebSocket sessions cannot self-declare permissions. OpenClaw clears their requested scope list to `[]`, then applies any matching server-side `identityScopes` grant after proxy identity verification.
-- If methods fail with `missing scope` after a successful WebSocket connect, reload so the browser pairs its device identity, or approve the pending device request. See [Control UI insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
+If the proxy sends `x-openclaw-scopes` on the WebSocket upgrade, it caps both device requests and final session scopes; it never grants scopes. Scope implications hold: an `operator.write` grant with an `operator.read` header keeps read access.
 
-Reverse-proxy scope capping: if your proxy sends `x-openclaw-scopes` on the Control UI WebSocket upgrade request, OpenClaw caps device enrollment or upgrade requests and the final union of device-authorized and identity-granted session scopes. This header does not grant scopes; it only narrows authority. When `deviceAutoApprove.enabled` is true, the cap also limits the persistent device grant written by [automatic device approval](#automatic-device-approval).
+Your proxy policy and `allowUsers` are the effective access control, so keep Gateway ingress locked to trusted proxy IPs.
 
-The cap honors operator scope implications. For example, an `operator.write`
-grant with an `operator.read` header retains read access without write access,
-whether or not the grant also lists the redundant `operator.read` scope.
-
-Implications:
-
-- Pairing is no longer the primary gate for device-less Control UI access. A matching `identityScopes` entry can authorize that session without creating a pairing record. When `deviceAutoApprove.enabled` is true, the proxy identity also becomes the approval gate for new browser and native UI operator device enrollment.
-- Your reverse proxy auth policy and `allowUsers` become the effective access control.
-- Keep gateway ingress locked to trusted proxy IPs only (`gateway.trustedProxies` + firewall).
-
-Custom WebSocket clients are not Control UI sessions. The retired Control UI
-upgrade input does not grant temporary access to arbitrary
-`client.mode: "backend"` or CLI-shaped clients. Custom automation should use
-device identity/pairing, the reserved direct-local `client.id: "gateway-client"`
-backend helper path, or the [admin HTTP RPC plugin](/plugins/admin-http-rpc)
-when an HTTP request/response surface is a better fit.
+Custom WebSocket clients, including `client.mode: "backend"`, are not Control UI sessions. Use device identity/pairing, the reserved direct-local `client.id: "gateway-client"` backend helper path, or the [admin HTTP RPC plugin](/plugins/admin-http-rpc).
 
 ## Operator scopes header
 
-Trusted-proxy auth is an **identity-bearing** HTTP mode, so callers may optionally declare operator scopes with `x-openclaw-scopes` on HTTP API requests.
+On HTTP API requests, callers may declare operator scopes with a comma-separated `x-openclaw-scopes` header, for example `x-openclaw-scopes: operator.read,operator.write`. On WebSocket upgrades the header is only a [cap](#control-ui-pairing-behavior).
 
-Note: WebSocket scopes are determined by the Gateway protocol handshake and device identity binding. On Control UI WebSocket upgrade requests, `x-openclaw-scopes` is only a cap on the negotiated session scopes, not a grant. See [Control UI pairing behavior](#control-ui-pairing-behavior).
+| Header                                      | Result                                                                                                                                                      |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Present                                     | The declared scopes apply.                                                                                                                                  |
+| Present but empty                           | **No** operator scopes.                                                                                                                                     |
+| Absent, HTTP APIs                           | The defaults: `operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.questions`, `operator.pairing`, `operator.talk.secrets`. |
+| Absent, gateway-auth **plugin HTTP routes** | `operator.write` only.                                                                                                                                      |
 
-Examples:
-
-- `x-openclaw-scopes: operator.read`
-- `x-openclaw-scopes: operator.read,operator.write`
-- `x-openclaw-scopes: operator.admin,operator.write`
-
-Behavior:
-
-- When the header is present, OpenClaw honors the declared scope set.
-- When the header is present but empty, the request declares **no** operator scopes.
-- When the header is absent, normal identity-bearing HTTP APIs fall back to the standard operator default scope set (`operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.questions`, `operator.pairing`, `operator.talk.secrets`).
-- Gateway-auth **plugin HTTP routes** are narrower by default: when `x-openclaw-scopes` is absent, their runtime scope falls back to `operator.write` only.
-- Browser-origin HTTP requests still have to pass `gateway.controlUi.allowedOrigins` (or deliberate Host-header fallback mode) even after trusted-proxy auth succeeds.
-
-Practical rule: send `x-openclaw-scopes` explicitly when you want a trusted-proxy request to be narrower than the defaults, or when a gateway-auth plugin route needs something stronger than write scope.
+Send the header to narrow a request, or when a plugin route needs more than write scope. Browser-origin HTTP requests must still pass `gateway.controlUi.allowedOrigins` (or deliberate Host-header fallback mode).
 
 ## TLS termination and HSTS
 
@@ -486,13 +287,7 @@ Use one TLS termination point and apply HSTS there.
 
 <Tabs>
   <Tab title="Proxy TLS termination (recommended)">
-    When your reverse proxy handles HTTPS for `https://control.example.com`, set `Strict-Transport-Security` at the proxy for that domain.
-
-    - Good fit for internet-facing deployments.
-    - Keeps certificate + HTTP hardening policy in one place.
-    - OpenClaw can stay on loopback HTTP behind the proxy.
-
-    Example header value:
+    Set the header at the proxy for your domain. OpenClaw can stay on HTTP behind it.
 
     ```text
     Strict-Transport-Security: max-age=31536000; includeSubDomains
@@ -522,11 +317,9 @@ Use one TLS termination point and apply HSTS there.
 
 ### Rollout guidance
 
-- Start with a short max age first (for example `max-age=300`) while validating traffic.
-- Increase to long-lived values (for example `max-age=31536000`) only after confidence is high.
+- Start with a short max age (for example `max-age=300`), then increase it (for example `max-age=31536000`) once traffic is validated.
 - Add `includeSubDomains` only if every subdomain is HTTPS-ready.
-- Use preload only if you intentionally meet preload requirements for your full domain set.
-- Loopback-only local development does not benefit from HSTS.
+- Use preload only if your full domain set meets its requirements.
 
 ## Proxy setup examples
 
@@ -654,134 +447,66 @@ Cloudflare Access is covered end to end, including the tunnel and node routes, i
 
 ## Mixed token configuration
 
-Gateway startup rejects trusted-proxy auth if a shared token is also configured (`gateway.auth.token` or `OPENCLAW_GATEWAY_TOKEN`). The two are mutually exclusive because a shared token would let same-host callers authenticate on a completely different path than the proxy-verified identity this mode is meant to enforce.
+Gateway startup rejects trusted-proxy auth if a shared token is also configured (`gateway.auth.token` or `OPENCLAW_GATEWAY_TOKEN`), because the token would bypass the proxy identity. The error is like `gateway auth mode is trusted-proxy, but a shared token is also configured`. Remove the shared token, or set `gateway.auth.mode` to `"token"`.
 
-If startup fails with an error like `gateway auth mode is trusted-proxy, but a shared token is also configured`:
-
-- Remove the shared token when using trusted-proxy mode, or
-- Switch `gateway.auth.mode` to `"token"` if you intend token-based auth.
-
-Loopback trusted-proxy identity headers are still rejected by default: same-host callers are not silently authenticated as proxy users. Internal OpenClaw callers that bypass the proxy may authenticate with `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD` instead. Token fallback remains intentionally unsupported in trusted-proxy mode.
+Internal callers can use `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD` instead. Token fallback is not supported.
 
 ## Restrict a separate Gateway to one owner
 
-Use a [separate Gateway](/gateway/security/trust-model) when one owner needs a
-different trust boundary. A separate workspace, model picker filter, or Gateway
-process under the same OS user does not isolate its credentials and state from
-other agents running as that user.
+Use a [separate Gateway](/gateway/security/trust-model) when one owner needs a different trust boundary. A separate workspace, or a Gateway process under the same OS user, does not isolate credentials and state.
 
-The identity-aware proxy must reject every other user **before forwarding any HTTP
-request or WebSocket upgrade**. Bind that policy to a verified immutable identity,
-such as an issuer-qualified OIDC subject, and overwrite `userHeader` with that
-identity. Set `allowUsers` to the same single value as a second check. Gateway
-`allowUsers` compares the trimmed header value case-insensitively for email-shaped
-identities (containing `@`) and exactly for non-email identities. It does not verify
-a JWT, resolve an account ID, or make an email address immutable. `requiredHeaders`
-only checks that headers are present and non-blank.
-
-Keep the Gateway reachable only from that proxy. Do not rely on `allowUsers` alone
-to revoke access: valid paired-device or bootstrap credentials have their own
-WebSocket authentication paths. Existing connections also require explicit
-revocation or disconnection. Enforce the owner restriction at the proxy for all
-routes, including plugin routes, and do not create an unprotected node route.
-
-For a proxy-only Gateway, omit both Gateway token and password configuration and
-their environment variables. Keep `allowLoopback: false` when the proxy has a
-separate network identity. The provider credential inside the Gateway authenticates
-the workload to its provider; it does not authenticate the human using the
-Gateway. The host administrator remains trusted.
+- The proxy must reject every other user **before forwarding any HTTP request or WebSocket upgrade**, on all routes including plugin routes. Do not create an unprotected node route.
+- Bind that policy to a verified immutable identity, such as an issuer-qualified OIDC subject, overwrite `userHeader` with it, and set `allowUsers` to the same value as a second check. The Gateway compares the header text; it does not verify a JWT or make an email immutable.
+- Do not rely on `allowUsers` alone to revoke access. Paired devices and bootstrap credentials have their own WebSocket authentication, and existing connections need explicit revocation.
+- For a proxy-only Gateway, omit token and password configuration and their environment variables, and keep `allowLoopback: false` when the proxy has a separate address.
+- The host administrator remains trusted.
 
 ## Security checklist
 
-Before enabling trusted-proxy auth, verify:
-
-- [ ] **Proxy is the only path**: The Gateway port is firewalled from everything except your proxy.
-- [ ] **trustedProxies is minimal**: Only your actual proxy IPs, not entire subnets.
-- [ ] **Loopback proxy source is deliberate**: trusted-proxy auth rejects loopback-source requests unless `gateway.auth.trustedProxy.allowLoopback` is explicitly enabled for a same-host proxy.
-- [ ] **Proxy strips headers**: Your proxy overwrites (not appends) `x-forwarded-*` headers from clients.
-- [ ] **Client IP is attributable**: The proxy always rebuilds `X-Forwarded-For` with the original non-loopback client address.
-- [ ] **TLS termination**: Your proxy handles TLS; users connect via HTTPS.
-- [ ] **Browser origins are configured**: Non-loopback Control UI uses `gateway.publicOrigin` with `gateway.controlUi.allowedOrigins` omitted, or an explicit allowlist.
-- [ ] **allowUsers is set** (recommended): Restrict to known users rather than allowing anyone authenticated.
-- [ ] **No mixed token config**: Do not set both `gateway.auth.token` and `gateway.auth.mode: "trusted-proxy"`.
-- [ ] **Local password fallback is private**: If you configure `gateway.auth.password` for internal direct callers, keep the Gateway port firewalled so non-proxy remote clients cannot reach it directly.
-- [ ] **Device auto-approval is deliberate**: If `deviceAutoApprove.enabled` is true, treat reverse-proxy account security as the device-enrollment boundary and keep the granted scope list non-admin and minimal.
+- [ ] **Proxy is the only path**: the Gateway port is firewalled from everything else, including when `gateway.auth.password` is set for internal callers.
+- [ ] **trustedProxies is minimal**: only your proxy IPs, not entire subnets.
+- [ ] **Loopback is deliberate**: `allowLoopback` is on only for a same-host proxy.
+- [ ] **Proxy overwrites headers**: it overwrites (not appends) `x-forwarded-*` and rebuilds `X-Forwarded-For` with the original non-loopback client address.
+- [ ] **TLS termination**: users connect via HTTPS.
+- [ ] **Browser origins are configured**: `gateway.publicOrigin`, or an explicit `gateway.controlUi.allowedOrigins`.
+- [ ] **allowUsers is set** (recommended).
+- [ ] **No shared token** is configured.
+- [ ] **Device auto-approval is deliberate**: its scope list is non-admin and minimal.
 
 ## Security audit
 
-`openclaw security audit` flags trusted-proxy auth with a **critical** severity finding. This is intentional; it's a reminder that you're delegating security to your proxy setup.
-
-The audit checks for:
-
-- Base `gateway.trusted_proxy_auth` warning/critical reminder.
-- Missing `trustedProxies` configuration.
-- Missing `userHeader` configuration.
-- Empty `allowUsers` (allows any authenticated user).
-- Enabled `allowLoopback` for same-host proxy sources.
-- Enabled operator device auto-approval (delegates new browser and native UI device pairing to the proxy identity).
-- Enabled `narrowToDeviceGrant` (the TUI holds a durable device token, as the CLI does).
-
-Separate, non-trusted-proxy-specific findings also apply whenever Control UI is exposed: wildcard or missing `gateway.controlUi.allowedOrigins`, and Host-header origin fallback.
+`openclaw security audit` always flags trusted-proxy auth with a **critical** finding, `gateway.trusted_proxy_auth`, as a reminder that the proxy owns your security. It also checks for missing `trustedProxies` or `userHeader`, empty `allowUsers`, and enabled `allowLoopback`, device auto-approval, or `narrowToDeviceGrant`. Control UI origin findings apply too. See [security audit checks](/gateway/security/audit-checks).
 
 ## Troubleshooting
 
 ### Control UI says Proxy authentication required
 
-The Gateway is reachable, but it rejected proxy authentication or forwarded identity. For `AUTH_IDENTITY_HEADER_REQUIRED`, a required proxy header was missing or blank; this is not a network outage.
+The Gateway is reachable but rejected proxy authentication or the forwarded identity. `AUTH_IDENTITY_HEADER_REQUIRED` means a required proxy header was missing or blank.
 
-Open the configured authenticated proxy or SSO dashboard URL and sign in there instead of visiting the Gateway's loopback URL directly. If the error persists, ask the Gateway administrator to verify identity and required-header forwarding on **WebSocket upgrade requests**, and confirm that the signed-in account is permitted.
+Open the proxy or SSO dashboard URL and sign in there instead of visiting the Gateway's loopback URL. If the error persists, ask the administrator to verify identity headers on **WebSocket upgrade requests** and that your account is permitted.
 
-A Gateway token cannot replace proxy authentication. Do not send identity headers from the browser, broaden `trustedProxies`, or remove `allowUsers` to work around the rejection.
+A Gateway token cannot replace proxy authentication. Do not send identity headers from the browser, broaden `trustedProxies`, or remove `allowUsers` as a workaround.
 
 <AccordionGroup>
   <Accordion title="trusted_proxy_untrusted_source">
-    The request didn't come from an IP in `gateway.trustedProxies`. Check:
-
-    - Is the proxy IP correct? (Docker container IPs can change.)
-    - Is there a load balancer in front of your proxy?
-    - Use `docker inspect` or `kubectl get pods -o wide` to find actual IPs.
-
+    The request didn't come from an IP in `gateway.trustedProxies`. Check for a changed container IP or a load balancer in front of the proxy. Find actual IPs with `docker inspect` or `kubectl get pods -o wide`.
   </Accordion>
   <Accordion title="trusted_proxy_loopback_source">
-    OpenClaw rejected a loopback-source trusted-proxy request.
+    The request came from `127.0.0.1` / `::1`. Choose one:
 
-    Check:
-
-    - Is the proxy connecting from `127.0.0.1` / `::1`?
-    - Are you trying to use trusted-proxy auth with a same-host loopback reverse proxy?
-
-    Fix:
-
-    - Use an explicitly configured local password for internal same-host clients that do not go through the proxy; token fallback is not supported in trusted-proxy mode, or
-    - Route through a non-loopback trusted proxy address and keep that IP in `gateway.trustedProxies`, or
-    - For a deliberate same-host reverse proxy, set `gateway.auth.trustedProxy.allowLoopback = true`, keep the loopback address in `gateway.trustedProxies`, and make sure the proxy strips or overwrites identity headers.
+    - For internal same-host clients, use a local password.
+    - Route through a non-loopback proxy address in `gateway.trustedProxies`.
+    - For a deliberate same-host proxy, set `gateway.auth.trustedProxy.allowLoopback = true`, keep the loopback address in `gateway.trustedProxies`, and make sure the proxy overwrites identity headers.
 
   </Accordion>
   <Accordion title="trusted_proxy_local_interface_source / trusted_proxy_local_interface_check_failed">
-    The request's source IP matched one of the Gateway host's own non-loopback network interface addresses (not the proxy), a guard against spoofed same-host traffic on tailnets or Docker bridge networks. `..._check_failed` means interface discovery itself errored, so OpenClaw rejects the request.
-
-    Check:
-
-    - Is a process on the Gateway host itself sending identity headers directly, bypassing the proxy?
-    - Does the proxy run in the same network namespace as the Gateway, with an IP that also shows up as a local interface?
-
-    Fix: route proxy traffic through an address that is not also bound locally by the Gateway host, or use `allowLoopback` only for a genuine same-host proxy setup.
-
+    The source IP is one of the Gateway host's own non-loopback addresses, or the interface check itself failed. Either a host process bypasses the proxy, or the proxy shares the Gateway's network namespace. Route proxy traffic through an address the Gateway host does not own, or use `allowLoopback` for a genuine same-host proxy.
   </Accordion>
   <Accordion title="trusted_proxy_user_missing">
-    The user header was empty or missing. Check:
-
-    - Is your proxy configured to pass identity headers?
-    - Is the header name correct? (case-insensitive, but spelling matters)
-    - Is the user actually authenticated at the proxy?
-
+    The user header was empty or missing. Check that the user is signed in at the proxy, that the proxy passes identity headers, and that the header name is spelled correctly.
   </Accordion>
   <Accordion title="trusted_proxy_missing_header_*">
-    A required header wasn't present. Check:
-
-    - Your proxy configuration for those specific headers.
-    - Whether headers are being stripped somewhere in the chain.
-
+    A required header wasn't present. Check the proxy configuration and whether something in the chain strips it.
   </Accordion>
   <Accordion title="trusted_proxy_access_invalid / trusted_proxy_access_user_mismatch / trusted_proxy_access_keys_unavailable">
     Only with [Cloudflare Access JWT verification](/gateway/cloudflare-access#verify-the-access-jwt) on. `invalid`: the `cf-access-jwt-assertion` is not signed by the configured team, is for another application (`audience`), or has expired; check `issuer` and `audience`. `user_mismatch`: the user header differs from the assertion's signed email, so something other than Access set it. `keys_unavailable`: the Gateway could not load usable keys from `<issuer>/cdn-cgi/access/certs` and has no cached set younger than 24 hours. Check outbound HTTPS and the issuer's certs response.
@@ -793,64 +518,29 @@ A Gateway token cannot replace proxy authentication. Do not send identity header
     `gateway.auth.mode` is `"trusted-proxy"` but `gateway.trustedProxies` is empty, or `gateway.auth.trustedProxy` itself is missing. Every request is rejected until both are set.
   </Accordion>
   <Accordion title="trusted_proxy_origin_not_allowed">
-    Trusted-proxy auth succeeded, but the browser `Origin` header did not pass Control UI origin checks.
-
-    Check:
-
-    - `gateway.controlUi.allowedOrigins` includes the exact browser origin.
-    - You are not relying on wildcard origins unless you intentionally want allow-all behavior.
-    - If you intentionally use Host-header fallback mode, `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true` is set deliberately.
-
+    The browser `Origin` did not pass Control UI origin checks. Add the exact origin to `gateway.controlUi.allowedOrigins`. Avoid wildcards, and set `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true` only if you deliberately use Host-header fallback.
   </Accordion>
   <Accordion title="Connection succeeds but methods report missing scope">
-    The WebSocket connects, but `chat.history`, `sessions.list`, or
-    `models.list` fails with `missing scope: operator.read`.
+    `chat.history`, `sessions.list`, or `models.list` fails with `missing scope: operator.read`.
 
-    Common causes:
-
-    - Device-less Control UI session: OpenClaw clears self-declared scopes by design, and no matching `gateway.auth.identityScopes` grant was configured.
-    - Custom backend client: the retired Control UI upgrade input never grants access to arbitrary backend or CLI-shaped WebSocket clients.
-    - Overly narrow `x-openclaw-scopes`: if your proxy injects this header on the Control UI WebSocket upgrade request, the session scopes are capped to that set. An empty header value yields no scopes.
-
-    Fix:
-
-    - For Control UI, reload the dashboard so the browser generates device identity and completes pairing (works over HTTP too).
-    - For custom automation, use device identity/pairing, the reserved direct-local `gateway-client` backend helper path, or [admin HTTP RPC](/plugins/admin-http-rpc).
-    - Do not add the retired `gateway.controlUi.dangerouslyDisableDeviceAuth` key to current config; it is ignored and `openclaw doctor --fix` removes it.
+    - **Control UI without a device identity:** reload the dashboard so the browser pairs (works over HTTP too), or add an `identityScopes` grant.
+    - **Custom automation:** use device identity/pairing, the reserved direct-local `gateway-client` path, or [admin HTTP RPC](/plugins/admin-http-rpc).
+    - **Narrow `x-openclaw-scopes` on the WebSocket upgrade:** widen it. An empty value yields no scopes.
+    - Do not add the retired `gateway.controlUi.dangerouslyDisableDeviceAuth` key; it is ignored and `openclaw doctor --fix` removes it.
 
   </Accordion>
   <Accordion title="WebSocket still failing">
-    Make sure your proxy:
-
-    - Supports WebSocket upgrades (`Upgrade: websocket`, `Connection: upgrade`).
-    - Passes the identity headers on WebSocket upgrade requests (not just HTTP).
-    - Doesn't have a separate auth path for WebSocket connections.
-
+    Make sure the proxy supports WebSocket upgrades (`Upgrade: websocket`, `Connection: upgrade`), passes identity headers on upgrade requests, and has no separate auth path for WebSockets.
   </Accordion>
 </AccordionGroup>
 
 ## Migration from token auth
 
-<Steps>
-  <Step title="Configure the proxy">
-    Configure your proxy to authenticate users and pass headers.
-  </Step>
-  <Step title="Test the proxy independently">
-    Test the proxy setup independently (curl with headers).
-  </Step>
-  <Step title="Update OpenClaw config">
-    Update OpenClaw config with trusted-proxy auth.
-  </Step>
-  <Step title="Restart the Gateway">
-    Restart the Gateway.
-  </Step>
-  <Step title="Test WebSocket">
-    Test WebSocket connections from the Control UI.
-  </Step>
-  <Step title="Audit">
-    Run `openclaw security audit` and review findings.
-  </Step>
-</Steps>
+1. Configure the proxy to authenticate users and pass headers, and test it independently with curl.
+2. Update OpenClaw config with trusted-proxy auth and remove the shared token.
+3. Restart the Gateway.
+4. Test WebSocket connections from the Control UI.
+5. Run `openclaw security audit` and review findings.
 
 ## Related
 

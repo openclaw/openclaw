@@ -33,7 +33,6 @@ export type NativeGatewaysCapability = {
   forgetMicrophoneAccess?: () => void;
   openWindow?: (id: string) => void;
   reconnect?: (id: string) => void;
-  reconnectCancel?: (id: string) => void;
 };
 
 function snapshotFrom(value: unknown): NativeGatewaysSnapshot | null {
@@ -119,7 +118,6 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
       forgetMicrophoneAccess: () => post({ type: "forget-microphone" }),
       openWindow: (id: string) => post({ type: "open-window", id }),
       reconnect: (id: string) => post({ type: "reconnect", id }),
-      reconnectCancel: (id: string) => post({ type: "reconnect-cancel", id }),
     }),
     get snapshot() {
       return snapshot;

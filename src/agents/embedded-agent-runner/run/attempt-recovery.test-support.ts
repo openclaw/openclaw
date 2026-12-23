@@ -9,6 +9,7 @@ import {
   createMockUsage,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { createEmbeddedRunReplayState, type EmbeddedRunReplayState } from "../replay-state.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
 import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
@@ -91,9 +92,14 @@ export type TransportDropScenario = {
   retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
+  nextProfileAvailable?: boolean;
   fallbackConfigured?: boolean;
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
+  providerRetryMaxRetries?: number;
+  providerRequestTimeoutExplicit?: boolean;
+  runTimeoutMs?: number;
+  replayState?: EmbeddedRunReplayState;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
@@ -299,7 +305,9 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
+    providerRetryMaxRetries:
+      scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
+    providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
@@ -316,7 +324,9 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runParams: {
         runId: "run:transport-drop",
         config: scenario.config,
+        timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
+        isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
       globalLane: "test",
       agentDir: "/tmp/provider-recovery-test",
@@ -333,13 +343,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         agentHarness: { id: "embedded" },
       }),
       getApiKeyInfo: () => null,
-      advanceAttemptAuthProfile: vi.fn(async () => false),
+      advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),
     },
     getSessionId: () => "session:transport-drop",
   });
-  if (scenario.retryAvailable === false) {
-    failoverRetryController.observeAttempt({ providerRetryMaxRetries: 0 });
-  }
+  failoverRetryController.observeAttempt(attempt);
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
   const onAgentEvent = vi.fn();
@@ -378,6 +386,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
+        setThinkLevel: vi.fn(),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
         refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
@@ -393,6 +402,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         }),
       },
       normalizedAttempt: {
+        replayState: scenario.replayState ?? createEmbeddedRunReplayState(),
         attempt,
         sessionIdUsed: attempt.sessionIdUsed,
         attemptAssistant: erroredAssistant,

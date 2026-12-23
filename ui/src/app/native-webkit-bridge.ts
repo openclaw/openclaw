@@ -5,7 +5,7 @@ export type WebKitHostMessages = {
   openclawWindowDrag: { type: "window-drag" };
   openclawGateways:
     | {
-        type: "select" | "open-window" | "set-primary" | "reconnect" | "reconnect-cancel";
+        type: "select" | "open-window" | "set-primary" | "reconnect";
         id: string;
       }
     | { type: "open-settings" | "forget-microphone" };

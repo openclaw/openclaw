@@ -12,6 +12,7 @@ import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../../config/types.models.js";
 import * as fetchGuard from "../../../infra/net/fetch-guard.js";
 import { ExitError } from "../../../runtime.js";
+import { unstubEnvsAndRestoreMocks } from "../../../test-utils/mock-cleanup.js";
 import { withTempDir } from "../../../test-utils/temp-dir.js";
 import { commitNonInteractiveOnboardConfig } from "../config-write.js";
 import { registerCustomCatalogImportTests } from "./auth-choice.catalog.test-support.js";
@@ -75,10 +76,7 @@ beforeEach(() => {
   resolveDeprecatedProviderInstallCatalogEntry.mockReset().mockReturnValue(undefined);
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 const azureBaseUrl = "https://fixture.openai.azure.com/openai/v1";
 
@@ -258,6 +256,16 @@ describe("applyNonInteractiveAuthChoice", () => {
   );
 
   const discoveryKey = "fixture-configured-key";
+  it("reuses the configured custom API key when setup is retried with the same flag", async () => {
+    resolveKey("flag", discoveryKey);
+    const result = await applyCustom(
+      { customProviderId: "local", customModelId: "chat-prod", customApiKey: discoveryKey },
+      localConfig({ apiKey: discoveryKey }),
+    );
+    expect(provider(result, "local")?.apiKey).toBe(discoveryKey);
+    expectCleanRuntime();
+  });
+
   const savedProvider = {
     baseUrl: "https://models.custom.local/v2",
     apiKey: discoveryKey,

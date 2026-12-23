@@ -58,7 +58,7 @@ describe("plugin host cleanup session stores", () => {
     return {
       storePath,
       read: (key: string) => loadSessionEntry(scope(key)),
-      write: (key: string, sessionId: string, overrides: Partial<SessionEntry> = {}) =>
+      write: (key: string, sessionId: string, overrides: Partial<SessionEntry>) =>
         replaceSessionEntry(scope(key), { sessionId, updatedAt, ...overrides }),
       clean: (overrides: CleanupOptions, count = 1) =>
         expectCleanup({ cfg: { session: { store: storePath } }, ...overrides }, count),

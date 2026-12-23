@@ -151,6 +151,100 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.chatContextHandoff).toBeNull();
   });
 
+  it.each(["step", "preferred", "late", "succeeded"])(
+    "joins a %s fallback reason to its live handoff",
+    (order) => {
+      const host = createTimedHost({ chatRunId: "run-1" });
+      const sent = {
+        phase: "model",
+        provider: "fixture",
+        model: "b",
+        contextHandoff: { previousModel: "fixture/a", omitted: 3 },
+      };
+      const call = {
+        ...fallback,
+        activeProvider: "fixture",
+        activeModel: "b",
+        reason: "rate_limit",
+      };
+      const step = {
+        phase: "fallback_step",
+        fallbackStepFinalOutcome: "next_fallback",
+        fallbackStepToModel: "fixture/b",
+        fallbackStepFromFailureReason: "rate_limit",
+      };
+      const emit = (seq: number, data: Record<string, unknown>) =>
+        emitEvent(host, "run-1", seq, "lifecycle", data);
+      if (order === "step" || order === "preferred") {
+        emit(1, order === "step" ? step : call);
+        emit(2, { phase: "start" });
+        expect(host.chatContextHandoff).toBeFalsy();
+      }
+      emit(3, sent);
+      const sentAt = host.chatContextHandoff?.sentAt;
+      if (order === "late" || order === "succeeded") {
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emitEvent(host, "run-2", 4, "lifecycle", call);
+        emit(5, { ...call, activeModel: "c" });
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emit(6, { ...call, reason: "unknown" });
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emit(7, order === "late" ? call : { ...step, fallbackStepFinalOutcome: "succeeded" });
+      }
+      expect(host.chatContextHandoff).toMatchObject({
+        runId: "run-1",
+        route: "fixture/b",
+        sentAt,
+        reason: "rate_limit",
+      });
+      host.chatRunId = "run-2";
+      emitEvent(host, "run-2", 1, "lifecycle", { phase: "start" });
+      emitEvent(host, "run-2", 2, "lifecycle", sent);
+      expect(host.chatContextHandoff).toMatchObject({ runId: "run-2", route: "fixture/b" });
+      expect(host.chatContextHandoff?.reason).toBeUndefined();
+    },
+  );
+
+  it("matches the native route without repeating the provider in the progress label", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      ...fallback,
+      activeProvider: "openrouter",
+      activeModel: "openrouter/auto",
+      reason: "rate_limit",
+    });
+    expect(host.chatRunStartup).toMatchObject({ fallbackModel: "openrouter/auto" });
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      phase: "model",
+      provider: "openrouter",
+      model: "openrouter/auto",
+      contextHandoff: { previousModel: "fixture/a", omitted: 1 },
+    });
+    expect(host.chatContextHandoff).toMatchObject({
+      route: "openrouter/openrouter/auto",
+      reason: "rate_limit",
+    });
+  });
+
+  it("uses the completed transition's classification, not its error text, without a step", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      phase: "model",
+      provider: fallback.activeProvider,
+      model: fallback.activeModel,
+      contextHandoff: { previousModel: "fixture/a", omitted: 1 },
+    });
+    const attempt = { provider: "fixture", model: "a", error: "HTTP 429: provider detail" };
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      ...fallback,
+      reasonSummary: attempt.error,
+      attemptSummaries: [attempt.error],
+      attempts: [{ ...attempt, reason: "rate_limit" }],
+    });
+    expect(host.chatContextHandoff?.reason).toBe("rate_limit");
+    expect(host.fallbackStatus).toBeNull();
+  });
+
   it("keeps the running backup model until the call advances, even without a fallback step", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     emitEvent(host, "run-1", 1, "lifecycle", fallback);
@@ -627,6 +721,37 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitOperation(host, "operation-1", "start", "agent:other:main");
 
     expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+  });
+
+  it("ignores a foreign Matrix DM thread compaction start", () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const host = createTimedHost({ sessionKey });
+
+    emitOperation(host, "operation-1", "start", sessionKey.replace("$Ab", "$ab"));
+
+    expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+
+    emitOperation(host, "operation-1", "start", sessionKey);
+    expect(host.compactionStatus).toMatchObject({ phase: "active", runId: "operation-1" });
+    expect(host.compactionClearTimer).not.toBeNull();
+  });
+
+  it("ignores a foreign Matrix DM thread compaction end", () => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const host = createTimedHost({ sessionKey });
+    emitOperation(host, "foreign-operation", "end", sessionKey.replace("$Ab", "$ab"), {
+      completed: true,
+    });
+
+    expect(host.compactionStatus).toBeNull();
+    expect(host.compactionClearTimer).toBeNull();
+
+    emitOperation(host, "operation-1", "start", sessionKey);
+    expect(host.compactionStatus).toMatchObject({ phase: "active", runId: "operation-1" });
+    emitOperation(host, "operation-1", "end", sessionKey, { completed: true });
+    expect(host.compactionStatus).toMatchObject({ phase: "complete", runId: "operation-1" });
     expect(host.compactionClearTimer).toBeNull();
   });
 

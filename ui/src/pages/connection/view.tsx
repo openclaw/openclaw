@@ -277,7 +277,6 @@ function BrowserSection(props: ConnectionProps) {
       <SettingsRow
         setting="local.sessionKey"
         title={t("connection.access.sessionKey")}
-        description={t("connection.access.sessionKeyHint")}
         control={
           <div class="connection-session-field">
             <input

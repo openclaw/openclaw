@@ -601,18 +601,8 @@ async function revParseTrustedInputRef(ref: string) {
   throw new Error(`package_ref does not resolve to a commit: ${ref}`);
 }
 
-async function resolveTrustedRepoRef(ref: string) {
-  if (!ref || ref.trim() === "" || ref.startsWith("-")) {
-    throw new Error(
-      `package_ref must be a branch, tag, or full commit SHA; got: ${ref || "<empty>"}`,
-    );
-  }
-
-  await run("git", ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
-  await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
-
-  const selectedSha = await revParseTrustedInputRef(ref);
-  const isMainAncestor = await run("git", [
+async function isMainAncestor(selectedSha: string) {
+  return await run("git", [
     "merge-base",
     "--is-ancestor",
     selectedSha,
@@ -621,7 +611,26 @@ async function resolveTrustedRepoRef(ref: string) {
     () => true,
     () => false,
   );
-  if (isMainAncestor) {
+}
+
+async function resolveTrustedRepoRef(ref: string) {
+  if (!ref || ref.trim() === "" || ref.startsWith("-")) {
+    throw new Error(
+      `package_ref must be a branch, tag, or full commit SHA; got: ${ref || "<empty>"}`,
+    );
+  }
+
+  await run("git", ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+  if (/^[a-f0-9]{40}$/iu.test(ref)) {
+    const pinnedSha = await revParseTrustedInputRef(ref).catch(() => "");
+    if (pinnedSha === ref.toLowerCase() && (await isMainAncestor(pinnedSha))) {
+      return { selectedSha: pinnedSha, trustedReason: "main-ancestor" };
+    }
+  }
+  await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
+
+  const selectedSha = await revParseTrustedInputRef(ref);
+  if (await isMainAncestor(selectedSha)) {
     return { selectedSha, trustedReason: "main-ancestor" };
   }
 
