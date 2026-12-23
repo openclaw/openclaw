@@ -132,7 +132,37 @@ function lifecycleHandler<T>(
         throw new Error("Plugin lifecycle did not return a runtime application receipt.");
       }
       const { warnings: runtimeWarnings, restartRequired = false, ...runtime } = application;
-      const combinedWarnings = [...new Set([...(warnings ?? []), ...(runtimeWarnings ?? [])])];
+      const target = invocation.sessionMutationAuthorization?.admittedTarget;
+      let chat: typeof import("./plugins-install-chat.js") | undefined;
+      let setup: { notices: string[]; chatHints?: string[] } | undefined;
+      if (
+        method === "plugins.install" &&
+        plugin?.enabled &&
+        newlyInstalled?.includes(plugin.id) &&
+        plugin.state === "enabled" &&
+        !restartRequired
+      ) {
+        try {
+          chat = await import("./plugins-install-chat.js");
+          setup = await chat.setUpInstalledPlugin(
+            invocation,
+            plugin,
+            Boolean(captured.application?.selectedEntries?.[plugin.id]),
+          );
+        } catch (error) {
+          context.logGateway.warn(
+            `Could not set up the installed plugin: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
+      const chatHints = target && setup?.chatHints;
+      const combinedWarnings = [
+        ...new Set([
+          ...(warnings ?? []),
+          ...(runtimeWarnings ?? []),
+          ...(chatHints ? [] : (setup?.notices ?? [])),
+        ]),
+      ];
       respond(
         true,
         {
@@ -147,23 +177,9 @@ function lifecycleHandler<T>(
         },
         undefined,
       );
-      const target = invocation.sessionMutationAuthorization?.admittedTarget;
-      if (
-        method === "plugins.install" &&
-        target &&
-        plugin?.enabled &&
-        newlyInstalled?.includes(plugin.id) &&
-        plugin.state === "enabled" &&
-        !restartRequired
-      ) {
+      if (chat && target && plugin && chatHints) {
         try {
-          const { continueChatAfterPluginInstall } = await import("./plugins-install-chat.js");
-          await continueChatAfterPluginInstall(
-            invocation,
-            target,
-            plugin,
-            Boolean(captured.application?.selectedEntries?.[plugin.id]),
-          );
+          await chat.continueChatAfterPluginInstall(invocation, target, plugin, chatHints);
         } catch (error) {
           context.logGateway.warn(
             `Could not start post-install chat: ${formatErrorMessage(error)}`,

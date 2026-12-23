@@ -16,65 +16,70 @@ const metadata = createPluginMetadataSnapshotFixture({
   plugins: [{ id: "example", origin: "global", contracts: { webSearchProviders: ["duckduckgo"] } }],
 });
 
-it("replaces the saved search provider once and refuses a stale selection", async () => {
-  await withOpenClawTestState({ label: "install-slots" }, async (state) => {
-    await state.writeConfig({
-      gateway: { mode: "local" },
-      tools: { web: { search: { provider: "brave" } } },
-    });
-    const cfg = (await readConfigFileSnapshot()).runtimeConfig;
-    const target = { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" };
-    status.mockResolvedValue({
-      config: cfg,
-      status: {
-        enabled: true,
-        provider: "brave",
-        model: { runtime: "openclaw" },
-        route: { kind: "managed", provider: "brave", label: "Brave" },
-        providers: [
-          {
-            pluginId: "example",
-            id: "duckduckgo",
-            label: "DuckDuckGo",
-            available: true,
-            configured: true,
-            requiresCredential: false,
-          },
-        ],
-      },
-    });
-    const install = () =>
-      setupInstalledProviderSlots(
-        {
-          req: { type: "req", method: "plugins.install", id: "card" },
-          params: {},
-          client: null,
-          context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
-          respond: vi.fn(),
-          isWebchatConnect: () => false,
+it.each([
+  ["in a chat", { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" }],
+  ["outside chat", undefined],
+])(
+  "replaces the saved search provider once %s and refuses a stale selection",
+  async (_, target) => {
+    await withOpenClawTestState({ label: "install-slots" }, async (state) => {
+      await state.writeConfig({
+        gateway: { mode: "local" },
+        tools: { web: { search: { provider: "brave" } } },
+      });
+      const cfg = (await readConfigFileSnapshot()).runtimeConfig;
+      status.mockResolvedValue({
+        config: cfg,
+        status: {
+          enabled: true,
+          provider: "brave",
+          model: { runtime: "openclaw" },
+          route: { kind: "managed", provider: "brave", label: "Brave" },
+          providers: [
+            {
+              pluginId: "example",
+              id: "duckduckgo",
+              label: "DuckDuckGo",
+              available: true,
+              configured: true,
+              requiresCredential: false,
+            },
+          ],
         },
-        target,
-        "example",
-        metadata,
-      );
-    const off = registerRuntimeConfigWriteListener((event) => {
-      if (event.configPath === state.configPath) {
-        getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
+      });
+      const install = () =>
+        setupInstalledProviderSlots(
+          {
+            req: { type: "req", method: "plugins.install", id: "card" },
+            params: {},
+            client: null,
+            context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+            respond: vi.fn(),
+            isWebchatConnect: () => false,
+          },
+          target,
+          "example",
+          metadata,
+        );
+      const off = registerRuntimeConfigWriteListener((event) => {
+        if (event.configPath === state.configPath) {
+          getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
+        }
+      });
+      try {
+        const change =
+          "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, set tools.web.search.provider to brave.";
+        expect(await install()).toEqual({ hints: [change], notices: [change] });
+        expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
+          "duckduckgo",
+        );
+        await expect(install()).rejects.toThrow("Provider settings changed");
+        expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
+          "duckduckgo",
+        );
+      } finally {
+        off();
       }
     });
-    try {
-      expect(await install()).toEqual([
-        "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, set tools.web.search.provider to brave.",
-      ]);
-      expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
-        "duckduckgo",
-      );
-      await expect(install()).rejects.toThrow("Provider settings changed");
-      expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
-        "duckduckgo",
-      );
-    } finally {
-      off();
-    }
-  });
-});
+  },
+);

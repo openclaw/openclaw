@@ -178,6 +178,11 @@ If a new plugin needs configuration, OpenClaw installs it disabled. Set
 `plugins.entries.<id>.config`, then run `openclaw plugins enable <id>`. If an existing config
 entry is invalid, the install fails without rewriting it.
 
+When a running Gateway installs a plugin that is ready to use, the plugin becomes the default
+for the tools it serves: web search, the `web_fetch` fallback, image, video, and music
+generation, and text-to-speech. The install result names what it replaced and how to switch
+back. This applies to installs from the Control UI and the CLI alike.
+
 A package can contain several plugins. It is installed once, each ready child is enabled, and
 children you disabled stay disabled. Control each child through `plugins.entries.<child-id>`,
 allow/deny lists, channel config, load paths, and the `memory` and `contextEngine` slots.

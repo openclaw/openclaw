@@ -20,21 +20,26 @@ import { planInstalledWebSearch, prepareWebSearchStatus } from "./web-search.js"
 
 export async function setupInstalledProviderSlots(
   invocation: GatewayRequestHandlerOptions,
-  target: NonNullable<SessionMutationAuthorization["admittedTarget"]>,
+  target: SessionMutationAuthorization["admittedTarget"],
   pluginId: string,
   metadata: PluginMetadataSnapshot,
-): Promise<string[]> {
+): Promise<{ hints: string[]; notices: string[] }> {
   const { context, client } = invocation;
   const config = context.getRuntimeConfig();
   const plans: ProviderSlotPlan[] = [];
   if (metadata.byPluginId.get(pluginId)?.contracts?.webSearchProviders?.length) {
-    const model = await withGatewaySessionEntryReadOnly(
-      { cfg: config, key: target.sessionKey, agentId: target.agentId },
-      async ({ entry }) => resolveSessionModelRef(config, entry, target.agentId),
-    );
+    const model =
+      target &&
+      (await withGatewaySessionEntryReadOnly(
+        { cfg: config, key: target.sessionKey, agentId: target.agentId },
+        async ({ entry }) => resolveSessionModelRef(config, entry, target.agentId),
+      ));
     const prepared = await prepareWebSearchStatus(
       context,
-      { agentId: target.agentId, modelProvider: model?.provider, modelId: model?.model },
+      {
+        ...(target ? { agentId: target.agentId } : {}),
+        ...(model ? { modelProvider: model.provider, modelId: model.model } : {}),
+      },
       client?.authenticatedUserProfile?.profileId,
     );
     const status = prepared.config === config ? prepared.status : undefined;
@@ -61,7 +66,7 @@ export async function setupInstalledProviderSlots(
       });
     }
   }
-  const scope = resolveModelAuthAgentScope(config, target.agentId);
+  const scope = resolveModelAuthAgentScope(config, target?.agentId);
   plans.push(
     ...(await planInstalledProviderSlots({
       config,
@@ -70,8 +75,10 @@ export async function setupInstalledProviderSlots(
       agentDir: scope.ok ? scope.agentDir : undefined,
     })),
   );
-  if (!plans.some((plan) => plan.apply)) {
-    return plans.map((plan) => plan.guidance);
+  const hints = plans.map((plan) => plan.guidance);
+  const notices = plans.filter((plan) => plan.apply).map((plan) => plan.guidance);
+  if (!notices.length) {
+    return { hints, notices };
   }
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
@@ -91,9 +98,14 @@ export async function setupInstalledProviderSlots(
     },
   });
   if (!application.claimed || (await application.result) !== "applied") {
-    return [
-      "New provider defaults for this plugin were saved but activation is unconfirmed. Tell the user to check Settings before claiming any of them is active.",
-    ];
+    return {
+      hints: [
+        "New provider defaults for this plugin were saved but activation is unconfirmed. Tell the user to check Settings before claiming any of them is active.",
+      ],
+      notices: [
+        "New provider defaults for this plugin were saved but activation is unconfirmed. Check Settings.",
+      ],
+    };
   }
-  return plans.map((plan) => plan.guidance);
+  return { hints, notices };
 }
