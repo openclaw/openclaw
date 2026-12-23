@@ -182,35 +182,41 @@ describe("pickFallbackThinkingLevel", () => {
     }
   });
 
-  it.each(["on", "low"])("matches %s to an enabled binary switch only once", (value) => {
-    const pick = (attempted: "off" | "high", mandatory = false) =>
-      pickFallbackThinkingLevel({
-        model: {
-          api: "openai-completions",
-          provider: "example",
-          id: "binary",
-          reasoning: true,
-          compat: { thinkingFormat: "qwen" },
-        },
-        message: `${mandatory ? "Reasoning is mandatory for this endpoint" : "Unsupported reasoning_effort"}. Supported values are: ${value}.`,
-        attempted: new Set([attempted]),
-        canRetry: (level) => level === "off" || level === "low" || level === "high",
-      });
-    expect(pick("off")).toBe("low");
-    expect(pick("high")).toBeUndefined();
-    expect(pick("off", true)).toBe("low");
-    expect(pick("high", true)).toBeUndefined();
-  });
+  it.each(["on", "low", "enable", "enabled"])(
+    "matches %s to an enabled binary switch only once",
+    (value) => {
+      const pick = (attempted: "off" | "high", mandatory = false) =>
+        pickFallbackThinkingLevel({
+          model: {
+            api: "openai-completions",
+            provider: "example",
+            id: "binary",
+            reasoning: true,
+            compat: { thinkingFormat: "qwen" },
+          },
+          message: `${mandatory ? "Reasoning is mandatory for this endpoint" : "Unsupported reasoning_effort"}. Supported values are: ${value}.`,
+          attempted: new Set([attempted]),
+          canRetry: (level) => level === "off" || level === "low" || level === "high",
+        });
+      expect(pick("off")).toBe("low");
+      expect(pick("high")).toBeUndefined();
+      expect(pick("off", true)).toBe("low");
+      expect(pick("high", true)).toBeUndefined();
+    },
+  );
 
   it.each([
-    { thinkingFormat: "openrouter", supportsReasoningEffort: false },
-    { supportedReasoningEfforts: [] },
-  ])("retries an OpenRouter switch only once with %j", (compat) => {
+    ["openrouter", { thinkingFormat: "openrouter", supportsReasoningEffort: false }],
+    ["openrouter", { supportedReasoningEfforts: [] }],
+    ["together", {}],
+    ["example", { thinkingFormat: "together", supportsReasoningEffort: false }],
+    ["example", { thinkingFormat: "together", supportedReasoningEfforts: [] }],
+  ] as const)("retries a %s switch only once with %j", (provider, compat) => {
     const pick = (level: "low" | "off") =>
       pickFallbackThinkingLevel({
         message: "Unsupported reasoning_effort. Supported values are: on.",
         model: {
-          provider: "openrouter",
+          provider,
           api: "openai-completions",
           id: "binary",
           reasoning: true,
@@ -221,6 +227,24 @@ describe("pickFallbackThinkingLevel", () => {
       });
     expect(pick("off")).toBe("low");
     expect(pick("low")).toBeUndefined();
+  });
+
+  it("keeps together scalar effort names distinct from switch aliases", () => {
+    const model = {
+      api: "openai-completions",
+      provider: "together",
+      id: "scalar",
+      reasoning: true,
+      compat: { thinkingFormat: "together", supportsReasoningEffort: true },
+    } as const;
+    const pick = (value: string) =>
+      pickFallbackThinkingLevel({
+        model,
+        message: `Unsupported reasoning_effort. Supported values are: ${value}.`,
+        attempted: new Set(["off"]),
+      });
+    expect(pick("enabled")).toBeUndefined();
+    expect(pick("low")).toBe("low");
   });
 
   it("matches a mandatory effort against the endpoint's request mapping", () => {

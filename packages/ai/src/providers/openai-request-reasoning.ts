@@ -32,20 +32,20 @@ export function usesOpenAICompletionsThinkingSwitch(
   if (format === "qwen" || format === "qwen-chat-template") {
     return format === "qwen" || !(Array.isArray(efforts) && efforts.length);
   }
-  if (
-    settings?.supportsReasoningEffort !== false &&
-    !(Array.isArray(efforts) && efforts.length === 0)
-  ) {
-    return false;
+  const noScalar =
+    settings?.supportsReasoningEffort === false || (Array.isArray(efforts) && efforts.length === 0);
+  if (format && format !== "together") {
+    return format === "openrouter" && noScalar;
   }
-  // A routed model can inherit the format from its endpoint. The encoder
-  // supplies its resolved value, a retry only has the model that failed.
+  // Together always sends a boolean, but a proxy can opt into a scalar
+  // alongside it. Use the encoder's endpoint defaults for undeclared fields.
   const { provider, id, reasoning, baseUrl = "" } = model;
-  return (
-    (format ??
-      detectOpenAICompletionsCompat({ provider, id, reasoning, baseUrl }).defaults
-        .thinkingFormat) === "openrouter"
-  );
+  const { defaults } = detectOpenAICompletionsCompat({ provider, id, reasoning, baseUrl });
+  const resolved = format ?? defaults.thinkingFormat;
+  return resolved === "together"
+    ? noScalar ||
+        (settings?.supportsReasoningEffort === undefined && !defaults.supportsReasoningEffort)
+    : resolved === "openrouter" && noScalar;
 }
 
 // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.

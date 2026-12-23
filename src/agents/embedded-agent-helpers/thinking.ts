@@ -83,9 +83,15 @@ export function pickFallbackThinkingLevel(params: {
   // A provider may call an effort "on". Only the encoder knows whether that
   // means low, another level, or a distinct identifier on this endpoint.
   const advertised = new Set(
-    supported.map((value) =>
-      model ? normalizeOpenAIReasoningEffort(value) : (normalizeThinkLevel(value) ?? value),
-    ),
+    supported.map((value) => {
+      if (model && !binary) {
+        return normalizeOpenAIReasoningEffort(value);
+      }
+      const level = normalizeThinkLevel(value);
+      // A switch accepts the existing aliases for "on" even when the
+      // account's available enabled level has a different name.
+      return binary && level === "low" && value.toLowerCase() !== "low" ? "on" : (level ?? value);
+    }),
   );
   const attempted = new Set(Array.from(params.attempted, wireEffort));
   if (!requiresReasoning && !advertised.size) {
