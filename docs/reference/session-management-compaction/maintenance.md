@@ -62,7 +62,7 @@ Recovery files from migrations are outside the disk budget and never expire. Aft
 
 Set `session.maintenance.trajectoryMaxAge` to a duration such as `"3d"` or `"12h"` to change the maximum age of logical trajectory runs (default `14d`), and `session.maintenance.trajectoryMaxBytes` to a positive byte count or a size string such as `"2gb"`. It counts uncompressed trajectory bytes and is separate from `maxDiskBytes` and `mode`.
 
-Cleanup removes older runs first and protects the session being written. The budget is a target, not a hard ceiling. A changed value applies to new runs. SQLite and incognito stores enforce both settings; PostgreSQL-backed agent stores accept them but keep their existing retention behavior.
+Cleanup removes older runs first and protects the session being written. The budget is a target, not a hard ceiling. A changed value applies to eligible runs already in the store, not only to new runs: the next eligible append runs cleanup with the updated cutoff, so lowering `trajectoryMaxAge` can delete stored runs older than the new value. SQLite and incognito stores enforce both settings; PostgreSQL-backed agent stores accept them but keep their existing retention behavior.
 
 ### Cold transcript storage
 
