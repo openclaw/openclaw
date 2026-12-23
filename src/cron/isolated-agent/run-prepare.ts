@@ -487,6 +487,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             provider,
             model,
             modelApi,
+            modelSupportsTools:
+              catalogModel?.compat?.supportsTools ?? configuredModel?.compat?.supportsTools,
             modelBaseUrl:
               catalogModel?.baseUrl ?? configuredModel?.baseUrl ?? configuredProvider?.baseUrl,
             modelParams: catalogModel?.params ?? configuredModel?.params,
