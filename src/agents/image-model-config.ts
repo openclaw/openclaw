@@ -1,6 +1,6 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeProviderId } from "./model-selection.js";
 
 export function findConfiguredImageModelRefs(params: {
   cfg?: OpenClawConfig;
