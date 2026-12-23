@@ -7,7 +7,7 @@ export type EmbeddedAttemptSteeringAdmission = {
   accepting: boolean;
   readonly closed: boolean;
   readonly closedSignal: AbortSignal;
-  readonly withdrawnYieldMail: UserMessage[];
+  readonly withdrawnMail: UserMessage[];
   stop: () => void;
   bindStreamUnsubscribe: (unsubscribe: () => void) => () => void;
 };
@@ -51,7 +51,7 @@ export function withEmbeddedAttemptSteeringAdmission<T>(
     }
     return prepare({
       closedSignal: closure.signal,
-      withdrawnYieldMail: [],
+      withdrawnMail: [],
       get closed() {
         return phase === "closed";
       },

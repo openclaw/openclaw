@@ -101,6 +101,21 @@ struct OpenClawIDV2DeviceTests {
             nowMs: 1)
         let proof = try device.proof(kit: nil, context: fixture.context, enrollment: enrollment)
         #expect(try proof.fields(["device"]).count == 1)
+        for (operation, limit) in [("owner:op", Int64(1_800_000)), ("op", 300_000)] {
+            var timed = request
+            timed["operationId"] = .string(operation)
+            for (expiry, accepted) in [(limit + 1, true), (limit + 2, false)] {
+                timed["expiresAtMs"] = .integer(expiry)
+                let result = try? device.enrollment(
+                    context: fixture.context,
+                    request: .object(timed),
+                    recoveryKey: "",
+                    peerKey: Self.peer,
+                    method: "approval",
+                    nowMs: 1)
+                #expect((result != nil) == accepted)
+            }
+        }
         for role: Context.Role in [.owner, .node] {
             request["role"] = .string(role.rawValue)
             let context = Context(
@@ -299,7 +314,7 @@ struct OpenClawIDV2DeviceTests {
             ("predecessorDigest", .string(String(repeating: "B", count: 43))), ("challenge", .null),
             ("grantId", .string(" \u{FEFF}")), ("operationId", .string(String(repeating: "x", count: 257))),
             ("predecessorRevision", .integer(-1)), ("predecessorRevision", .integer(9_007_199_254_740_992)),
-            ("expiresAtMs", .integer(1)), ("expiresAtMs", .integer(120_002)), ("expiresAtMs", .bool(true)),
+            ("expiresAtMs", .integer(1)), ("expiresAtMs", .integer(300_002)), ("expiresAtMs", .bool(true)),
             ("challenge", nil), ("extra", .null), ("method", .string("approval")), ("method", nil),
             ("peerKey", .string("iroh:" + String(repeating: "01", count: 32))), ("peerKey", nil),
         ]

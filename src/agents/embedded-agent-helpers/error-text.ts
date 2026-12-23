@@ -77,7 +77,7 @@ const TOOL_REPEAT_LIMIT_FALLBACK =
 const sandboxToolPolicyAuditMessages = new WeakSet<AssistantHistoryMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
 export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
-const MODEL_NOT_FOUND_USER_TEXT =
+export const MODEL_NOT_FOUND_USER_TEXT =
   "This model was not found. Choose another model in the OpenClaw app.";
 const RUNTIME_FAILURE_COPY: Partial<
   Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, string>

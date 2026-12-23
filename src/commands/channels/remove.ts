@@ -75,6 +75,11 @@ export async function channelsRemoveCommand(
         const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,
         });
+        const inspect = `Run ${formatRecoveryCommand("openclaw channels list")} to check this profile.`;
+        if (readOnlyPlugins.length === 0) {
+          await prompter.outro(`No channels available to remove. ${inspect}`);
+          return;
+        }
         const selectedChannel = await prompter.select({
           message: "Channel",
           options: readOnlyPlugins.map((plugin) => ({
@@ -89,6 +94,10 @@ export async function channelsRemoveCommand(
           readOnlyPlugins.find((plugin) => plugin.id === selectedChannel) ??
           getChannelPlugin(selectedChannel);
         const ids = readOnlyPlugin?.config.listAccountIds(cfg) ?? [];
+        if (ids.length === 0) {
+          await prompter.outro(`No accounts available to remove for this channel. ${inspect}`);
+          return;
+        }
         accountId = resolveRemovalAccountId(
           await prompter.select({
             message: "Account",

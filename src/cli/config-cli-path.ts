@@ -454,6 +454,38 @@ export function mergeAtPath(
   return merged.suppliedPaths;
 }
 
+function isProtectedEntryMapPath(path: PathSegment[]): boolean {
+  const [first, second, third, fourth] = path;
+  switch (path.length) {
+    case 2:
+      return (
+        (first === "agents" && second === "entries") ||
+        (first === "models" && second === "providers") ||
+        (first === "plugins" && second === "entries") ||
+        (first === "auth" && second === "profiles") ||
+        (first === "mcp" && second === "servers") ||
+        (first === "secrets" && second === "providers")
+      );
+    case 3:
+      return (
+        (first === "agents" && second === "defaults" && third === "models") ||
+        (first === "models" && second === "providers") ||
+        (first === "channels" && third === "accounts")
+      );
+    case 4:
+      return (
+        first === "agents" &&
+        fourth === "models" &&
+        (second === "entries" ||
+          (second === "list" &&
+            third !== undefined &&
+            parseConfigPathArrayIndex(third) !== undefined))
+      );
+    default:
+      return false;
+  }
+}
+
 export function assertNonDestructiveReplacement(params: {
   root: Record<string, unknown>;
   path: PathSegment[];
@@ -471,17 +503,7 @@ export function assertNonDestructiveReplacement(params: {
   const pathLabel = refusalPathLabel(params.command, params.path);
   let removed: string[];
   let mergeHint: string;
-  const path = params.path;
-  const joined = path.join(".");
-  if (
-    (joined === "agents.defaults.models" ||
-      joined === "models.providers" ||
-      (path.length === 3 && path[0] === "models" && path[1] === "providers") ||
-      joined === "agents.entries" ||
-      joined === "plugins.entries" ||
-      joined === "auth.profiles") &&
-    isPlainRecord(existing.value)
-  ) {
+  if (isProtectedEntryMapPath(params.path) && isPlainRecord(existing.value)) {
     if (!isPlainRecord(params.value)) {
       return;
     }

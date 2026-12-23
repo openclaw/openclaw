@@ -500,7 +500,7 @@ export default defineSingleProviderPluginEntry({
           api: model.api ?? providerConfig.api,
           baseUrl: model.baseUrl ?? providerConfig.baseUrl,
         };
-        return {
+        const runtimeModel = {
           ...model,
           ...route,
           provider: PROVIDER_ID,
@@ -512,6 +512,7 @@ export default defineSingleProviderPluginEntry({
             (entry): entry is "text" | "image" => entry === "text" || entry === "image",
           ),
         };
+        return normalizeClawRouterResolvedModel(runtimeModel) ?? runtimeModel;
       },
       normalizeConfig: ({ providerConfig }) => {
         const baseUrl = normalizeClawRouterApiBaseUrl(providerConfig.baseUrl);

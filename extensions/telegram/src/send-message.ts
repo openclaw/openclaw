@@ -5,6 +5,7 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildOutboundMediaLoadOptions,
   getImageMetadata,
@@ -16,7 +17,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { telegramCaptionDeliveryMetadata } from "./caption.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
-import { deliverTelegramMediaBatches } from "./outbound-media-batches.js";
+import { deliverTelegramMediaBatches, MediaRejectedError } from "./outbound-media-batches.js";
 import {
   prepareTelegramOutboundMedia,
   resolveTelegramOutboundMediaSenders,
@@ -85,6 +86,9 @@ export async function sendMessageTelegram(
     });
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
+    const accepted: string[] = [];
+    let splitAlbum = false;
+    let heldText: string | undefined;
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
         ...params,
@@ -263,17 +267,23 @@ export async function sendMessageTelegram(
       }
     }
 
-    const prepareMedia = async (mediaUrl: string, index: number) => {
-      const media = await loadWebMedia(
-        mediaUrl,
-        buildOutboundMediaLoadOptions({
-          maxBytes: mediaMaxBytes,
-          mediaAccess: opts.mediaAccess,
-          mediaLocalRoots: opts.mediaLocalRoots,
-          mediaReadFile: opts.mediaReadFile,
-          optimizeImages: opts.forceDocument ? false : undefined,
-        }),
-      );
+    const prepareMedia = async (
+      mediaUrl: string,
+      index: number,
+      loaded?: Awaited<ReturnType<typeof loadWebMedia>>,
+    ) => {
+      const media =
+        loaded ??
+        (await loadWebMedia(
+          mediaUrl,
+          buildOutboundMediaLoadOptions({
+            maxBytes: mediaMaxBytes,
+            mediaAccess: opts.mediaAccess,
+            mediaLocalRoots: opts.mediaLocalRoots,
+            mediaReadFile: opts.mediaReadFile,
+            optimizeImages: opts.forceDocument ? false : undefined,
+          }),
+        ));
       const mediaPlan = prepareTelegramOutboundMedia({
         media,
         text: index === 0 ? text : "",
@@ -295,16 +305,21 @@ export async function sendMessageTelegram(
         asVoice: opts.asVoice,
         sendImageAsPhoto,
       });
-      return { index, media, mediaPlan, mediaSender, documentSender };
+      return { mediaUrl, index, media, mediaPlan, mediaSender, documentSender };
     };
     type PreparedMedia = Awaited<ReturnType<typeof prepareMedia>>;
+    const mediaLabel = (item: PreparedMedia) => item.mediaPlan.fileName || "Attachment";
     const sendMediaBatch = async (
       batch: [PreparedMedia, ...PreparedMedia[]],
     ): Promise<TelegramSendResult> => {
       const first = batch[0];
       const { media, mediaPlan, mediaSender, documentSender } = first;
       const batchReplyMarkup = first.index === 0 ? replyMarkup : undefined;
-      finalMediaBatch = first.index + batch.length === mediaUrls.length;
+      if (splitAlbum) {
+        heldText ??= mediaPlan.followUpText;
+        mediaPlan.followUpText = undefined;
+      }
+      finalMediaBatch = !heldText && accepted.length + batch.length === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
       const mediaThreadParams = buildThreadParams(!singleUseReplyTo || sender.parts.length === 0);
       const baseMediaParams = {
@@ -356,6 +371,8 @@ export async function sendMessageTelegram(
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
           });
           recordActivity();
+          mediaPlan.fileName = `${mediaLabel(first)} (only its text)`;
+          heldText = undefined;
           return textResult;
         }
         throw error;
@@ -510,23 +527,49 @@ export async function sendMessageTelegram(
       }
       try {
         const results: TelegramSendResult[] = [];
-        await deliverTelegramMediaBatches({
+        let rejection: unknown;
+        const failed = await deliverTelegramMediaBatches({
           sender,
           mediaUrls,
           prepare: prepareMedia,
           canGroup: (item) => !replyMarkup && item.mediaSender.label === "photo",
           send: async (batch) => {
+            const index = accepted.length === 0 ? 0 : 1;
+            if ((index === 0) !== (batch[0].index === 0)) {
+              batch[0] = await prepareMedia(batch[0].mediaUrl, index, batch[0].media);
+            }
             results.push(await sendMediaBatch(batch));
+            accepted.push(...batch.map(mediaLabel));
           },
-          beforeSplit: ([first, ...rest]) => {
-            const { followUpText } = first.mediaPlan;
-            first.mediaPlan.followUpText = undefined;
-            rest.reduce((_previous, item) => item, first).mediaPlan.followUpText = followUpText;
+          beforeSplit: () => {
+            splitAlbum = true;
+          },
+          afterBatch: async () => {
+            const followUpText = heldText;
+            if (followUpText && accepted.length > 0) {
+              heldText = undefined;
+              finalMediaBatch = accepted.length === mediaUrls.length;
+              results.push(
+                await sendChunkedText(followUpText, "text follow-up send", {
+                  replyToAlreadyUsed: singleUseReplyTo,
+                }),
+              );
+            }
           },
           onRejected: (error) => {
-            throw error;
+            rejection = error;
+            sendLogger.warn(`telegram media rejected: ${formatErrorMessage(error)}`);
           },
         });
+        if (failed.length > 0) {
+          throw rejection instanceof PlatformMessageNotDispatchedError
+            ? rejection
+            : new MediaRejectedError(
+                accepted,
+                failed.map((item) => ({ label: mediaLabel(item), mediaUrl: item.mediaUrl })),
+                rejection,
+              );
+        }
         const result = results.at(-1);
         if (result) {
           const keyboardResult = deliveryResults.find(

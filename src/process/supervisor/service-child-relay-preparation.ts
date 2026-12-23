@@ -5,6 +5,7 @@ import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { runtimeNeedsTypeScriptLoader } from "../../infra/runtime-worker-url.js";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
+import { getSpawnBrokerAdmission } from "../spawn-broker/admission.js";
 import { ServiceChildLaunchNotInitiatedError } from "../spawn-broker/relay-integration.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../spawn-secret-input.js";
@@ -244,6 +245,13 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
+    const ownsDescendants =
+      useNativeProcessOwner &&
+      (useLinuxSubreaper ||
+        (process.platform === "darwin" &&
+          getSpawnBrokerAdmission() === "mcp" &&
+          parentLineageFds.length === 0));
+    const directAnchor = ownsDescendants && !retainNativeCustody;
     reserveStdioEntry(stdio, "ipc");
     return {
       releaseOnRootExit:
@@ -252,6 +260,8 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
         !useWindowsJobAnchor &&
         parentLineageFds.length === 0,
       useWindowsJobAnchor,
+      directAnchor,
+      ownsDescendants,
       useLinuxSubreaper,
       retainNativeCustody,
       nativeProcessOwner: useNativeProcessOwner ? nativeProcessOwner : undefined,
@@ -269,17 +279,16 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
       spawn: {
         executionIntent: params.executionIntent,
         sandboxTransport: params.sandboxTransport,
-        workerUrl:
-          useLinuxSubreaper && !retainNativeCustody
-            ? new URL(nativeProcessOwner!)
-            : resolveRuntimeProcessEntrypointUrl(
-                useWindowsJobAnchor ? "serviceChildWindowsJobAnchor" : "serviceChildRelay",
-              ),
+        workerUrl: directAnchor
+          ? new URL(nativeProcessOwner)
+          : resolveRuntimeProcessEntrypointUrl(
+              useWindowsJobAnchor ? "serviceChildWindowsJobAnchor" : "serviceChildRelay",
+            ),
         env: params.ownedWorker ? params.env : process.env,
-        ...(useLinuxSubreaper ? { nativeProcessOwner } : {}),
+        ...(ownsDescendants ? { nativeProcessOwner } : {}),
         detached:
           useWindowsJobAnchor ||
-          useLinuxSubreaper ||
+          ownsDescendants ||
           params.ownedWorker === true ||
           parentLineageFds.length > 0,
         stdio,

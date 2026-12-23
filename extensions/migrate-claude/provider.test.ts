@@ -299,6 +299,43 @@ it("plans and imports only Claude Code auto-memory into the selected agent", asy
   await expect(fs.access(path.join(targetWorkspace, "USER.md"))).rejects.toThrow();
 });
 
+it.each([true, false])(
+  "imports user MCP only from the selected Claude home (source config present: %s)",
+  async (sourceConfigPresent) => {
+    const currentHome = path.join(root, "current-home");
+    const sourceHome = path.join(root, "source-home");
+    const source = path.join(sourceHome, ".claude");
+    vi.spyOn(os, "homedir").mockReturnValue(currentHome);
+    await writeFile(path.join(source, "CLAUDE.md"), "# Source instructions\n");
+    await writeJson(path.join(currentHome, ".claude.json"), {
+      mcpServers: { current: filesystemServer },
+    });
+    if (sourceConfigPresent) {
+      await writeJson(path.join(sourceHome, ".claude.json"), {
+        mcpServers: { selected: filesystemServer },
+      });
+    }
+    const context = configContext(source);
+    const plan = await provider.plan(context);
+    expect(
+      plan.items
+        .filter((item) => item.id.startsWith("config:mcp-server:"))
+        .map((item) => item.source),
+    ).toEqual(sourceConfigPresent ? [path.join(sourceHome, ".claude.json")] : []);
+    if (sourceConfigPresent) {
+      expect(
+        planItemById(plan.items, "config:mcp-server:user-claude-json:selected").message,
+      ).toContain(path.join(sourceHome, ".claude.json"));
+    }
+
+    const result = await provider.apply(context, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers ?? {}).toEqual(
+      sourceConfigPresent ? { selected: filesystemServer } : {},
+    );
+  },
+);
+
 it("honors CLAUDE_CONFIG_DIR for a relocated Claude home", async () => {
   const relocatedHome = path.join(root, "relocated-claude");
   const memoryDir = path.join(relocatedHome, "projects", "-tmp-project", "memory");

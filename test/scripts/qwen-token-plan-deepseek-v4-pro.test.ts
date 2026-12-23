@@ -4,9 +4,12 @@ import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import {
@@ -108,13 +111,15 @@ function initial(candidate: Model, preparedModelProfile: PreparedCandidateModelP
     .mockImplementation((params, options) =>
       originalThinkingResolver(params, { ...options, registry }),
     );
-  const level = resolveInitialThinkLevel({
-    provider: candidate.provider,
-    modelId,
-    model: candidate,
-    agentRuntime: "openclaw",
-    preparedModelProfile,
-  });
+  const level = resolveAttemptThinkLevel(
+    prepareThinkingAttemptFixture({
+      provider: candidate.provider,
+      modelId,
+      model: candidate,
+      agentRuntime: "openclaw",
+      preparedModelProfile,
+    }),
+  );
   expect(binding).toHaveBeenCalled();
   return level;
 }

@@ -1,4 +1,8 @@
-import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import {
+  readRunExecutionGrant,
+  readRunOperatorAuthority,
+} from "../../agents/admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../../agents/agent-command-execution-identity.js";
 import { withAudioUploadPrompt } from "../../agents/audio-upload-fallback.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
@@ -30,7 +34,6 @@ import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
-import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
@@ -290,6 +293,9 @@ export async function runCliFallbackCandidate(
         await params.prepareAgentRunStart();
         assertSettlementCurrent();
         const current = buildFallbackCandidateTurnParams(params);
+        if (readRunExecutionGrant(params)?.permissionCeiling) {
+          current.toolsAllow = narrowToolsAllowToSenderCeiling(current.toolsAllow);
+        }
         const input = audio
           ? await withAudioUploadPrompt(current, audio, {
               userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
@@ -468,7 +474,7 @@ export async function runCliFallbackCandidate(
                 fallbackActive: isFallbackAttempt(params),
                 inputProvenance: turn.followupRun.run.inputProvenance,
                 disableTools: turn.opts?.disableTools,
-                toolsAllow: readToolGrant(turn.opts),
+                toolsAllow: current.toolsAllow,
               }),
             ),
             modelProvider: params.provider,
