@@ -114,6 +114,11 @@ export function buildSystemPromptToolingSection(params: {
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
           "A Tools section in AGENTS.md guides usage. It never makes a tool available.",
+          ...(availableTools.has("web_fetch")
+            ? [
+                "Provider-hosted web tools cannot reach internal URLs. Use OpenClaw's `web_fetch` for localhost, private networks, and tailnet hosts (*.ts.net, 100.64.0.0/10) when fetch policy permits; report a policy denial.",
+              ]
+            : []),
           ...(mcpServerInstructions.length > 0
             ? [
                 "",
