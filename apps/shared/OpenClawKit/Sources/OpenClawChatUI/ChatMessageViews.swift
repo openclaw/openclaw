@@ -791,6 +791,12 @@ enum ChatUserMessageDisclosurePolicy {
                 finishWord: true) ?? text
     }
 
+    static func hasPartialTail(_ preview: String, in text: String) -> Bool {
+        guard preview.utf16.count == self.collapsedCharacterLimit * 2,
+              let next = text.dropFirst(preview.count).first else { return false }
+        return !next.isWhitespace
+    }
+
     static func prefix(
         _ text: String,
         lines lineLimit: Int = Self.collapsedLineLimit,
@@ -812,13 +818,22 @@ enum ChatUserMessageDisclosurePolicy {
         while String.Index(end, within: text) == nil {
             units.formIndex(before: &end)
         }
-        if finishWord, !text[end].isWhitespace {
+        if finishWord {
             let excerpt = text[..<end]
             let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
             let link = ChatMarkdownPreprocessor.lastLinkEnd(in: String(excerpt)) ?? text.startIndex
-            let boundary = max(space, link)
-            if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
-                end = boundary
+            let tail = excerpt[link...]
+            if let destination = tail.range(of: "](", options: .backwards),
+               let opener = tail[..<destination.lowerBound].lastIndex(of: "["),
+               opener > text.startIndex,
+               units.distance(from: units.startIndex, to: opener) >= self.collapsedCharacterLimit
+            {
+                end = opener
+            } else if !text[end].isWhitespace {
+                let boundary = max(space, link)
+                if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
+                    end = boundary
+                }
             }
         }
         return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1188,7 +1203,7 @@ extension ChatMessageBubble {
                 lineLimit: self.isForwardedRun ? ChatUserMessageDisclosurePolicy.forwardedLineLimit : nil,
                 sourceHeight: self.isForwardedRun ? nil : self.sourceHeight,
                 hasPartialTail: collapsed && shown != text &&
-                    shown.utf16.count == ChatUserMessageDisclosurePolicy.collapsedCharacterLimit * 2,
+                    ChatUserMessageDisclosurePolicy.hasPartialTail(shown, in: text),
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
         if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
             let accessible = fits ? text : ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown)

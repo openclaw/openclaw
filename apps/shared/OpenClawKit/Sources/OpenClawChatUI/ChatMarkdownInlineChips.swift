@@ -428,7 +428,11 @@ enum ChatMarkdownInlineChips {
                 }
             }
         }
-        collect(Document(parsing: excerpt))
+        let processed = ChatMarkdownPreprocessor.preprocess(markdown: excerpt, preserveImagePositions: true)
+        collect(Document(parsing: processed.cleaned))
+        for part in processed.parts {
+            if case let .text(markdown) = part { collect(Document(parsing: markdown)) }
+        }
         return hosts
     }
 

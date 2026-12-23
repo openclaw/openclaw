@@ -110,6 +110,26 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == trail + map)
     }
 
+    @Test func `a title extending beyond the candidate does not leak link syntax`() {
+        let trail = "[Trail](https://example.org/" + String(repeating: "x", count: 670) + ")"
+        let map = " [Map](https://example.org/ \"" + String(repeating: "a", count: 690) + " ridge\")"
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(trail + map + " forecast") == trail)
+    }
+
+    @Test func `a complete word at the rendering limit keeps its line`() throws {
+        let title = String(repeating: "ridge ", count: 224)
+        let text = "Intro\n\n[Trail](https://example.org/ \"\(title)hill\") forecast for Saturday"
+        let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(preview.utf16.count == 1400)
+        #expect(!ChatUserMessageDisclosurePolicy.hasPartialTail(preview, in: text))
+        #expect(ChatUserMessageDisclosurePolicy.hasPartialTail(preview, in: preview + "ecasting"))
+    }
+
+    @Test func `remote images rendered as links keep their favicon`() {
+        #expect(ChatMarkdownInlineChips
+            .faviconHosts(in: "![Trail map](https://example.org/map.png)") == ["example.org"])
+    }
+
     @Test func `lookahead does not request a favicon for a hidden list item`() throws {
         let list = "[unused]: https://example.org/\n\n" + (1...10).map { "- Stop \($0)" }.joined(separator: "\n")
         let text = list + "\n- [Trail](https://example.org/)\n- Finish"
