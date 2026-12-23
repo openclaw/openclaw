@@ -124,7 +124,7 @@ suite.define(() => {
           attachments: [{ mimeType: "image/png", fileName: "chart.png" }],
         });
         const key = echoKey ? requestedKey(create) : sideForkKey;
-        gateway.resolveDeferred("sessions.create", {
+        await gateway.resolveDeferred("sessions.create", {
           key,
           runStarted: false,
           runError: { code: "INVALID_REQUEST", message: error },
