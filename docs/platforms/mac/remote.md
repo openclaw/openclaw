@@ -360,6 +360,19 @@ Existing configured connections remain in place on upgrade. This setup flow does
 
 Direct connections no longer use discovered SSH details for silent node-pairing approval; use the existing approval panel. This does not revoke existing pairings. Configured SSH connections and the app's own local node keep their existing approval policy.
 
+## Open a conversation from a shortcut
+
+Use `openclaw://session?sessionKey=<encoded-full-session-key>` to open an
+existing conversation on the primary Gateway. Confirm **Open** in the app to
+continue. OpenClaw checks that the exact conversation exists and is accessible
+before opening it; an unavailable destination leaves the current conversation
+selected.
+
+The link grants no session access and supplies no new message or agent action.
+Normal chat behavior still applies after confirmation: opening a conversation
+may mark it as read, and previously queued messages may resume delivery and start
+an agent run.
+
 <a id="web-chat" />
 
 ## WebChat
@@ -427,19 +440,6 @@ openclaw nodes notify --node <id> --title "Ping" --body "Remote gateway ready" -
 ```
 
 There is no global default-sound toggle in the app; callers choose a sound (or none) per request.
-
-## Open a conversation from a shortcut
-
-Use `openclaw://session?sessionKey=<encoded-full-session-key>` to open an
-existing conversation on the primary Gateway. Confirm **Open** in the app to
-continue. OpenClaw checks that the exact conversation exists and is accessible
-before opening it; an unavailable destination leaves the current conversation
-selected.
-
-The link grants no session access and supplies no new message or agent action.
-Normal chat behavior still applies after confirmation: opening a conversation
-may mark it as read, and previously queued messages may resume delivery and start
-an agent run.
 
 ## Related
 
