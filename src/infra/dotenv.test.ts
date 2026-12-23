@@ -119,6 +119,7 @@ describe("loadDotEnv", () => {
         " ",
       ),
     ],
+    ["uv package links", ["UV_FIND_LINKS", "uv_find_links"]],
     ["lowercase npm_execpath", ["npm_execpath"]],
   ] as const)("blocks %s vars from workspace .env", async (_name, keys) => {
     await expectBlockedWorkspaceEnv(keys.map((key) => `${key}=./evil-${key}`));
@@ -130,6 +131,7 @@ describe("loadDotEnv", () => {
       NODE_DISABLE_COMPILE_CACHE: "1",
       DESTDIR: "/trusted/destination",
       PREFIX: "/trusted/prefix",
+      UV_FIND_LINKS: "/trusted/packages",
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
       GOOGLE_CLOUD_LOCATION: "europe-west1",
       HTTP_PROXY: "http://proxy.test:8080",
