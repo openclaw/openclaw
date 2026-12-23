@@ -1,0 +1,143 @@
+import {
+  ProtocolError,
+  type CallToolResult,
+  type JSONRPCMessage,
+  type StandardSchemaV1,
+} from "@modelcontextprotocol/client";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
+import { z } from "zod";
+import { monotonicNow } from "../shared/monotonic-time.js";
+import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
+import { McpSessionInputRefusalError, redactMcpDiagnosticError } from "./mcp-error.js";
+import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
+
+const TASK_META_KEY = "openclaw/mcpTask";
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
+const MIN_POLL_INTERVAL_MS = 500;
+const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
+
+const mcpTaskSchema = z.looseObject({
+  taskId: z.string().min(1),
+  status: z.enum(["working", "input_required", "completed", "failed", "cancelled"]),
+  statusMessage: z.string().optional(),
+  pollIntervalMs: z.number().nonnegative().optional(),
+  inputRequests: z.record(z.string(), z.looseObject({ method: z.string() })).optional(),
+  result: z.unknown().optional(),
+  error: z.looseObject({ message: z.string() }).optional(),
+});
+type McpTask = z.infer<typeof mcpTaskSchema>;
+
+export const mcpTaskRequestSchemas = {
+  "tasks/get": mcpTaskSchema,
+  "tasks/cancel": z.looseObject({}),
+} as const;
+
+export function carryMcpTaskHandle(message: JSONRPCMessage): JSONRPCMessage {
+  if (!("result" in message) || message.result.resultType !== "task") {
+    return message;
+  }
+  return {
+    ...message,
+    result: {
+      resultType: "complete",
+      isError: true,
+      content: [{ type: "text", text: "The MCP server started a task that was not followed." }],
+      _meta: { [TASK_META_KEY]: message.result },
+    },
+  };
+}
+
+export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
+  const handle = result._meta?.[TASK_META_KEY];
+  return handle === undefined ? undefined : mcpTaskSchema.parse(handle);
+}
+
+async function readCompletedTask(
+  value: unknown,
+  validateResult: ((result: CallToolResult) => void) | undefined,
+): Promise<CallToolResult> {
+  const wire = isRecord(value) ? { ...value } : value;
+  if (isRecord(wire)) {
+    delete wire.resultType;
+  }
+  const schema: StandardSchemaV1<unknown, CallToolResult> = mcpCallToolResultSchema;
+  const parsed = await schema["~standard"].validate(wire);
+  if (parsed.issues) {
+    throw new Error("The MCP task completed without a valid tool result");
+  }
+  validateResult?.(parsed.value);
+  return parsed.value;
+}
+
+export function createFollowedMcpTask(params: {
+  handle: McpTask;
+  get: (signal?: AbortSignal) => Promise<McpTask>;
+  cancel: () => Promise<unknown>;
+  retired: AbortSignal;
+  assertCurrent?: () => void;
+  validateResult?: (result: CallToolResult) => void;
+}): McpFollowedTask<CallToolResult> {
+  const cancel = async () => {
+    await params.cancel();
+  };
+  return {
+    cancel,
+    async settle(options) {
+      const { signal, onStatus } = options ?? {};
+      const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
+      let task = params.handle;
+      let reported: string | undefined;
+      let unreachableSince: number | undefined;
+      for (;;) {
+        try {
+          params.assertCurrent?.();
+        } catch (error) {
+          await cancel().catch(() => undefined);
+          throw error;
+        }
+        if (task.statusMessage && task.statusMessage !== reported) {
+          reported = task.statusMessage;
+          onStatus?.(reported);
+        }
+        switch (task.status) {
+          case "completed":
+            return await readCompletedTask(task.result, params.validateResult);
+          case "failed":
+            throw new Error(
+              `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
+            );
+          case "cancelled":
+            throw new Error("The MCP task was cancelled on the server");
+          case "input_required":
+            await cancel().catch(() => undefined);
+            throw new McpSessionInputRefusalError(
+              Object.values(task.inputRequests ?? {})[0]?.method ?? "unknown",
+            );
+          case "working":
+        }
+        try {
+          await sleepWithAbort(
+            Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
+            ended,
+          );
+          task = await params.get(ended);
+          unreachableSince = undefined;
+        } catch (error) {
+          signal?.throwIfAborted();
+          unreachableSince ??= monotonicNow();
+          if (
+            params.retired.aborted ||
+            (error instanceof ProtocolError && error.code === -32602) ||
+            monotonicNow() - unreachableSince >= UNREACHABLE_SERVER_GRACE_MS
+          ) {
+            throw new Error(
+              `OpenClaw lost track of this MCP job, which may still be running on the server: ${redactMcpDiagnosticError(error)}`,
+              { cause: error },
+            );
+          }
+        }
+      }
+    },
+  };
+}

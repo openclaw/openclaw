@@ -11,6 +11,7 @@ import type { McpCatalogTool } from "./agent-bundle-mcp-catalog.types.js";
 
 const MCP_METADATA_TEXT_LIMIT = 1_200;
 const MCP_APPS_CLIENT_EXTENSION = "io.modelcontextprotocol/ui";
+const MCP_TASKS_CLIENT_EXTENSION = "io.modelcontextprotocol/tasks";
 const MCP_APP_RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 const MCP_HTTP_PROBE_TIMEOUT_MS = 5_000;
 
@@ -22,7 +23,7 @@ export function buildMcpClientCapabilities(
     ? { [MCP_APPS_CLIENT_EXTENSION]: { mimeTypes: [MCP_APP_RESOURCE_MIME_TYPE] } }
     : undefined;
   if (era === "modern") {
-    return appExtensions ? { extensions: appExtensions } : {};
+    return { extensions: { [MCP_TASKS_CLIENT_EXTENSION]: {}, ...appExtensions } };
   }
   return appExtensions
     ? {

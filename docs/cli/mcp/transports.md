@@ -88,6 +88,18 @@ OpenClaw supports servers that use MCP `2026-07-28` and older servers that use t
 `initialize` handshake. A tool call that needs a form is refused unless the server
 uses the older handshake and [MCP Apps](/cli/mcp/apps) is on.
 
+### Long-running jobs
+
+A server that uses MCP `2026-07-28` can answer a tool call with a job instead of a result ([MCP Tasks extension](https://github.com/modelcontextprotocol/ext-tasks)). OpenClaw follows the job for you:
+
+- A job that takes longer than a few seconds moves to the background and appears under **Processes** in the chat. You can keep using the chat.
+- When the job ends, the agent always replies with the outcome. OpenClaw treats the result as outside content, like any other MCP result.
+- Stopping the request in the chat, or stopping the job under **Processes**, asks the server to cancel it.
+- If the Gateway restarts or you change that server's settings, OpenClaw loses track of the job and says so in the chat. The server may still finish it, but the result does not arrive.
+- If the job asks for input, OpenClaw cancels it.
+
+Subagents, automations, tools that open an [MCP App](/cli/mcp/apps), and the Codex and CLI runtimes wait for the job to finish instead of moving it to the background.
+
 ## OAuth workflow
 
 Use OAuth when the server supports it. By default, everyone who uses OpenClaw shares

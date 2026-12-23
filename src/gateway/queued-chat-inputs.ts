@@ -31,6 +31,7 @@ import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-fac
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { readMcpTaskOrigin } from "../sessions/input-provenance.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -382,7 +383,10 @@ export async function continueSessionQueuedInputs(
           to: chatRef(target),
           kind: owedKind,
           text: owedText,
-          originFacts: { sourceRunId: normalizeOptionalString(originFacts?.sourceRunId) },
+          originFacts: {
+            sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+            mcpTask: readMcpTaskOrigin(originFacts?.mcpTask),
+          },
         };
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
           const requester = await captureOwedRequesterTarget(

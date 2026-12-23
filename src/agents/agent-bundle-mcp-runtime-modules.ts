@@ -11,6 +11,7 @@ export const loadBundleMcpRuntimeModules = createLazyImportLoader(async () => {
     transport,
     nativeConnect,
     nativeClient,
+    task,
   ] = await Promise.all([
     import("./mcp-tool-call.js"),
     import("./agent-bundle-mcp-catalog-projection.js"),
@@ -21,6 +22,7 @@ export const loadBundleMcpRuntimeModules = createLazyImportLoader(async () => {
     import("./mcp-transport.js"),
     import("./native-mcp-connect.js"),
     import("./native-mcp-runtime-client.js"),
+    import("./mcp-task.js"),
   ]);
   return {
     client,
@@ -32,5 +34,6 @@ export const loadBundleMcpRuntimeModules = createLazyImportLoader(async () => {
     transport,
     nativeConnect,
     nativeClient,
+    task,
   };
 }).load;

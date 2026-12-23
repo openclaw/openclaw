@@ -4,6 +4,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
@@ -23,7 +24,11 @@ import {
   type ServerMcpRuntime,
 } from "./agent-bundle-mcp-runtime-shared.js";
 import { createMcpSessionDisposals } from "./agent-bundle-mcp-session-disposals.js";
-import type { McpRequestOptions, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import type {
+  McpFollowedTask,
+  McpRequestOptions,
+  SessionMcpRuntime,
+} from "./agent-bundle-mcp-types.js";
 import {
   getCatalogListTimeoutMs,
   listAllMcpTools,
@@ -839,8 +844,51 @@ function createServerMcpRuntime(
         undefined,
         toolDefinition,
       );
-      validateResult?.(result);
-      return toLegacyMcpCallToolResult(result);
+      const { task: tasks } = await loadBundleMcpRuntimeModules();
+      const handle = tasks.readMcpTaskHandle(result);
+      if (!handle) {
+        validateResult?.(result);
+        return toLegacyMcpCallToolResult(result);
+      }
+      const requestTask = async <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
+        const current = await getActiveSession(requestedServer);
+        return runGuardedMcpRequest(
+          current,
+          (signal) =>
+            current.client.request(
+              { method, params: { taskId: handle.taskId } },
+              tasks.mcpTaskRequestSchemas[method],
+              { timeout: current.requestTimeoutMs, signal },
+            ),
+          { failureBackoff: "ignore" },
+        );
+      };
+      const task = tasks.createFollowedMcpTask({
+        handle,
+        get: (signal) => runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get")),
+        cancel: () => requestTask("tasks/cancel"),
+        retired: lifecycleAbortController.signal,
+        assertCurrent: options?.assertCurrent,
+        validateResult,
+      });
+      const followed: McpFollowedTask = {
+        cancel: task.cancel,
+        settle: async (settleOptions) =>
+          toLegacyMcpCallToolResult(await task.settle(settleOptions)),
+      };
+      const backgrounded = await options?.followTask?.(followed);
+      if (backgrounded) {
+        return backgrounded;
+      }
+      const signal = getSessionMcpRequestSignal();
+      try {
+        return await followed.settle({ signal });
+      } catch (error) {
+        if (signal?.aborted) {
+          await runInDetachedAsyncContext(() => followed.cancel()).catch(() => undefined);
+        }
+        throw error;
+      }
     },
     async listTools(requestedServer, requestParams) {
       const session = await getActiveSession(requestedServer);

@@ -38,6 +38,7 @@ import { createMcpRunView } from "./agent-bundle-mcp-run-view.js";
 import type {
   BundleMcpToolRuntime,
   McpAppRequesterIdentity,
+  McpTaskFollower,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
 import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
@@ -358,6 +359,7 @@ export async function materializeBundleMcpToolsForRun(params: {
   appRequester?: McpAppRequesterIdentity;
   operatorConnect?: OperatorMcpConnectContext;
   questionDelivery?: RunAgentHarnessGatewayQuestionParams["delivery"];
+  followTask?: McpTaskFollower;
   reservedToolNames?: Iterable<string>;
   releaseLease?: () => void;
   disposeRuntime?: () => Promise<void>;
@@ -521,8 +523,34 @@ export async function materializeBundleMcpToolsForRun(params: {
             }
           }
           const { serverName, toolName } = tool;
+          const { followTask } = params;
+          const followed: Parameters<SessionMcpRuntime["callTool"]>[3][] =
+            followTask && !tool.uiResourceUri
+              ? [
+                  {
+                    followTask: (task) =>
+                      followTask(
+                        task,
+                        {
+                          serverName,
+                          toolName,
+                          label: `${serverName}: ${tool.title ?? toolName}`,
+                          acquireLease: () => {
+                            const release = params.runtime.acquireLease?.();
+                            return () =>
+                              void releaseSessionMcpRuntime({
+                                runtime: params.runtime,
+                                releaseLease: release,
+                              });
+                          },
+                        },
+                        signal,
+                      ),
+                  },
+                ]
+              : [];
           const result = await withRunElicitation(serverName, signal, appRequester, () =>
-            runtime.callTool(serverName, toolName, input),
+            runtime.callTool(serverName, toolName, input, ...followed),
           );
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,

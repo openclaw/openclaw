@@ -28,6 +28,9 @@ export async function prepareAdoptedDurableProcessNotification(
     return;
   }
   const assertNotificationsEnabled = () => {
+    if (session.mcpTask) {
+      return;
+    }
     const cfg = getRuntimeConfigSnapshot();
     if (
       !cfg ||

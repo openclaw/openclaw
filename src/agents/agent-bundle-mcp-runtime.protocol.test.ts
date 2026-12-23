@@ -213,7 +213,10 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     },
   );
   expect(discoveryCapabilities).toEqual({
-    extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
+    extensions: {
+      "io.modelcontextprotocol/tasks": {},
+      "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+    },
   });
   expect(questions).toBe(0);
   expect(legs).toEqual([
@@ -255,6 +258,72 @@ it("preserves server denials and allowed calls on a 2026-07-28 server", async ()
     content: [{ type: "text", text: "new-header" }],
   });
   expect(changed).toEqual(["allowed", "new-header"]);
+});
+
+it("follows a call the server turns into a task and cancels it when the caller stops", async () => {
+  const seen: string[] = [];
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: "task-fixture", version: "1.0.0" });
+      for (const name of ["finishes", "endless", "asks"]) {
+        server.registerTool(name, {}, async () => ({ content: [] }));
+      }
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  cleanup.push(() => handler.close());
+  const serve = toNodeHandler({
+    async fetch(request, options) {
+      const method = request.headers.get("mcp-method");
+      const target = request.headers.get("mcp-name");
+      if (method !== "tools/call" && !method?.startsWith("tasks/")) {
+        return handler.fetch(request, options);
+      }
+      seen.push(`${method} ${target}`);
+      const { id } = (await request.json()) as { id: number };
+      const task = { taskId: target, status: "working", ttlMs: null, pollIntervalMs: 1 };
+      const outcome =
+        method === "tools/call"
+          ? { ...task, resultType: "task" }
+          : target === "finishes"
+            ? {
+                ...task,
+                status: "completed",
+                result: { content: [{ type: "text", text: "done" }] },
+              }
+            : target === "asks"
+              ? {
+                  ...task,
+                  status: "input_required",
+                  inputRequests: { name: { method: "elicitation/create" } },
+                }
+              : task;
+      return Response.json({ jsonrpc: "2.0", id, result: { resultType: "complete", ...outcome } });
+    },
+  });
+  const runtime = await connect((request, response) => void serve(request, response));
+
+  await expect(runtime.callTool("fixture", "finishes", {})).resolves.toMatchObject({
+    content: [{ type: "text", text: "done" }],
+  });
+  await expect(runtime.callTool("fixture", "asks", {})).rejects.toMatchObject({
+    code: SdkErrorCode.UnsupportedResultType,
+  });
+  const abort = new AbortController();
+  const stopped = expect(
+    runWithSessionMcpRequestSignal(abort.signal, () => runtime.callTool("fixture", "endless", {})),
+  ).rejects.toThrow();
+  await expect.poll(() => seen).toContain("tasks/get endless");
+  abort.abort(new Error("stop"));
+  await stopped;
+  expect(seen.filter((entry) => !entry.startsWith("tasks/get"))).toEqual([
+    "tools/call finishes",
+    "tools/call asks",
+    "tasks/cancel asks",
+    "tools/call endless",
+    "tasks/cancel endless",
+  ]);
 });
 
 it("hears tool changes after the 2026-07-28 change stream drops", async () => {

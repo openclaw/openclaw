@@ -265,7 +265,12 @@ export function captureExecRequestCancellation(
   );
   const residualOwners = [
     ...initialSessions.flatMap((session) => {
-      if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
+      if (
+        session.adopted &&
+        !session.mcpTask &&
+        !session.requestCancelled &&
+        !options?.includeIndependentServices
+      ) {
         return [];
       }
       // An exit parked behind a full wake queue has no queued event, so its removal keeps the

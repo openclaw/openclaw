@@ -199,6 +199,14 @@ it.each([
   ["exec", internalMessage("Exec completed (amber-ri, code 0) :: output", "exec", 3), true],
   ["restart", internalMessage("Gateway restarted; continue.", "restart", 3), true],
   [
+    "restart",
+    {
+      ...userTextMessage("OpenClaw lost track of the MCP job", 3),
+      provenance: { kind: "internal_system", sourceTool: "exec", mcpTask: "lost" },
+    },
+    true,
+  ],
+  [
     "subagent",
     {
       ...userTextMessage("child finished", 3),

@@ -69,6 +69,7 @@ export interface ProcessSession {
   id: string;
   command: string;
   title?: string;
+  mcpTask?: true;
   scopeKey?: string;
   sessionKey?: string;
   sandboxContainerName?: string;

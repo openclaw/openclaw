@@ -27,6 +27,7 @@ import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
 import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
+import { carryMcpTaskHandle } from "./mcp-task.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -386,7 +387,7 @@ abstract class OpenClawMcpHttpTransport implements Transport {
               ...message,
               error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
             }
-          : message,
+          : carryMcpTaskHandle(message),
       );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();

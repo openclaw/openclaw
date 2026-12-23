@@ -1,4 +1,6 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { resolveEventSessionRoutingPolicy } from "../../../infra/event-session-routing.js";
+import { captureExecRequestProcessOwnership } from "../../../infra/exec-request-context.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
@@ -20,6 +22,8 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
+import { resolveExecToolConfig } from "../../lazy-exec-tool.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -182,6 +186,35 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       })
     : undefined;
   phases.mark("attempt.bundle-tools.mcp-materialize");
+  const { attempt } = params;
+  const execConfig = resolveExecToolConfig({
+    cfg: attempt.config,
+    agentId: params.setup.sessionAgentId,
+  });
+  const taskSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
+  const taskDefaults = {
+    config: attempt.config,
+    agentId: params.setup.sessionAgentId,
+    runId: attempt.runId,
+    sessionId: attempt.sessionId,
+    sessionKey: taskSessionKey,
+    scopeKey: resolveProcessToolScopeKey({ sessionKey: taskSessionKey }),
+    backgroundMs: execConfig.backgroundMs,
+    cleanupMs: execConfig.cleanupMs,
+    eventRouting: resolveEventSessionRoutingPolicy({
+      cfg: attempt.config,
+      sessionKey: taskSessionKey,
+      channel: attempt.messageProvider ?? attempt.messageChannel,
+      accountId: attempt.agentAccountId,
+    }),
+    messageProvider: attempt.messageProvider ?? attempt.messageChannel,
+    currentChannelId: attempt.currentChannelId,
+    currentMessagingTarget: attempt.currentMessagingTarget,
+    currentThreadTs: attempt.currentThreadTs,
+    accountId: attempt.agentAccountId,
+    processToolAvailabilityRef: { value: tools.some((tool) => tool.name === "process") },
+    requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
+  };
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
@@ -207,6 +240,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               },
             }
           : {}),
+        followTask:
+          attempt.oneShotCliRun || attempt.trigger === "cron" || participationCeiling
+            ? undefined
+            : async (...task) => {
+                const { followMcpTaskInBackground } = await import("../../mcp-task-background.js");
+                return await followMcpTaskInBackground(taskDefaults, ...task);
+              },
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),

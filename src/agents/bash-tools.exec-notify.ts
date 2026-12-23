@@ -36,6 +36,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
@@ -310,11 +311,19 @@ function prepareExecExitWake(
   ) {
     return undefined;
   }
-  const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
-    formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
-  })`;
+  if (session.mcpTask && session.exitReason === "spawn-error") {
+    return session.tail.trim();
+  }
+  const duration =
+    formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
+  const header = session.mcpTask
+    ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
+    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
   const recent = session.tail;
-  const output = recent.trim();
+  const output =
+    session.mcpTask && session.hasNonWhitespaceOutput
+      ? wrapExternalContent(recent.trim(), { source: "api" })
+      : recent.trim();
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
     const earlier = tail(session.aggregated.trimEnd()).trimStart();
@@ -454,6 +463,7 @@ export function wakeOwedExec(
         sessionKey: owed.to.sessionKey,
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
+        mcpTask: owed.originFacts?.mcpTask,
         contextKey: owed.id,
         sourceTurnId: owed.id,
       },
@@ -606,7 +616,12 @@ async function notifyOnExit(
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
-        originFacts: { operatorSource, sourceRunId: session.startedByRunId },
+        originFacts: {
+          operatorSource,
+          sourceRunId: session.startedByRunId,
+          mcpTask:
+            session.mcpTask && session.exitReason === "spawn-error" ? "lost" : session.mcpTask,
+        },
       };
       await runOutsideAsyncWorkScope(() =>
         runWithoutSessionActorStorage(async () => {
