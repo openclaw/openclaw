@@ -45,7 +45,7 @@ import {
 import { recoverGatewayWorkerPlacementWorkspaces } from "./server-worker-placement-workspace-recovery.js";
 import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
 import { createDevicePlacementAuthority } from "./worker-environments/device-placement-eligibility.js";
-import { getNodeBundleTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
+import { getNodeTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
 import {
   createNodeWorkspaceRetainCoordinator,
   type NodeWorkerBundleRetention,
@@ -479,7 +479,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
                 result.gatewayInstanceId !== params.placements.workspaceResultInstanceId()) &&
               environment?.ownerEpoch === result.ownerEpoch &&
               environment.attachedSessionIds.includes(result.sessionId) &&
-              getNodeBundleTunnelDeviceId(environment) === nodeId
+              getNodeTunnelDeviceId(environment) === nodeId
             ) {
               await dispatchService.reconcileActive(result.environmentId);
               if (
