@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { IrohEndpointKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { OpenClawIdStartError } from "./authority-result.js";
 import { createCeremonyRelay } from "./ceremony-relay.js";
 import type { createLiveAuthority, LiveAuthorityInputs } from "./live-authority.js";
 import type { OwnerAttention } from "./owner-attention.js";
@@ -23,7 +24,7 @@ async function endpointKey(stateDir: string, bound?: IrohEndpointKey): Promise<I
     ? await loadBoundKey(file, bound.slice("iroh:".length))
     : await loadOrCreateEndpointKey(file);
   if ("refused" in result) {
-    throw new Error(`OpenClaw ID v2 endpoint key refused: ${result.refused}`);
+    throw new OpenClawIdStartError(`OpenClaw ID v2 endpoint key refused: ${result.refused}`);
   }
   try {
     return `iroh:${ed25519PublicKeyHex(result.key)}`;
@@ -162,7 +163,9 @@ export function createProductionAuthority(
     async start(live: Live) {
       const trust = live.authority.current()?.client_trust;
       if (trust && !trust.publicBinding?.hostname.endsWith(`.${loaderDomain}`)) {
-        throw new Error("OpenClaw ID binding does not match the configured loader domain");
+        throw new OpenClawIdStartError(
+          "OpenClaw ID binding does not match the configured loader domain",
+        );
       }
       const bound =
         trust?.delivery?.accepted?.serverKey ?? trust?.delivery?.pending?.target.serverKey;

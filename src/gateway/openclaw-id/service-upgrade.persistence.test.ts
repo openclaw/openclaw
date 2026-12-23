@@ -68,6 +68,7 @@ const config = {
   enabled: true,
   loaderDomain: "claws.example.test",
   issuerUrl: "https://issuer.example.test",
+  clientId: "control-ui",
   discoveryUrl: "https://discovery.example.test",
   relayUrl: "https://relay.example.test",
 } as const;

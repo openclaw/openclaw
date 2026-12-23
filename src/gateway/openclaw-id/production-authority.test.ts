@@ -88,7 +88,7 @@ async function expectUnavailableStatus(
       status,
       link: { version: 2, linked: false },
       remoteAccessSetup: null,
-      accountSignIn: null,
+      accountSignIn: settings.clientId && !peer ? "popup" : null,
       owner: false,
       connection: { kind: "none" },
     });
@@ -186,6 +186,45 @@ it("keeps local account sign-in when remote access services are missing", async 
       name: null,
       email: null,
     });
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("keeps account sign-in and hides local paths when the endpoint key is damaged", async ({
+  state,
+}) => {
+  const file = tunnelKeyPath(state.stateDir);
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await fs.writeFile(file, "damaged", { mode: 0o600 });
+  const owner = service(state.stateDir, config);
+  try {
+    const status = await requestStatus(owner, config);
+    expect(status).toMatchObject({ status: { state: "failed" }, accountSignIn: "popup" });
+    expect(JSON.stringify(status)).not.toContain(state.stateDir);
+    expect(await owner.localSetup()).toBeNull();
+    await owner.recordVerifiedAccount({
+      sub: "owner",
+      exp: Date.now() / 1000 + 600,
+      name: null,
+      email: null,
+    });
+    await owner.reconcileRuntimePolicy();
+    expect(JSON.stringify(owner.status())).not.toContain(state.stateDir);
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("reports a missing sign-in client before setup", async ({ state }) => {
+  const settings = { ...config, clientId: undefined };
+  const network = vi.spyOn(globalThis, "fetch");
+  const owner = service(state.stateDir, settings);
+  try {
+    expect((await requestStatus(owner, settings)).setupProblem).toContain(
+      "gateway.openclawId.clientId",
+    );
+    expect(network).not.toHaveBeenCalled();
   } finally {
     await owner.stop();
   }

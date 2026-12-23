@@ -13,6 +13,8 @@ import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/ope
 import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import {
   DISCOVERY_V2_UNSUPPORTED,
+  OpenClawIdStartError,
+  SIGN_IN_CLIENT_MISSING,
   type AuthorityAccepted,
   type AuthorityRefusal,
 } from "./authority-result.js";
@@ -95,7 +97,10 @@ function unconfiguredProductionStatus(config: GatewayOpenClawIdConfig | undefine
 }
 
 function authorityFailureStatus(error: unknown) {
-  const reason = error instanceof Error ? error.message : "OpenClaw ID authority unavailable";
+  const reason =
+    error instanceof OpenClawIdStartError
+      ? error.message
+      : "OpenClaw ID couldn't start on the Gateway. Check the Gateway log for the cause, fix it, then restart the Gateway.";
   return { state: "failed" as const, reason };
 }
 
@@ -712,7 +717,7 @@ export function createOpenClawIdService(params: {
         throw error;
       }
       status = authorityFailureStatus(error);
-      params.log.warn(`openclaw-id: could not start remote access: ${status.reason}`);
+      params.log.warn(`openclaw-id: could not start remote access: ${String(error)}`);
       return null;
     });
     if (!owner || lifetime.aborted) {
@@ -1254,6 +1259,24 @@ export function createOpenClawIdService(params: {
     return await check({ channel, request, config, signal, gatewayKey });
   };
 
+  const unavailableV2Status = async () => {
+    if (!enabled()) {
+      return undefined;
+    }
+    await selectProtocol();
+    if (v2 !== "production" || authority) {
+      return undefined;
+    }
+    try {
+      await createdAuthority();
+      return undefined;
+    } catch (error) {
+      return memberRolePresets.status(
+        unconfiguredProductionStatus(params.getConfig()) ?? authorityFailureStatus(error),
+      );
+    }
+  };
+
   const accountUnlinkUrl = (channel: Channel | undefined, clawId: string) => {
     const domain = params.getConfig()?.loaderDomain;
     if (channel !== "local_operator" || !domain) {
@@ -1310,6 +1333,9 @@ export function createOpenClawIdService(params: {
         upgradeHold,
         checkSetup && enabled()
           ? async () => {
+              if (!config?.clientId) {
+                return SIGN_IN_CLIENT_MISSING;
+              }
               transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>
                 runtimeModule.tunnelTransportProblem(),
               );
@@ -1347,7 +1373,7 @@ export function createOpenClawIdService(params: {
       }
       await selectProtocol();
       if (v2 === "production") {
-        if (unconfiguredProductionStatus(params.getConfig())) {
+        if (await unavailableV2Status()) {
           return null;
         }
         await getAuthority();
@@ -1433,8 +1459,7 @@ export function createOpenClawIdService(params: {
     onPeopleChanged: (listener: () => void) => registerListener(peopleListeners, listener),
     ...connectionAccess,
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
-      await selectProtocol();
-      if (v2 === "production" && unconfiguredProductionStatus(params.getConfig())) {
+      if (await unavailableV2Status()) {
         return;
       }
       await (await getAuthority()).recordVerifiedAccount(account);
@@ -1481,23 +1506,7 @@ export function createOpenClawIdService(params: {
     },
     observeConfigApplication: memberRolePresets.observeConfigApplication,
     status: () => memberRolePresets.status(status),
-    async unavailableV2Status() {
-      if (!enabled()) {
-        return undefined;
-      }
-      await selectProtocol();
-      if (v2 !== "production" || authority) {
-        return undefined;
-      }
-      try {
-        await createdAuthority();
-        return undefined;
-      } catch (error) {
-        return memberRolePresets.status(
-          unconfiguredProductionStatus(params.getConfig()) ?? authorityFailureStatus(error),
-        );
-      }
-    },
+    unavailableV2Status,
 
     pendingSetup() {
       const pending = pendingInitialSetup(authority?.current()?.client_trust);

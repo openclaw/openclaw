@@ -38,6 +38,12 @@ export class OpenClawIdSetupError extends Error {
   }
 }
 
+/** A start failure whose message is safe to show to anyone who can read status. */
+export class OpenClawIdStartError extends Error {}
+
+export const SIGN_IN_CLIENT_MISSING =
+  "OpenClaw ID sign-in isn't set up. Set gateway.openclawId.clientId, then restart the Gateway.";
+
 export const DISCOVERY_V2_UNSUPPORTED =
   "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
 

@@ -811,12 +811,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         link: { version: 2, linked: false },
         channel: channel ?? null,
         remoteAccessSetup: null,
-        accountSignIn:
-          config?.issuerUrl &&
-          config.clientId &&
-          (signIn === "device" || unavailable.state === "unconfigured")
-            ? signIn
-            : null,
+        accountSignIn: config?.issuerUrl && config.clientId ? signIn : null,
         owner: false,
         connection: { kind: "none" },
         services,
