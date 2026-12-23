@@ -255,7 +255,7 @@ async function ensureControlledPage(page: Page, pageErrors: string[], expectedBu
 async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Promise<void> {
   // Offline storage is optional. Read activation identity through the same native
   // protocol as foreground recovery, without delivering the missed page events.
-  await page.waitForFunction(async (buildId) => {
+  const isActive = async (buildId: string) => {
     const registration = await navigator.serviceWorker.getRegistration();
     const worker = registration?.active;
     if (
@@ -290,7 +290,8 @@ async function waitForActiveWorkerBuild(page: Page, expectedBuildId: string): Pr
       channel.port1.close();
       channel.port2.close();
     }
-  }, expectedBuildId);
+  };
+  await expect.poll(() => page.evaluate(isActive, expectedBuildId)).toBe(true);
 }
 
 async function fetchControlledAsset(
@@ -473,6 +474,9 @@ describe("Control UI service-worker production update E2E", () => {
         const reloaded = page.waitForEvent("domcontentloaded");
         if (mode === "config") {
           await page.getByRole("button", { name: "Discard", exact: true }).click();
+          await expect
+            .poll(async () => JSON.parse(await editor.inputValue()))
+            .toEqual({ count: 1 });
         }
         try {
           await resume();
