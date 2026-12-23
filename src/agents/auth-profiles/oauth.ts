@@ -31,19 +31,29 @@ import {
   OAuthRefreshFailureError,
   OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
+import { serializeAuthProfileCredential } from "./persisted-credential.js";
 import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./personal-store.js";
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
 import { suggestOAuthProfileIdForLegacyDefault } from "./repair.js";
 import {
+  getRuntimeAuthProfileStoreCredentialsRevision,
   getRuntimeAuthProfileStoreSnapshotCore,
+  listOwnedRuntimeAuthProfileStoreSnapshots,
   updateRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
-import { getSetupCredentialRuntimeProfile, isSetupCredentialAccessible } from "./setup-access.js";
+import {
+  getSetupCredentialRuntimeProfile,
+  getSetupSharedCredentialScope,
+  isSetupCredentialAccessible,
+  type SetupSharedCredentialScope,
+} from "./setup-access.js";
 import { assertAuthProfileStoreAgentOwner } from "./sqlite.js";
 import {
   findPersistedAuthProfileCredentialAsync,
   loadAuthProfileStoreForRuntimeAsync,
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
   prepareAuthProfileCredentialRead,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "./store-runtime.js";
@@ -229,6 +239,130 @@ async function tryResolveOAuthProfile(
   return resolved;
 }
 
+function canonicalPersistedCredential(
+  credential: AuthProfileCredential,
+  defaults: SecretDefaults | undefined,
+): AuthProfileCredential {
+  const persisted = serializeAuthProfileCredential(credential);
+  if (persisted.type === "api_key" && !persisted.keyRef) {
+    const ref = parseSecretRef(persisted.key, defaults);
+    if (ref) {
+      const { key: _key, ...rest } = persisted;
+      return { ...rest, keyRef: ref };
+    }
+  } else if (persisted.type === "token" && !persisted.tokenRef) {
+    const ref = parseSecretRef(persisted.token, defaults);
+    if (ref) {
+      const { token: _token, ...rest } = persisted;
+      return { ...rest, tokenRef: ref };
+    }
+  }
+  return persisted;
+}
+
+function readStaticCredentialValue(
+  credential: AuthProfileCredential | undefined,
+): string | undefined {
+  return normalizeOptionalSecretInput(
+    credential?.type === "api_key"
+      ? credential.key
+      : credential?.type === "token"
+        ? credential.token
+        : undefined,
+  );
+}
+
+async function resolveScopedSharedCredentialValue(params: {
+  scope: SetupSharedCredentialScope;
+  profileId: string;
+  storedProfile: AuthProfileCredential;
+  storeVersion: number;
+  refDefaults: SecretDefaults | undefined;
+  signal?: AbortSignal;
+}): Promise<string | undefined> {
+  const { scope, profileId, storedProfile } = params;
+  const isScopeCurrent = () =>
+    scope.isActive() &&
+    scope.credentialsRevision === getRuntimeAuthProfileStoreCredentialsRevision();
+  if (!isScopeCurrent()) {
+    return undefined;
+  }
+  const sharedStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(undefined);
+  params.signal?.throwIfAborted();
+  const sharedSource = isScopeCurrent() ? sharedStore.profiles[profileId] : undefined;
+  if (!sharedSource || sharedSource.setup?.replacement) {
+    return undefined;
+  }
+  const defaults = scope.sourceConfig.secrets?.defaults ?? params.refDefaults;
+  const expected = canonicalPersistedCredential(sharedSource, defaults);
+  if (!isDeepStrictEqual(canonicalPersistedCredential(storedProfile, defaults), expected)) {
+    return undefined;
+  }
+  const sharedDatabasePath = resolveSharedAuthStorePath();
+  let seenInActiveSnapshot = false;
+  for (const entry of listOwnedRuntimeAuthProfileStoreSnapshots()) {
+    const fromSharedOwner =
+      entry.databasePath === sharedDatabasePath ||
+      (entry.owner.kind === "resolved" &&
+        entry.owner.sharedDatabasePath === sharedDatabasePath &&
+        !entry.store.runtimeLocalProfileIds?.includes(profileId) &&
+        !entry.store.runtimeExternalProfileIds?.includes(profileId));
+    const candidate = fromSharedOwner ? entry.store.profiles[profileId] : undefined;
+    if (
+      !candidate ||
+      !isDeepStrictEqual(canonicalPersistedCredential(candidate, defaults), expected)
+    ) {
+      continue;
+    }
+    seenInActiveSnapshot = true;
+    const ownerId = resolveAuthProfileSecretOwnerId({ agentDir: entry.agentDir, profileId });
+    if (findActiveDegradedSecretOwner("account", ownerId)) {
+      continue;
+    }
+    const resolved = readStaticCredentialValue(candidate);
+    if (resolved) {
+      return resolved;
+    }
+  }
+  if (seenInActiveSnapshot) {
+    return undefined;
+  }
+  try {
+    const [{ prepareSecretsRuntimeSnapshot }, { getActiveSecretsRuntimeRefreshContext }] =
+      await Promise.all([
+        import("../../secrets/runtime.js"),
+        import("../../secrets/runtime-state.js"),
+      ]);
+    const activeRefreshContext = getActiveSecretsRuntimeRefreshContext();
+    const prepared = await prepareSecretsRuntimeSnapshot({
+      config: scope.sourceConfig,
+      ...(activeRefreshContext?.env ? { env: activeRefreshContext.env } : {}),
+      agentDirs: [scope.agentDir],
+      includeConfigRefs: false,
+      ...(activeRefreshContext?.manifestRegistry
+        ? { manifestRegistry: activeRefreshContext.manifestRegistry }
+        : {}),
+      allowUnavailableSecretOwners: true,
+      loadAuthStore: () => ({
+        version: params.storeVersion,
+        profiles: { [profileId]: structuredClone(sharedSource) },
+      }),
+    });
+    params.signal?.throwIfAborted();
+    if (
+      !isScopeCurrent() ||
+      prepared.authStoreCredentialsRevision !== scope.credentialsRevision ||
+      (prepared.degradedOwners?.length ?? 0) > 0
+    ) {
+      return undefined;
+    }
+    return readStaticCredentialValue(prepared.authStores[0]?.store.profiles[profileId]);
+  } catch {
+    params.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
 function authProfileSecretRefKey(
   profile: AuthProfileCredential,
   defaults: SecretDefaults | undefined,
@@ -378,6 +512,27 @@ async function resolveApiKeyForProfileOwned(
           profile?.type === "api_key" ? normalizeOptionalSecretInput(profile.key) : undefined;
       } catch {
         params.signal?.throwIfAborted();
+      }
+    }
+    if (
+      refKey &&
+      !apiKey &&
+      agentDir &&
+      !personalStore &&
+      !storedProfile.setup?.replacement &&
+      setupProfile === undefined &&
+      !runtimeProfile
+    ) {
+      const sharedScope = getSetupSharedCredentialScope(agentDir);
+      if (sharedScope) {
+        apiKey = await resolveScopedSharedCredentialValue({
+          scope: sharedScope,
+          profileId,
+          storedProfile,
+          storeVersion: store.version,
+          refDefaults,
+          signal: params.signal,
+        });
       }
     }
     if (refKey && !apiKey) {

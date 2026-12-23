@@ -218,3 +218,58 @@ it.each(["abort", "replacement", "nested", "other-store", "other-profile"] as co
     expect(store.profiles[profileId]).not.toHaveProperty("key");
   },
 );
+
+it("scopes shared auth read access to one agentDir without unlocking setup replacements", async () => {
+  const {
+    withScopedSharedAuthReadAccess: withSharedRead,
+    runOutsideSetupCredentialAccess: outsideSetup,
+  } = await import("./setup-access.js");
+  const { upsertAuthProfileAsync } = await import("./profiles.js");
+  const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
+  await withOpenClawTestState({ label: "oauth-scoped-shared-read" }, async () => {
+    const profileId = "github-copilot:github";
+    const replacementProfileId = "github-copilot:replacement";
+    const agentDir = "/tmp/openclaw-prospective-agent";
+    const source = refToken("COPILOT_TOKEN");
+    const replacementSource = {
+      ...refToken("COPILOT_REPLACEMENT"),
+      setup: { replacement: true, modelRef: "github-copilot/test", configJson: "{}" },
+    };
+    await upsertAuthProfileAsync({ profileId, credential: source });
+    await upsertAuthProfileAsync({
+      profileId: replacementProfileId,
+      credential: replacementSource,
+    });
+    publishProfiles({
+      [profileId]: { ...source, token: "synthetic-scoped-credential" },
+      [replacementProfileId]: { ...replacementSource, token: "synthetic-replacement" },
+    });
+    const controller = new AbortController();
+    const resolve = (
+      credential: AuthProfileCredential,
+      targetDir = agentDir,
+      targetProfileId = profileId,
+    ) =>
+      resolveApiKeyForProfile({
+        cfg: cfgFor(targetProfileId, "github-copilot", "token"),
+        store: storeOf({ [targetProfileId]: credential }),
+        profileId: targetProfileId,
+        agentDir: targetDir,
+      });
+
+    await withSharedRead({ agentDir, sourceConfig: {}, signal: controller.signal }, async () => {
+      await scoped(resolve(source));
+      // Overlaid shared credentials (legacy-main) still match persisted identity.
+      await scoped(resolve({ ...source, token: "overlaid-value" }));
+      await unavailable(resolve(source, "/tmp/openclaw-other-agent"));
+      await unavailable(resolve({ ...source, tokenRef: ref("OTHER_TOKEN") }));
+      await expect(resolve(replacementSource, agentDir, replacementProfileId)).resolves.toBeNull();
+      await outsideSetup(async () => {
+        await unavailable(resolve(source));
+      });
+      controller.abort();
+      await unavailable(resolve(source));
+    });
+    await unavailable(resolve(source));
+  });
+});
