@@ -3,6 +3,8 @@ import path from "node:path";
 import { assertPluginCapabilitySecretAvailable } from "openclaw/plugin-sdk/secret-input-runtime";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plugin-host-graph.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { activateSecretsRuntimeSnapshot } from "./runtime.js";
 import { asConfig, setupSecretsRuntimeSnapshotTestHooks } from "./runtime.test-support.js";
 
@@ -15,6 +17,44 @@ const keyRef = {
 } as const;
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("prepares the file-backed credential for standalone Firecrawl scraping without selecting web fetch", async () => {
+  const secretFile = path.join(tempDirs.make("firecrawl-standalone-secret-"), "fixture.json");
+  const ref = { source: "file", provider: "fixture", id: "/reader" } as const;
+  await fs.writeFile(secretFile, JSON.stringify({ reader: "standalone-fixture-value" }), {
+    mode: 0o600,
+  });
+  const config = asConfig({
+    agents: { entries: { main: {} } },
+    plugins: {
+      allow: ["firecrawl"],
+      entries: { firecrawl: { enabled: true, config: { webFetch: { apiKey: ref } } } },
+    },
+    secrets: { providers: { fixture: { source: "file", path: secretFile, mode: "json" } } },
+  });
+  await withEnvAsync(
+    {
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      FIRECRAWL_API_KEY: undefined,
+    },
+    async () => {
+      const snapshot = await prepareSecretsRuntimeSnapshot({
+        config,
+        includeAuthStoreRefs: false,
+        loadablePluginOrigins: new Map([["firecrawl", "bundled"]]),
+      });
+      expect(snapshot.config.plugins?.entries?.firecrawl?.config).toEqual({
+        webFetch: { apiKey: "standalone-fixture-value" },
+      });
+      expect(snapshot.webTools.fetch).toEqual({ providerSource: "none", diagnostics: [] });
+      expect(snapshot.sourceConfig.plugins?.entries?.firecrawl?.config).toEqual({
+        webFetch: { apiKey: ref },
+      });
+    },
+  );
+});
 
 function tavilyFixture() {
   const commandPath = path.join(tempDirs.make("openclaw-tavily-secret-"), "provider.sh");

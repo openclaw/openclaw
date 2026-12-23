@@ -1,5 +1,6 @@
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { coerceSecretRef } from "../config/types.secrets.js";
 import {
   collectPluginConfigContractMatches,
   resolvePluginConfigContractsById,
@@ -7,13 +8,14 @@ import {
 import { normalizePluginsConfig, resolveEnableState } from "../plugins/config-state.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
-import { hasPluginConfigValues } from "./runtime-secret-scan.js";
+import { getPath, setPathExistingStrict } from "./path-utils.js";
+import { hasPluginConfigValues, hasSecretRefCandidate } from "./runtime-secret-scan.js";
 import {
   collectCanonicalSecretInputAssignment as collectSecretInputAssignment,
   type ResolverContext,
   type SecretDefaults,
 } from "./runtime-shared.js";
-import { isRecord } from "./shared.js";
+import { isRecord, parseDotPath } from "./shared.js";
 
 export function collectPluginConfigAssignments(params: {
   config: OpenClawConfig;
@@ -110,5 +112,95 @@ export function collectPluginConfigAssignments(params: {
         });
       }
     }
+  }
+}
+
+export async function collectStandaloneWebFetchAssignments(
+  params: Parameters<typeof collectPluginConfigAssignments>[0],
+): Promise<void> {
+  const { config, context, defaults, loadablePluginOrigins } = params;
+  const pending = new Set(
+    Object.entries(config.plugins?.entries ?? {}).flatMap(([id, entry]) =>
+      entry?.enabled !== false &&
+      (!loadablePluginOrigins || loadablePluginOrigins.has(id)) &&
+      hasSecretRefCandidate(entry?.config?.webFetch, defaults)
+        ? [id]
+        : [],
+    ),
+  );
+  if (!pending.size) {
+    return;
+  }
+  const registry =
+    context.manifestRegistry ??
+    resolveConfigWidePluginManifestRegistry({ config: context.sourceConfig, env: context.env });
+  const policy = normalizePluginsConfig(config.plugins);
+  const fetch = config.tools?.web?.fetch;
+  const selected = fetch?.enabled === false ? undefined : fetch?.provider?.trim().toLowerCase();
+  const owners = registry.plugins.filter(
+    (p) =>
+      pending.has(p.id) &&
+      (p.origin === "bundled" || p.trustedOfficialInstall) &&
+      p.contracts?.tools?.length &&
+      p.contracts.webFetchProviders?.some((id) => id !== selected) &&
+      resolveEnableState(p.id, p.origin, policy).enabled,
+  );
+  if (!owners.length) {
+    return;
+  }
+  const { resolvePluginWebFetchProvidersAsync } =
+    await import("../plugins/web-fetch-providers.runtime.js");
+  const providers = await resolvePluginWebFetchProvidersAsync({
+    config: context.sourceConfig,
+    env: context.env,
+    onlyPluginIds: owners.map((p) => p.id),
+    origin: "bundled-or-official",
+    manifestRecords: registry.plugins,
+  });
+  const assigned = new Set(context.assignments.map((a) => a.path));
+  for (const provider of providers) {
+    const path = provider.credentialPath;
+    if (
+      provider.id === selected ||
+      assigned.has(path) ||
+      !owners.some(
+        (p) => p.id === provider.pluginId && p.contracts?.webFetchProviders?.includes(provider.id),
+      )
+    ) {
+      continue;
+    }
+    const segments = parseDotPath(path);
+    if (
+      segments.length < 6 ||
+      segments[0] !== "plugins" ||
+      segments[1] !== "entries" ||
+      segments[2] !== provider.pluginId ||
+      segments[3] !== "config" ||
+      segments[4] !== "webFetch"
+    ) {
+      continue;
+    }
+    const value = getPath(config, segments);
+    const ref = coerceSecretRef(value, defaults);
+    if (!ref || (ref.source === "env" && !provider.envVars.includes(ref.id))) {
+      continue;
+    }
+    collectSecretInputAssignment({
+      value,
+      path,
+      expected: "string",
+      defaults,
+      context,
+      owner: {
+        ownerKind: "capability",
+        ownerId: path,
+        requiredForGateway: false,
+        disposition: "isolate",
+      },
+      apply: (resolved) => {
+        setPathExistingStrict(config, segments, resolved);
+      },
+    });
+    assigned.add(path);
   }
 }

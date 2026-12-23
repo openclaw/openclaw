@@ -29,6 +29,7 @@ import {
 } from "openclaw/plugin-sdk/provider-web-search";
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
+import { assertPluginCapabilitySecretAvailable } from "openclaw/plugin-sdk/secret-input-runtime";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
 import {
   truncateSanitizedExternalContent,
@@ -111,9 +112,11 @@ function resolveFirecrawlConnection(
         : "webSearch"
       : scope;
   const connection = scopes[selectedScope];
+  const keyPath = `plugins.entries.firecrawl.config.${selectedScope}.apiKey`;
+  assertPluginCapabilitySecretAvailable(keyPath);
   const resolved = resolveReadOnlyEnvSecretRef({
     value: connection?.apiKey,
-    path: `plugins.entries.firecrawl.config.${selectedScope}.apiKey`,
+    path: keyPath,
     cfg,
     expectedEnvId: FIRECRAWL_API_KEY_ENV_VAR,
     normalizeValue: normalizeSecretInput,
