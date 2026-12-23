@@ -151,9 +151,19 @@ restore). A skill younger than 30 days is never archived. The check runs at
 most once a day per agent, after a finished turn. Restore an archived skill any
 time.
 
-Cleanup runs only for agents on the embedded OpenClaw harness. Codex app-server
-agents read skills through their native shell, which OpenClaw cannot track, so
-cleanup is off for them.
+A recorded read is a `read` or `skills_read` call, or a successful shell command
+that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
+`exec` or the Codex app-server shell. A skill you select for a Codex turn also
+counts as a use; reading it later in the same turn does not count again.
+
+On Windows, `exec` reads are recognized in the shell that runs them: PowerShell
+`Get-Content`, `gc`, `type` or `cat` with one plain path on the Gateway, and
+`type` on a Windows node, which runs commands through `cmd.exe`. Codex reports
+its own reads, including PowerShell `Get-Content`. Commands with variables,
+pipes, wildcards or several statements are not counted.
+
+Cleanup runs only for agents on the embedded OpenClaw harness. It is off for
+sandboxed agents, Codex app-server agents and other harnesses.
 
 ## Skill diet
 
