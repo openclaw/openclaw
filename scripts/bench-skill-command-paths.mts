@@ -405,12 +405,28 @@ try {
   revertHooks.forEach((revert) => revert());
   throw err;
 }
+const revertOnSignal = () => {
+  revertHooks.forEach((revert) => revert());
+  process.exit(130);
+};
+process.once("SIGINT", revertOnSignal);
+process.once("SIGTERM", revertOnSignal);
 try {
   const order: ("base" | "head")[] = [];
   for (let i = 0; i < RUNS; i++) {
     order.push(...(i % 2 === 0 ? (["base", "head"] as const) : (["head", "base"] as const)));
   }
-  const workload = { base: BASE, head: HEAD, runs: RUNS, skills: N_SKILLS, order };
+  const revision = (repo: string) =>
+    spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+  const workload = {
+    base: BASE,
+    head: HEAD,
+    baseRevision: revision(BASE),
+    headRevision: revision(HEAD),
+    runs: RUNS,
+    skills: N_SKILLS,
+    order,
+  };
   const results: any[] = fs.existsSync(OUT)
     ? (() => {
         const prior = JSON.parse(fs.readFileSync(OUT, "utf8"));
