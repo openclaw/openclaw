@@ -45,30 +45,24 @@ beforeEach(() => {
 });
 afterEach(() => refresh.close());
 
-it("rejects an unsupported install source before dispatch", async () => {
-  await expect(execute({ action: "install", source: "local" })).rejects.toThrow(
-    "Unknown plugin installation source: local",
-  );
+it("has no install action: installing is the user's action", async () => {
+  await expect(
+    execute({ action: "install", source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" }),
+  ).rejects.toThrow("Unknown plugin action: install");
   expect(callGateway).not.toHaveBeenCalled();
 });
 
-it("keeps saved-install and earlier-publication facts when a later failure exceeds the budget", async () => {
+it("keeps earlier-publication facts when a later failure exceeds the budget", async () => {
   fail({
-    persistence: { operation: "install", pluginId: "local-tool" },
     runtime: { ...runtime, committed: true, warnings: ["🦞".repeat(2_000)] },
     runtimeAttempt: { ...runtime, generation: 3, committed: false, phase: "prepare" },
   });
-  const result = await execute({
-    action: "install",
-    source: "official",
-    pluginId: "local-tool",
-  });
+  const result = await reload();
   expectFailure(result, {
-    persistence: { operation: "install" },
     runtime: { generation: 2, committed: true },
     warnings: ["🦞".repeat(80)],
     runtimeAttempt: { generation: 3, committed: false, phase: "prepare" },
-    next: expect.stringContaining("do not reinstall"),
+    next: expect.stringContaining("Do not repeat a completed mutation"),
   });
 });
 
@@ -79,22 +73,9 @@ it.each([
     params: { pluginId: "local-tool", enabled: true },
   },
   {
-    args: {
-      action: "install",
-      source: "clawhub",
-      packageName: "local-tool",
-      version: "1.0.0",
-      expectedPluginId: "local-tool",
-      expectedIntegrity: "sha256:" + "a".repeat(64),
-    },
-    method: "plugins.install",
-    params: {
-      source: "clawhub",
-      packageName: "local-tool",
-      version: "1.0.0",
-      expectedPluginId: "local-tool",
-      expectedIntegrity: "sha256:" + "a".repeat(64),
-    },
+    args: { action: "uninstall", pluginId: "local-tool" },
+    method: "plugins.uninstall",
+    params: { pluginId: "local-tool" },
   },
 ])(
   "routes $args.action through the authorized management owner",
@@ -118,13 +99,6 @@ it.each([
     });
   },
 );
-
-it("rejects an official version before dispatch", async () => {
-  await expect(
-    execute({ action: "install", source: "official", pluginId: "local-tool", version: "1.0.0" }),
-  ).rejects.toThrow("Official catalog installs do not accept a version");
-  expect(callGateway).not.toHaveBeenCalled();
-});
 
 it("retains capability review details without scheduling refresh after rejection", async () => {
   const details = { capabilityConsent: { reviewToken: "review-1", pluginId: "local-tool" } };

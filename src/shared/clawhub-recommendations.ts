@@ -5,7 +5,7 @@ export const CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY = "openclawClawHubRecommen
 
 type ClawHubRecommendationKind =
   | { kind: "plugin"; official: boolean; pluginId?: string; loadOn?: "interaction" }
-  | { kind: "skill"; official: true; registry: string; skillRef: string };
+  | { kind: "skill"; official: boolean; registry: string; skillRef: string };
 
 export type ClawHubRecommendation = {
   type: "clawhub";
@@ -28,7 +28,7 @@ const sharedKeys = [
 ];
 const pluginKeys = new Set([...sharedKeys, "pluginId", "loadOn"]);
 const skillKeys = new Set([...sharedKeys, "registry", "skillRef"]);
-const skillReference =
+export const CLAWHUB_SKILL_REFERENCE =
   /^@[a-z0-9](?:[a-z0-9._-]{0,38}[a-z0-9])?\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
 
 function boundedText(value: unknown, max: number, min = 0): value is string {
@@ -91,9 +91,8 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
   } else {
     if (
       value.kind !== "skill" ||
-      !value.official ||
       !boundedText(value.id, 256) ||
-      !skillReference.test(value.id) ||
+      !CLAWHUB_SKILL_REFERENCE.test(value.id) ||
       value.skillRef !== value.id
     ) {
       return undefined;
@@ -102,7 +101,7 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
     if (registry === undefined) {
       return undefined;
     }
-    variant = { official: true, kind: "skill", registry, skillRef: value.id };
+    variant = { official: value.official, kind: "skill", registry, skillRef: value.id };
   }
   return {
     type: "clawhub",

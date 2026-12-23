@@ -51,7 +51,6 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
   if (text !== undefined && Buffer.byteLength(text, "utf8") <= PLUGINS_TOOL_RESULT_MAX_BYTES) {
     return textResult(text, response);
   }
-  const persistence = isRecord(details?.persistence) ? details.persistence : undefined;
   const rawWarnings =
     payload.warnings ?? details?.warnings ?? (isRecord(runtime) ? runtime.warnings : undefined);
   const warnings = Array.isArray(rawWarnings)
@@ -80,11 +79,10 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
     omittedWarningCount: warnings.length > 2 ? warnings.length - 2 : undefined,
     runtime: compactRuntime(runtime),
     runtimeAttempt: compactRuntime(details?.runtimeAttempt),
-    ...(persistence?.operation === "install" ? { persistence: { operation: "install" } } : {}),
     detailsOmitted: "response_budget_exceeded",
     next: [
       continuation,
-      "Use the Control UI Plugins page for the complete result and any required capability review. Read cleanup warnings before retrying. Narrow inventory or search queries. Inspect a saved install before retrying activation; do not reinstall it or repeat a completed mutation.",
+      "Use the Control UI Plugins page for the complete result and any required capability review. Read cleanup warnings before retrying. Narrow inventory or search queries. Do not repeat a completed mutation.",
     ]
       .filter(Boolean)
       .join(" "),
@@ -97,7 +95,6 @@ const PluginsToolSchema = Type.Object(
       "list",
       "inspect",
       "search",
-      "install",
       "enable",
       "disable",
       "uninstall",
@@ -108,26 +105,9 @@ const PluginsToolSchema = Type.Object(
     query: Type.Optional(
       Type.String({ description: "Filter the plugin inventory or search published plugins." }),
     ),
-    source: Type.Optional(stringEnum(["official", "clawhub"])),
-    packageName: Type.Optional(Type.String()),
-    version: Type.Optional(
-      Type.String({ description: "ClawHub package version; omit for official catalog installs." }),
-    ),
-    expectedPluginId: Type.Optional(
-      Type.String({
-        description: "Exact plugin identity required by a saved Template setup requirement.",
-      }),
-    ),
-    expectedIntegrity: Type.Optional(
-      Type.String({
-        description:
-          "Pinned ClawHub SHA-256 artifact integrity; never replaces current capability consent.",
-      }),
-    ),
     reviewToken: Type.Optional(
       Type.String({ description: "Capability review acknowledged by the operator." }),
     ),
-    acknowledgeInstallPolicyWarning: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -154,7 +134,7 @@ export function createPluginsTool(options?: {
     label: "Plugins",
     async: false,
     description:
-      "Inspect, search, install from the official catalog or ClawHub, enable, disable, uninstall, or reload plugins. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.",
+      'Inspect, search, enable, disable, uninstall, or reload plugins. Installing is the user\'s action: offer the plugin with message(action="send", clawhub={plugin:"<package name>"}) and never install it through a shell. After editing local plugin files, use reloadAndResume to end this turn, finish cleanup, reload, and resume this same conversation with success or failure. Never wait for a CLI reload from a turn holding that plugin. reload is synchronous for callers not holding it. Check restartRequired: compiled bundled code needs a Gateway restart. Cleanup is best effort; read warnings in the result. Supported conversations refresh their tools at the next model step after running programs settle; finish the current program before using changed tools. Other runtimes may require a new conversation for changed tool names or schemas. Do not repeat completed mutations.',
     parameters: PluginsToolSchema,
     execute: async (_toolCallId, args, signal) => {
       runtimeRefresh.assertCurrent();
@@ -231,37 +211,6 @@ export function createPluginsTool(options?: {
           }
           method = "plugins.setEnabled";
           request = { pluginId, enabled: action === "enable", ...consent };
-          break;
-        }
-        case "install": {
-          const source = required("source");
-          if (!["official", "clawhub"].includes(source)) {
-            throw new ToolInputError(`Unknown plugin installation source: ${source}`);
-          }
-          if (source === "official" && params.version !== undefined) {
-            throw new ToolInputError(
-              "Official catalog installs do not accept a version. Use the CLI for a version-constrained install, or omit version to use the catalog selection.",
-            );
-          }
-          const version = readToolStringParam(params, "version");
-          const expectedPluginId = readToolStringParam(params, "expectedPluginId");
-          const expectedIntegrity = readToolStringParam(params, "expectedIntegrity");
-          method = "plugins.install";
-          request = {
-            source,
-            ...(source === "official"
-              ? { pluginId: required("pluginId") }
-              : {
-                  packageName: required("packageName"),
-                  ...(version ? { version } : {}),
-                  ...(expectedPluginId ? { expectedPluginId } : {}),
-                  ...(expectedIntegrity ? { expectedIntegrity } : {}),
-                }),
-            ...(params.acknowledgeInstallPolicyWarning === true
-              ? { acknowledgeInstallPolicyWarning: true }
-              : {}),
-            ...consent,
-          };
           break;
         }
         default:

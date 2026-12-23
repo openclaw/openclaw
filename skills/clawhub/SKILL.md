@@ -1,6 +1,6 @@
 ---
 name: clawhub
-description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; offer plugin and skill installs; verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
@@ -25,25 +25,34 @@ unavailable, use the CLI:
 openclaw plugins search "notion"
 ```
 
-For a named app in Control UI chat, ask ClawHub for its app recommendation.
-For example, for “install Gmail” use
-`message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
-name, not the whole request; omit channel and target. Use
-`kind: "plugin"` for broad capabilities like “email automation”, even if the
-user says “install”. The card and verified outcome go to the chat. Omit `message` unless
+## Offer an install
+
+Never install a plugin or skill yourself, with a tool or a shell command. When
+the user asks to install one, offer it with the `message` tool and let them
+install it. Omit channel and target:
+
+- A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
+  Pass the app name, not the whole request.
+- A broad capability, even if the user says “install”:
+  `clawhub: {query: "email automation", kind: "plugin"}`.
+- An exact plugin package: `clawhub: {plugin: "@scope/name"}`.
+- A skill: `clawhub: {query: "postgres backups", kind: "skill"}`, or
+  `clawhub: {skill: "@owner/slug"}` for an exact reference.
+
+Control UI chat shows cards. Other channels get links to the Control UI, where
+an administrator installs. The outcome goes to the chat. Omit `message` unless
 you have other information to share; don't guess or repeat the lookup result.
 
-An official plugin is offered only when its **title** names the requested
-app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions
-Gmail only in its description doesn't. Don't substitute a broad search hit
-or guess a package name.
+Official packages come first. Community packages appear only when nothing
+official matches or the user names one, with a note to review before
+installing. For an app, a plugin is offered only when its **title** names the
+app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions Gmail
+only in its description doesn't. Don't substitute a broad search hit or guess a
+package name.
 
 If an installed plugin needs its own sign-in, use the existing plugin card in this chat.
 If there is no card, show that plugin's exact package card once. Do not ask for app
 consent before provider sign-in succeeds.
-
-A discovery request does not authorize installation. Install only when the user
-asks.
 
 ## Discover skills (explicit requests)
 
@@ -53,23 +62,14 @@ When the user explicitly asks for a skill, search skills instead of plugins:
 openclaw skills search "postgres backups"
 ```
 
-Install only when the user asks. Copy the exact reference from the search
-result into both commands. Verify first and report the result. For an external
+To check a release before the user installs it, verify the exact reference
+from the search result and report the outcome. For an external
 `skills-sh:owner/repo/slug` reference, keep the repository in the reference
 and omit `--version` and `--tag`. Report an unscanned result as unscanned.
 
-For a new native ClawHub skill with no version requested, use the owner and slug.
-
 ```bash
 openclaw skills verify @owner/my-skill
-openclaw skills install @owner/my-skill
-```
-
-For a specific native ClawHub release, use the same version in both commands.
-
-```bash
 openclaw skills verify @owner/my-skill --version 1.2.3
-openclaw skills install @owner/my-skill --version 1.2.3
 ```
 
 For native skills, `verify` defaults to the installed version if present. For a
@@ -115,8 +115,7 @@ openclaw skills update my-skill
 openclaw skills update --all
 ```
 
-For skills shared by all local agents, use `--global` with `verify`, `install`
-and `update`.
+For skills shared by all local agents, use `--global` with `verify` and `update`.
 
 ## Remove an installed skill
 
@@ -167,6 +166,6 @@ clawhub sync --all
 ## Notes
 
 - Public registry: https://clawhub.ai
-- `openclaw skills install` installs into the active workspace by default.
-- Shared installs use `--global` and are visible to all local agents unless
-  agent allowlists narrow them.
+- A skill installs into the active agent's workspace by default.
+- Shared installs are visible to all local agents unless agent allowlists
+  narrow them.

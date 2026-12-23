@@ -11,7 +11,7 @@ import {
 } from "../schema/typebox.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 type MessageToolSchemaOptions = {
-  includeClawHub?: boolean;
+  clawHub?: "cards" | "links";
   includePresentation: boolean;
   includeDeliveryPin: boolean;
   includeBestEffort: boolean;
@@ -177,7 +177,7 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
       "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
     ),
   };
-  if (options.includeClawHub) {
+  if (options.clawHub) {
     props.clawhub = Type.Optional(
       Type.Object(
         {
@@ -198,11 +198,20 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
                 "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
             }),
           ),
+          skill: Type.Optional(
+            Type.String({
+              minLength: 1,
+              maxLength: 256,
+              description:
+                "Exact skill reference, e.g. @owner/slug, when already known: shows only that skill; no search. Excludes query/kind.",
+            }),
+          ),
         },
         {
           additionalProperties: false,
-          description:
-            "ClawHub plugin/skill cards in current chat; user chooses install. Give query or plugin, not both.",
+          description: `Offer ClawHub plugins/skills as ${
+            options.clawHub === "cards" ? "cards in current chat" : "Control UI links"
+          }; user installs. Give one of query, plugin or skill.`,
         },
       ),
     );
@@ -500,7 +509,7 @@ const messageToolSchemas = createCachedToolSchema({
   key: ({ actions, options }: { actions: readonly string[]; options: MessageToolSchemaOptions }) =>
     JSON.stringify([
       actions,
-      options.includeClawHub === true,
+      options.clawHub ?? null,
       options.includePresentation,
       options.includeDeliveryPin,
       options.includeBestEffort,

@@ -12,6 +12,7 @@ const registry = vi.hoisted(() => ({
   detail: vi.fn(),
   local: vi.fn(),
   skills: vi.fn(),
+  skillDetail: vi.fn(),
   skillStatus: vi.fn(),
 }));
 vi.mock("../../infra/clawhub-plugin-catalog.js", async (importOriginal) => ({
@@ -20,7 +21,11 @@ vi.mock("../../infra/clawhub-plugin-catalog.js", async (importOriginal) => ({
   fetchClawHubPluginDetail: registry.detail,
 }));
 vi.mock("../../plugins/management-service.js", () => ({ listManagedPlugins: registry.local }));
-vi.mock("../../infra/clawhub-skills.js", () => ({ searchClawHubSkills: registry.skills }));
+vi.mock("../../infra/clawhub-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/clawhub-skills.js")>()),
+  searchClawHubSkills: registry.skills,
+  fetchClawHubSkillDetail: registry.skillDetail,
+}));
 vi.mock("../../skills/discovery/status.js", () => ({
   prepareWorkspaceSkillStatus: async (...args: unknown[]) => ({
     report: registry.skillStatus(...args),
@@ -69,6 +74,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ plugins: [], diagnostics: [], mutationAllowed: true });
   registry.skills.mockReset().mockResolvedValue([]);
+  registry.skillDetail.mockReset();
   registry.skillStatus.mockReset().mockReturnValue({ skills: [] });
 });
 afterEach(clearRuntimeConfigSnapshot);
@@ -126,7 +132,7 @@ it("shows no card for a description-only hit, even when the registry names a con
   });
   const report = "Deployment complete.\nAll requested checks passed.";
   const outcome =
-    "No official plugin with “Gmail” in its title was returned. Search by capability instead, or name the exact plugin package.";
+    "No plugin with “Gmail” in its title was returned. Search by capability instead, or name the exact plugin package.";
   const delivered = `${report}\n\nYour inbox.\n\n${outcome}`;
   const { recommendations, reply, result } = await search(
     { query: "install Gmail", kind: "app" },
@@ -173,13 +179,69 @@ it("does not declare the official catalog exhausted when the search is bounded",
   expect(reply?.text).toContain("first 20 results");
 });
 
-it("excludes unverified publishers and replaces a blank reply with the no-match outcome", async () => {
-  registry.plugins.mockResolvedValue({ items: [{ ...remotePlugin, isOfficial: false }] });
-  registry.skills.mockResolvedValue([skill("WhatsApp", "openclaw")]);
-  const { result, reply, recommendations } = await search({ query: "whatsapp" }, " \t\n");
-  expect(recommendations).toEqual([]);
-  expect(reply?.text).toContain("No official ClawHub plugin or skill match");
-  expectNotice(result, "No official ClawHub plugin or skill match");
+it("offers official matches only, and community ones when nothing official matches", async () => {
+  const community = { ...remotePlugin, packageName: "whatsapp-themes", isOfficial: false };
+  registry.plugins.mockImplementation(async ({ intent }: { intent: string }) => ({
+    items: intent === "official" ? [remotePlugin] : [remotePlugin, community],
+  }));
+  registry.skills.mockResolvedValue([skill("WhatsApp", "someone")]);
+  const official = await search({ query: "whatsapp" });
+  expect(official.recommendations).toMatchObject([{ name: "WhatsApp", official: true }]);
+  expect(official.reply?.text).toBeUndefined();
+  expect(registry.plugins).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ intent: "official" }),
+  );
+
+  registry.plugins.mockImplementation(async ({ intent }: { intent: string }) => ({
+    items: intent === "official" ? [] : [community],
+  }));
+  const note =
+    "There is no official plugin or skill for “whatsapp”, but there is a community plugin. Review a community package before you install it.";
+  const plugins = await search({ query: "whatsapp" }, " \t\n", "/workspace");
+  expect(plugins.recommendations).toMatchObject([{ kind: "plugin", official: false }]);
+  expect(plugins.reply?.text).toBe(note);
+  expectNotice(plugins.result, note);
+
+  registry.plugins.mockResolvedValue({ items: [] });
+  const skills = await search({ query: "whatsapp" }, "Here you go.", "/workspace");
+  expect(skills.recommendations).toMatchObject([
+    { kind: "skill", id: "@someone/whatsapp", official: false, installed: false },
+  ]);
+  expect(skills.reply?.text).toBe(
+    "Here you go.\n\nThere is no official plugin or skill for “whatsapp”, but there is a community skill. Review a community package before you install it.",
+  );
+
+  registry.skills.mockResolvedValue([]);
+  const none = await search({ query: "whatsapp" }, " \t\n", "/workspace");
+  expect(none.recommendations).toEqual([]);
+  expect(none.reply?.text).toContain("No ClawHub plugin or skill match");
+});
+it("shows the exactly named skill, official or community, without searching", async () => {
+  registry.skillDetail.mockResolvedValue({
+    skill: { slug: "calendar", displayName: "Calendar", isOfficial: false },
+    owner: { handle: "someone" },
+  });
+  const { result, reply, recommendations } = await search(
+    { skill: "@someone/calendar" },
+    undefined,
+    "/workspace",
+  );
+  expect(registry.skillDetail).toHaveBeenCalledWith({ slug: "calendar", ownerHandle: "someone" });
+  expect(registry.skills).not.toHaveBeenCalled();
+  expect(registry.plugins).not.toHaveBeenCalled();
+  expect(recommendations).toMatchObject([
+    { kind: "skill", id: "@someone/calendar", official: false, installed: false },
+  ]);
+  const note = "Calendar is a community package. Review it before you install it.";
+  expect(reply?.text).toBe(note);
+  expectNotice(result, note);
+
+  registry.skillDetail.mockRejectedValue(
+    new ClawHubRequestError({ path: "/detail", status: 404, body: "Skill not found" }),
+  );
+  const missing = await search({ skill: "@someone/calendar" }, undefined, "/workspace");
+  expect(missing.recommendations).toEqual([]);
+  expect(missing.reply?.text).toContain("No ClawHub skill named “@someone/calendar” was found");
 });
 it("matches an official skill to its exact linked publisher instead of its display name", async () => {
   registry.skills.mockResolvedValue([{ ...skill("Calendar", "verified", true), icon: "📆" }]);
@@ -276,7 +338,7 @@ it.each([
     expectNotice(result, `${displayName}: Installed.`);
   },
 );
-it("shows an uninstalled community card without redundant status text", async () => {
+it("tells the user to review an uninstalled community plugin they named", async () => {
   registry.detail.mockResolvedValue({
     ...remotePlugin,
     packageName: "openclaw-travel-themes",
@@ -284,7 +346,9 @@ it("shows an uninstalled community card without redundant status text", async ()
     isOfficial: false,
   });
   const { result, reply, recommendations } = await search({ plugin: "openclaw-travel-themes" });
-  expect(reply?.text).toBeUndefined();
+  expect(reply?.text).toBe(
+    "Travel Themes is a community package. Review it before you install it.",
+  );
   expect(recommendations).toMatchObject([
     { name: "Travel Themes", installed: false, official: false },
   ]);

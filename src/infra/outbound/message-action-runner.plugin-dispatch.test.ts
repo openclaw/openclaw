@@ -28,6 +28,16 @@ import { workspaceConfig } from "./message-action-runner.test-support.js";
 import type { MessageSendResult } from "./message.js";
 import { resetDirectoryCache } from "./target-resolver.js";
 
+const clawhub = vi.hoisted(() => ({ detail: vi.fn(), local: vi.fn() }));
+vi.mock("../clawhub-plugin-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../clawhub-plugin-catalog.js")>()),
+  fetchClawHubPluginDetail: clawhub.detail,
+}));
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
+  listManagedPlugins: clawhub.local,
+}));
+
 type ActionInput = Parameters<typeof runMessageAction>[0];
 type ActionResult = Awaited<ReturnType<typeof runMessageAction>>;
 type PluginOptions = Parameters<typeof createGatewayActionPlugin>[0];
@@ -114,6 +124,51 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("offers a ClawHub install on a channel as a Control UI link instead of a card", async () => {
+    clawhub.detail.mockResolvedValue({
+      packageName: "@tiny-fish/openclaw-plugin",
+      displayName: "TinyFish",
+      family: "code-plugin",
+      isOfficial: true,
+      categories: [],
+    });
+    clawhub.local.mockResolvedValue({ plugins: [], diagnostics: [], mutationAllowed: true });
+    const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
+      jsonResult({ ok: true, message: params.message, clawhub: params.clawhub ?? null }),
+    );
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({
+        id: "linkchat",
+        config: createAlwaysConfiguredPluginConfig({}),
+      }),
+      actions: {
+        describeMessageTool: () => ({ actions: ["send"] }),
+        supportsAction: ({ action }) => action === "send",
+        handleAction,
+      },
+    };
+    setTestPlugin(plugin, "linkchat");
+    const result = await runMessageAction({
+      cfg: { gateway: { publicOrigin: "https://claw.example", controlUi: { basePath: "/ui" } } },
+      action: "send",
+      dryRun: false,
+      toolContext: { currentChannelProvider: "linkchat", currentChannelId: "channel:123" },
+      params: {
+        channel: "linkchat",
+        target: "channel:123",
+        message: "Here it is.",
+        clawhub: { plugin: "@tiny-fish/openclaw-plugin" },
+      },
+    });
+    expect(result.payload).toEqual(
+      expect.objectContaining({
+        clawhub: null,
+        message:
+          "Here it is.\n\nInstall from the Control UI:\nTinyFish: https://claw.example/ui/plugins/tiny-fish/openclaw-plugin",
+      }),
+    );
+  });
+
   it.each(["namespacechat", "NamespaceAlias", "ns"])(
     "rejects inferred namespace %s before directory I/O or normalization",
     async (to) => {

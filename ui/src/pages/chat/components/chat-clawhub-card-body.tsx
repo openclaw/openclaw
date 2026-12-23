@@ -330,7 +330,7 @@ export function ChatClawHubCardBody(
               description: detail.skill.summary ?? undefined,
               official: detail.skill.isOfficial === true,
               installed,
-              canInstall: detail.skill.isOfficial === true && !installed,
+              canInstall: !installed,
               restricted: false,
               disabled: false,
             };

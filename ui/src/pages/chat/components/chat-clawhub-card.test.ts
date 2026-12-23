@@ -1055,18 +1055,19 @@ describe("ClawHub chat recommendations", () => {
   });
 
   it.each([
-    ["https://clawhub.ai", undefined, true],
-    ["https://other.example", undefined, false],
-    ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false],
+    ["https://clawhub.ai", undefined, true, true],
+    ["https://other.example", undefined, false, true],
+    ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false, true],
+    ["https://other.example", undefined, false, false],
   ] as const)(
-    "matches native skill identity (%s, %s) and keeps its agent in the detail link",
-    async (registry, requestedReference, installed) => {
+    "matches native skill identity (%s, %s, installed %s, official %s) and keeps its agent in the detail link",
+    async (registry, requestedReference, installed, isOfficial) => {
       const skill = skillRecommendation;
       const { card, context } = mount(
         async (method) =>
           method === "skills.detail"
             ? {
-                skill: { displayName: "Calendar", isOfficial: true },
+                skill: { displayName: "Calendar", isOfficial },
                 owner: { handle: "openclaw" },
               }
             : {
