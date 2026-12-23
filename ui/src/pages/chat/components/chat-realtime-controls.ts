@@ -5,7 +5,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
 
-const persistedMessageIds = createTranscriptMemo<Set<string | null>>();
+const persistedMessageIndexes = createTranscriptMemo<Map<string | null, number>>();
 
 export function projectRealtimeTalkConversation(
   props: Pick<
@@ -16,24 +16,30 @@ export function projectRealtimeTalkConversation(
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const entries = createParkedProjection(
     () => {
-      // Live captions that follow a saved turn move below its message, so the saved
-      // turn does not land under captions that were spoken after it.
-      let saved: { from: string | null | undefined; to: string } | undefined;
+      const indexes = () =>
+        persistedMessageIndexes(
+          props.messages,
+          [],
+          () =>
+            new Map(props.messages.map(persistedMessageEntryId).map((id, index) => [id, index])),
+        );
+      // A live caption sits after the later of its own anchor and any earlier caption's
+      // saved message, so a saved turn never lands under captions spoken after it.
+      let saved: { id: string; index: number } | undefined;
       return (props.readRealtimeTalkConversation?.() ?? []).flatMap((entry) => {
-        if (
-          entry.transcriptId &&
-          persistedMessageIds(
-            props.messages,
-            [],
-            () => new Set(props.messages.map(persistedMessageEntryId)),
-          ).has(entry.transcriptId)
-        ) {
-          saved = { from: entry.afterMessageId, to: entry.transcriptId };
+        const index = entry.transcriptId ? indexes().get(entry.transcriptId) : undefined;
+        if (index !== undefined) {
+          if (!saved || index > saved.index) {
+            saved = { id: entry.transcriptId!, index };
+          }
           return [];
         }
-        return saved && entry.afterMessageId !== undefined && saved.from === entry.afterMessageId
-          ? [{ ...entry, afterMessageId: saved.to }]
-          : [entry];
+        if (!saved || entry.afterMessageId === undefined) {
+          return [entry];
+        }
+        const anchor =
+          entry.afterMessageId === null ? -1 : (indexes().get(entry.afterMessageId) ?? -1);
+        return saved.index > anchor ? [{ ...entry, afterMessageId: saved.id }] : [entry];
       });
     },
     () => presentation().read(),
