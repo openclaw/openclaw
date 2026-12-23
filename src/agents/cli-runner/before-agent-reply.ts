@@ -38,12 +38,17 @@ export async function runCliBeforeAgentReply(
             ...buildAgentHookContextChannelFields(params),
             ...buildAgentHookContextIdentityFields(params),
           },
-          onDispatch: () =>
+          onDispatch: async () => {
+            if (params.onCommandStart) {
+              await params.onCommandStart();
+              assertCurrent?.();
+            }
             params.onExecutionPhase?.({
               phase: "before_agent_reply",
               provider: params.provider,
               model: params.model ?? "",
-            }),
+            });
+          },
           onDeclined: () =>
             params.onExecutionPhase?.({
               phase: "runtime_plugins",

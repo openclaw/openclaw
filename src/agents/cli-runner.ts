@@ -173,8 +173,6 @@ async function runCliAgentInternal(
         : undefined;
     const hookResult = await runCliBeforeAgentReply(params, assertCurrent);
     if (hookResult) {
-      await params.onCommandStart?.();
-      assertCurrent();
       return hookResult;
     }
     modelExecution = bindOperatorModelExecution(

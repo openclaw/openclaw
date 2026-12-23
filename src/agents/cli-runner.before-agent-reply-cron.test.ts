@@ -603,7 +603,11 @@ describe("runCliAgent before_agent_reply seam", () => {
       reply: { text: "dreaming claimed via cli runner" },
     });
     const onExecutionPhase = vi.fn();
-    const onCommandStart = vi.fn(async () => {});
+    const admitted = vi.fn();
+    const onCommandStart = vi.fn(async () => {
+      await Promise.resolve();
+      admitted();
+    });
 
     try {
       const result = await runCliAgent({
@@ -616,6 +620,8 @@ describe("runCliAgent before_agent_reply seam", () => {
 
       expect(replyMock).toHaveBeenCalledTimes(1);
       expect(onCommandStart).toHaveBeenCalledOnce();
+      expect(admitted).toHaveBeenCalledBefore(replyMock);
+      expect(result.meta.providerStarted).toBe(false);
       expect(onExecutionPhase).toHaveBeenCalledOnce();
       expect(onExecutionPhase).toHaveBeenCalledWith({
         phase: "before_agent_reply",
