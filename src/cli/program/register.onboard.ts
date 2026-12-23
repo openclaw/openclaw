@@ -119,10 +119,6 @@ export function registerOnboardGatewayOptions(command: Command): Command {
   return command
     .option("--gateway-port <port>", "Gateway port")
     .option("--gateway-bind <mode>", "Gateway bind: loopback|tailnet|lan|auto|custom")
-    .option(
-      "--gateway-bind-display <mode>",
-      "Override only the QuickStart bind display, not saved settings",
-    )
     .option("--gateway-auth <mode>", "Gateway auth: token|password")
     .option("--gateway-token <token>", "Gateway token (token auth)")
     .option(
@@ -292,7 +288,10 @@ export function registerOnboardCommand(program: Command): void {
   registerOnboardFlowOptions(command);
 
   registerOnboardAuthOptions(command);
-  registerOnboardGatewayOptions(command);
+  registerOnboardGatewayOptions(command).option(
+    "--gateway-bind-display <mode>",
+    "Override only the QuickStart bind display, not saved settings",
+  );
   registerOnboardRemoteOptions(command);
   registerOnboardRuntimeOptions(command, "onboard");
   command.option("--json", "Output JSON summary", false);

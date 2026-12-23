@@ -15,7 +15,7 @@ import {
   runOnboardCommand,
 } from "./register.onboard.js";
 
-const SYSTEM_AGENT_OPTION_NAMES = new Set(["message", "yes", "json", "gatewayBindDisplay"]);
+const SYSTEM_AGENT_OPTION_NAMES = new Set(["message", "yes", "json"]);
 const BASELINE_OPTION_NAMES = new Set(["baseline", "workspace", "skipBootstrap", "json"]);
 
 async function runSystemAgentEntry(

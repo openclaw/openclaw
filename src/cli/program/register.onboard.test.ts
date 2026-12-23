@@ -162,8 +162,16 @@ it("inherits the parent agent instead of a leaf default", async () => {
 });
 
 it("resolves explicitly disabled daemon installation", async () => {
-  await runCli("--no-install-daemon");
-  expectCall(wizard, expect.objectContaining({ installDaemon: false }), runtime);
+  await runCli("--no-install-daemon --gateway-bind-display lan");
+  expectCall(
+    wizard,
+    expect.objectContaining({
+      installDaemon: false,
+      gatewayBind: undefined,
+      gatewayBindDisplay: "lan",
+    }),
+    runtime,
+  );
   expect(wizard.mock.calls[0]?.[0]).not.toHaveProperty("tailscaleResetOnExit");
 });
 
@@ -395,10 +403,17 @@ describe("setup routing", () => {
     "crestodian --message status",
     "setup --message status",
     "setup --message status --gateway-bind-display lan",
-  ])("routes one-shot request: %s", async (args) => {
-    const program = new Command().name("openclaw");
+  ])("keeps setup request and flag boundaries: %s", async (args) => {
+    const program = new Command().name("openclaw").exitOverride();
     registerCoreCliCommands(program, createProgramContext(), ["node", "openclaw", "--help"]);
     expect(program.helpInformation()).not.toContain("crestodian");
+    if (args.includes("--gateway-bind-display")) {
+      await expect(program.parseAsync(args.split(" "), { from: "user" })).rejects.toMatchObject({
+        code: "commander.unknownOption",
+      });
+      expectNoCalls(wizard, systemAgent);
+      return;
+    }
     await program.parseAsync(args.split(" "), { from: "user" });
     expect(systemAgent).toHaveBeenCalledWith(
       { message: "status", yes: false, json: false },
@@ -417,15 +432,13 @@ describe("setup routing", () => {
 
   it("dispatches scripted onboarding controls", async () => {
     await runSetup(
-      "--non-interactive --accept-risk --team --gateway-port 18789 --gateway-bind-display lan --install-daemon --skip-daemon --json --custom-text-input",
+      "--non-interactive --accept-risk --team --gateway-port 18789 --install-daemon --skip-daemon --json --custom-text-input",
     );
     expectWizard({
       nonInteractive: true,
       acceptRisk: true,
       team: true,
       gatewayPort: 18789,
-      gatewayBind: undefined,
-      gatewayBindDisplay: "lan",
       installDaemon: false,
       json: true,
       customImageInput: false,
