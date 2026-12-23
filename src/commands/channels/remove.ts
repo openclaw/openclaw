@@ -8,6 +8,7 @@ import {
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { callGateway } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -137,6 +138,14 @@ export async function channelsRemoveCommand(
       }
       if (useWizard || !deleteConfig) {
         const confirm = prompter ?? createClackPrompter();
+        if (!useWizard && !isTerminalInteractive()) {
+          const agentFlag = opts.agent ? ` --agent ${opts.agent}` : "";
+          runtime.error(
+            `Disabling ${channelLabel(resolvedChannel)} account "${accountId}" needs a TTY to confirm. Re-run ${formatCliCommand(`openclaw channels remove${agentFlag} --channel ${resolvedChannel} --account ${accountId}`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config non-interactively.`,
+          );
+          runtime.exit(1);
+          return;
+        }
         const ok = await confirm.confirm({
           message: `Disable ${channelLabel(resolvedChannel)} account "${accountId}"? (keeps config)`,
           initialValue: true,
