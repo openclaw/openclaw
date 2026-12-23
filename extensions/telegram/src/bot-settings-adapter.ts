@@ -1,0 +1,55 @@
+import type {
+  ChannelBotSettingChange,
+  ChannelBotSettingsAdapter,
+} from "openclaw/plugin-sdk/channel-contract";
+import { resolveTelegramAccount } from "./accounts.js";
+
+async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChange) {
+  if (setting !== "read_all_group_messages") {
+    throw new Error(
+      `Telegram has no bot setting named "${setting}". Available: read_all_group_messages.`,
+    );
+  }
+  const account = resolveTelegramAccount({ cfg, accountId });
+  if (!account.enabled || !account.token) {
+    throw new Error(`Telegram account "${account.accountId}" is not enabled with a bot token.`);
+  }
+  const connection = {
+    accountId: account.accountId,
+    proxyUrl: account.config.proxy,
+    network: account.config.network,
+    apiRoot: account.config.apiRoot,
+    includeWebhookInfo: false,
+  };
+  const { probeTelegram } = await import("./probe.js");
+  const probe = await probeTelegram(account.token, 10_000, connection);
+  if (!probe.ok || !probe.bot?.username) {
+    throw new Error(`Could not check the Telegram bot: ${probe.error ?? "no bot details"}.`);
+  }
+  return {
+    accountId: account.accountId,
+    token: account.token,
+    connection,
+    botName: `@${probe.bot.username}`,
+  };
+}
+
+export const telegramBotSettings: ChannelBotSettingsAdapter = {
+  describe: async (change) => {
+    const { accountId, botName } = await resolveChange(change);
+    return {
+      accountId,
+      description: change.enabled
+        ? `Let ${botName} (Telegram account ${accountId}) read every message in all its groups, by turning Telegram privacy mode off.`
+        : `Stop ${botName} (Telegram account ${accountId}) reading every message in its groups, by turning Telegram privacy mode on. Groups where it is an admin still send it every message.`,
+    };
+  },
+  apply: async (change) => {
+    const { token, connection, botName } = await resolveChange(change);
+    const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
+    await setTelegramReadsAllGroupMessages({ token, readAll: change.enabled, connection });
+    return {
+      summary: `Telegram privacy mode is now ${change.enabled ? "off" : "on"} for ${botName}. If group messages do not follow the change, remove and re-add the bot.`,
+    };
+  },
+};

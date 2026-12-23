@@ -331,6 +331,23 @@ export async function executeSystemAgentOperation(
     }
     case "setup":
       return await executeSetup(operation, runtime, opts);
+    case "channel-bot-setting":
+      return await apply("channel.botSetting", async (ctx) => {
+        const { getRuntimeConfig } = await import("../config/config.js");
+        const { resolveChannelBotSetting } = await import("./channel-bot-setting.js");
+        const setting = resolveChannelBotSetting(operation, getRuntimeConfig());
+        const { summary } = await ctx.commit(() => setting.apply());
+        ctx.runtime.log(summary);
+        return {
+          summary,
+          details: {
+            channel: operation.channel,
+            accountId: operation.accountId,
+            setting: operation.setting,
+            enabled: operation.enabled,
+          },
+        };
+      });
     case "config-unset":
       return await apply("config.unset", async (ctx) => {
         const { runConfigUnset } = await import("../cli/config-cli.js");

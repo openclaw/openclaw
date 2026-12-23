@@ -451,6 +451,20 @@ export type ChannelDoctorAdapter = {
   ) => boolean;
 };
 
+export type ChannelBotSettingChange = {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  setting: string;
+  enabled: boolean;
+};
+
+export type ChannelBotSettingsAdapter = {
+  describe: (
+    params: ChannelBotSettingChange,
+  ) => Promise<{ accountId: string; description: string }>;
+  apply: (params: ChannelBotSettingChange) => Promise<{ summary: string }>;
+};
+
 export type ChannelLifecycleAdapter = {
   onAccountConfigChanged?: (params: {
     prevCfg: OpenClawConfig;

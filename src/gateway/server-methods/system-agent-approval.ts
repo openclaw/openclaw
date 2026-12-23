@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { escapeApprovalReviewText } from "../../infra/exec-approval-text-sanitize.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import {
@@ -17,6 +19,7 @@ import {
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
+import { resolveChannelBotSetting } from "../../system-agent/channel-bot-setting.js";
 import { describeSystemAgentConfigApproval } from "../../system-agent/config-redaction.js";
 import {
   DelegatedChangeApprovalRequiredError,
@@ -330,10 +333,29 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         params.session.engine.noteAssistantMessage(guidance);
         return { kind: "completed", reply: { ...reply, text: guidance } };
       }
+      let botSettingDescription: string | undefined;
+      if (proposal.operation.kind === "channel-bot-setting") {
+        try {
+          const setting = resolveChannelBotSetting(proposal.operation, getRuntimeConfig());
+          botSettingDescription = (await setting.describe()).description;
+        } catch (error) {
+          const reply = await applyDecision("deny");
+          if (!reply) {
+            throw new Error("OpenClaw change is no longer pending. Retry the request.", {
+              cause: error,
+            });
+          }
+          const text = `No change was made. ${formatErrorMessage(error)}`;
+          params.session.engine.noteAssistantMessage(text);
+          return { kind: "completed", reply: { ...reply, text } };
+        }
+      }
       const operationDescription =
         configReview === undefined
           ? escapeApprovalReviewText(
-              proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation),
+              botSettingDescription ??
+                proposal.description ??
+                describeSystemAgentPersistentOperation(proposal.operation),
             )
           : configReview.description;
       const description = approvalReason
