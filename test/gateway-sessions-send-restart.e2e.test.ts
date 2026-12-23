@@ -23,6 +23,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
   { timeout: 600_000 },
   async (variant) => {
     const global = variant === "steer-global";
+    const recipientAgentId = global ? "reviewer" : "main";
     const mode = global ? "steer" : variant;
     const chat = (name: string) =>
       global && name === "busy" ? "agent:reviewer:home" : `agent:main:${name}`;
@@ -111,7 +112,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     delete config.agents!.defaults!.workspace;
     if (global) {
       config.session = { scope: "global", mainKey: "home" };
-      config.agents!.list = [{ id: "main", default: true }, { id: "reviewer" }];
+      config.agents!.entries = { main: { default: true }, reviewer: {} };
     }
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
     config.tools = {
@@ -129,7 +130,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     });
     const inputs = () => {
       const database = openNodeSqliteDatabase(
-        path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        path.join(instance.stateDir, "agents", recipientAgentId, "agent", "openclaw-agent.sqlite"),
       );
       try {
         return database
@@ -191,7 +192,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       for (const name of ["idle", "busy", "sender"]) {
         await client.request("sessions.create", {
           key: chat(name),
-          agentId: global && name === "busy" ? "reviewer" : "main",
+          agentId: name === "busy" ? recipientAgentId : "main",
         });
       }
       if (global) {
