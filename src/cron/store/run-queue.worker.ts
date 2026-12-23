@@ -487,7 +487,7 @@ function drainCronQueueInDatabase(
     const withoutRunSlot = checksCondition && startsWithoutRunSlot(job, receipt.receiptId);
     if (
       (input.schedulingPaused && context.mode === "scheduled") ||
-      (context.mode === "on-exit" && job.idleOnly && waitingAgents.has(agentId)) ||
+      (job.schedule.kind === "on-exit" && job.idleOnly && waitingAgents.has(agentId)) ||
       (checksCondition && checkingCount >= MAX_CONCURRENT_CONDITION_CHECKS) ||
       (!withoutRunSlot && !hasRunSlot())
     ) {

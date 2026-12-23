@@ -537,37 +537,45 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
   });
 });
 
-it("keeps idle exits from taking the slot needed by their own agent", async () => {
-  await withOpenClawTestState({ label: "cron-idle-slot" }, async (fixture) => {
-    const storeKey = fixture.statePath("cron", "jobs.json");
-    const parked = queueJob("parked", now);
-    const exits = ["main", "other"].map((agentId) =>
-      queueJob(agentId, now, {
-        agentId,
-        idleOnly: true,
-        schedule: { kind: "on-exit", command: "true" },
-      }),
-    );
-    const queue = await queueStore(storeKey, [parked, ...exits], now);
-    const request = scheduled(storeKey, parked, now);
-    await queue.request([request]);
-    await queue.drain();
-    await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
-      type: "cron.reconcileRunSlot",
-      input: { storeKey, jobId: parked.id, receiptId: request.receiptId, parkForReplacement: true },
+it.each(["on-exit", "force"] as const)(
+  "defers idle exits for a waiting agent (%s)",
+  async (mode) => {
+    await withOpenClawTestState({ label: "cron-idle-slot" }, async (fixture) => {
+      const storeKey = fixture.statePath("cron", "jobs.json");
+      const parked = queueJob("parked", now);
+      const exits = ["main", "other"].map((agentId) =>
+        queueJob(agentId, now, {
+          agentId,
+          idleOnly: true,
+          schedule: { kind: "on-exit", command: "true" },
+        }),
+      );
+      const queue = await queueStore(storeKey, [parked, ...exits], now);
+      const request = scheduled(storeKey, parked, now);
+      await queue.request([request]);
+      await queue.drain();
+      await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
+        type: "cron.reconcileRunSlot",
+        input: {
+          storeKey,
+          jobId: parked.id,
+          receiptId: request.receiptId,
+          parkForReplacement: true,
+        },
+      });
+      const requests = exits.map((job) =>
+        requestFor(job, {
+          mode,
+          receiptId: `exit:${job.id}`,
+          onExitSchedule: mode === "on-exit" ? { kind: "on-exit", command: "true" } : undefined,
+        }),
+      );
+      await queue.request(requests);
+      const result = await queue.drain([...requests, { ...request, waitingForReplacement: true }]);
+      expect(result.launches.map(({ job }) => job.id)).toEqual(["other"]);
     });
-    const requests = exits.map((job) =>
-      requestFor(job, {
-        mode: "on-exit",
-        receiptId: `exit:${job.id}`,
-        onExitSchedule: { kind: "on-exit", command: "true" },
-      }),
-    );
-    await queue.request(requests);
-    const result = await queue.drain([...requests, { ...request, waitingForReplacement: true }]);
-    expect(result.launches.map(({ job }) => job.id)).toEqual(["other"]);
-  });
-});
+  },
+);
 
 it("gives freed run slots to fired conditions and queued runs in due order", async () => {
   await withOpenClawTestState({ label: "cron-run-slot-order" }, async (fixture) => {
