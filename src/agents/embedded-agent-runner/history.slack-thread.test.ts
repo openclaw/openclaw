@@ -80,9 +80,68 @@ describe("Slack threaded DM history", () => {
     });
     expect(getHistoryLimitFromSessionKey(baseSessionKey, linked)).toBe(1);
     const threaded = resolveThreadSessionKeys({ baseSessionKey, threadId: "1900000000.123456" });
-    expect(getHistoryLimitFromSessionKey(threaded.sessionKey, linked)).toBe(
-      channel === "slack" ? 1 : 4,
-    );
+    expect(getHistoryLimitFromSessionKey(threaded.sessionKey, linked)).toBe(1);
+  });
+
+  it.each([
+    "slack",
+    "telegram",
+    "discord",
+    "matrix",
+    "signal",
+    "mattermost",
+    "msteams",
+    "googlechat",
+  ])(
+    "recognizes decimal thread IDs for %s without treating decimal topics as threads",
+    (channel) => {
+      const config: OpenClawConfig = {
+        channels: { [channel]: { dmHistoryLimit: 4, dms: { u123: { historyLimit: 1 } } } },
+      };
+      const base = `agent:main:${channel}:direct:u123`;
+      expect(getHistoryLimitFromSessionKey(`${base}:thread:123.456`, config)).toBe(1);
+      expect(getHistoryLimitFromSessionKey(`${base}:thread:123`, config)).toBe(1);
+      expect(getHistoryLimitFromSessionKey(`${base}:topic:123`, config)).toBe(1);
+      expect(getHistoryLimitFromSessionKey(`${base}:topic:123.456`, config)).toBe(4);
+    },
+  );
+
+  it.each(["alice:thread:100", "alice:topic:100", "alice:thread:text", "ALICE:THREAD:1.2"])(
+    "preserves main's linked identity handling for %s",
+    (canonical) => {
+      const config: OpenClawConfig = {
+        session: { identityLinks: { [canonical]: ["telegram:U123"] } },
+        channels: {
+          telegram: {
+            dmHistoryLimit: 4,
+            dms: { [canonical]: { historyLimit: 1 }, alice: { historyLimit: 2 } },
+          },
+        },
+      };
+      const base = buildAgentPeerSessionKey({
+        agentId: "main",
+        channel: "telegram",
+        peerKind: "direct",
+        peerId: "U123",
+        dmScope: "per-channel-peer",
+        identityLinks: config.session?.identityLinks,
+      });
+      const integerIdentity = canonical.endsWith(":100");
+      expect(getHistoryLimitFromSessionKey(base, config)).toBe(integerIdentity ? 2 : 1);
+      expect(getHistoryLimitFromSessionKey(base, config, { peerId: "U123" })).toBe(1);
+      expect(getHistoryLimitFromSessionKey(`${base}:thread:123.456`, config)).toBe(1);
+    },
+  );
+
+  it("keeps an explicit empty decimal-thread entry as a whole-entry override", () => {
+    const config: OpenClawConfig = {
+      channels: {
+        slack: { dmHistoryLimit: 4, dms: { u123: { historyLimit: 1 }, "u123:thread:1.2": {} } },
+      },
+    };
+    const key = "agent:main:slack:direct:u123:thread:1.2";
+    expect(getHistoryLimitFromSessionKey(key, config)).toBe(4);
+    expect(getHistoryLimitFromSessionKey(key, config, { peerId: "U123" })).toBe(1);
   });
 
   it.each([0, 7])("keeps an exact thread override of %s ahead of its parent", (historyLimit) => {
