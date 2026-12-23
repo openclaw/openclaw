@@ -70,7 +70,7 @@ export function sampledNativeWaitCalls(
 export async function openNativeWaitInputWindow(resources: StartedCodexAttemptResources) {
   const { client, thread } = resources.state;
   if (!thread.rolloutPath || thread.lifecycle?.action !== "resumed") {
-    return;
+    return undefined;
   }
   const { appServer, agentDir } = resources.prompt.context.runtime.connection;
   const home = resolveCodexAppServerVerifiedLocalHomeDir(
@@ -83,7 +83,7 @@ export async function openNativeWaitInputWindow(resources: StartedCodexAttemptRe
     !path.isAbsolute(thread.rolloutPath) ||
     !path.basename(thread.rolloutPath).endsWith(`-${thread.threadId}.jsonl`)
   ) {
-    return;
+    return undefined;
   }
   const root = path.join(home, "sessions");
   const relative = path.relative(root, thread.rolloutPath);
