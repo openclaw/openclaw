@@ -2,7 +2,6 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
-import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../../../src/shared/talk-consult-voice-reply.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -746,35 +745,6 @@ describe("handleChatGatewayEvent", () => {
       expect(restored.currentSessionId).toBe("original-session");
     },
   );
-
-  it("never shows a steered Talk consult's voice reply as a chat bubble", () => {
-    const visible = replyText("Visible");
-    const voiceReply = {
-      ...replyText("Spoken reply"),
-      [TALK_CONSULT_VOICE_REPLY_FIELD]: true,
-    };
-    const running = createState({ chatRunId: "active-run", chatMessages: [visible] });
-    receive(running, "final", { runId: "steered-consult", message: voiceReply });
-    expect(running.chatMessages).toEqual([visible]);
-    expect(running.chatRunId).toBe("active-run");
-
-    const idle = createState({ chatMessages: [visible] });
-    receive(idle, "final", { runId: "steered-consult", message: voiceReply });
-    expect(idle.chatMessages).toEqual([visible]);
-
-    const other = createState({ sessionKey: "main", chatMessagesBySession: new Map() });
-    seedChatSnapshot(other, { sessionKey: "agent:main:other" });
-    receive(other, "final", {
-      runId: "steered-consult",
-      sessionKey: "agent:main:other",
-      message: voiceReply,
-    });
-    expect(
-      readChatMessagesFromCache(other.chatMessagesBySession ?? new Map(), other, {
-        sessionKey: "agent:main:other",
-      }),
-    ).toEqual([]);
-  });
 
   it("appends inactive global finals under the payload agent only", () => {
     const visibleMessage = replyText("work visible");

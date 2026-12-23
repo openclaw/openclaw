@@ -34,6 +34,7 @@ import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-to
 import { controlTalkAgentRun } from "../talk/agent-run-control.js";
 import { createOrResumeClientVoiceSession } from "../talk/client-voice-session.js";
 import { clientVoiceSessionTesting } from "../talk/client-voice-session.test-support.js";
+import type { RealtimeVoiceBridge } from "../talk/provider-types.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import {
   createDirectChatContext,
@@ -46,6 +47,11 @@ import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-su
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
 import { retainTalkClientRunAuthority } from "./talk/client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "./talk/client-tool-authority.js";
+import { createIdleRelayProvider } from "./talk/relay/index.test-support.js";
+import { closeRelaySession, submitTalkRealtimeRelayToolResult } from "./talk/relay/operations.js";
+import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
+import { relaySessions } from "./talk/relay/state.js";
+import { rememberUnifiedTalkSession } from "./talk/session-registry.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 import {
   createGatewaySuiteHarness,
@@ -93,6 +99,7 @@ let client: GatewayClient;
 let storePath: string;
 let sessionId: string;
 let voiceSessionId: string | undefined;
+let relay: Awaited<ReturnType<typeof openRelay>> | undefined;
 let requestExecution: Awaited<ReturnType<typeof observeGatewayRunExecution>>;
 
 const answer = (text: string, provider: string) => ({
@@ -171,6 +178,9 @@ afterEach(async () => {
       scope: storePath,
       identities: [sessionKey, sessionId],
     });
+    if (relay) {
+      await closeRelaySession(relay.session, "completed");
+    }
     if (voiceSessionId) {
       await rpc("talk.client.close", { sessionKey, voiceSessionId });
     }
@@ -178,6 +188,7 @@ afterEach(async () => {
   } finally {
     await requestExecution.restore();
     voiceSessionId = undefined;
+    relay = undefined;
     clientVoiceSessionTesting.reset();
     testState.sessionStorePath = undefined;
     gatewayReplyMock.mockReset();
@@ -489,106 +500,7 @@ it("routes a locked native Codex chat's consult to its pinned harness instead of
   expect(runCliAgent).not.toHaveBeenCalled();
 });
 
-it.each([
-  { injectable: false, foreign: false },
-  { injectable: true, foreign: false },
-  { injectable: true, foreign: true },
-])(
-  "settles CLI steering without an embedded registration (%j)",
-  async ({ injectable, foreign }) => {
-    await prepare({});
-    let nativeWrites = 0;
-    let activeRunId: string | undefined;
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
-    runCliAgent.mockImplementation(async (input) =>
-      runWithCliTurn(input, async (params) => {
-        using policy = captureCliRunToolAuthority(params, {
-          agentId: "main",
-          workspaceDir: params.workspaceDir!,
-          cwd: params.cwd ?? params.workspaceDir!,
-          agentDir: params.agentDir ?? "/agent",
-        });
-        const { fingerprint } = await policy.bindQuestions(
-          { provider: "anthropic", model: params.model! },
-          () => undefined,
-        );
-        const detach = attachCliReplyBackend(
-          { ...params, toolAuthorityFingerprint: fingerprint },
-          () => {},
-          injectable
-            ? {
-                supportsTranscriptCommitWait: true,
-                messageInjectionV2: createSteeredCliMessageInjection({
-                  signal: params.abortSignal ?? new AbortController().signal,
-                  context: { params, backendResolved: { id: "claude-cli" } },
-                  getInjection: () => ({
-                    isAvailable: () => true,
-                    queueMessage: async (_text, admitInput) => {
-                      await admitInput(() => {
-                        nativeWrites++;
-                      });
-                    },
-                  }),
-                }),
-              }
-            : undefined,
-        );
-        activeRunId = params.runId;
-        started.resolve();
-        try {
-          await finish.promise;
-          return answer("CLI_FIRST_ANSWER", "claude-cli");
-        } finally {
-          detach?.();
-        }
-      }),
-    );
-    const runAuthority = await retainTalkClientRunAuthority({ client, context });
-    const runner = await createRunner(() => voiceSessionId, runAuthority);
-    runner.runPrompt.adoptCompletionClaims();
-    const first = runner.runPrompt({ prompt: "First spoken request" });
-    await started.promise;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      if (foreign) {
-        const result = await controlTalkAgentRun({
-          sessionKey,
-          text: "Foreign spoken request",
-          mode: "steer",
-          runTarget: {
-            runId: expectDefined(activeRunId, "active CLI run ID"),
-            signal: new AbortController().signal,
-            isCurrent: () => true,
-          },
-        });
-        expect(result.ok).toBe(false);
-        expect(nativeWrites).toBe(0);
-        return;
-      }
-      const steering = Promise.race([
-        runner.runPrompt.steer!({ prompt: "Second spoken request" }),
-        new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("STEERING_DEADLOCK")), 2000);
-        }),
-      ]);
-      if (injectable) {
-        await expect(steering).resolves.toEqual({ text: "" });
-      } else {
-        await expect(steering).rejects.not.toThrow("STEERING_DEADLOCK");
-      }
-      expect(nativeWrites).toBe(injectable ? 1 : 0);
-    } finally {
-      clearTimeout(timeout);
-      finish.resolve();
-      await first;
-      expect(runner.runPrompt.claimAppend()).toBe(true);
-      runAuthority.release();
-    }
-  },
-);
-
-async function startActiveTurn(finalText: string, origin: "voice" | "typed" = "voice") {
+function mockCliTurn(finalText: string, injectable = true) {
   let nativeWrites = 0;
   let activeRunId: string | undefined;
   const started = createDeferredCore();
@@ -608,21 +520,23 @@ async function startActiveTurn(finalText: string, origin: "voice" | "typed" = "v
       const detach = attachCliReplyBackend(
         { ...params, toolAuthorityFingerprint: fingerprint },
         () => {},
-        {
-          supportsTranscriptCommitWait: true,
-          messageInjectionV2: createSteeredCliMessageInjection({
-            signal: params.abortSignal ?? new AbortController().signal,
-            context: { params, backendResolved: { id: "claude-cli" } },
-            getInjection: () => ({
-              isAvailable: () => true,
-              queueMessage: async (_text, admitInput) => {
-                await admitInput(() => {
-                  nativeWrites++;
-                });
-              },
-            }),
-          }),
-        },
+        injectable
+          ? {
+              supportsTranscriptCommitWait: true,
+              messageInjectionV2: createSteeredCliMessageInjection({
+                signal: params.abortSignal ?? new AbortController().signal,
+                context: { params, backendResolved: { id: "claude-cli" } },
+                getInjection: () => ({
+                  isAvailable: () => true,
+                  queueMessage: async (_text, admitInput) => {
+                    await admitInput(() => {
+                      nativeWrites++;
+                    });
+                  },
+                }),
+              }),
+            }
+          : undefined,
       );
       activeRunId = params.runId;
       started.resolve();
@@ -634,6 +548,69 @@ async function startActiveTurn(finalText: string, origin: "voice" | "typed" = "v
       }
     }),
   );
+  return {
+    started: started.promise,
+    finish: finish.resolve,
+    writes: () => nativeWrites,
+    runId: () => activeRunId,
+  };
+}
+
+it.each([
+  { injectable: false, foreign: false },
+  { injectable: true, foreign: false },
+  { injectable: true, foreign: true },
+])(
+  "settles CLI steering without an embedded registration (%j)",
+  async ({ injectable, foreign }) => {
+    await prepare({});
+    const cli = mockCliTurn("CLI_FIRST_ANSWER", injectable);
+    const runAuthority = await retainTalkClientRunAuthority({ client, context });
+    const runner = await createRunner(() => voiceSessionId, runAuthority);
+    runner.runPrompt.adoptCompletionClaims();
+    const first = runner.runPrompt({ prompt: "First spoken request" });
+    await cli.started;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (foreign) {
+        const result = await controlTalkAgentRun({
+          sessionKey,
+          text: "Foreign spoken request",
+          mode: "steer",
+          runTarget: {
+            runId: expectDefined(cli.runId(), "active CLI run ID"),
+            signal: new AbortController().signal,
+            isCurrent: () => true,
+          },
+        });
+        expect(result.ok).toBe(false);
+        expect(cli.writes()).toBe(0);
+        return;
+      }
+      const steering = Promise.race([
+        runner.runPrompt.steer!({ prompt: "Second spoken request" }),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("STEERING_DEADLOCK")), 2000);
+        }),
+      ]);
+      if (injectable) {
+        await expect(steering).resolves.toEqual({ text: "" });
+      } else {
+        await expect(steering).rejects.not.toThrow("STEERING_DEADLOCK");
+      }
+      expect(cli.writes()).toBe(injectable ? 1 : 0);
+    } finally {
+      clearTimeout(timeout);
+      cli.finish();
+      await first;
+      expect(runner.runPrompt.claimAppend()).toBe(true);
+      runAuthority.release();
+    }
+  },
+);
+
+async function startActiveTurn(finalText: string, origin: "voice" | "typed" = "voice") {
+  const cli = mockCliTurn(finalText);
   const runAuthority = await retainTalkClientRunAuthority({ client, context });
   const requester = client;
   client = {
@@ -642,13 +619,13 @@ async function startActiveTurn(finalText: string, origin: "voice" | "typed" = "v
   };
   const consultRunId =
     origin === "voice" ? await toolCall("Start the long voice task") : await typedTurn();
-  await started.promise;
+  await cli.started;
   return {
     consultRunId,
-    runId: expectDefined(activeRunId, "active CLI run ID"),
-    writes: () => nativeWrites,
+    runId: expectDefined(cli.runId(), "active CLI run ID"),
+    writes: cli.writes,
     finish: async () => {
-      finish.resolve();
+      cli.finish();
       try {
         await vi.waitFor(() =>
           expect(
@@ -680,20 +657,78 @@ async function typedTurn() {
   return runId;
 }
 
-async function toolCall(question: string) {
+async function openRelay() {
+  const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+  const sendUserMessage = vi.fn<(text: string) => void>();
+  const provider = createIdleRelayProvider();
+  const createBridge = provider.createBridge;
+  provider.createBridge = (request) =>
+    Object.assign(createBridge(request), { submitToolResult, sendUserMessage });
+  const sessionTarget = await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey);
+  const { relaySessionId } = createTalkRealtimeRelaySession({
+    context,
+    connId: connectionId,
+    provider,
+    providerConfig: {},
+    controlSource: "transcript",
+    sessionTarget,
+    instructions: "Test relay",
+    tools: [],
+  });
+  rememberUnifiedTalkSession(relaySessionId, {
+    kind: "realtime-relay",
+    connId: connectionId,
+    relaySessionId,
+    sessionTarget,
+  });
+  const calls = new Map<string, string>();
+  const submitClientResult = (event: string, payload: unknown) => {
+    const chat = event === "chat" ? asOptionalRecord(payload) : undefined;
+    const callId = calls.get(String(chat?.runId));
+    if (callId && chat?.state === "final") {
+      void submitTalkRealtimeRelayToolResult({
+        relaySessionId,
+        connId: connectionId,
+        callId,
+        result: { result: chatText(chat) ?? "OpenClaw finished with no text." },
+      });
+    }
+  };
+  vi.mocked(context.broadcast).mockImplementation(submitClientResult);
+  vi.mocked(context.broadcastToConnIds).mockImplementation(submitClientResult);
+  return {
+    session: expectDefined(relaySessions.get(relaySessionId), "relay session"),
+    submitToolResult,
+    sendUserMessage,
+    calls,
+  };
+}
+
+async function toolCall(question: string, forced = false) {
+  const callId = randomUUID();
+  if (forced) {
+    const { forcedConsults } = expectDefined(relay, "relay").session.harness;
+    forcedConsults.markStarted(
+      expectDefined(forcedConsults.prepare(question, { id: callId }), "forced consult"),
+    );
+  }
+  const relaySessionId = relay?.session.id;
   const result = await rpc("talk.client.toolCall", {
     sessionKey,
-    voiceSessionId: expectDefined(voiceSessionId, "voice session"),
-    callId: randomUUID(),
+    ...(relaySessionId ? { relaySessionId } : {}),
+    voiceSessionId: expectDefined(relaySessionId ?? voiceSessionId, "voice session"),
+    callId,
     name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
     args: { question },
   });
-  return expectDefined(result.runId as string | undefined, "consult run ID");
+  const runId = expectDefined(result.runId as string | undefined, "consult run ID");
+  relay?.calls.set(runId, callId);
+  return runId;
 }
 
-async function steerVoiceConsult(question: string, writes: () => number) {
+async function steerVoiceConsult(question: string, writes: () => number, forced = false) {
   const before = writes();
-  const runId = await toolCall(question);
+  const runId = await toolCall(question, forced);
   await vi.waitFor(() => expect(writes()).toBe(before + 1));
   await vi.waitFor(() => {
     const source = getRpcSourceForGateway(runId, context.resolveGatewayContext);
@@ -702,36 +737,32 @@ async function steerVoiceConsult(question: string, writes: () => number) {
   return runId;
 }
 
-function chatFinals(runId: string) {
-  return [
-    ...vi.mocked(context.broadcast).mock.calls.map(([event, payload]) => ({
-      event,
-      payload: asOptionalRecord(payload),
-      connIds: undefined as string[] | undefined,
-    })),
-    ...vi.mocked(context.broadcastToConnIds).mock.calls.map(([event, payload, connIds]) => ({
-      event,
-      payload: asOptionalRecord(payload),
-      connIds: [...connIds],
-    })),
-  ]
-    .filter(
-      ({ event, payload }) =>
-        event === "chat" && payload?.runId === runId && payload.state === "final",
-    )
-    .map(({ payload, connIds }) => {
-      const message = asOptionalRecord(payload?.message);
-      const text =
-        message?.text ??
-        (Array.isArray(message?.content)
-          ? message.content
-              .map((block) => asOptionalRecord(block)?.text)
-              .filter((part) => typeof part === "string")
-              .join("")
-          : null);
-      return connIds ? { text, connIds } : { text };
-    });
+function chatText(payload: Record<string, unknown>): string | undefined {
+  const message = asOptionalRecord(payload.message);
+  const content = Array.isArray(message?.content) ? message.content : [];
+  const parts = message ? [message, ...content].map((part) => asOptionalRecord(part)?.text) : [];
+  return parts.find((part) => typeof part === "string");
 }
+
+function chatEvents(runId: string) {
+  return [
+    ...vi.mocked(context.broadcast).mock.calls,
+    ...vi.mocked(context.broadcastToConnIds).mock.calls,
+  ].flatMap(([event, value]) => {
+    const payload = event === "chat" ? asOptionalRecord(value) : undefined;
+    return payload?.runId === runId ? [{ state: payload.state, text: chatText(payload) }] : [];
+  });
+}
+
+function providerResults(runId: string) {
+  const { calls, submitToolResult } = expectDefined(relay, "relay");
+  return submitToolResult.mock.calls
+    .filter(([callId, , options]) => callId === calls.get(runId) && !options?.willContinue)
+    .map(([, result]) => result);
+}
+
+const EMPTY_FINAL = { state: "final", text: undefined };
+const CLIENT_PLACEHOLDER = { result: "OpenClaw finished with no text." };
 
 function emitActive(runId: string, stream: string, data: Record<string, unknown>) {
   emitAgentEvent({ runId, stream, data });
@@ -741,22 +772,55 @@ function emitText(runId: string, itemId: string, text: string) {
   emitActive(runId, "assistant", { itemId, text, delta: text });
 }
 
-function voiceTexts(runId: string) {
-  const finals = chatFinals(runId).filter(({ text }) => text !== null);
-  const spoken = finals.filter((final) => final.connIds?.includes(connectionId));
-  return (spoken.length > 0 ? spoken : finals).map(({ text }) => text);
-}
+it.each([{ forced: false }, { forced: true }])(
+  "speaks a steered reply through the relay and ends its chat run without a message (%j)",
+  async ({ forced }) => {
+    await prepare({});
+    relay = await openRelay();
+    const active = await startActiveTurn("CLI_FINAL_REPORT");
+    try {
+      const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes, forced);
+      emitText(active.runId, "m2", "STEERED_INTERIM_REPLY");
+      expect(chatEvents(steered)).toEqual([]);
+      emitActive(active.runId, "tool", { phase: "start", name: "read" });
+      await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+      expect(providerResults(steered)).toEqual(forced ? [] : [{ result: "STEERED_INTERIM_REPLY" }]);
+      expect(relay.sendUserMessage.mock.calls).toEqual(
+        forced ? [[expect.stringContaining("STEERED_INTERIM_REPLY")]] : [],
+      );
+    } finally {
+      await active.finish();
+    }
+  },
+);
 
-it("speaks steered assistant text that the voice consult's final leaves out", async () => {
+it("ends a steered consult without a relay session at once", async () => {
   await prepare({});
   const active = await startActiveTurn("CLI_FINAL_REPORT");
   try {
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
-    expect(chatFinals(steered)).toEqual([]);
-    emitText(active.runId, "m2", "STEERED_INTERIM_REPLY");
-    expect(chatFinals(steered)).toEqual([]);
-    emitActive(active.runId, "tool", { phase: "start", name: "read" });
-    await vi.waitFor(() => expect(voiceTexts(steered)).toEqual(["STEERED_INTERIM_REPLY"]));
+    await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+  } finally {
+    await active.finish();
+  }
+});
+
+it.each([
+  { data: { phase: "error", error: "provider failed", executionSettled: true }, key: "error" },
+  { data: { phase: "end", aborted: true }, key: "status" },
+])("never speaks unfinished text of a stopped run ($key)", async ({ data, key }) => {
+  await prepare({});
+  relay = await openRelay();
+  const active = await startActiveTurn("CLI_FINAL_REPORT");
+  try {
+    const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
+    emitText(active.runId, "m2", "UNFINISHED_TEXT");
+    emitActive(active.runId, "lifecycle", data);
+    await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+    expect(providerResults(steered)).toEqual([
+      expect.objectContaining({ [key]: expect.any(String) }),
+    ]);
+    expect(JSON.stringify(providerResults(steered))).not.toContain("UNFINISHED_TEXT");
   } finally {
     await active.finish();
   }
@@ -764,6 +828,7 @@ it("speaks steered assistant text that the voice consult's final leaves out", as
 
 it("sends the voice consult's lifecycle final unchanged to every connection", async () => {
   await prepare({});
+  relay = await openRelay();
   context.addChatRun = (runId, entry) => context.chatRunState.registry.add(runId, entry);
   const unsubscribe = subscribeAgentEvents(await createHistoryEventHandler(context));
   const active = await startActiveTurn("CLI_FINAL_REPORT");
@@ -772,13 +837,15 @@ it("sends the voice consult's lifecycle final unchanged to every connection", as
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
     emitText(active.runId, "m2", "STEERED_INTERIM_REPLY");
     emitActive(active.runId, "tool", { phase: "start", name: "read" });
-    await vi.waitFor(() => expect(voiceTexts(steered)).toEqual(["STEERED_INTERIM_REPLY"]));
+    await vi.waitFor(() =>
+      expect(providerResults(steered)).toEqual([{ result: "STEERED_INTERIM_REPLY" }]),
+    );
     emitText(active.runId, "m3", code);
     emitActive(active.runId, "lifecycle", { phase: "end" });
     await vi.waitFor(() =>
-      expect(chatFinals(active.consultRunId).filter(({ text }) => text !== null)).toEqual([
-        { text: `STEERED_INTERIM_REPLY\n\n${code}` },
-      ]),
+      expect(
+        chatEvents(active.consultRunId).filter(({ state }) => state === "final"),
+      ).toContainEqual({ state: "final", text: `STEERED_INTERIM_REPLY\n\n${code}` }),
     );
   } finally {
     await active.finish();
@@ -788,6 +855,7 @@ it("sends the voice consult's lifecycle final unchanged to every connection", as
 
 it("stops a waiting steered voice consult by its exact run id without stopping the active run", async () => {
   await prepare({});
+  relay = await openRelay();
   const active = await startActiveTurn("CLI_FINAL_REPORT");
   try {
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
@@ -802,7 +870,7 @@ it("stops a waiting steered voice consult by its exact run id without stopping t
     await new Promise((resolve) => {
       setTimeout(resolve, 50);
     });
-    expect(voiceTexts(steered)).toEqual([]);
+    expect(JSON.stringify(providerResults(steered))).not.toContain("LATE_REPLY_AFTER_STOP");
     expect(context.dedupe.get(`chat:${steered}`)?.payload).toMatchObject({
       summary: "aborted",
       stopReason: "rpc",
@@ -824,6 +892,7 @@ it("stops a waiting steered voice consult by its exact run id without stopping t
 
 it("settles a waiting steered voice consult when the whole session is stopped", async () => {
   await prepare({});
+  relay = await openRelay();
   const active = await startActiveTurn("CLI_FINAL_REPORT");
   try {
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
@@ -836,7 +905,7 @@ it("settles a waiting steered voice consult when the whole session is stopped", 
     await new Promise((resolve) => {
       setTimeout(resolve, 50);
     });
-    expect(voiceTexts(steered)).toEqual([]);
+    expect(JSON.stringify(providerResults(steered))).not.toContain("LATE_REPLY_AFTER_STOP");
   } finally {
     await active.finish();
   }
@@ -844,6 +913,7 @@ it("settles a waiting steered voice consult when the whole session is stopped", 
 
 it("gives commentary after a tool call to the newest of several steered voice consults", async () => {
   await prepare({});
+  relay = await openRelay();
   const active = await startActiveTurn("CLI_FINAL_REPORT");
   try {
     const older = await steerVoiceConsult("FIRST_STEERED_QUESTION", active.writes);
@@ -856,8 +926,10 @@ it("gives commentary after a tool call to the newest of several steered voice co
       phase: "end",
       progressText: "SHARED_COMMENTARY_REPLY",
     });
-    await vi.waitFor(() => expect(voiceTexts(newer)).toEqual(["SHARED_COMMENTARY_REPLY"]));
-    expect(chatFinals(older)).toEqual([{ text: null }]);
+    await vi.waitFor(() =>
+      expect(providerResults(newer)).toEqual([{ result: "SHARED_COMMENTARY_REPLY" }]),
+    );
+    await vi.waitFor(() => expect(providerResults(older)).toEqual([CLIENT_PLACEHOLDER]));
   } finally {
     await active.finish();
   }
@@ -865,12 +937,13 @@ it("gives commentary after a tool call to the newest of several steered voice co
 
 it("leaves an answer that only ends with the voice consult to its own final", async () => {
   await prepare({});
+  relay = await openRelay();
   const active = await startActiveTurn("LAST_SEGMENT_ANSWER");
   try {
     const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
     emitText(active.runId, "m2", "LAST_SEGMENT_ANSWER");
     emitActive(active.runId, "lifecycle", { phase: "end" });
-    await vi.waitFor(() => expect(chatFinals(steered)).toEqual([{ text: null }]));
+    await vi.waitFor(() => expect(providerResults(steered)).toEqual([CLIENT_PLACEHOLDER]));
     await vi.waitFor(() =>
       expect(getRpcSourceForGateway(steered, context.resolveGatewayContext)).toBeUndefined(),
     );
@@ -881,6 +954,7 @@ it("leaves an answer that only ends with the voice consult to its own final", as
 
 it("leaves a voice consult beside a typed turn to the follow-up queue", async () => {
   await prepare({});
+  relay = await openRelay();
   const active = await startActiveTurn("TYPED_FINAL", "typed");
   try {
     const steered = await toolCall("STEERED_QUESTION");
@@ -890,7 +964,7 @@ it("leaves a voice consult beside a typed turn to the follow-up queue", async ()
       setTimeout(resolve, 200);
     });
     expect(active.writes()).toBe(0);
-    expect(chatFinals(steered)).toEqual([]);
+    expect(chatEvents(steered)).toEqual([]);
   } finally {
     await active.finish();
   }
