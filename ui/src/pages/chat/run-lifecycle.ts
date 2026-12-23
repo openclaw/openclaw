@@ -42,7 +42,6 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
-import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -369,8 +368,7 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
       ? chatAbortTargetSession(state, captured)?.activeRunIds
       : undefined;
   if (rowRuns && rowRuns.length > 1) {
-    const load = chatHistoryRequests(state).historyLoad;
-    await (load.phase === "in-flight" ? load.promise : state.refreshCurrentChat?.());
+    await state.refreshCurrentChat?.();
     const runId = state.chatRunId;
     if (
       !state.connected ||
