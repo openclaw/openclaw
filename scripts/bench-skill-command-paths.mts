@@ -227,13 +227,21 @@ type Phase = {
   syncSamples: [string, string][];
   asyncSamples: [string, string][];
 };
+type LookupAgg = {
+  count: number;
+  byCaller: Record<string, number>;
+  samples: [string, string][];
+};
+type IpcMessage = { type: string; sync?: LookupAgg; async?: LookupAgg; drifts?: number[] };
+type CommandEntry = { source?: string; name: string };
+type RunResult = Awaited<ReturnType<typeof runOnce>>;
 const p95 = (xs: number[]): number =>
   xs.length
     ? ([...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.ceil(0.95 * xs.length) - 1)] ?? 0)
     : 0;
 
-async function runOnce(rev: "base" | "head", port: number, workDir: string) {
-  const repo = rev === "head" ? HEAD : BASE;
+async function runOnce(rev: "base" | "head", port: number, workDir: string, repos: Record<"base" | "head", string>) {
+  const repo = repos[rev];
   const fx = makeFixture();
   liveFixtures.add(fx.home);
   const loadBefore = os.loadavg();
@@ -261,6 +269,8 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
     { cwd: repo, env, encoding: "utf8", timeout: 300_000 },
   );
   if (seed.status !== 0) {
+    fs.rmSync(fx.home, { recursive: true, force: true });
+    liveFixtures.delete(fx.home);
     throw new Error(`seed failed: ${(seed.stdout + seed.stderr).slice(-1000)}`);
   }
   const host = spawn(
@@ -274,12 +284,12 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
   host.stdout?.on("data", (d) => (hostLog += d));
   host.stderr?.on("data", (d) => (hostLog += d));
   const ipcWait = (type: string, timeoutMs = 420_000) =>
-    new Promise<any>((resolve, reject) => {
+    new Promise<IpcMessage>((resolve, reject) => {
       const to = setTimeout(
         () => reject(new Error(`ipc ${type} timeout\n${hostLog.slice(-3000)}`)),
         timeoutMs,
       );
-      const on = (m: any) => {
+      const on = (m: IpcMessage) => {
         if (m?.type === type) {
           clearTimeout(to);
           host.off("message", on);
@@ -307,7 +317,7 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       clientDisplayName: "bench-skill-command-paths",
       scopes: ["operator.admin"],
     });
-    const phase = async (name: string, fn: () => Promise<any>) => {
+    const phase = async <T,>(name: string, fn: () => Promise<T>): Promise<T> => {
       host.send({ type: "reset" });
       await ipcWait("reset-ack", 10_000);
       const t0 = performance.now();
@@ -316,6 +326,9 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       await sleep(30);
       host.send({ type: "read" });
       const read = await ipcWait("read-result", 10_000);
+      if (!read.sync || !read.async || !read.drifts) {
+        throw new Error("incomplete proof read-result");
+      }
       phases[name] = {
         rpcMs,
         driftMax: Math.max(0, ...read.drifts),
@@ -332,13 +345,13 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
     // The persisted auth-profile override makes chat.startup take the
     // session-catalog path into prepareAgent (unprepared agent catalog).
     const startupSkills = async (): Promise<string[]> => {
-      const res: any = await client!.request("chat.startup", {
+      const res = (await client!.request("chat.startup", {
         sessionKey: "agent:main:main",
-      });
-      const cmds = res?.metadata?.commands ?? res?.commands ?? [];
+      })) as { metadata?: { commands?: CommandEntry[] }; commands?: CommandEntry[] };
+      const cmds = res.metadata?.commands ?? res.commands ?? [];
       return cmds
-        .filter((c: any) => c.source === "skill")
-        .map((c: any) => c.name)
+        .filter((c) => c.source === "skill")
+        .map((c) => c.name)
         .sort();
     };
     startupCold = await phase("cold.chat.startup", startupSkills);
@@ -355,8 +368,10 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       await sleep(1000);
     }
     listCatalog = await phase("move.commands.list", async () => {
-      const res: any = await client!.request("commands.list", { agentId: "main" });
-      return (res.commands as any[])
+      const res = (await client!.request("commands.list", { agentId: "main" })) as {
+        commands: CommandEntry[];
+      };
+      return res.commands
         .filter((c) => c.source === "skill")
         .map((c) => c.name)
         .sort();
@@ -414,12 +429,37 @@ for (const repo of [BASE, HEAD]) {
     throw new Error(`checkout ${repo} has uncommitted tracked changes; commit or stash first`);
   }
 }
-const revertHooks: (() => void)[] = [];
+// Instrument disposable worktrees so caller-owned checkouts are never edited.
+const disposable: { source: string; dir: string }[] = [];
+const makeDisposable = (source: string, name: string): string => {
+  const dir = path.join(workDir, name);
+  const added = spawnSync("git", ["-C", source, "worktree", "add", "--detach", dir, "HEAD"], {
+    encoding: "utf8",
+  });
+  if (added.status !== 0) {
+    throw new Error(`git worktree add failed for ${source}: ${added.stderr.slice(-500)}`);
+  }
+  disposable.push({ source, dir });
+  const modules = path.join(source, "node_modules");
+  if (fs.existsSync(modules)) {
+    fs.symlinkSync(modules, path.join(dir, "node_modules"), "dir");
+  }
+  return dir;
+};
+const removeDisposable = () => {
+  for (const { source, dir } of disposable) {
+    spawnSync("git", ["-C", source, "worktree", "remove", "--force", dir], { encoding: "utf8" });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  disposable.length = 0;
+};
+let repos: Record<"base" | "head", string>;
 try {
-  revertHooks.push(applyHook(BASE));
-  revertHooks.push(applyHook(HEAD));
+  repos = { base: makeDisposable(BASE, "base"), head: makeDisposable(HEAD, "head") };
+  applyHook(repos.base);
+  applyHook(repos.head);
 } catch (err) {
-  revertHooks.forEach((revert) => revert());
+  removeDisposable();
   throw err;
 }
 const revertOnSignal = () => {
@@ -429,7 +469,7 @@ const revertOnSignal = () => {
   for (const home of liveFixtures) {
     fs.rmSync(home, { recursive: true, force: true });
   }
-  revertHooks.forEach((revert) => revert());
+  removeDisposable();
   process.exit(130);
 };
 process.once("SIGINT", revertOnSignal);
@@ -450,9 +490,9 @@ try {
     skills: N_SKILLS,
     order,
   };
-  const results: any[] = fs.existsSync(OUT)
+  const results: RunResult[] = fs.existsSync(OUT)
     ? (() => {
-        const prior = JSON.parse(fs.readFileSync(OUT, "utf8"));
+        const prior = JSON.parse(fs.readFileSync(OUT, "utf8")) as { workload?: unknown; results: RunResult[] };
         if (JSON.stringify(prior.workload) !== JSON.stringify(workload)) {
           throw new Error(`--out ${OUT} holds results from a different workload; use a fresh file`);
         }
@@ -467,10 +507,10 @@ try {
     const t0 = Date.now();
     let r;
     try {
-      r = await runOnce(rev, port++, workDir);
+      r = await runOnce(rev, port++, workDir, repos);
     } catch (err) {
       console.log(`${rev} run failed (${String(err).slice(0, 200)}); retrying once`);
-      r = await runOnce(rev, port++, workDir);
+      r = await runOnce(rev, port++, workDir, repos);
     }
     results.push(r);
     fs.writeFileSync(OUT, JSON.stringify({ workload, order, results }, null, 2));
@@ -484,6 +524,6 @@ try {
   }
   console.log(`wrote ${OUT}`);
 } finally {
-  revertHooks.forEach((revert) => revert());
+  removeDisposable();
   fs.rmSync(workDir, { recursive: true, force: true });
 }
