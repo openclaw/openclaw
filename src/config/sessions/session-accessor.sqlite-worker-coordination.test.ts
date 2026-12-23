@@ -8,10 +8,10 @@ import {
   nextEventLoopTurn,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { waitForGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as sqliteTransactions from "../../infra/sqlite-transaction.js";
 import { holdCreatedFileCallback } from "../../infra/sqlite-worker-fixture.test-support.js";
 import * as operationAdmissions from "../../infra/sqlite-worker-operation-admission.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { seedOpenClawDatabaseQuarantine } from "../../state/openclaw-quarantine-store.test-support.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import {
@@ -215,7 +215,7 @@ it.for([false, true])(
         });
       const release = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
       const worker = createCoordinationWorker(state, "create-quarantine", release);
-      const runEnded = createDeferredCore();
+      const runEnded = createTestCheckpoint();
       const failure = new Error("Synthetic coordination operation failure");
       const completed = vi.fn();
       const serviceReleased = vi.fn();
@@ -262,23 +262,18 @@ it.for([false, true])(
         return result;
       });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            creation.entered,
-            operation,
-            "Coordination bypassed actual companion creation",
-          ),
+        await waitForGate(
+          creation.entered,
+          operation,
+          "Coordination bypassed actual companion creation",
           signal,
         );
         assert(creation.descriptor !== undefined, "Expected the actual successful wx descriptor");
         expect(fs.fstatSync(creation.descriptor).size).toBe(0);
         expect(fs.statSync(quarantinePath).size).toBe(0);
-        await withinTest(
-          awaitGateBeforeSettlement(
-            runEnded.promise,
-            operation,
-            "Coordination settled before its worker exited",
-          ),
+        await runEnded.waitBefore(
+          operation,
+          "Coordination settled before its worker exited",
           signal,
         );
         await nextEventLoopTurn();

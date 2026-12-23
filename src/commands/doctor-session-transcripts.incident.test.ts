@@ -254,4 +254,137 @@ describe("doctor incident-scale Codex binding repair", () => {
     expect(await managedThreads.entries()).toHaveLength(ADVISORY_MANAGED_THREAD_COUNT);
     expect(note.mock.calls.flat().join("\n")).not.toContain("orphaned Codex");
   }, 120_000);
+
+  it("moves only a uniquely owned link to a recovered session key", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", sessionDirs.make());
+    const env = process.env;
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      plugins: { entries: { codex: { enabled: true } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const recoveredKey = (sessionId: string) => `agent:main:recovered:${sessionId}`;
+    const link = (key: string, sessionId: string, extra: Record<string, unknown> = {}) => ({
+      pluginId: "codex",
+      namespace: BINDING_NAMESPACE,
+      key,
+      value: {
+        version: 1,
+        state: "active",
+        sessionId,
+        binding: { threadId: `thread-${key}`, cwd: "/workspace" },
+        ...extra,
+      },
+    });
+    for (const sessionId of ["unique", "distant", "leased-peer", "occupied"]) {
+      await replaceSessionEntry(
+        { agentId: "main", env, sessionKey: recoveredKey(sessionId) },
+        { sessionId, updatedAt: Date.now() },
+      );
+    }
+    const unique = link(stableKey("agent:main:old-unique"), "unique");
+    const preserved = [
+      link(`session-key:main:${"-".repeat(43)}`, "distant"),
+      link(`session-key:main:${"z".repeat(43)}`, "distant"),
+      link(stableKey("agent:main:old-leased"), "leased-peer"),
+      link("session:main:leased-peer", "leased-peer", {
+        lease: { token: "live-lease", expiresAt: Date.now() + 600_000 },
+      }),
+      link(stableKey("agent:main:old-occupied"), "occupied"),
+      link(stableKey(recoveredKey("occupied")), "occupied"),
+      ...Array.from({ length: 1_100 }, (_, index) =>
+        link(`session-key:main:M${String(index).padStart(42, "0")}`, `filler-${index}`, {
+          state: "unrecognized",
+        }),
+      ),
+    ];
+    seedPluginStateEntriesForTests([
+      unique,
+      link(stableKey("agent:main:old-deleted"), "deleted"),
+      ...preserved,
+    ]);
+    const readBindings = () => {
+      const rows = [];
+      for (const prefix of ["session-key:", "session:"]) {
+        let after: string | undefined;
+        do {
+          const page = pluginStateDoctorEntriesInKeyRange({
+            pluginId: "codex",
+            namespace: BINDING_NAMESPACE,
+            prefix,
+            after,
+            limit: 512,
+            env,
+          });
+          rows.push(...page);
+          after = page.length === 512 ? page.at(-1)?.key : undefined;
+        } while (after);
+      }
+      return new Map(rows.map((row) => [row.key, row.value]));
+    };
+    const expected = new Map(
+      [...preserved, { ...unique, key: stableKey(recoveredKey("unique")) }].map((row) => [
+        row.key,
+        row.value,
+      ]),
+    );
+
+    await noteSessionTranscriptHealth({ cfg: config, env, shouldRepair: true });
+
+    expect(readBindings()).toEqual(expected);
+    expect(note.mock.calls.flat().join("\n")).toContain("Restored 1 Codex app-server thread link");
+
+    note.mockClear();
+    await noteSessionTranscriptHealth({ cfg: config, env, shouldRepair: true });
+
+    expect(readBindings()).toEqual(expected);
+    expect(note.mock.calls.flat().join("\n")).not.toContain("Codex app-server");
+  });
+
+  it("moves a recovered link when the binding namespace is full", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", sessionDirs.make());
+    const env = process.env;
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      plugins: { entries: { codex: { enabled: true } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const sessionKey = "agent:main:recovered:unique";
+    await replaceSessionEntry(
+      { agentId: "main", env, sessionKey },
+      { sessionId: "unique", updatedAt: Date.now() },
+    );
+    const link = (key: string, state: string) => ({
+      pluginId: "codex",
+      namespace: BINDING_NAMESPACE,
+      key,
+      value: {
+        version: 1,
+        state,
+        sessionId: "unique",
+        binding: { threadId: "thread-original", cwd: "/workspace" },
+      },
+    });
+    const oldKey = stableKey("agent:main:old-unique");
+    seedPluginStateEntriesForTests([
+      link(oldKey, "active"),
+      ...Array.from({ length: 49_999 }, (_, index) =>
+        link(`session-key:main:M${String(index).padStart(42, "0")}`, "unrecognized"),
+      ),
+    ]);
+    const read = (key: string) =>
+      pluginStateDoctorEntriesInKeyRange({
+        pluginId: "codex",
+        namespace: BINDING_NAMESPACE,
+        prefix: key,
+        limit: 1,
+        env,
+      });
+
+    await noteSessionTranscriptHealth({ cfg: config, env, shouldRepair: true });
+
+    expect(read(oldKey)).toEqual([]);
+    expect(read(stableKey(sessionKey))).toHaveLength(1);
+    expect(note.mock.calls.flat().join("\n")).toContain("Restored 1 Codex app-server thread link");
+  }, 120_000);
 });

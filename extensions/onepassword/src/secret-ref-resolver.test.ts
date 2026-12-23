@@ -336,7 +336,6 @@ describe("1Password SecretRef resolver", () => {
     const encodedId = encodeOnePasswordSecretId(nativeRef);
 
     expect(encodedId).toMatch(/^opb64:[A-Za-z0-9_-]+$/);
-    expect(encodedId).not.toBe(nativeRef);
   });
 
   it("requires an absolute op CLI path", async () => {

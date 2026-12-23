@@ -1,7 +1,14 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { createDiagnosticSourceValuePredicate } from "../../packages/ai/src/utils/diagnostic-source.js";
 import { compileConfigRegex } from "../security/config-regex.js";
+import * as loggingConfig from "./config.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
-import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
+import {
+  AWS_SECRET_ACCESS_KEY_MATCHER,
+  createBackendRedactPatterns,
+  DEFAULT_REDACT_PATTERNS,
+} from "./redact-patterns.js";
 import {
   redactDiagnosticSupportBundleFile,
   redactSensitiveFieldValue,
@@ -10,6 +17,192 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
+  it("keeps an explicit CONFIG source on the configured masking path", () => {
+    const { configAssignment } = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
+    const source = "class State(NamedTuple):\n    token: int\n";
+    expect(redactSensitiveText(source, { mode: "tools" })).toBe(source);
+    for (const pattern of [
+      configAssignment.source,
+      new RegExp(...parseRedactPatternSource(configAssignment.source)),
+    ]) {
+      expect(redactSensitiveText(source, { mode: "tools", patterns: [pattern] })).not.toContain(
+        "token: int",
+      );
+    }
+  });
+
+  it("bounds comparison checks across padded input", () => {
+    const loaderUrl = new URL("../../scripts/tsx.mjs", import.meta.url).href;
+    const sourceUrl = new URL("./redact.ts", import.meta.url).href;
+    const script = `
+      process.stderr.write("body-entered\\n");
+      const { redactSensitiveText } = await import(${JSON.stringify(sourceUrl)});
+      process.stderr.write("import-complete\\n");
+      const input = " ".repeat(128 * 1_024) + "token = opaque-padded-credential";
+      const started = performance.now();
+      const output = redactSensitiveText(input, { mode: "tools" });
+      process.stderr.write("redaction-complete " + (performance.now() - started) + "\\n");
+      process.stdout.write(output.includes("opaque-padded-credential") ? "failed" : "masked");
+    `;
+    const result = spawnSync(
+      process.execPath,
+      [
+        ...(process.versions.bun ? ["--no-install"] : ["--import", loaderUrl]),
+        "--input-type=module",
+        "-e",
+        script,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+      },
+    );
+    expect(
+      result.error,
+      JSON.stringify({
+        stdout: result.stdout,
+        stderr: result.stderr,
+        status: result.status,
+        signal: result.signal,
+      }),
+    ).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("masked");
+  }, 10_000);
+
+  it("bounds annotation parsing inside a dictionary default", () => {
+    const entries = 1_000;
+    const input = `token = 0\ndef decode(value={${"token: int, ".repeat(entries)}}): pass`;
+    // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
+    const original = String.prototype.startsWith;
+    let typeChecks = 0;
+    // Count parser work through the real logger instead of timing machine speed.
+    const scan = vi.spyOn(String.prototype, "startsWith").mockImplementation(function (
+      this: string,
+      search,
+      position,
+    ) {
+      if (search === "int") {
+        typeChecks++;
+      }
+      return original.call(this, search, position);
+    });
+    try {
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain("token: int");
+    } finally {
+      scan.mockRestore();
+    }
+    expect(typeChecks).toBeLessThanOrEqual(entries * 8);
+  });
+
+  it.each(["\n", "\r\n"])("bounds line scans across repeated assignments with %j", (newline) => {
+    for (const line of [
+      "token = opaque-credential-1234567890",
+      "token = lexicon.tokens[token_id]",
+    ]) {
+      const input = `${line}${newline}`.repeat(1_000);
+      // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
+      const original = String.prototype.lastIndexOf;
+      let scannedUnits = 0;
+      const scan = vi.spyOn(String.prototype, "lastIndexOf").mockImplementation(function (
+        this: string,
+        search,
+        position,
+      ) {
+        const result = original.call(this, search, position);
+        if (this === input && (search === "\n" || search === "\r")) {
+          scannedUnits += Math.max(
+            0,
+            Math.min(position ?? input.length, input.length - 1) - result,
+          );
+        }
+        return result;
+      });
+      let output: string;
+      try {
+        output = redactSensitiveText(input, { mode: "tools" });
+      } finally {
+        scan.mockRestore();
+      }
+      expect(scannedUnits).toBeLessThanOrEqual(input.length * 4);
+      expect(output.split(newline)).toHaveLength(1_001);
+      if (line.includes("lexicon")) {
+        expect(output).toBe(input);
+      } else {
+        expect(output).not.toContain("opaque-credential-1234567890");
+      }
+    }
+  });
+
+  it.each([
+    { mediaType: "application/json", extraPatterns: 0 },
+    { mediaType: "application/x-ndjson", extraPatterns: 0 },
+    { mediaType: "application/json", extraPatterns: 300 },
+    { mediaType: "application/x-ndjson", extraPatterns: 300 },
+  ])(
+    "applies configured contextual masks before built-ins in $mediaType with $extraPatterns other rules",
+    ({ mediaType, extraPatterns }) => {
+      const pattern = String.raw`token = opaque-first-secret\\nmarker: (opaque-context-secret)`;
+      const config = vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+        redactPatterns: [
+          pattern,
+          ...Array.from({ length: extraPatterns }, (_, index) => `unused-${index}`),
+        ],
+      });
+      try {
+        const content = JSON.stringify({
+          message: "token = opaque-first-secret\nmarker: opaque-context-secret",
+        });
+        const exported = redactDiagnosticSupportBundleFile({
+          path: "fixture.json",
+          mediaType,
+          content,
+        });
+        expect(JSON.parse(exported.content).message).not.toContain("opaque-context-secret");
+        expect(JSON.parse(exported.content).message).not.toContain("opaque-first-secret");
+      } finally {
+        config.mockRestore();
+      }
+    },
+  );
+
+  it.each(["\n", "\r\n"])("preserves indexed source assignments across %j exports", (newline) => {
+    const message = `    token = lexicon.id_to_token[int(token_id)]${newline}    return token${newline}`;
+    expect(redactSensitiveText(message, { mode: "tools" })).toBe(message);
+    for (const mediaType of ["application/json", "application/x-ndjson"]) {
+      const content = JSON.stringify({ message });
+      const exported = redactDiagnosticSupportBundleFile({
+        path: "fixture.json",
+        mediaType,
+        content,
+      });
+      expect(JSON.parse(exported.content).message).toBe(message);
+    }
+    expect(
+      redactSensitiveText(message, {
+        mode: "tools",
+        patterns: [String.raw`token = (lexicon\.id_to_token\[int\(token_id\)\])`],
+      }),
+    ).not.toBe(message);
+  });
+
+  it("still masks literal and ambiguous source assignment values", () => {
+    for (const assignment of ["token = int", "password = str"]) {
+      expect(
+        redactSensitiveText(`class State(NamedTuple):\n    ${assignment}`, { mode: "tools" }),
+      ).not.toContain(assignment);
+    }
+    for (const value of [
+      '"lexicon.id_to_token[token_id]"',
+      "opaque-credential-1234567890",
+      "=opaque-credential-1234567890",
+      "lexicon.id_to_token['secret']",
+    ]) {
+      const input = `token = ${value}\nreturn token`;
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(value);
+    }
+  });
+
   it("preserves spaced equality comparisons while masking credential assignments", () => {
     for (const input of ["token == self.unk_token", "token === other"]) {
       expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);
@@ -254,6 +447,26 @@ describe("configured source language preservation", () => {
       throw new Error("diagnostic sink unavailable");
     });
     try {
+      const config = vi.spyOn(loggingConfig, "readLoggingConfig");
+      try {
+        for (const redactPatterns of ["malformed", { invalid: true }]) {
+          config.mockReturnValue({
+            // @ts-expect-error Simulate persisted settings before schema validation.
+            redactPatterns,
+          });
+          for (const mediaType of ["application/json", "application/x-ndjson"]) {
+            const content = JSON.stringify({ message: "token = opaque-config-secret" });
+            const exported = redactDiagnosticSupportBundleFile({
+              path: "fixture.json",
+              mediaType,
+              content,
+            });
+            expect(JSON.parse(exported.content).message).not.toContain("opaque-config-secret");
+          }
+        }
+      } finally {
+        config.mockRestore();
+      }
       for (const patterns of [
         "[1]",
         "[null]",

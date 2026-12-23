@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createPromptScenario, expectSingleCall } from "./translator.scenario.test-support.js";
 
 const SESSION_KEY = "agent:main:shared";
@@ -258,12 +259,8 @@ it("drops stale text from a final snapshot after replacement during thought deli
   const h = createHarness();
   const first = await h.active();
   const thought = "old hidden thought";
-  const started = createDeferred();
-  const released = createDeferred();
-  h.sessionUpdate.mockImplementationOnce(async () => {
-    started.resolve();
-    await released.promise;
-  });
+  const startedGate = createEnteredGate();
+  h.sessionUpdate.mockImplementationOnce(startedGate.wait);
   const staleSnapshot = h.chat(first.runId, {
     message: {
       content: [
@@ -272,13 +269,13 @@ it("drops stale text from a final snapshot after replacement during thought deli
       ],
     },
   });
-  await started.promise;
+  await startedGate.entered;
   expect(h.sessionUpdate).toHaveBeenCalledWith({
     sessionId: SESSION_ID,
     update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought } },
   });
   const replacement = await h.active();
-  released.resolve();
+  startedGate.release();
   await staleSnapshot;
   expect(
     h.sessionUpdate.mock.calls.filter(

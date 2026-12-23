@@ -95,6 +95,7 @@ export async function expectTitle(panel: Panel, title: string) {
 export function setupLinkReaderPanelTests() {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("innerWidth", 1440);
     vi.stubGlobal(
       "IntersectionObserver",
       class extends IntersectionObserver {

@@ -7,6 +7,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
 } from "../../agents/code-mode.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -269,7 +270,7 @@ describe("runReplyAgent stalled turn continuation", () => {
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    const bridgeStarted = createDeferred();
+    const bridgeStarted = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
     const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
       bridgeStarted.resolve();
@@ -306,11 +307,7 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
-      await awaitGateBeforeSettlement(
-        bridgeStarted.promise,
-        stalled.run,
-        "Code Mode settled before the bridge started",
-      );
+      await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
       const startedAt = Date.now();
       const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(

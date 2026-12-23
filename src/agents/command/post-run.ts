@@ -281,6 +281,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       admittedSource: deliverySource,
+      sourceRunId: runId,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);

@@ -167,13 +167,22 @@ merge_outcome_jq_definitions() {
 }
 
 merge_retention_transition() {
-  jq -es '.[0] as $before | .[1] as $after |
+  jq -es --arg prior "$1" '.[0] as $before | .[1] as $after |
     $before.version == 2 and $after.version == 2 and
-    ($before | del(.phase,.accepted,.landed,.asyncMerge,.previous)) ==
-      ($after | del(.phase,.accepted,.landed,.asyncMerge,.previous)) and
-    ({intent:["intent","merged"],merged:["commenting","commented"],
-      commenting:["commented"],commented:["commented","retained"],retained:["retained"]}[$before.phase] |
-      index($after.phase) != null)'
+    (if $before.attempt != $after.attempt then
+      def identity: del(.main,.attempt,.previous,.recovery,.workflowRecovery);
+      ($before | identity) == ($after | identity) and
+      ($before | .phase == "intent" and .accepted == false and (has("transport") | not)) and
+      $after.recovery.outcome == $prior and $after.recovery.attempt == $before.attempt and
+      $after.workflowRecovery.binding == $before.retention.binding.oid and
+      $after.recovery.providerRejection.kind == "github-base-modified-graphql"
+    else
+      ($before | del(.phase,.accepted,.landed,.asyncMerge,.previous)) ==
+        ($after | del(.phase,.accepted,.landed,.asyncMerge,.previous)) and
+      ({intent:["intent","merged"],merged:["commenting","commented"],
+        commenting:["commented"],commented:["commented","retained"],retained:["retained"]}[$before.phase] |
+        index($after.phase) != null)
+    end)'
 }
 
 # Cleanup validates retained proof locally (Git 2.45+ prevents lazy fetch). Admission also
@@ -206,7 +215,9 @@ merge_outcome_load_local() {
           (if has("preDispatchRefusal") then (.preDispatchRefusal | type == "object") else true end) and
           (if has("providerRejection") then (.providerRejection | type == "object") and
             (has("replacementHead") | not) and
-            $record.route == "admin" and $record.priorCiAdmin.dispatchTransport == "rest"
+            (($record.route == "admin" and $record.priorCiAdmin.dispatchTransport == "rest") or
+             ($record.version == 2 and ($record | has("transport") | not) and
+              .providerRejection.kind == "github-base-modified-graphql"))
            else true end) and
           (if has("staleHeadRetirement") then (.staleHeadRetirement | type == "object") and
             has("replacementHead") and ($record.route | IN("auto", "immediate")) and
@@ -226,7 +237,11 @@ merge_outcome_load_local() {
         else .version == 2 and .route == "immediate" and .method == "squash" and
           ((keys - ["version","repo","pr","prId","base","head","localHead","main","method","route",
             "attempt","phase","accepted","landed","transport","asyncMerge","recovery",
-            "pendingProofAcceptance","retention","previous"]) == []) and
+            "pendingProofAcceptance","retention","previous","workflowRecovery"]) == []) and
+          (if has("workflowRecovery") or has("recovery") then
+            .workflowRecovery.binding == .retention.binding.oid and .previous != null and
+            .recovery.providerRejection.kind == "github-base-modified-graphql"
+           else true end) and
           .phase != "complete" and (has("priorCiAdmin") | not) and (has("headDrift") | not) and
           (has("previous") and (.previous == null or (.previous | oid))) and
           (.retention | keys == ["binding","localRefs","nativeHead","nativeIdentity","nativeTree","remote"] and
@@ -340,7 +355,7 @@ merge_outcome_load_local() {
       if [ -n "$previous" ]; then
         case " $parents " in *" $previous "*) ;; *) merge_outcome_stop "retention predecessor is not retained"; return 1 ;; esac
         previous_record=$(GIT_NO_LAZY_FETCH=1 pr_git show "$previous:outcome.json") || return 1
-        printf '%s\n%s\n' "$previous_record" "$MERGE_OUTCOME_RECORD" | merge_retention_transition >/dev/null || {
+        printf '%s\n%s\n' "$previous_record" "$MERGE_OUTCOME_RECORD" | merge_retention_transition "$previous" >/dev/null || {
           merge_outcome_stop "retention metadata or phase changed"; return 1;
         }
       else
@@ -411,6 +426,9 @@ merge_outcome_load_local() {
              ($next.recovery | keys == ["actor","attempt","outcome","reason"]) and
              .forkSource != null and .forkSource == $next.forkSource and
              .head == $next.head and .attempt != $next.attempt and $next.route == "admin"
+           elif $next.version == 2 then
+             .version == 2 and .accepted == false and .route == "immediate" and (has("transport") | not) and
+             .head == $next.head and .retention == $next.retention and .attempt != $next.attempt
            elif $next.recovery.providerRejection != null then
              .accepted == false and .route == "admin" and $next.route == "admin" and
              .priorCiAdmin.dispatchTransport == "rest" and .head == $next.head
@@ -542,7 +560,8 @@ merge_outcome_verify_fork_intent() {
     head=$(jq -er --argjson pr "$pr" --arg attempt "$attempt" --argjson version "$version" --argjson entry "$MERGE_ENTRY_OBSERVATION" '
       select($entry.isCrossRepository == true and .pr == $pr and .head == $entry.headRefOid and
         .version == $version and .phase == "intent" and .accepted == false and .attempt == $attempt and
-        (if .version == 2 then .method == "squash" and .route == "immediate" and .previous == null
+        (if .version == 2 then .method == "squash" and .route == "immediate" and
+           (.previous == null or (.previous == .recovery.outcome and .recovery.providerRejection.kind == "github-base-modified-graphql"))
          else (.route | IN("immediate","auto","queue")) end)) | .head' <<< "$record") || {
       merge_outcome_stop "fork proof does not match the admitted merge intent"; return 1;
     }
@@ -566,7 +585,7 @@ merge_outcome_write() {
   local record="$1" blob tree next parent entries capture expected_oid
   shift
   if [ -n "${MERGE_OUTCOME_RECORD:-}" ] && [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
-    printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$record" | merge_retention_transition >/dev/null || {
+    printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$record" | merge_retention_transition "$MERGE_OUTCOME_OID" >/dev/null || {
       merge_outcome_stop "retention metadata or phase changed"; return 1;
     }
   fi
@@ -764,6 +783,12 @@ merge_outcome_write() {
   fi
   expected_oid="$MERGE_OUTCOME_OID"
   [ -n "$expected_oid" ] || expected_oid=$(pr_operation_lock_zero_oid) || return 1
+  if [ "${retained_graphql:-false}" = true ] && [ "$MERGE_OUTCOME_OID" = "$recovery_oid" ]; then
+    verify_retained_graphql_recovery "${MERGE_OUTCOME_REF##*/}" || return 1
+    if [ -z "$fork_pr" ]; then
+      merge_retention_verify "${MERGE_OUTCOME_REF##*/}" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
+    fi
+  fi
   if [ -n "$fork_pr" ]; then
     merge_outcome_verify_fork_intent "$record" "$fork_pr" "$fork_attempt" "$fork_proof" || return 1
   fi
@@ -1253,7 +1278,7 @@ merge_outcome_stable() {
           [ "$prior_ci_round" = false ] || MERGE_PRIOR_CI_UNKNOWN_DELAY="$settle_delay"
           continue
         fi
-        verify_merge_route_projection "$1" "$reread" "$route" "${strict_immediate_recovery:-false}" || return 1
+        verify_merge_route_projection "$1" "$reread" "$route" "${strict_immediate_admission:-false}" || return 1
         if ! printf '%s\n' "$reread" | jq -e --argjson observed "$MERGE_OBSERVATION" '
           .pr.mergeable == $observed.pr.mergeable and .pr.mergeStateStatus == $observed.pr.mergeStateStatus
         ' >/dev/null; then

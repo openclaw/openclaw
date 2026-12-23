@@ -106,6 +106,16 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var presentationModelCatalogRequest: (session: SessionSnapshot, requestID: UInt64, task: Task<Void, Never>)?
     var modelPickerFavorites: [String]
+    @ObservationIgnored
+    var modelFavoritesAgentID: String??
+    @ObservationIgnored
+    var modelFavoritesAreShared = false
+    @ObservationIgnored
+    var modelFavoritesRevision: UInt64 = 0
+    @ObservationIgnored
+    var modelFavoriteWrites = 0
+    @ObservationIgnored
+    var modelFavoriteWrite: Task<Void, Never>?
     var modelPickerRecents: [String]
     public internal(set) var slashCommands: [OpenClawChatCommandChoice] = []
     public internal(set) var isLoadingSlashCommands = false
@@ -234,6 +244,13 @@ public final class OpenClawChatViewModel {
             sessionKey: self.sessionKey,
             agentID: OpenClawChatSessionKey.agentID(from: self.sessionKey) == nil
                 ? self.explicitSessionAgentID ?? self.activeAgentId : nil)
+    }
+
+    var fullMessageHistoryRevision = UUID()
+    var fullMessageRevisions: [String: UUID] = [:]
+
+    func fullMessageRevision(for messageID: String) -> UUID {
+        self.fullMessageRevisions[messageID] ?? self.fullMessageHistoryRevision
     }
 
     var readerHistoryDeletionRevision: UInt64 = 0
@@ -521,6 +538,9 @@ public final class OpenClawChatViewModel {
     /// This client's runs that a lifecycle failure settled before their chat error arrived, newest last.
     /// The chat error still carries the cause the status strip names.
     var lifecycleFailedLocalRunIDs: [String] = []
+    /// Local runs a sequence gap released before their terminal event; a late error still
+    /// reaches the user. A route change or reconnect clears them.
+    @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000

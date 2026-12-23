@@ -37,9 +37,7 @@ import {
 } from "../infra/outbound/deliver-types.js";
 import * as deliveryQueueStorage from "../infra/outbound/delivery-queue-storage.js";
 import * as outboundSession from "../infra/outbound/outbound-session.js";
-import { telegramMessagingForTest } from "../infra/outbound/targets.test-helpers.js";
 import { getChildLogger } from "../logging.js";
-import type { PluginHookMessageSendingEvent } from "../plugins/hook-message.types.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -78,13 +76,9 @@ async function createCompletionFixture(
     sessionId: "creator-session",
   };
   const generation = { sessionId: source.sessionId, lifecycleRevision: "creator-generation" };
-  const jobId =
-    kind === "script"
-      ? "00000000-0000-4000-8000-000000000003"
-      : "00000000-0000-4000-8000-000000000004";
-  const executionSessionKey = `agent:main:cron:${jobId}`;
+  const executionSessionKey = `agent:main:cron:${kind}-job`;
   const releasedJob = {
-    id: jobId,
+    id: `${kind}-job`,
     agentId: "main",
     name: "test",
     enabled: true,
@@ -146,7 +140,8 @@ async function createCompletionFixture(
   const cfg: OpenClawConfig = {
     agents: { entries: { main: { workspace: state.workspaceDir } } },
     session: { store: storePath, dmScope: "per-channel-peer" },
-    gateway: { publicOrigin: "https://control.example.invalid" },
+    commands: { ownerAllowFrom: ["telegram:123"] },
+    gateway: { publicOrigin: "https://automation.example.test" },
   };
   const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>().mockResolvedValue({
     channel: "telegram",
@@ -161,21 +156,16 @@ async function createCompletionFixture(
           id: "telegram",
           config: { listAccountIds: () => ["default", "work"] },
         }),
-        messaging: telegramMessagingForTest,
         outbound: { deliveryMode: "direct", sendText },
       },
     },
   ]);
-  const hookInputs: string[] = [];
   if (hookText !== undefined) {
     addTestHook({
       registry: pluginRegistry,
       pluginId: "telegram",
       hookName: "message_sending",
-      handler: (event: PluginHookMessageSendingEvent) => {
-        hookInputs.push(event.content);
-        return { content: hookText };
-      },
+      handler: () => ({ content: hookText }),
     });
   }
   setActivePluginRegistry(pluginRegistry);
@@ -193,6 +183,7 @@ async function createCompletionFixture(
       .map(readTranscriptEventMessage)
       .filter((message) => message?.role === "assistant");
   };
+  const inspectText = `${text}\n[Inspect run](https://automation.example.test/automations?job=${kind}-job&run=cron%3A${kind}-job%3A1000)`;
   const assertMessages = async (scope?: typeof source, messageText?: string, metadata = {}) => {
     for (const target of [source, ...otherScopes]) {
       expect(await messages(target)).toEqual(
@@ -209,7 +200,7 @@ async function createCompletionFixture(
   };
   const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
-    assertMessages(scope, text, {
+    assertMessages(scope, scope.sessionKey === source.sessionKey ? text : inspectText, {
       model: "automation-result",
       openclawAutomation: { kind: "cron", jobId: job.id, runId: `cron:${job.id}:1000` },
     });
@@ -231,7 +222,6 @@ async function createCompletionFixture(
   return {
     cfg,
     cronStorePath,
-    hookInputs,
     pluginRegistry,
     source,
     destination,
@@ -445,7 +435,12 @@ describe("completion announcement", () => {
                 ]),
               },
             });
-            expect(history?.delivery?.resolved).toBeUndefined();
+            expect(history?.delivery?.resolved).toMatchObject({
+              ok: true,
+              channel: "telegram",
+              to: "123",
+            });
+            expect(history?.delivery?.resolved?.accountId).toBeUndefined();
           }
         } finally {
           await cron.stopAndDrain!();
@@ -495,16 +490,12 @@ describe("completion announcement", () => {
     await withCompletionFixture(
       "command",
       async (fixture) => {
-        fixture.cfg.commands = { ownerAllowFrom: ["telegram:123"] };
         await expect(fixture.finalize({ text: "Sensitive cron update" })).resolves.toMatchObject({
           delivered: true,
         });
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ text: "Redacted cron update" }),
         );
-        expect(fixture.hookInputs).toEqual([
-          `Sensitive cron update\n[Inspect run](https://control.example.invalid/automations?job=${fixture.job.id}&run=cron%3A${fixture.job.id}%3A1000)`,
-        ]);
         await fixture.assertText("Redacted cron update");
       },
       "Redacted cron update",
@@ -512,13 +503,17 @@ describe("completion announcement", () => {
   });
 
   it.each([
-    { kind: "script", failure: "none" },
-    { kind: "script", failure: "rejected" },
-    { kind: "script", failure: "uncertain" },
+    { kind: "script", failure: "none", accountId: undefined },
+    { kind: "script", failure: "rejected", accountId: undefined },
+    { kind: "script", failure: "uncertain", accountId: undefined },
+    { kind: "command", failure: "rejected", accountId: "work" },
   ] as const)(
     "adds the $kind result only after confirmed notification (failure=$failure)",
-    async ({ kind: payloadKind, failure }) => {
+    async ({ kind: payloadKind, failure, accountId }) => {
       await withCompletionFixture(payloadKind, async (fixture) => {
+        if (accountId) {
+          fixture.cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId } }];
+        }
         fixture.sendText.mockImplementation(async () => {
           expect(await fixture.messages(fixture.destination)).toEqual([]);
           if (failure === "uncertain") {
@@ -537,7 +532,7 @@ describe("completion announcement", () => {
           return { channel: "telegram", messageId: "notification-message" };
         });
 
-        const result = await fixture.finalize();
+        const result = await fixture.finalize({ traceResolvedFailure: payloadKind === "command" });
         if (failure === "none") {
           expect(await fixture.recordHistory(result)).toMatchObject({
             delivered: true,
@@ -551,12 +546,16 @@ describe("completion announcement", () => {
         expect(fixture.sendText).toHaveBeenCalledOnce();
         expect(fixture.sendText.mock.calls[0]?.[0]).toMatchObject({
           to: "123",
-          text: fixture.text,
+          text: `${fixture.text}\n[Inspect run](https://automation.example.test/automations?job=${payloadKind}-job&run=cron%3A${payloadKind}-job%3A1000)`,
         });
         expect(result).toMatchObject({
           deliveryAttempted: true,
           delivered: failure === "uncertain" ? undefined : failure === "none",
+          delivery: {
+            resolved: { ok: true, channel: "telegram", to: "123" },
+          },
         });
+        expect(result.delivery.resolved?.accountId).toBe(accountId);
         if (failure !== "none") {
           expect(result).toMatchObject({
             deliveryError: expect.stringContaining(
@@ -725,8 +724,11 @@ describe("completion announcement", () => {
           deliveryAttempted: true,
           deliveryError: undefined,
         });
-        expect(fixture.sendText).toHaveBeenCalledWith(expect.objectContaining({ text }));
-        await fixture.assertText(text);
+        const deliveredText = `${text}\n[Inspect run](https://automation.example.test/automations?job=script-job&run=cron%3Ascript-job%3A1000)`;
+        expect(fixture.sendText).toHaveBeenCalledWith(
+          expect.objectContaining({ text: deliveredText }),
+        );
+        await fixture.assertText(deliveredText);
       });
     },
   );

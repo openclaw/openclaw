@@ -269,7 +269,7 @@ describe("processGatewayAllowlist", () => {
     gatewayMock.mockClear();
     approvalRouteFixture.id = "";
     hostPolicyMock.mockReset();
-    mockHostPolicy();
+    mockHostPolicy({ hostAsk: "on-miss" });
     runExecProcessMock.mockReset();
     startupCancellationMocks.spawn.mockReset();
     startupCancellationMocks.prepare.mockReset();
@@ -451,6 +451,7 @@ describe("processGatewayAllowlist", () => {
   }
 
   it("denies shell-expansion plan misses immediately when asking is off and fallback denies", async () => {
+    mockHostPolicy();
     const command = "grep -il needle -r /tmp --include=*.md";
     const authorizationPlan = await requireAuthorizationPlan({
       command,
@@ -1061,7 +1062,38 @@ describe("processGatewayAllowlist", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32").each(["cd /tmp && /bin/pwd", "sh -c '/bin/pwd'"])(
+    "withholds Gateway exact approval for uncertain scope: %s",
+    async (command) => {
+      const actual = await vi.importActual<typeof import("../infra/exec-approvals.js")>(
+        "../infra/exec-approvals.js",
+      );
+      const result = await actual.evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/",
+        allowlist: [],
+        safeBins: new Set(),
+      });
+      expect(result.uncertainCwd).toBe(true);
+      mockAllowlist(result);
+      mockExactTrust(command);
+      durableApprovalMock.mockReturnValue(false);
+      exactApprovalMock.mockReturnValue(false);
+      await expect(runGatewayAllowlist({ command, workdir: "/" })).rejects.toThrow(
+        "exec denied: allowlist miss",
+      );
+      expect(durableApprovalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandText: undefined }),
+      );
+      expect(exactApprovalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandText: undefined }),
+      );
+      expect(commitAuthorizationMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps denying allowlist misses when durable trust does not match", async () => {
+    mockHostPolicy();
     mockAllowlist({
       analysisOk: false,
       segments: [{ resolution: null, argv: ["node", "--version"] }],

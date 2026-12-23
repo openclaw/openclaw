@@ -143,7 +143,11 @@ export async function withSessionTranscriptReadSource<T>(
     context.admission.assertCurrent();
   };
   assertCaptured();
-  const { candidates } = await prepareSessionStoreCandidatesInWorker({ storePath });
+  const { candidates } = await prepareSessionStoreCandidatesInWorker(
+    { storePath },
+    undefined,
+    signal,
+  );
   assertCaptured();
   const identities = captureSessionStoreCandidateIdentities(candidates);
   const locatorCandidates = candidates.map((candidate) =>

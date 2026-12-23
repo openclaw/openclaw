@@ -138,7 +138,8 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).not.toContain("x".repeat(2_000));
 
     const requester = await append(31, {
-      ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
+      ...makeUserMessage("Delegate the lookup", 31_000),
+      __openclaw: { modelPromptProjection: { version: 1, text: "Delegate the ORCHID-123 lookup" } },
       idempotencyKey: "channel-message-42",
     });
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -220,8 +221,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         { role: "assistant", content: `Stopped partial\n${STOPPED_PARTIAL_MODEL_TAG}` },
       ]),
     );
+    const guidance = "Review the notes. ".padEnd(3_000, "x") + "Use the confirmed guidance";
     const opening = await append(33, {
-      ...makeUserMessage("Use the confirmed guidance", 33_000),
+      ...makeUserMessage(guidance, 33_000),
       idempotencyKey: "channel-user:v1:spawning-input",
     });
     const steer = (tick: number, text: string, steerTargetRunId: string) =>
@@ -248,7 +250,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     const fork = await forkContext("spawning-run");
     expect(fork).toContain(
       JSON.stringify([
-        { role: "user", content: "Use the confirmed guidance" },
+        { role: "user", content: guidance },
         ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
       ]),
     );

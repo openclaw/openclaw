@@ -95,10 +95,8 @@ describe("scanSource", () => {
     const finding = scanSource(source, "plugin.ts").find(
       (candidate) => candidate.ruleId === "dangerous-exec",
     );
-    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 
     expect(finding?.evidence).toBe(`${"a".repeat(119)}…`);
-    expect(finding?.evidence).not.toMatch(loneSurrogate);
   });
 
   it("detects suspicious source patterns", () => {

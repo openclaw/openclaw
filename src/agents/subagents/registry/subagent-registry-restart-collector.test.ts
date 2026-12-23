@@ -16,9 +16,9 @@ import {
   testing,
 } from "./subagent-registry.test-helpers.js";
 
-it.each(["crash", "shutdown"] as const)(
+it.for(["crash", "shutdown"] as const)(
   "collects recorded child outcomes after %s",
-  async (restart) => {
+  async (restart, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       await resetSubagentRegistryForTests({ persist: false });
       await captureRuntimeConfigAsyncReader()();
@@ -79,9 +79,10 @@ it.each(["crash", "shutdown"] as const)(
           config: { tools: { swarm: true } },
         });
         const args = { ids: entries.map((entry) => entry.runId), awaitResults: true };
-        const signal = AbortSignal.timeout(1500);
-        const waiting = tool.execute("wait", args, signal);
-        await testing.sweepOnceForTests();
+        const [collected] = await Promise.all([
+          tool.execute("wait", args, signal),
+          testing.sweepOnceForTests(),
+        ]);
         const expected = {
           completed: [
             { runId: "captured", status: "done", result: "saved result" },
@@ -93,7 +94,7 @@ it.each(["crash", "shutdown"] as const)(
           ],
           pending: [],
         };
-        expect((await waiting).details).toMatchObject(expected);
+        expect(collected.details).toMatchObject(expected);
         const restoredParticipant = subagentRuns.get("captured")!;
         expect(restoredParticipant.requiresCompletionAuthority).toBe(true);
         const ownerEffect = () => {
@@ -111,6 +112,9 @@ it.each(["crash", "shutdown"] as const)(
             true,
           );
         }
+        await resetSubagentRegistryForTests({ persist: false });
+        await restore();
+        expect((await tool.execute("restored-wait", args, signal)).details).toMatchObject(expected);
       } finally {
         await resetSubagentRegistryForTests({ persist: false });
       }

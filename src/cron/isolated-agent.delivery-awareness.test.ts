@@ -1,7 +1,7 @@
 import "./isolated-agent.mocks.js";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { beforeAll, beforeEach, expect, it, vi, type Mock } from "vitest";
+import { beforeAll, beforeEach, expect, it, type Mock } from "vitest";
 import type { ReplyPayload } from "../auto-reply/types.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -24,15 +24,12 @@ import { cronRunEntryMatchesLink } from "./run-link.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronJob } from "./types.js";
 
-const JOB_ID = "00000000-0000-4000-8000-000000000001";
-
 async function announce(
   payloads: ReplyPayload[],
   options: {
     gateway?: NonNullable<Parameters<typeof makeCfg>[2]>["gateway"];
     entries?: Record<string, SessionEntry>;
-    delivery?: { mode: "announce"; channel: "last" | "telegram"; to?: string; threadId?: number };
-    trigger?: "event";
+    delivery?: { mode: "announce"; channel: "last" | "telegram"; to?: string };
     job?: Partial<CronJob>;
   } = {},
 ) {
@@ -40,28 +37,24 @@ async function announce(
     const storePath = path.join(home, ".openclaw", "sessions", "sessions.json");
     const cfg = makeCfg(home, storePath, {
       gateway: options.gateway,
-      commands: { ownerAllowFrom: ["telegram:123", "telegram:-321", "telegram:@unknown"] },
+      commands: { ownerAllowFrom: ["account:telegram:default:123", "telegram:-100"] },
     });
     setRuntimeConfigSnapshot(cfg);
     await writeSessionStoreEntries(home, options.entries ?? {});
-    const deps = createCliDeps({
-      telegram: vi.fn(async (to: string) => ({ messageId: "tg-1", chatId: to })),
-    });
+    const deps = createCliDeps();
     mockAgentPayloads(payloads);
     const result = await runCronIsolatedAgentTurn({
       occurrence: TEST_SCHEDULED_OCCURRENCE,
-      trigger: options.trigger,
       deliveryAttemptFence: null,
       cfg,
       deps,
       job: {
         ...makeJob({ kind: "agentTurn", message: "do it" }),
-        id: JOB_ID,
         delivery: options.delivery ?? { mode: "announce", channel: "telegram", to: "123" },
         ...options.job,
       },
       message: "do it",
-      sessionKey: `cron:${JOB_ID}`,
+      sessionKey: "cron:job-1",
       lane: "cron",
     });
     return { result, deps };
@@ -80,7 +73,7 @@ beforeEach(reset);
 
 const RUN_STARTED_AT_MS = 1_700_000_000_000;
 const CONTROL_UI_GATEWAY = {
-  publicOrigin: "https://control.example.invalid",
+  publicOrigin: "https://control.example",
   controlUi: { basePath: "/console" },
 };
 
@@ -88,21 +81,51 @@ function claimedRun(runningAtMs: number): Partial<CronJob> {
   return { state: { runningAtMs } };
 }
 
+function sessionLink(sessionKey: unknown) {
+  assert(typeof sessionKey === "string", "expected a cron run session key");
+  return `https://control.example/console/chat/main/${sessionKey.replace(/^agent:main:/, "").replaceAll(":", "/")}`;
+}
+
 function lastTelegramText(deps: ReturnType<typeof createCliDeps>) {
   return String((deps.telegram as unknown as Mock).mock.lastCall?.[1]);
 }
 
+const runLink = `[Inspect run](https://control.example/console/automations?job=job-1&run=cron%3Ajob-1%3A${RUN_STARTED_AT_MS})`;
+
+it.each([
+  ["group", "-100", undefined, "digest"],
+  ["group topic", "-100", 42, "digest"],
+  ["owner DM topic", "123", 42, `digest\n${runLink}`],
+  ["non-owner DM", "456", undefined, "digest"],
+] as const)("delivers the expected report: %s", async (_kind, to, threadId, text) => {
+  const { result, deps } = await announce([{ text: "digest" }], {
+    gateway: CONTROL_UI_GATEWAY,
+    delivery: {
+      mode: "announce",
+      channel: "telegram",
+      to: threadId ? `${to}:topic:${threadId}` : to,
+    },
+    job: claimedRun(RUN_STARTED_AT_MS),
+  });
+  expect(result.delivered).toBe(true);
+  expect(deps.telegram).toHaveBeenCalledExactlyOnceWith(
+    to,
+    text,
+    expect.objectContaining({ messageThreadId: threadId }),
+  );
+});
+
 it("links the final visible payload to the recorded automation run", async () => {
   const { result, deps } = await announce(
     [
-      { text: "first cron update", mediaUrl: "https://media.example.invalid/report.png" },
+      { text: "first cron update", mediaUrl: "https://example.com/report.png" },
       { text: "final cron summary" },
     ],
     { gateway: CONTROL_UI_GATEWAY, job: claimedRun(RUN_STARTED_AT_MS) },
   );
   expect(result).toMatchObject({ status: "ok", delivered: true });
-  expect(result.sessionKey).toEqual(expect.stringContaining(`agent:main:cron:${JOB_ID}:run:`));
-  const finalText = `final cron summary\n[Inspect run](https://control.example.invalid/console/automations?job=${JOB_ID}&run=cron%3A${JOB_ID}%3A${RUN_STARTED_AT_MS})`;
+  expect(result.sessionKey).toMatch(/^agent:main:cron:job-1:run:/);
+  const finalText = `final cron summary\n${runLink}`;
   expect(deps.telegram).toHaveBeenNthCalledWith(1, "123", "first cron update", expect.any(Object));
   expect(deps.telegram).toHaveBeenNthCalledWith(2, "123", finalText, expect.any(Object));
   expect(deps.telegram).toHaveBeenCalledTimes(2);
@@ -126,7 +149,7 @@ it("links each execution of a job to its own recorded run, not its transient ses
     const runId = new URL(link).searchParams.get("run");
     assert(runId, "expected a run selector");
     for (const candidate of runs) {
-      expect(cronRunEntryMatchesLink(runId, { jobId: JOB_ID, runAtMs: candidate })).toBe(
+      expect(cronRunEntryMatchesLink(runId, { jobId: "job-1", runAtMs: candidate })).toBe(
         candidate === runningAtMs,
       );
     }
@@ -135,64 +158,28 @@ it("links each execution of a job to its own recorded run, not its transient ses
   expect(new Set(links).size).toBe(runs.length);
 });
 
-it("delivers a scheduled greeting directly to a Telegram group without a run link even when listed as owner", async () => {
-  const { result, deps } = await announce([{ text: "Hello, everyone!" }], {
-    gateway: CONTROL_UI_GATEWAY,
-    delivery: { mode: "announce", channel: "telegram", to: "-321" },
-    job: claimedRun(RUN_STARTED_AT_MS),
-  });
-  expect(result).toMatchObject({ status: "ok", delivered: true });
-  expect(deps.telegram).toHaveBeenCalledExactlyOnceWith(
-    "-321",
-    "Hello, everyone!",
-    expect.objectContaining({ messageThreadId: undefined }),
-  );
-});
-
 it.each([
-  ["non-owner DM", "456", claimedRun(RUN_STARTED_AT_MS)],
-  ["unknown chat type even if listed as owner", "@unknown", claimedRun(RUN_STARTED_AT_MS)],
-  ["synthetic job to owner DM", "123", { state: { nextRunAtMs: Date.now() } }],
-  ["missing job state", "123", { state: undefined }],
-] satisfies [string, string, Partial<CronJob>][])(
-  "delivers the announcement without an inspection link: %s",
-  async (_name, to, job) => {
+  [
+    "a synthetic hook job",
+    {
+      schedule: { kind: "at", at: new Date().toISOString() },
+      state: { nextRunAtMs: Date.now() },
+    },
+  ],
+  [
+    "an explicit owner target",
+    { delivery: { mode: "announce", channel: "telegram", target: "owner" } },
+  ],
+  ["a job without state", { state: undefined } as unknown as Partial<CronJob>],
+] satisfies [string, Partial<CronJob>][])(
+  "keeps the run session link for %s",
+  async (_name, job) => {
     const { result, deps } = await announce([{ text: "digest" }], {
       gateway: CONTROL_UI_GATEWAY,
-      delivery: { mode: "announce", channel: "telegram", to },
       job,
     });
     expect(result).toMatchObject({ status: "ok", delivered: true });
-    expect(lastTelegramText(deps)).toBe("digest");
-  },
-);
-
-it.each([undefined, 42])(
-  "delivers joinIntro to the Telegram group without an inspection link (threadId: %s)",
-  async (threadId) => {
-    const now = Date.now();
-    const { result, deps } = await announce([{ text: "Hello, everyone!" }], {
-      gateway: CONTROL_UI_GATEWAY,
-      trigger: "event",
-      delivery: { mode: "announce", channel: "telegram", to: "-321", threadId },
-      job: {
-        name: "Channel room join introduction",
-        schedule: { kind: "at", at: new Date(now).toISOString() },
-        state: { nextRunAtMs: now },
-        payload: {
-          kind: "agentTurn",
-          message: "intro",
-          externalContentSource: "webhook",
-          toolsAllow: [],
-        },
-      },
-    });
-    expect(result).toMatchObject({ status: "ok", delivered: true });
-    expect(deps.telegram).toHaveBeenCalledExactlyOnceWith(
-      "-321",
-      "Hello, everyone!",
-      expect.objectContaining({ messageThreadId: threadId }),
-    );
+    expect(lastTelegramText(deps)).toBe(`digest\n[Inspect run](${sessionLink(result.sessionKey)})`);
   },
 );
 
@@ -200,7 +187,7 @@ it.each([
   ["no public origin", {}],
   [
     "Control UI disabled",
-    { publicOrigin: "https://control.example.invalid", controlUi: { enabled: false } },
+    { publicOrigin: "https://control.example", controlUi: { enabled: false } },
   ],
 ])("omits the inspection link when %s", async (_name, gateway) => {
   const { deps } = await announce([{ text: "digest" }], {
@@ -212,7 +199,7 @@ it.each([
 
 it("does not turn a silent reply into an inspection-link announcement", async () => {
   const { result, deps } = await announce([{ text: "NO_REPLY" }], {
-    gateway: { publicOrigin: "https://control.example.invalid" },
+    gateway: { publicOrigin: "https://control.example" },
   });
   expect(result.status).toBe("ok");
   expect(result.delivered).toBeFalsy();

@@ -164,10 +164,15 @@ export async function fixture(fixtureOptions: { sqlite?: boolean } = {}) {
       },
     ])[0];
     assert(tool);
-    await host.runWithGatewayScope(() => tool.execute("register", {}));
-    assert(registration.value);
+    const registerOnHost = async () => {
+      const previous = registration.value;
+      await host.runWithGatewayScope(() => tool.execute("register", {}));
+      assert(registration.value && registration.value !== previous);
+      return registration.value;
+    };
     return {
-      ...registration.value,
+      ...(await registerOnHost()),
+      registerAgain: registerOnHost,
       bindingAuthority: authority,
       closeGateway: host.closeGateway,
       closeCaller: () => {

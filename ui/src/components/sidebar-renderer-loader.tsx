@@ -3,17 +3,12 @@ import { createIdleImport } from "../lib/idle-import.ts";
 
 export function createSidebarRendererLoader(preload: () => Promise<unknown>) {
   const resets = new Set<() => void>();
-  const importer = createIdleImport(
-    async () => {
-      await preload();
-    },
-    () => {
-      const mountedResets = [...resets];
-      for (const reset of mountedResets) {
-        reset();
-      }
-    },
-  );
+  const importer = createIdleImport(preload, () => {
+    const mountedResets = [...resets];
+    for (const reset of mountedResets) {
+      reset();
+    }
+  });
 
   function Boundary(props: ParentProps) {
     return (

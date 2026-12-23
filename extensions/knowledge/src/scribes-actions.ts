@@ -1,7 +1,6 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
-import { agentDisplayName } from "./knowledge-presentation.js";
 import type { Page } from "./page-context.js";
 import {
   checkRunMessage,
@@ -11,7 +10,6 @@ import {
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
   scribeById,
-  setupPrompt,
   scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
@@ -19,21 +17,16 @@ import {
   type ScribeSetup,
 } from "./scribes-catalog.js";
 import {
+  hasScribeSetup,
   jobConversationKey,
-  statusFromText,
   type ScribeJob,
   type ScribeSnapshot,
 } from "./scribes-state.js";
+import { storeOf } from "./store-entries.js";
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
 export class ScribeActionError extends Error {}
-
-class MissingScribeTools extends ScribeActionError {}
-
-class MemoryImportError extends ScribeActionError {
-  override name = "MemoryImportError";
-}
 
 async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
   const existing = snapshot.session;
@@ -122,67 +115,48 @@ async function declareScribe(
   return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
 }
 
-export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
-  const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
-  const displayName = (id: string) => agentDisplayName(id, host.agents.rows) ?? id;
-  const unsupported = agents.find((agent) => !agent.binding);
-  if (unsupported) {
-    throw new MemoryImportError(
-      t("knowledge.scribes.importStore", { agent: displayName(unsupported.id) }),
-    );
+export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Page["base"]) {
+  if (!host.connection.canAdmin) {
+    return;
   }
-  if (!agents.length) {
-    throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+  const id = "claim-consolidation";
+  const scribe = scribeById(id)!;
+  const snapshot = await base.invoke("stores_snapshot", { includeRecordCounts: false });
+  const agent = snapshot.defaultAgent;
+  if (!agent) {
+    return;
   }
-  const scribe = scribeById("memory")!;
-  const setup = scribeSetup("memory", "once", defaultOptions("memory"));
-  const text = setupPrompt(setup);
-  for (const { id } of agents) {
-    const incomplete = () =>
-      new MemoryImportError(t("knowledge.scribes.importIncomplete", { agent: displayName(id) }));
-    try {
-      const run = await startScribe(
-        host,
-        base,
-        { scribe, jobs: [], status: "available" },
-        id,
-        setup,
-        text,
-        crypto.randomUUID(),
-      );
-      if (!run?.runId) {
-        throw incomplete();
-      }
-      while (true) {
-        const result = await host.request<{
-          status: string;
-          endedAt?: number;
-          pendingError?: boolean;
-          terminalReply?: { text?: string };
-        }>("agent.wait", { runId: run.runId, timeoutMs: 15000 });
-        if (result.status === "pending" || result.pendingError) {
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, 1000);
-          });
-          continue;
-        }
-        if (result.status === "timeout" && result.endedAt === undefined) {
-          continue;
-        }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
-          throw incomplete();
-        }
-        break;
-      }
-    } catch (error) {
-      throw error instanceof MissingScribeTools
-        ? new MemoryImportError(t("knowledge.scribes.importTools", { agent: displayName(id) }))
-        : incomplete();
-    }
+  const store = storeOf(snapshot, agent);
+  if (!store || (await hasScribeSetup(host, agent, scribe, store.members))) {
+    return;
   }
+  const status = await base.invoke("status", {});
+  if (!status.writesEnabled || status.agent !== agent) {
+    return;
+  }
+  const { missing } = await base.invoke("scribe_preflight", { agent, scribe: id });
+  if (missing.length) {
+    return;
+  }
+  const displayName = scribeLabel(scribe);
+  const { key } = await host.request<{ key: string }>("sessions.create", {
+    agentId: agent,
+    displayName,
+    surface: "plugin-dock",
+    idempotencyKey: `${scribeDeclarationKey(id)}:default:${agent}`,
+  });
+  const options = defaultOptions(id);
+  const setup = scribeSetup(id, "ongoing", options);
+  await declareScribe(
+    host,
+    { scribe, status: "available", jobs: [], session: { key, displayName } },
+    agent,
+    {
+      schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
+      runMessage: runPrompt(setup),
+      saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
+    },
+  );
 }
 
 export async function startScribe(
@@ -200,7 +174,7 @@ export async function startScribe(
       scribe: snapshot.scribe.id,
     });
     if (missing.length) {
-      throw new MissingScribeTools(
+      throw new ScribeActionError(
         t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
       );
     }

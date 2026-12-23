@@ -213,6 +213,22 @@ describe("captured model catalog generations", () => {
     expect(f.createStores).toHaveBeenCalledTimes(3);
   });
 
+  it("recaptures refreshed setup models without changing the original admission", () => {
+    const f = fixture();
+    const admitted = f.capture();
+    const ready = { ...f.model, id: "ready" };
+    f.replaceModels([ready]);
+    f.replaceCatalog({ entries: [ready], routeVariants: [] });
+    const setup = capturePreparedModelRuntimeCatalog(admitted, admitted);
+    expect(setup.createStores().modelRegistry.find("synthetic", "ready")).toBeDefined();
+    expect(admitted.createStores().modelRegistry.find("synthetic", "ready")).toBeUndefined();
+    f.replaceModels([]);
+    f.replaceCatalog({ entries: [], routeVariants: [] });
+    const empty = capturePreparedModelRuntimeCatalog(setup, setup);
+    expect(empty.createStores().modelRegistry.getAll()).toEqual([]);
+    expect(setup.createStores().modelRegistry.find("synthetic", "ready")).toBeDefined();
+  });
+
   it("keeps admitted catalogs across replacement and empty inventory generations", () => {
     const f = fixture();
     const first = f.capture();

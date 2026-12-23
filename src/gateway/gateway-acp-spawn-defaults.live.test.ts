@@ -9,7 +9,7 @@ import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { isLiveTestEnabled, readLiveTestConfig } from "../agents/live-test-helpers.js";
 import { spawnAcpDirect } from "../agents/subagents/spawn/acp-spawn.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -454,7 +454,6 @@ describeLive("gateway live (ACP spawn defaults)", () => {
         includePrimaryOnlyAcpAgent: true,
       });
       await fs.writeFile(tempConfigPath, `${JSON.stringify(cfg, null, 2)}\n`);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -538,7 +537,6 @@ describeLive("gateway live (ACP spawn defaults)", () => {
               })
               .catch(() => {});
           }
-          clearConfigCache();
           clearRuntimeConfigSnapshot();
           await server?.close();
         } finally {

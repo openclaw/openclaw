@@ -28,14 +28,14 @@
 
 - Red `main` = emergency within main-repair scope, not a prerequisite to an unrelated authorized landing. For that repair: fresh worktree; exact failing check + focused tests locally (Testbox only for uncovered environment need, immediate grant). Push proven fix directly to `main`, no PR/auto-merge wait; deterministic breaks and flakes alike. Ruleset refuses direct push → PR + report refusal. Rerun alone ≠ repair. Affected merge refs need fresh push after fix.
 - Main pushes run only `security-fast`; full main CI hourly.
-- Apply [focused proof and capacity rules](../../openclaw-testing/SKILL.md#proof-policy), including `pnpm test <file> --maxWorkers=1`. Leave broad suites to PR CI.
+- Apply [focused proof and capacity rules](../../openclaw-testing/SKILL.md#proof-policy).
 - Never dispatch/rerun/re-push/update branches merely for green. Fix PR-caused failures; route unrelated/pre-existing failures through the authorized exception below, without making their repair a landing dependency. Read failure classification before attribution.
 - PR CI runs every planned job to completion. `pr-failure-report` + `openclaw/ci-gate` summary classify failed jobs against newest scheduled main run:
   - **pre-existing, matching failure signatures:** no further attribution. Native admin route may cite table run id + rows as evidence.
   - **pre-existing, job name only:** signatures not compared; inspect failing tests against main run before attribution.
   - **unknown** (scope differs/no comparable main job) or **new:** treat as PR-caused until shown otherwise.
 - Name inherited failures in the PR. Apply the [authorized pre-existing-failure route](#authorized-pre-existing-failures) only when all remaining failures qualify. A promise to fix later never covers PR-caused lint, type or stale expectations.
-- For PR-caused failures follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures): `pnpm test:ci-failed <pr>`, repair, `pnpm test:ci-failed <pr> --run` until passing, then push once. Never use `gh run rerun` to chase green or run the full suite locally for CI repair.
+- For PR-caused failures, follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures) on a permitted host.
 
 ### Delegated CodeQL dismissal requests
 
@@ -68,6 +68,7 @@ scripts/pr review-artifacts-init <pr>
 scripts/pr review-validate-artifacts <pr>
 # Local review complete → submit with enforced GitHub gates.
 env -u OPENCLAW_TESTBOX OPENCLAW_PR_GATES_REMOTE=github scripts/pr prepare-run <pr>
+# For moving branches use --reviewed-head <reviewed-published-sha> instead of --auto-merge.
 scripts/pr merge-run <pr> --auto-merge
 ```
 
@@ -79,6 +80,7 @@ scripts/pr merge-run <pr> --auto-merge
 - Preparation binds pending gates to head, no success stamps/separate scheduled Testbox proof. Merge submits one pinned squash/auto-merge; known failed required checks reject absent admin exception. GitHub waits for `openclaw/ci-gate` (CI + applicable security review) + required reviews. Clean mergeable PR, or UNSTABLE with only superseded same-lane runs non-passing (watcher GREEN), lands immediately.
 - Stay active through publication/review/CI/accepted auto-merge until verified merge + closeout, user pause, or concrete user-input blocker. One watcher/owner; exact PR head/checks/mergeability every two to three minutes, narrow JSON. No tight loops/repeated unchanged updates. Remote change → `merge-run` reconciliation. Watcher timeout ends observation, not task; collect result, investigate, continue/supported successor under same authority. Honor user time limits/pauses/cancellations; no automatic retry instead.
 - Follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures). Identify infrastructure cause before recovery. Head change requires fresh review, preparation and CI. Recover any accepted or uncertain request before replacement.
+- On moving branches (including same-repo), never arm auto-merge. Wait for passing checks and CLEAN, then use `--reviewed-head` with the proven SHA, not the latest tip. Repeat affected smoke tests after material pushes.
 - GitHub's head precondition applies at submission only; collaborator push may retain auto-merge. Pushed head merged → `merge-recover ... --merged-head <SHA>` ([recovery](landing-recovery.md)); changed head ≠ originally approved head.
 
 Completed hosted evidence specifically needed:

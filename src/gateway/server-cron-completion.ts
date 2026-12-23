@@ -1,5 +1,6 @@
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import type { CliDeps } from "../cli/deps.types.js";
+import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
@@ -22,6 +23,7 @@ import {
   createCronRunDiagnosticsFromError,
   mergeCronRunDiagnostics,
 } from "../cron/run-diagnostics.js";
+import { createCronExecutionId } from "../cron/run-id.js";
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronDeliveryTrace,
@@ -109,6 +111,13 @@ export async function finalizeCronCompletionAnnouncement(params: {
   }
 
   const { agentId, cfg } = resolveAgent();
+  const inspectUrl = resolveControlUiAutomationRunUrl(cfg, {
+    jobId: params.job.id,
+    runId:
+      params.runStartedAtMs === undefined
+        ? undefined
+        : createCronExecutionId(params.job.id, params.runStartedAtMs),
+  });
   const abortSignal = params.abortSignal ?? new AbortController().signal;
   let mayHaveReachedRecipient = false;
   try {
@@ -118,6 +127,16 @@ export async function finalizeCronCompletionAnnouncement(params: {
       sessionTarget: params.job.sourceConversation ? params.job.sessionTarget : undefined,
       sourceConversation: params.job.sourceConversation,
     });
+    if (resolved.ok) {
+      delivery.resolved = {
+        channel: resolved.channel,
+        to: resolved.to,
+        accountId: resolved.accountId,
+        threadId: resolved.threadId,
+        source: resolved.mode === "implicit" ? "last" : "explicit",
+        ok: true,
+      };
+    }
     if (!resolved.ok && requiresExternalCronDelivery(plan, resolved)) {
       throw resolved.error;
     }
@@ -145,7 +164,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
           );
         },
         payload: normalized.payload,
-        recordedRunAtMs: params.runStartedAtMs,
+        inspectionUrl: inspectUrl,
         abortSignal,
         ...(params.runStartedAtMs === undefined
           ? {}
@@ -225,7 +244,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
       `cron: ${params.label} delivery failed`,
     );
     deliveryState.error = deliveryError;
-    if (params.traceResolvedFailure) {
+    if (params.traceResolvedFailure && !delivery.resolved) {
       delivery.resolved = {
         channel: plan.channel,
         to: plan.to,

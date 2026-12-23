@@ -12,6 +12,7 @@ import type {
   SourceReplyDeliveryMode,
 } from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
+import type { createReplyTurnRotationEvidence } from "../reply-turn-rotation.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -69,8 +70,10 @@ export type QueuedGroupHistory = Pick<
   ownBlock?: string;
   replyTarget?: {
     entry: HistoryEntry;
+    retainedEntry?: HistoryEntry;
+    snapshot?: () => GroupHistorySnapshot["replyTarget"];
     original: string;
-    renderEdit: () => { quote: string; historyWithoutCaption: string } | undefined;
+    renderEdit: () => { quote: string; historyWithoutCaption?: string } | undefined;
   };
   active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
@@ -96,7 +99,20 @@ export type QueuedSteeringContext = SteeringInboundContext & {
   >;
 };
 
+export type QueuedThreadStarter = {
+  body: string;
+  history?: boolean;
+  label?: string;
+  read: (signal: AbortSignal) => Promise<{ body: string | null; label?: string } | undefined>;
+};
+
 export type InternalFollowupRun = FollowupRun & {
+  voiceTranscript?: string;
+  restoredVoicePrompt?: true;
+  turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
+    queuedThreadStarter?: QueuedThreadStarter;
+  };
+  queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };

@@ -12,6 +12,7 @@ import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.j
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
@@ -147,9 +148,15 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
 }
 
 it.each(["browser", "cli", "acp"] as const)(
-  "keeps the %s WebChat catalog across wakes and recovery",
+  "pins the %s WebChat prefix and updates callable tools across wakes and recovery",
   async (clientKind) => {
     const { sessionKey, operator, wake, update, callerContext } = await webchatSession(clientKind);
+    const sessionId = "webchat-code-mode-" + clientKind;
+    const lease = retainEmbeddedSessionPromptState(sessionId);
+    onTestFinished(() => {
+      lease[Symbol.dispose]();
+      clearEmbeddedSessionPromptStates([sessionId]);
+    });
     const render = (options: ToolOptions) => {
       const tools = createOpenClawCodingTools(options);
       const catalogRef = createToolSearchCatalogRef();
@@ -159,11 +166,25 @@ it.each(["browser", "cli", "acp"] as const)(
         ...ctx,
         tools: [...createCodeModeTools(ctx), ...tools],
       });
+      const directory = buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
+      // A wake loses operator authority. Check the prefix sent to the model
+      // separately from the current callable directory carried in history.
+      const prompt = prepareSessionSystemPrompt({
+        state: lease.state,
+        routeKey: "anthropic/claude-test/anthropic-messages",
+        entries: [],
+        systemPrompt: directory,
+      });
+      prompt.commit();
       return {
-        names: tools.map((tool) => tool.name),
-        definitions: surface(tools),
-        compacted: surface(compacted.tools),
-        prompt: buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []),
+        directory,
+        change: prompt.update?.content,
+        prefix: {
+          names: tools.map((tool) => tool.name),
+          definitions: surface(tools),
+          compacted: surface(compacted.tools),
+          prompt: prompt.systemPrompt,
+        },
       };
     };
     const operatorAuthority = createTestOperatorAuthority({
@@ -175,12 +196,12 @@ it.each(["browser", "cli", "acp"] as const)(
       { agentId: "main", sessionKey, operatorAuthority },
       () => render(operator),
     );
-    expect(expected.names).toContain("message");
-    expect(expected.names).toContain("sessions_create");
+    expect(expected.prefix.names).toContain("message");
+    expect(expected.prefix.names).toContain("sessions_create");
     const listed = createOpenClawCodingTools(operator);
     const available = (name: string) =>
       isAgentToolExecutionAvailable(listed.find((tool) => tool.name === name)!);
-    expect(expected.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
+    expect(expected.prefix.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
     expect(available("ask_user")).toBe(clientKind !== "acp");
     expect(available("screen")).toBe(clientKind === "browser");
     await update({
@@ -189,17 +210,32 @@ it.each(["browser", "cli", "acp"] as const)(
       InputProvenance: wake.inputProvenance,
     });
     const wakeSurface = render(wake);
-    expect(wakeSurface).toEqual(expected);
+    expect(wakeSurface.prefix).toEqual(expected.prefix);
+    expect(expected.directory).toContain("- nodes: paired Gateway nodes");
+    expect(wakeSurface.directory).not.toContain("- nodes: paired Gateway nodes");
+    expect(expected.change).toBeUndefined();
+    expect(wakeSurface.change).toContain("System prompt update.");
+    expect(wakeSurface.change).not.toContain("- nodes: paired Gateway nodes");
     await update({
       ...callerContext,
       GatewayClientCaps: [],
       InputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" },
     });
-    expect(render({ ...wake, inputProvenance: undefined, trigger: "event" })).toEqual(expected);
+    const recovery = render({ ...wake, inputProvenance: undefined, trigger: "event" });
+    expect(recovery.prefix).toEqual(expected.prefix);
+    expect(recovery.directory).toEqual(wakeSurface.directory);
+    expect(recovery.change).toBeUndefined();
+    const restored = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, operatorAuthority },
+      () => render(operator),
+    );
+    expect(restored.prefix).toEqual(expected.prefix);
+    expect(restored.directory).toEqual(expected.directory);
+    expect(restored.change).toContain("- nodes: paired Gateway nodes");
 
     await update({ ...callerContext, GatewayClientCaps: [] });
     const refreshed = createOpenClawCodingTools({ ...operator, clientCaps: [] });
-    expect(refreshed.map((tool) => tool.name)).toEqual(expected.names);
+    expect(refreshed.map((tool) => tool.name)).toEqual(expected.prefix.names);
     expect(isAgentToolExecutionAvailable(refreshed.find((tool) => tool.name === "screen")!)).toBe(
       false,
     );
@@ -788,7 +824,7 @@ async function senderCeilingTools(
   });
   const toolsAllow =
     executionGrant.permissionCeiling === "read-only"
-      ? narrowToolsAllowToSenderCeiling(undefined)
+      ? toolGrantNames(narrowToolsAllowToSenderCeiling(undefined))
       : undefined;
   const tools = createOpenClawCodingTools({
     ...operator,

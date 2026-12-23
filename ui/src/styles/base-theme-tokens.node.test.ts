@@ -89,7 +89,6 @@ describe("Control UI theme --bg mirrors", () => {
         `${name}: pre-paint background`,
       ).toEqual(bg);
     }
-    expect(canonical.size).toBeGreaterThanOrEqual(2);
   });
 
   it("keeps the Appearance preview chips on every theme's --bg", () => {

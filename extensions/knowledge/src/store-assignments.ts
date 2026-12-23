@@ -9,15 +9,17 @@ import {
 import { RegistryUnavailable } from "./registry-client.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import {
-  STORES_CONFIG_PATH,
-  agentIdPattern,
   canonicalJson,
-  effectiveBinding,
   grantsRevision,
-  parseMembership,
-  readStoresSection,
   storesRevision,
   type ConversationGrants,
+} from "./store-revisions.js";
+import {
+  STORES_CONFIG_PATH,
+  agentIdPattern,
+  effectiveBinding,
+  parseMembership,
+  readStoresSection,
   type StoresSection,
 } from "./stores-config.js";
 import type {

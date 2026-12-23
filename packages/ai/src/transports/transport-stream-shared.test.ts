@@ -9,6 +9,7 @@ import {
   iterateSseFrames,
   notifyProviderHttpMetadata,
   notifyProviderHttpResponse,
+  notifyProviderStreamOpened,
   parseTerminalToolCallArguments as parseArguments,
   withProviderAcceptanceObserver,
   withProviderResponseHook,
@@ -130,6 +131,18 @@ it.each([null, '{"command":"rm -rf /srv/app/tmp/bu'])(
     }
   },
 );
+it("joins async stream acceptance without treating synchronous results as promises", async () => {
+  const calls: string[] = [];
+  const previous = withProviderAcceptanceObserver({}, () => calls.push("previous"));
+  const saved = withProviderAcceptanceObserver(previous, async () => {
+    await Promise.resolve();
+    calls.push("saved");
+  });
+  const options = withProviderAcceptanceObserver(saved, () => calls.push("opened"));
+  await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+  expect(calls).toEqual(["opened", "saved", "previous"]);
+});
+
 it("does not wait for unread response cancellation after the observer fails", async () => {
   const hookError = new Error("acceptance failed");
   const { promise: cancelStarted, resolve: markCancelStarted } = Promise.withResolvers<void>();

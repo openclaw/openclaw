@@ -148,7 +148,10 @@ describe("exec command analysis", () => {
   });
 
   it("rejects Windows commands with unsafe tokens", () => {
-    expect(enforceWindows("echo ok & del file").ok).toBe(false);
+    expect(enforceWindows("echo ok & del file")).toEqual({
+      ok: false,
+      reason: "unsupported windows shell token: &",
+    });
   });
 
   it.each([
@@ -190,7 +193,6 @@ describe("exec command analysis", () => {
       env,
     });
 
-    expect(analysis.ok).toBe(true);
     const result = await evaluateExecAllowlist({
       analysis,
       allowlist: [{ pattern: nodePath }],

@@ -7,6 +7,7 @@ import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-cha
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
+import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
 import {
@@ -62,7 +63,10 @@ function assistantMessageAnnouncementText(message: unknown): string | null {
 export function latestTranscriptAnnouncement(
   items: readonly ChatRenderItem[],
   liveItem?: ChatRenderItem,
+  sideChat = false,
 ): AnnouncementPart | null {
+  const inherited = (message: unknown) =>
+    sideChat && nativeHistoryMessagePosition(message)?.inherited;
   const announcement = (key: string, text: string): AnnouncementPart => ({
     key,
     text: truncateUtf16Safe(text, ANNOUNCEMENT_MAX_CHARS),
@@ -77,6 +81,9 @@ export function latestTranscriptAnnouncement(
     if (item.kind === "agent-run-frame") {
       if (item.outcome.kind === "completed") {
         const owner = item.outcome.actionOwner;
+        if (owner && inherited(owner.message)) {
+          return null;
+        }
         const text = owner ? assistantMessageAnnouncementText(owner.message) : null;
         if (owner && text) {
           return announcement(owner.key, text);
@@ -100,6 +107,9 @@ export function latestTranscriptAnnouncement(
         continue;
       }
       for (const group of chatItemGroups(part).toReversed()) {
+        if (inherited(group.messages.at(-1)?.message)) {
+          return null;
+        }
         if (isSessionActivityGroup(group) && isInterSessionMessage(group.messages[0]?.message)) {
           const source = group.messages.at(-1);
           const text =

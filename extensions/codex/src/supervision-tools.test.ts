@@ -531,6 +531,124 @@ describe("Codex supervision compatibility tools", () => {
     expect(requestCalls).toBe(1);
   });
 
+  it("reads raw history pages in chronological order through the supervised endpoint", async () => {
+    const calls: string[] = [];
+    const request = createEndpointRequest((_endpoint, method, input) => {
+      calls.push(method);
+      if (method === "thread/read") {
+        expect(input).toEqual({ threadId: "thread-1", includeTurns: false });
+        return { thread: { ...idleThread(), historyMode: "paginated", turns: [] } };
+      }
+      if (method === "thread/turns/list") {
+        const limit = calls.length === 2 ? 100 : 1;
+        expect(input).toMatchObject({ limit, itemsView: "notLoaded", sortDirection: "desc" });
+        return {
+          data: ["second", "first"].slice(0, limit).map((id) => ({
+            id,
+            status: "completed",
+            items: [],
+            itemsView: "notLoaded",
+            metadata: null,
+          })),
+        };
+      }
+      if (method !== "thread/items/list") {
+        throw new Error("unexpected request");
+      }
+      const next = calls.length === 4;
+      expect(input).toEqual({
+        threadId: "thread-1",
+        limit: 100,
+        sortDirection: "desc",
+        ...(next ? { cursor: "earlier" } : {}),
+      });
+      const values = next
+        ? [["first", "prompt"]]
+        : [
+            ["second", "reply"],
+            ["first", "answer"],
+          ];
+      const data = values.map(([turnId, id]) => ({
+        turnId,
+        item: { id, type: "agentMessage", text: id },
+      }));
+      return { data, nextCursor: next ? null : "earlier" };
+    });
+    const result = await readSession(createTools(request), { include_turns: true });
+    const item = (id: string) => ({ id, type: "agentMessage", text: id });
+    expect(result.details).toEqual({
+      summary: "codex session: thread-1",
+      response: {
+        thread: {
+          ...idleThread(),
+          historyMode: "paginated",
+          turns: [
+            {
+              id: "first",
+              status: "completed",
+              itemsView: "full",
+              items: [item("prompt"), item("answer")],
+            },
+            { id: "second", status: "completed", itemsView: "full", items: [item("reply")] },
+          ],
+        },
+      },
+    });
+    expect(calls).toEqual([
+      "thread/read",
+      "thread/turns/list",
+      "thread/items/list",
+      "thread/items/list",
+      "thread/read",
+      "thread/turns/list",
+    ]);
+  });
+
+  it("rejects a new turn that appears only in the item pages", async () => {
+    const request = createEndpointRequest((_endpoint, method) => {
+      if (method === "thread/read") {
+        return { thread: { ...idleThread(), historyMode: "paginated" } };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [{ id: "first", items: [], status: "completed" }] };
+      }
+      return {
+        data: [
+          {
+            turnId: "later",
+            item: { id: "other", type: "agentMessage", text: "not part of this read" },
+          },
+        ],
+      };
+    });
+    await expect(readSession(createTools(request), { include_turns: true })).rejects.toThrow(
+      "history changed",
+    );
+  });
+
+  it("rechecks transcript policy between the turn and item requests", async () => {
+    const calls: string[] = [];
+    let allowRawTranscripts = true;
+    const request = createEndpointRequest((_endpoint, method) => {
+      calls.push(method);
+      if (method === "thread/read") {
+        return { thread: { ...idleThread(), historyMode: "paginated" } };
+      }
+      if (method !== "thread/turns/list") {
+        throw new Error("unexpected request");
+      }
+      allowRawTranscripts = false;
+      return { data: [{ id: "first", items: [], status: "completed" }] };
+    });
+    const tools = createTools(request, {
+      getPluginConfig: () => ({ supervision: { enabled: true, allowRawTranscripts } }),
+    });
+    await expect(readSession(tools, { include_turns: true })).rejects.toThrow(
+      "Codex session reads are disabled",
+    );
+    expect(calls).toEqual(["thread/read", "thread/turns/list"]);
+  });
+
   it("rechecks raw-transcript policy before a fallback transcript request", async () => {
     let pluginConfig: unknown = {
       supervision: { enabled: true, allowRawTranscripts: true },
@@ -538,6 +656,9 @@ describe("Codex supervision compatibility tools", () => {
     let requestCalls = 0;
     const request = requestMethod("thread/read", () => {
       requestCalls += 1;
+      if (requestCalls === 1) {
+        return { thread: idleThread() };
+      }
       pluginConfig = { supervision: { enabled: true, allowRawTranscripts: false } };
       throw new Error("turns not materialized yet");
     });
@@ -546,7 +667,7 @@ describe("Codex supervision compatibility tools", () => {
     await expect(readSession(tools, { include_turns: true })).rejects.toThrow(
       "Codex session reads are disabled",
     );
-    expect(requestCalls).toBe(1);
+    expect(requestCalls).toBe(2);
   });
 
   it.each([

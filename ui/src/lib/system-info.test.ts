@@ -1,17 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { createApplicationGateway } from "../test-helpers/application-context.ts";
 import { deviceSystemInfo } from "../test-helpers/devices-fixtures.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { readSystemInfo } from "./system-info.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 function source(request: GatewayBrowserClient["request"]) {
   return createApplicationGateway({

@@ -640,7 +640,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
   OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions && '1' || '0' }}
   OPENCLAW_UPGRADE_SURVIVOR_TARGET_ROOT: ${{ github.workspace }}
@@ -655,6 +655,7 @@ jobs:
     outputs:
       test_bun_artifact_id: ${{ steps.test_bun_artifact.outputs.artifact-id }}
       fs_safe_native_contract: ${{ steps.frozen_admission.outputs.fs_safe_native_contract }}
+      execution_lanes: ${{ steps.frozen_admission.outputs.execution_lanes }}
       package_artifact_present: ${{ steps.validate.outputs.package_artifact_present }}
       selected_sha: ${{ steps.validate.outputs.selected_sha }}
       trusted_reason: ${{ steps.validate.outputs.trusted_reason }}
@@ -778,7 +779,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source .release-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -1201,6 +1202,7 @@ jobs:
       - name: Admit frozen source contracts
         id: frozen_admission
         env:
+          ADMISSION_SELECTED_SHA: ${{ steps.validate.outputs.selected_sha }}
           ADMISSION_TOOLING_ROOT: ${{ github.workspace }}/.release-harness
         run: |
           set -euo pipefail
@@ -1208,6 +1210,9 @@ jobs:
             node "$ADMISSION_TOOLING_ROOT/scripts/preflight-frozen-target-contracts.mjs" \
             "$RUNNER_TEMP/frozen-admission-request.json" > "$RUNNER_TEMP/frozen-admission.json"
           printf 'digest=%s\n' "$(jq -er '.digest' "$RUNNER_TEMP/frozen-admission.json")" >> "$GITHUB_OUTPUT"
+          lanes="$(jq -ce --arg sha "$ADMISSION_SELECTED_SHA" 'select(.selectedSha == $sha) | .executionLanes // .options.dockerLanes' "$RUNNER_TEMP/frozen-admission.json")"
+          printf 'execution_lanes=%s\n' "$lanes" >> "$GITHUB_OUTPUT"
+          jq -c '.unsupportedFirstHop | select(length > 0) | {unsupportedFirstHop: .}' "$RUNNER_TEMP/frozen-admission.json"
           printf 'fs_safe_native_contract=%s\n' "$(jq -r '[.evaluations[].contracts[] | select(.consumer == "fs-safe-native") | .mode][0] // "required"' "$RUNNER_TEMP/frozen-admission.json")" >> "$GITHUB_OUTPUT"
 
       - name: Upload frozen admission diagnostic
@@ -1244,7 +1249,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -2128,7 +2133,7 @@ jobs:
         id: groups
         shell: bash
         env:
-          LANES: ${{ inputs.docker_lanes }}
+          LANES: ${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}
           GROUP_SIZE: ${{ inputs.targeted_docker_lane_group_size }}
           # Share the existing capacity decision with ordering and matrix admission.
           MAX_PARALLEL: ${{ inputs.use_github_hosted_runners && inputs.runner_group == '' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && contains(inputs.docker_lanes, 'published-upgrade-survivor') && !contains(inputs.docker_lanes, 'update-migration') && inputs.published_upgrade_survivor_scenarios != '' && 64 || 32 }}
@@ -4657,7 +4662,7 @@ jobs:
             profiles: stable full
           - suite_id: native-live-test
             label: Native live test harnesses
-            command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test
+            command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test
             timeout_minutes: 60
             profile_env_only: false
             profiles: stable full
@@ -4892,6 +4897,7 @@ jobs:
         env:
           OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
           OPENCLAW_LIVE_COMMAND: ${{ matrix.command }}
+          OPENCLAW_LIVE_SUITE_ID: ${{ matrix.suite_id }}
         shell: bash
         run: |
           mkdir -p .artifacts/live-shards .artifacts/qa-e2e

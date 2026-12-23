@@ -6,7 +6,7 @@ description: "Manage one OpenClaw release or orchestrate release owners across b
 # OpenClaw Release Maintainer
 
 Use for a release operation, not ordinary development or advisory mutation.
-Read `docs/reference/RELEASING.md` for current policy. Load `$release-private`
+Read `contributing/reference/RELEASING.md` for current policy. Load `$release-private`
 when available before resolving private credential locators or host topology;
 credential operations use `$one-password`.
 

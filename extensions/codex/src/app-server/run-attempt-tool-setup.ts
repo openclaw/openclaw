@@ -66,6 +66,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     runtimeParams,
     effectiveRuntimeModelId,
     nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
     nativeProviderWebSearchSupport,
     hookChannelId,
     codexMcpToolOverrides,
@@ -108,7 +109,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
-    consumedUserMessages?: AgentMessage[];
+    consumedUserMessages: AgentMessage[];
     getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
@@ -116,6 +117,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     persistentWebSearchAllowed?: boolean;
     webSearchAllowed: boolean;
   } = {
+    consumedUserMessages: [],
     yieldDetected: false,
     yieldAcknowledgment: undefined,
     persistentWebSearchAllowed: undefined,
@@ -228,6 +230,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     sandbox,
     sessionPermissionPolicy,
     nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
     nativeProviderWebSearchSupport,
     runAbortController,
     sessionAgentId,

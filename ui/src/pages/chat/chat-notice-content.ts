@@ -3,7 +3,8 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
-import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 
 registerChatNoticeContentEnglish();
 
@@ -133,15 +134,17 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       }
       break;
     case "subagent-completion-notice": {
-      const title = text.split(/\. (?:Its |Their |Send a message)/u)[0] ?? text;
-      return failure(
-        title,
-        t(
-          text.includes("your input.")
-            ? "chat.systemNotice.continueTask"
-            : "chat.systemNotice.askHelper",
-        ),
-      );
+      // Older notices embedded the task prompt and a guessed cause. Neither is a heading.
+      const waiting = details?.waiting ?? / needs? your input\. (?:Its|Their) /u.test(text);
+      const helperSessionKey = details?.childSessionKey;
+      return {
+        text: waiting ? t("chat.systemNotice.taskWaiting") : t("chat.systemNotice.taskSaved"),
+        ...(typeof helperSessionKey === "string" &&
+        parseAgentSessionKey(helperSessionKey) &&
+        isSubagentSessionKey(helperSessionKey)
+          ? { helperSessionKey }
+          : {}),
+      };
     }
     case "openclaw.access-program-fallback": {
       const level =
@@ -187,9 +190,73 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
   return { text };
 }
 
+export function buildGuardianNoticeItem(
+  notice: ChatGuardianNotice,
+): Extract<ChatItem, { kind: "notice" }> {
+  const action = notice.command ?? t("chat.systemNotice.guardian.requestedAction");
+  const item = {
+    kind: "notice" as const,
+    key: notice.key,
+    icon: "shieldCheck" as const,
+    timestamp: notice.timestamp,
+  };
+  if (notice.permissionMissing) {
+    return { ...item, text: "", permissionMissing: notice.permissionMissing };
+  }
+  if (notice.source === "webchat") {
+    return { ...item, icon: "brain", text: notice.message ?? "" };
+  }
+  if (notice.source === "system") {
+    return {
+      kind: "notice",
+      key: notice.key,
+      timestamp: notice.timestamp,
+      ...liveNotice(notice.message ?? ""),
+    };
+  }
+  if (notice.kind === "approved") {
+    return {
+      ...item,
+      label: t("chat.systemNotice.guardian.approvedSummary", { action }),
+      text: "",
+    };
+  }
+  if (notice.kind === "warning") {
+    return {
+      ...item,
+      label: t("chat.systemNotice.guardian.warningLabel"),
+      text: notice.message ?? t("chat.systemNotice.guardian.warningFallback"),
+      tone: "danger",
+    };
+  }
+  if (notice.kind === "reviewing" || notice.kind === "strict-review-required") {
+    return {
+      ...item,
+      label: t("chat.systemNotice.guardian.strictReviewRequiredLabel"),
+      text: t("chat.systemNotice.guardian.strictReviewRequiredSummary"),
+      tone: "danger",
+    };
+  }
+  return {
+    ...item,
+    label: t("chat.systemNotice.guardian.deniedLabel"),
+    text: t("chat.systemNotice.guardian.deniedSummary", {
+      action,
+      risk: notice.riskLevel ?? t("chat.systemNotice.guardian.unknownRisk"),
+      rationale: notice.rationale ?? t("chat.systemNotice.guardian.noRationale"),
+    }),
+    tone: "danger",
+  };
+}
+
 export function liveNotice(text: string): Notice {
   if (text.includes("Continuing with bounded recent context.")) {
-    return { text: t("chat.systemNotice.recent") };
+    return {
+      label: t("chat.systemNotice.recentLabel"),
+      text: t("chat.systemNotice.recent"),
+      icon: "brain",
+      collapsedBody: true,
+    };
   }
   if (text.startsWith("MCP tools are temporarily unavailable:")) {
     return text.includes("shutdown")
@@ -274,6 +341,9 @@ export function eventNotice(
     }
     case "plugin":
       if (
+        text.startsWith("Browser sign-in returned tab {") ||
+        text.startsWith("Browser sign-in completed. The user handed back tab {") ||
+        text.startsWith("Browser sign-in cancelled for {") ||
         /^(?:Slack (?:presence event|interaction):|Discord online-presence event:|PR preparation result:)/u.test(
           text,
         ) ||

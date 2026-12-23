@@ -156,6 +156,7 @@ export function buildMistralRealtimeTranscriptionProvider({
     label: "Mistral Realtime Transcription",
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
+    models: [MISTRAL_REALTIME_DEFAULT_MODEL, "voxtral-mini-transcribe-realtime-3-0"],
     autoSelectOrder: 45,
     resolveConfig: ({ rawConfig, requestedModel }) =>
       normalizeProviderConfig(rawConfig, requestedModel),

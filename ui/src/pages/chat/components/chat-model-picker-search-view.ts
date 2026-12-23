@@ -9,6 +9,15 @@ import {
   type ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
 
+const acpProviderTabs = new Map([
+  ["acp-copilot", "github-copilot"],
+  ["acp-opencode", "opencode"],
+  ["acp-qwen", "qwen"],
+  ["acp-vibe", "mistral"],
+]);
+
+export const modelProviderTab = (provider: string) => acpProviderTabs.get(provider) ?? provider;
+
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 
 const preferenceRanks = { favorite: 0, recommended: 1, ordinary: 2, snapshot: 3 } as const;
@@ -92,7 +101,9 @@ export function createChatModelSearchView(
     },
     { active: undefined, groups: {} },
   );
-  const providerOpen = (provider: string) => disclosure.selected === provider;
+  const providerOpen = (provider: string) =>
+    disclosure.selected !== undefined &&
+    modelProviderTab(disclosure.selected) === modelProviderTab(provider);
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());

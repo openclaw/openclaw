@@ -681,6 +681,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     try {
       for (const detail of [
         "Failed.\n\nError details: Upstream refused this request",
+        "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
         "Upstream refused synthetic-private-reason",
         setupTimeoutErrorMessage(),
       ]) {
@@ -798,6 +799,8 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       controlUi: { basePath: "/control" },
     };
     const expectedText = "cron failed\nRun started: 2026-01-15 10:30 EST";
+    const inspectionUrl =
+      "https://gateway.example/control/automations?job=job-1&run=cron%3Ajob-1%3A1768491000000";
     await sendGatewayCronFailureAlert({
       runAtMs,
       resolveCronAgent: () => ({
@@ -819,7 +822,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           text: expectedText,
           presentation,
         },
-        recordedRunAtMs: runAtMs,
+        inspectionUrl,
       }),
     );
   });

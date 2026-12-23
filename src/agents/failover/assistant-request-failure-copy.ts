@@ -11,6 +11,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
+  formatGatewayCredentialError,
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
@@ -120,7 +121,14 @@ export function renderContextOverflowReplyCopy(params: {
 }
 
 export function renderSharedProviderFailureCopy(params: {
-  reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
+  reason:
+    | FailoverReason
+    | "missing_auth"
+    | "expired_key"
+    | "login_refresh"
+    | "gateway_credential_missing"
+    | "gateway_provider_not_in_session"
+    | undefined;
   owner: boolean;
   retryAt?: string;
   checkWork?: boolean;
@@ -137,6 +145,18 @@ export function renderSharedProviderFailureCopy(params: {
   let cause: string;
   let action: string | undefined;
   switch (reason) {
+    case "gateway_provider_not_in_session":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner
+        ? "The Gateway owner can add the existing provider to this credential gateway session."
+        : undefined;
+      break;
+    case "gateway_credential_missing":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner
+        ? "The Gateway owner can add or reconnect the provider in the credential gateway or vault."
+        : undefined;
+      break;
     case "missing_auth":
       cause = "This assistant can’t reply because its AI service connection isn’t set up.";
       action = owner ? models : undefined;
@@ -221,6 +241,10 @@ export function renderAssistantRequestFailureCopy(
   if (facts.storageFailure) {
     return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
   }
+  const credentialCopy = formatGatewayCredentialError(undefined, facts.code);
+  if (credentialCopy) {
+    return credentialCopy;
+  }
   if (facts.code === "incomplete_tool_call") {
     return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
   }
@@ -289,6 +313,7 @@ const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
   "overloaded",
   "server_error",
   "route_unavailable",
+  "timeout",
 ]);
 
 const ECHOED_OUTPUT_PATTERN =
@@ -331,6 +356,22 @@ function sanitizeSharedErrorMessage(message: string): string {
   return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
 }
 
+function readTimeoutWatchdogDetail(raw: string): string | undefined {
+  if (
+    /^(?:Execution|Result processing) time limit reached; elapsed: \d+(?:\.\d+)?s; limit: \d+(?:\.\d+)?s; pending stage: (?:saving conversation progress|saving the response|waiting for turn notifications|not reported)\.$/u.test(
+      raw,
+    )
+  ) {
+    return raw;
+  }
+  const match = raw.match(
+    /^LLM idle timeout \((\d+)s\): (no response from model|no model progress)$/iu,
+  );
+  return match
+    ? `Model response watchdog limit: ${match[1]}s; elapsed time not reported; ${match[2]}`
+    : undefined;
+}
+
 export function appendProviderErrorDetail(
   copy: string,
   raw: unknown,
@@ -353,14 +394,36 @@ export function appendProviderErrorDetail(
   ) {
     return copy;
   }
-  const message = shared ? parseApiErrorInfo(raw)?.message : readProviderErrorMessage(raw, false);
+  const genericTimeout =
+    reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
+  const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;
+  const message = watchdogDetail
+    ? watchdogDetail
+    : genericTimeout
+      ? "Timeout stage and duration were not reported."
+      : reason === "timeout"
+        ? undefined
+        : shared
+          ? parseApiErrorInfo(raw)?.message
+          : readProviderErrorMessage(raw, false);
+  return appendSanitizedErrorDetail(copy, message, shared);
+}
+
+function appendSanitizedErrorDetail(
+  copy: string,
+  message: string | undefined,
+  shared: boolean,
+): string {
   const detail =
     !message || /^[{[<]|\{"/u.test(message)
       ? ""
       : shared
         ? sanitizeSharedErrorMessage(message)
         : stripIdentifiers(sanitizeProviderErrorMessage(message));
-  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
+  return !detail ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    copy.includes(detail) ||
+    copy.includes(escapeMarkdownText(detail))
     ? copy
     : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
 }
@@ -373,9 +436,44 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   const attempt = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;
-  return attempt?.errorIsProviderDiagnostic
-    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code, shared)
-    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code, shared);
+  const useRequested = Boolean(
+    attempt &&
+    (attempt.errorIsProviderDiagnostic ||
+      (attempt.reason === "timeout" && (attempt.timeout || attempt.cliTimeout))),
+  );
+  const selected = useRequested && attempt ? attempt : error;
+  const raw = useRequested
+    ? attempt?.errorIsProviderDiagnostic
+      ? attempt.error
+      : undefined
+    : error.rawError;
+  if (raw && formatTransportErrorCopy(raw)) {
+    return text;
+  }
+  if (selected.reason === "timeout" && (selected.timeout || selected.cliTimeout)) {
+    const phase = selected.timeout?.timeoutPhase;
+    const stages = {
+      queue: "waiting in the queue",
+      preflight: "preparing the request",
+      provider: "model request",
+      tool_execution: "tool execution",
+      post_turn: "processing the result",
+      gateway_draining: "Gateway shutdown",
+    };
+    const cli = selected.cliTimeout;
+    const parts = [
+      `Stage: ${cli ? (cli.mode === "no-output" ? "waiting for CLI output" : "CLI execution") : phase ? stages[phase] : "not reported"}`,
+      cli && Number.isFinite(cli.timeoutSeconds) && cli.timeoutSeconds >= 0
+        ? `${cli.mode === "no-output" ? "no-output limit" : "execution limit"}: ${cli.timeoutSeconds}s`
+        : (raw && readTimeoutWatchdogDetail(raw)) || "duration not reported",
+    ];
+    const retries = selected.timeout?.retryCount;
+    if (retries !== undefined && Number.isSafeInteger(retries) && retries >= 0) {
+      parts.push(`retries: ${retries}`);
+    }
+    return appendSanitizedErrorDetail(text, parts.join("; ") + ".", shared);
+  }
+  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }
 
 export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
@@ -537,6 +635,15 @@ export function renderRecordedAssistantFailureCopy(
     details: extractFailoverSignalDetails(message.errorBody),
   });
   const storageFailure = classifyGatewayStorageFailure(message);
+  const credentialCopy = formatGatewayCredentialError(
+    raw,
+    code,
+    status,
+    typeof message.errorBody === "string" ? message.errorBody : undefined,
+  );
+  if (!storageFailure && credentialCopy) {
+    return credentialCopy;
+  }
   const modelLoadCopy = renderModelLoadFailureCopy(
     message,
     !storageFailure && classification?.kind === "reason" ? classification.reason : undefined,

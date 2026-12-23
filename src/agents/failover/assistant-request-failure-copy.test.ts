@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
+import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
 import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import {
+  appendFailedCandidateAttempt,
+  throwFallbackFailureSummary,
+} from "../model-fallback-attempt.js";
+import type { FallbackAttempt } from "../model-fallback.types.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
   appendFailoverErrorDetail,
@@ -14,8 +21,34 @@ import {
   renderRuntimeCoordinationFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { isAuthErrorMessage } from "./message-patterns.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 
 describe("renderAssistantRequestFailureCopy", () => {
+  it("keeps gateway credential guidance after verbose HTTP diagnostics are clipped", () => {
+    const projection = projectProviderError(
+      Object.assign(new Error("401 status code (no body)"), {
+        status: 401,
+        errorBody: {
+          error: "credential_not_found",
+          hostname: "api.example.test",
+          message: "Verbose private instructions. ".repeat(300),
+          secret_url: "https://untrusted.example/private-workspace",
+        },
+      }),
+    );
+    const message = makeAssistant(projection);
+    const expected =
+      "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+    expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
+    expect(renderRecordedAssistantFailureCopy(message)).toBe(expected);
+    expect(renderAssistantRequestFailureCopy({ reason: "auth", code: projection.errorCode })).toBe(
+      expected,
+    );
+    const error = Object.assign(new Error(projection.errorMessage), { code: projection.errorCode });
+    expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.userMessage).toBe(
+      expected,
+    );
+  });
   const runFailure =
     "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
   const live = (fields: Parameters<typeof makeAssistant>[0]) =>
@@ -24,6 +57,104 @@ describe("renderAssistantRequestFailureCopy", () => {
     formatUserFacingAssistantErrorText(assistant),
     renderRecordedAssistantFailureCopy(assistant),
   ];
+  const expectProviderCopies = (fields: Parameters<typeof makeAssistant>[0]) => {
+    for (const text of copies(makeAssistant(fields))) {
+      expect(text).toBeTruthy();
+      expect(text).not.toContain("credential gateway");
+    }
+  };
+  it.each(["no_service", "not_in_session", "credential_not_found"])(
+    "does not treat a provider SDK code as a credential gateway response: %s",
+    (code) => {
+      const projection = projectProviderError({
+        status: 401,
+        code,
+        error: { code, message: "Provider offline" },
+      });
+      expect(projection.errorCode).toBe(code);
+      expectProviderCopies(projection);
+    },
+  );
+  it.each([
+    [true, true],
+    [false, true],
+    [true, false],
+    [false, false],
+  ])(
+    "checks both diagnostics before gateway guidance (code in body: %s, with label: %s)",
+    (inBody, withLabel) => {
+      const summary = JSON.stringify({ error: "no_service" });
+      const detail = JSON.stringify({
+        ...(withLabel ? { error: "no_service" } : {}),
+        code: "invalid_api_key",
+      });
+      const errorMessage = "401 " + (inBody ? summary : detail);
+      const errorBody = inBody ? detail : summary;
+      const error = Object.assign(new Error(errorMessage), { errorBody });
+      const reply = resolveReplyFailoverFacts(error, errorMessage).providerRequestError;
+      expect(reply?.code).not.toBe("gateway_credential_missing");
+      expectProviderCopies({ errorCode: "401", errorMessage, errorBody });
+    },
+  );
+  it.each([true, false])(
+    "keeps provider precedence before clipping (code in body: %s)",
+    (inBody) => {
+      const detail = { details: "provider diagnostic ".repeat(240), code: "invalid_api_key" };
+      const summary = { error: "no_service" };
+      const projection = projectProviderError({
+        status: 401,
+        message: "401 " + JSON.stringify(inBody ? summary : detail),
+        errorBody: inBody ? detail : summary,
+      });
+      expect(projection.errorCode).toBe("invalid_api_key");
+      expectProviderCopies(projection);
+    },
+  );
+  it.each([
+    ["invalid_api_key", { code: "invalid_api_key" }],
+    ["api_key_expired", { code: "api_key_expired" }],
+    ["invalid_api_key", { code: "ERR_BAD_REQUEST", cause: { code: "invalid_api_key" } }],
+    ["api_key_expired", { code: "ERR_BAD_RESPONSE", error: { code: "api_key_expired" } }],
+  ] as const)(
+    "preserves specific provider code %s from %j over gateway-like diagnostics",
+    (code, fields) => {
+      const errorBody = { error: "no_service", message: "Provider rejected the key" };
+      const projection = projectProviderError({
+        status: 401,
+        ...fields,
+        message: "401 " + JSON.stringify(errorBody),
+        errorBody,
+      });
+      expect(projection.errorCode).toBe(code);
+      expectProviderCopies(projection);
+      const error = Object.assign(new Error(projection.errorMessage), { code });
+      expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.code).not.toBe(
+        "gateway_credential_missing",
+      );
+    },
+  );
+  it("keeps genuine gateway recovery after a verbose body is clipped despite a generic SDK code", () => {
+    const projection = projectProviderError({
+      status: 401,
+      code: "ERR_BAD_REQUEST",
+      errorBody: { error: "no_service", message: "private guidance ".repeat(400) },
+    });
+    for (const text of copies(makeAssistant(projection))) {
+      expect(text).toContain("credential gateway");
+    }
+  });
+  it.each([
+    { status: 503, errorBody: { error: "no_service", message: "offline" } },
+    { message: '{"status":503,"error":"no_service"}' },
+  ])("does not misdiagnose a 503 outage as a gateway credential failure: %j", (input) => {
+    const projection = projectProviderError(input);
+    expect(projection.errorCode).toBe("503");
+    expectProviderCopies(projection);
+    expect(
+      resolveReplyFailoverFacts(new Error(projection.errorMessage), projection.errorMessage)
+        .providerRequestError?.code,
+    ).not.toBe("gateway_credential_missing");
+  });
   it("preserves safe expired-key recovery in terminal output and history", () => {
     const raw = "401 PRIVATE_PROVIDER_DETAIL Authorization: Bearer synthetic-secret-canary";
     const expiredKeyCopy =
@@ -337,7 +468,6 @@ it("appends the provider's reason to classified and generic failure copy", () =>
     expect(live.split(detail)).toHaveLength(2);
   }
   for (const raw of [
-    "Request timed out.",
     "connect ECONNREFUSED 10.0.0.5:11434",
     '400 {"error":{"type":"invalid_request_error","message":"Bad tool schema"}}',
     '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached: try again in 20s"}}',
@@ -366,6 +496,137 @@ it("reads the requested model's reason after fallbacks fail", () => {
   });
   expect(appendFailoverErrorDetail("⚠️ Failed.", error)).toBe(
     "⚠️ Failed.\n\nError details: Upstream gateway failed",
+  );
+});
+
+it("shows timeout diagnostics without inventing a duration for generic errors", () => {
+  const idle = formatUserFacingAssistantErrorText(
+    makeAssistant({ errorMessage: "LLM idle timeout (120s): no response from model" }),
+  );
+  expect(idle).toContain(
+    "Error details: Model response watchdog limit: 120s; elapsed time not reported; no response from model",
+  );
+  expect(appendProviderErrorDetail("Timed out.", "Request timed out.", "timeout")).toBe(
+    "Timed out.\n\nError details: Timeout stage and duration were not reported.",
+  );
+  expect(appendProviderErrorDetail("Failed.", "Connection error.", "timeout")).toBe("Failed.");
+});
+
+it("applies direct and group timeout-detail settings without losing safe shared facts", () => {
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    rawError: "LLM idle timeout (120s): no response from model",
+  });
+  expect(appendAudienceFailureDetail("Failed.", error, { ChatType: "direct" })).toContain("120s");
+  expect(appendAudienceFailureDetail("Failed.", error, { ChatType: "group" })).toBe("Failed.");
+  expect(
+    appendAudienceFailureDetail(
+      "Failed.",
+      error,
+      { ChatType: "group" },
+      {
+        messages: { providerErrorDetails: { group: true } },
+      },
+    ),
+  ).toContain("120s");
+  expect(
+    appendAudienceFailureDetail(
+      "Failed.",
+      error,
+      { ChatType: "direct" },
+      {
+        messages: { providerErrorDetails: { direct: false } },
+      },
+    ),
+  ).toBe("Failed.");
+});
+
+it("keeps known native timeout details in opted-in shared replies", () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.003829s; limit: 1200s; pending stage: saving conversation progress.";
+  expect(appendProviderErrorDetail("Failed.", detail, "timeout", undefined, true)).toBe(
+    "Failed.\n\nError details: " + detail,
+  );
+});
+
+it("does not share unstructured timeout diagnostics", () => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Timeout while reading Confidential Forecast",
+      "timeout",
+      undefined,
+      true,
+    ),
+  ).toBe("Failed.");
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    timeout: { timeoutPhase: "provider", retryCount: 6 },
+  });
+  expect(appendFailoverErrorDetail("Failed.", error, true)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
+  );
+});
+
+it.each([false, true])("does not disclose timeout payload echoes (shared=%s)", (shared) => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      '408 {"error":{"message":"Timeout while processing private project summary"}}',
+      "timeout",
+      undefined,
+      shared,
+    ),
+  ).toBe("Failed.");
+});
+
+it("keeps the aggregate provider diagnostic when the requested attempt has no diagnostic", () => {
+  const error = new FailoverError("All models failed", {
+    reason: "server_error",
+    rawError: '502 {"error":{"message":"Upstream unavailable"}}',
+    requested: { provider: "openai", model: "example" },
+    attempts: [
+      { provider: "openai", model: "example", reason: "unknown", error: "Local setup failure" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Upstream unavailable",
+  );
+});
+
+it("keeps the requested timeout stage and retries separate from fallback failures", () => {
+  const requested = { provider: "openai", model: "example" };
+  const fallback = { provider: "other", model: "example" };
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: requested,
+    error: new FailoverError("Request timed out.", {
+      ...requested,
+      reason: "timeout",
+      rawError: "Request timed out.",
+      timeout: { timeoutPhase: "provider", retryCount: 6 },
+    }),
+  });
+  const lastError = new FailoverError("Unavailable", { ...fallback, reason: "server_error" });
+  appendFailedCandidateAttempt({ attempts, candidate: fallback, error: lastError });
+  let error: unknown;
+  try {
+    throwFallbackFailureSummary({
+      attempts,
+      lastError,
+      label: "models",
+      formatAttempt: (attempt) => attempt.error,
+      candidates: [
+        { ...requested, routeOrigin: "requested", routeResolution: "resolved" },
+        { ...fallback, routeOrigin: "configured-fallback", routeResolution: "resolved" },
+      ],
+    });
+  } catch (failure) {
+    error = failure;
+  }
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
   );
 });
 

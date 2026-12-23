@@ -4,7 +4,12 @@ const packageAcceptance = "package-acceptance-workflow";
 const dockerBuild = "docker-build-helper";
 const dockerE2e = "docker-e2e-plan";
 export const workflowGuards = "ci-workflow-guards";
-const workflowPlanning = "ci-workflow-planning";
+export const WORKFLOW_PLANNING_TEST_FILES = [
+  "test/scripts/ci-workflow-planning.capacity.test.ts",
+  "test/scripts/ci-workflow-planning.checks.test.ts",
+  "test/scripts/ci-workflow-planning.platforms.test.ts",
+  "test/scripts/ci-workflow-planning.selection.test.ts",
+] as const;
 const workflowEvidence = "ci-workflow-evidence";
 const pluginPrerelease = "plugin-prerelease-test-plan";
 const releaseCheck = "test/release-check.test.ts";
@@ -61,7 +66,10 @@ export const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     ],
   ],
   [".github/workflows/ci.yml", ["ci-platform-checkout", "ci-linux-git", "ci-git-owner"]],
-  [".github/actions/setup-android-toolchain/action.yml", [workflowPlanning, "android-sdk-install"]],
+  [
+    ".github/actions/setup-android-toolchain/action.yml",
+    [...WORKFLOW_PLANNING_TEST_FILES, "android-sdk-install"],
+  ],
   [".github/actions/setup-android-toolchain/install-packages.sh", ["android-sdk-install"]],
   [".github/workflows/docs-sync-publish.yml", ["docs-sync-publish"]],
   [".github/workflows/docs-agent.yml", ["docs-agent-workflow"]],
@@ -308,12 +316,12 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "src/plugins/contracts/deprecated-internal-config-api.test.ts",
     ],
   ],
-  [/^scripts\/ci-check-plan\.mts$/u, ["ci-check-plan", workflowPlanning]],
+  [/^scripts\/ci-check-plan\.mts$/u, ["ci-check-plan", ...WORKFLOW_PLANNING_TEST_FILES]],
   [
     /^\.github\/workflows\/ci\.yml$/u,
     [
       workflowGuards,
-      workflowPlanning,
+      ...WORKFLOW_PLANNING_TEST_FILES,
       workflowEvidence,
       "changed-lanes",
       "check-workflows",
@@ -330,7 +338,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
   [/^\.github\/workflows\/crabbox-hydrate\.yml$/u, [workflowGuards, packageAcceptance]],
   [
     /^\.github\/workflows\/ci-build-artifacts-testbox\.yml$/u,
-    [packageAcceptance, workflowGuards, workflowPlanning],
+    [packageAcceptance, workflowGuards, ...WORKFLOW_PLANNING_TEST_FILES],
   ],
   [
     /^\.github\/workflows\/full-release-validation\.yml$/u,

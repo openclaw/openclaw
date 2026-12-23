@@ -18,12 +18,13 @@ import {
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
+import { fakeTool } from "./test-helpers/fake-tool.js";
 import { inferToolMetaFromArgsCore } from "./tool-display.js";
 import { registerHeadlessToolSearchCatalog } from "./tool-search-catalog.js";
 import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
 import { createToolSearchCatalogRef, createToolSearchTools } from "./tool-search.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
-import { jsonResult } from "./tools/common.js";
+import { jsonResult, ToolInputError } from "./tools/common.js";
 
 const steeringModel = { ...toolSearchTestModel, api: "openai-responses" as const };
 
@@ -191,6 +192,24 @@ describe("tool terminal outcome observer", () => {
       expected: ["⚠️ Sub-agent failed"],
     },
     {
+      name: "keeps a failed target across a catalog miss and a different successful target",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "missing", args: {} },
+        { id: "skills_search", args: { task: "ok" } },
+      ],
+      expected: ["⚠️ Sub-agent failed"],
+    },
+    {
+      name: "recovers the original target after an intervening catalog miss",
+      calls: [
+        { id: "sessions_spawn", args: { task: "fail" } },
+        { id: "missing", args: {} },
+        { id: "openclaw:core:sessions_spawn", args: { task: "ok" } },
+      ],
+      expected: [],
+    },
+    {
       name: "recovers a third-party conflict after a receipt-free retry",
       calls: [
         { id: "third_party_save", args: { requestId: conflictedId, task: "fail" } },
@@ -322,24 +341,73 @@ describe("tool terminal outcome observer", () => {
     }
   });
 
+  const missingTool = makeToolCall("call-missing", "cream_exec", { command: "cat state.json" });
+  const missingTarget = makeToolCall("call-missing", "dispatch_action", {
+    id: "openclaw",
+    args: {},
+  });
+  const emptySearch = makeToolCall("call-search", "tool_search", { query: "nonexistent123xyz" });
+  const realTarget = makeToolCall("call-failed", "dispatch_action", {
+    id: "sessions_spawn",
+    args: {},
+  });
   it.each([
-    { name: "recovers", recovered: true },
-    { name: "never recovers", recovered: false },
-  ])("keeps a scheduled run whose model calls a missing tool and $name", async ({ recovered }) => {
+    { name: "recovers a missing tool via exec", first: missingTool, retry: true },
+    { name: "keeps a missing tool failure", first: missingTool, warning: "⚠️ Cream Exec blocked" },
+    { name: "recovers a missing dispatch target via exec", first: missingTarget, retry: true },
+    { name: "keeps a missing target failure", first: missingTarget, warning: "⚠️ OpenClaw failed" },
+    {
+      name: "keeps a missing target failure after an empty search",
+      first: missingTarget,
+      next: emptySearch,
+      warning: "⚠️ OpenClaw failed",
+    },
+    {
+      name: "keeps a missing target failure after describing a tool",
+      first: missingTarget,
+      next: makeToolCall("call-describe", "tool_describe", { id: "sessions_spawn" }),
+      warning: "⚠️ OpenClaw failed",
+    },
+    {
+      name: "recovers a missing target via exec after an empty search",
+      first: missingTarget,
+      next: emptySearch,
+      retry: true,
+    },
+    {
+      name: "keeps a real target failure with a lookalike error after exec succeeds",
+      first: realTarget,
+      retry: true,
+      warning: "⚠️ Sub-agent failed",
+    },
+    {
+      name: "keeps a real target failure across a catalog miss and unrelated exec",
+      first: realTarget,
+      next: missingTarget,
+      retry: true,
+      warning: "⚠️ Sub-agent failed",
+    },
+  ])("scheduled NO_REPLY run $name", async ({ first, next, retry, warning }) => {
+    const catalogRef = createToolSearchCatalogRef();
+    const spawn = fakeTool("sessions_spawn", "Starts a session.");
+    vi.mocked(spawn.execute).mockRejectedValue(new ToolInputError("Unknown tool id: openclaw."));
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [spawn] });
     const execute = vi.fn(async () => ({
       content: [{ type: "text" as const, text: "51" }],
       details: {},
     }));
     const { emit, subscription } = createSubscribedSessionHarness({ runId: "missing-tool" });
     const turns = [
-      [makeToolCall("call-missing", "cream_exec", { command: "cat state.json" })],
-      ...(recovered ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
+      [first],
+      ...(next ? [[next]] : []),
+      ...(retry ? [[makeToolCall("call-exec", "exec", { command: "cat state.json" })]] : []),
       [{ type: "text" as const, text: "NO_REPLY" }],
     ];
     const agent = new Agent({
       initialState: {
         model: steeringModel,
         tools: [
+          ...createToolSearchTools({ catalogRef }),
           {
             name: "exec",
             label: "exec",
@@ -355,17 +423,23 @@ describe("tool terminal outcome observer", () => {
     try {
       await agent.prompt("Run the scheduled scan.");
       await subscription.waitForPendingEvents();
-      expect(execute).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      if (next) {
+        const results = agent.state.messages.filter((message) => message.role === "toolResult");
+        expect(results[1]).toMatchObject({ toolName: next.name, isError: next === missingTarget });
+        if (next === emptySearch) {
+          expect(results[1]?.details).toEqual([]);
+        }
+      }
+      expect(spawn.execute).toHaveBeenCalledTimes(first === realTarget ? 1 : 0);
+      expect(execute).toHaveBeenCalledTimes(retry ? 1 : 0);
       const payloads = buildPayloads({
         isCronTrigger: true,
         assistantTexts: subscription.assistantTexts,
         lastAssistant: subscription.getCurrentAttemptAssistant(),
         lastToolError: subscription.getLastToolError(),
       });
-      expect(payloads.map((payload) => payload.text)).toEqual(
-        recovered ? [] : ["⚠️ Cream Exec blocked"],
-      );
-      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(!recovered);
+      expect(payloads.map((payload) => payload.text)).toEqual(warning ? [warning] : []);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(Boolean(warning));
     } finally {
       unsubscribe();
       subscription.unsubscribe();

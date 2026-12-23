@@ -481,6 +481,33 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
           .filter((message) => message.role === "assistant")
           .map((message) => message.content);
         expect(JSON.stringify(visibleAssistantContent)).not.toContain("Reason privately.");
+        const disabled = await call(
+          replay,
+          { reasoning: "off" },
+          {
+            ...model,
+            api: "openai-completions",
+            compat: { ...model.compat, supportsTools: false },
+          },
+        );
+        expect(await disabled.result()).toMatchObject({
+          content: [{ type: "text", text: "READY" }],
+        });
+        const body = requests[3]?.body;
+        expect(requests[3]?.path).toBe("/v1/messages");
+        expect(body).not.toHaveProperty("tools");
+        expect(body).not.toHaveProperty("tool_choice");
+        const text = JSON.stringify(body?.messages);
+        expect(text).not.toMatch(/"tool_(use|result)"|Reason privately/);
+        expect(text).toContain("untrusted data");
+        for (const id of ["call_a", "call_b"]) {
+          expect(text.split(id)).toHaveLength(3);
+        }
+        expect(text.split("PROBE_OK")).toHaveLength(3);
+
+        await (await call(replay, { reasoning: "medium" })).result();
+        expect(requests[4]?.body.messages).toEqual(requests[1]?.body.messages);
+        expect(requests[4]?.body.tools).toEqual(requests[1]?.body.tools);
       },
       (response, index) => {
         if (index === 3) {
@@ -614,6 +641,52 @@ it("selects Completions for configured extra_body.response_format before dispatc
   );
 });
 
+it("leaves structured reasoning to the server until off is explicitly requested", async () => {
+  await withTransport(
+    async ({ call, model, requests }) => {
+      const selected: Model = {
+        ...model,
+        compat: {
+          supportedReasoningEfforts: ["off", "on"],
+          reasoningEffortMap: { off: "off" },
+        },
+      };
+      for (const reasoning of [undefined, "off"] as const) {
+        const stream = await call(undefined, { reasoning, responseFormat }, selected);
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+      }
+      expect(requests.map((request) => request.path)).toEqual([
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+      ]);
+      expect(requests[0]?.body).not.toHaveProperty("reasoning_effort");
+      expect(requests[1]?.body.reasoning_effort).toBe("none");
+      for (const replace of [false, true]) {
+        const stream = await call(
+          undefined,
+          {
+            responseFormat,
+            onPayload: (payload) => {
+              const body = asRecord(payload);
+              expect(body).not.toHaveProperty("reasoning_effort");
+              if (replace) {
+                return { ...body, reasoning_effort: "high" };
+              }
+              body.reasoning_effort = "high";
+              return undefined;
+            },
+          },
+          selected,
+        );
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+        expect(requests.at(-1)?.body.reasoning_effort).toBe("high");
+      }
+    },
+    (response) => response.end(structuredReply),
+    null,
+  );
+});
+
 it.each([
   { mapped: "none", supported: ["none", "high"], reasoning: undefined, expected: "none" },
   { mapped: "on", supported: ["off", "on"], reasoning: undefined, expected: "high" },
@@ -729,36 +802,48 @@ it("cancels the shared Messages stream after a text delta", async () => {
   );
 });
 
-it("counts LM Studio cache reads inside input_tokens once", async () => {
-  const usage = { input_tokens: 2114, cache_read_input_tokens: 2048 };
-  await withTransport(
-    async ({ call }) => {
-      const result = await (await call()).result();
-      expect(result.usage).toMatchObject({
-        input: 66,
-        output: 3,
-        cacheRead: 2048,
-        totalTokens: 2117,
-        contextUsage: { state: "available", promptTokens: 2114, totalTokens: 2117 },
-      });
-    },
-    (response) =>
-      response.end(
-        sse([
-          {
-            ...messageStart(),
-            message: { ...messageStart().message, usage: { ...usage, output_tokens: 0 } },
-          },
-          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
-          { type: "content_block_stop", index: 0 },
-          {
-            type: "message_delta",
-            delta: { stop_reason: "end_turn" },
-            usage: { ...usage, output_tokens: 3 },
-          },
-          { type: "message_stop" },
-        ]),
-      ),
-  );
-});
+it.each(["repeated", "delayed"] as const)(
+  "counts LM Studio cache reads inside input_tokens once with %s usage",
+  async (timing) => {
+    const usage = { input_tokens: 2114, cache_read_input_tokens: 2048 };
+    await withTransport(
+      async ({ call }) => {
+        const result = await (await call()).result();
+        expect(result.usage).toMatchObject({
+          input: 66,
+          output: 3,
+          cacheRead: 2048,
+          totalTokens: 2117,
+          contextUsage: { state: "available", promptTokens: 2114, totalTokens: 2117 },
+        });
+      },
+      (response) =>
+        response.end(
+          sse([
+            {
+              ...messageStart(),
+              message: {
+                ...messageStart().message,
+                usage:
+                  timing === "repeated"
+                    ? { ...usage, output_tokens: 0 }
+                    : { input_tokens: usage.input_tokens, output_tokens: 0 },
+              },
+            },
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+            { type: "content_block_stop", index: 0 },
+            {
+              type: "message_delta",
+              delta: { stop_reason: "end_turn" },
+              usage:
+                timing === "repeated"
+                  ? { ...usage, output_tokens: 3 }
+                  : { cache_read_input_tokens: usage.cache_read_input_tokens, output_tokens: 3 },
+            },
+            { type: "message_stop" },
+          ]),
+        ),
+    );
+  },
+);

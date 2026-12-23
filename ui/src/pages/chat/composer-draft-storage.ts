@@ -1,7 +1,6 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { restoreGoalDraft, storeGoalDraft } from "../../lib/chat/goal-draft.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureDraftReplacement,
   nextDraftRevision,
@@ -11,6 +10,7 @@ import {
   readDraftRevisionState,
 } from "../../lib/chat/outbox-store-draft-state.ts";
 import {
+  outboxPayloadMatchesOwner,
   storedChatOutboxScopeKey,
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
@@ -25,7 +25,7 @@ import {
   writeStoredOutboxStore as writeStore,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
@@ -57,9 +57,8 @@ export function loadCapturedChatComposerState(
     const store = readStore(storage, target);
     const migrated = resolvePendingComposerSessions(store, state);
     if (migrated) {
-      try {
-        writeStore(storage, target, store);
-      } catch {}
+      // A failed move must not restore an uncommitted destination into the composer.
+      writeStore(storage, target, store);
     }
     const scopeKey = storedChatOutboxScopeKey(captured);
     const session = store.sessions[scopeKey];
@@ -109,7 +108,7 @@ export function markChatComposerEdit(
   state: ChatComposerPersistenceState,
   draftRevision?: number,
 ): void {
-  const scope = resolveUiConversationIdentity(state, state.sessionKey);
+  const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
   const revision =
     draftRevision ??
     nextDraftRevision(loadCapturedChatComposerState(state, scope).revisions.latestAttempt);
@@ -126,7 +125,7 @@ export function captureChatComposerReplacement(
   sessionKey: string,
   agentId?: string,
 ): () => boolean {
-  const scope = resolveUiConversationIdentity(state, sessionKey, agentId);
+  const scope = resolveStoredUiConversationIdentity(state, sessionKey, agentId);
   const { revisions } = loadCapturedChatComposerState(state, scope);
   return captureDraftReplacement(
     getSafeSessionStorage() ?? state,
@@ -143,7 +142,7 @@ export function loadChatComposerState(
 ) {
   return loadCapturedChatComposerState(
     state,
-    resolveUiConversationIdentity(state, sessionKey, agentIdOverride),
+    resolveStoredUiConversationIdentity(state, sessionKey, agentIdOverride),
   );
 }
 

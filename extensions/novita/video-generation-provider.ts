@@ -131,13 +131,16 @@ function resolveModel(req: VideoGenerationRequest): string {
   if (images.length > 1) {
     throw new Error("Novita video generation supports at most one input image.");
   }
-  if (images.length === 0 && model.endsWith("-i2v")) {
+  // Only catalog routes declare sibling endpoints. An unlisted ID can use the
+  // same suffix without sharing that convention.
+  const listed = Object.hasOwn(MODEL_CATALOG, model);
+  if (listed && images.length === 0 && model.endsWith("-i2v")) {
     throw new Error(`Novita ${model} requires one input image.`);
   }
   if (images[0]?.role && images[0].role !== "first_frame") {
     throw new Error("Novita image-to-video supports only an ordinary or first_frame image.");
   }
-  return images.length > 0 ? model.replace(/-t2v$/, "-i2v") : model;
+  return listed && images.length > 0 ? model.replace(/-t2v$/, "-i2v") : model;
 }
 
 function resolveResolution(req: VideoGenerationRequest, wan: boolean): string {

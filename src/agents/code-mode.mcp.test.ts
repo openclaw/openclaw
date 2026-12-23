@@ -22,6 +22,10 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
@@ -461,6 +465,42 @@ describe("Code Mode MCP namespace", () => {
     },
   );
 
+  it.each(["tool", "resources_list"] as const)(
+    "returns the turn-policy refusal for a gated MCP %s (#222305)",
+    async (surface) => {
+      const toolName = surface === "tool" ? "save_note" : "resources_list";
+      const reason = `docs__${toolName} is outside the tools this run allows. Do not retry docs__${toolName}.`;
+      const executor = vi.fn(async () => {
+        throw new Error("gated tool must not execute");
+      });
+      const source = mcpTool({
+        name: `docs__${toolName}`,
+        serverName: "docs",
+        toolName,
+        operation: surface,
+        execute: executor,
+      });
+      const gated = gateAgentToolExecution(source, reason);
+      copyPluginToolMeta(source, gated);
+      const details = resultDetails(
+        await harness([gated]).run(
+          surface === "tool"
+            ? "return await MCP.docs.saveNote({});"
+            : "try { return await MCP.docs.resources.list(); } catch (error) { return { error: error.message }; }",
+        ),
+      );
+      expect(details).toMatchObject({
+        status: "completed",
+        value:
+          surface === "tool"
+            ? { content: [{ type: "text", text: reason }], isError: true }
+            : { error: expect.stringContaining(reason) },
+      });
+      expect(JSON.stringify(details.value)).not.toContain("missing its owned guest projection");
+      expect(executor).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([["constructor", "prototype", "constructor2", "prototype2"]])(
     "escapes reserved MCP paths: %s.%s",
     async (serverName, toolName, serverIdentifier, toolIdentifier) => {
@@ -677,6 +717,25 @@ MCP.fixture.nullableKeyword({ ...nullableFields, oversized: null });
 MCP.fixture.nested({ values: [{ topic: 42 }] });`;
     expect(typeCheckSources({ [fileName]: source })).toEqual([]);
   });
+});
+
+it("keeps MCP server identifiers when a colliding server becomes unavailable", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    invoiceTool("list"),
+    invoiceTool("details"),
+  ]);
+  const [gateway, local] = catalogRef.current!.entries;
+  const node = {
+    ...local!,
+    mcp: { ...local!.mcp!, node: { id: "desk", displayName: "Desk" } },
+  };
+  const entries = [gateway!, node];
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  expect(render()).toContain("visible servers: accounting, deskAccounting (node: Desk)");
+  markAgentToolExecutionUnavailable(gateway!.tool);
+  expect(render()).toContain("visible servers: deskAccounting (node: Desk)");
+  markAgentToolExecutionUnavailable(node.tool);
+  expect(render()).not.toContain("MCP");
 });
 
 function invoiceTool(toolName: string) {
@@ -1193,7 +1252,7 @@ describe("Code Mode participant cells under QuickJS", () => {
     expect(nodes.execute).not.toHaveBeenCalled();
   });
 
-  it("refuses participant store and load without touching the owner's saved values", async () => {
+  it("keeps participant store and load separate from the owner's saved values", async () => {
     const participant = participantCells([], ["fixture_allowed"]);
     const { owner } = participant;
     const manager = SessionManager.inMemory();
@@ -1202,12 +1261,17 @@ describe("Code Mode participant cells under QuickJS", () => {
     expect(await owner.complete('await store("note", "owner secret"); return true;')).toMatchObject(
       { status: "completed", value: true },
     );
-    const refusal = "store/load is unavailable on a participant's turn";
-    const loaded = await participant(attempt('load("note")'));
-    expect(loaded.value).toEqual({ error: expect.stringContaining(refusal) });
+    const loaded = await participant('return (await load("note")) ?? "missing";');
+    expect(loaded).toMatchObject({ status: "completed", value: "missing" });
     expect(JSON.stringify(loaded)).not.toContain("owner secret");
-    const stored = await participant(attempt('store("note", "participant")'));
-    expect(stored.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(await participant('await store("note", "participant"); return true;')).toMatchObject({
+      status: "completed",
+      value: true,
+    });
+    expect(await participant('return await load("note");')).toMatchObject({
+      status: "completed",
+      value: "participant",
+    });
     expect(await owner.complete('return await load("note");')).toMatchObject({
       status: "completed",
       value: "owner secret",

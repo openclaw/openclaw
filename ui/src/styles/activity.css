@@ -375,10 +375,6 @@ openclaw-activity-page {
   outline-offset: 2px;
 }
 
-.activity-feed__session-source {
-  white-space: nowrap;
-}
-
 .activity-feed__session-headline[data-health="grinding"] {
   color: var(--accent);
 }

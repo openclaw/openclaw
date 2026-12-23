@@ -4,6 +4,7 @@ import {
   estimateRenderedLlmBoundaryTokenPressure,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
   formatCodexContextSenderSuffix,
@@ -108,7 +109,7 @@ export async function buildCodexSelectedHistoryItems(params: {
   const pending: string[] = [];
   let used = 0;
   let hasMessage = false;
-  for (const message of params.messages) {
+  for (const message of projectCodexModelHistory(params.messages)) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
     const body = renderMessageBody(message, {
       maxTextPartChars: Infinity,

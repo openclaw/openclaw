@@ -18,6 +18,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
@@ -26,7 +27,8 @@ import {
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
-import bundledProviderNames from "../../shared/provider-names.generated.js";
+import { refusedProviderRoutePresentation } from "../../shared/provider-run-failure-presentation.js";
+import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   appendProviderErrorDetail,
@@ -280,7 +282,7 @@ export function formatAssistantErrorText(
   }
 
   if (isGenericProviderInternalError(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   const transportCopy = formatTransportErrorCopy(
@@ -291,7 +293,7 @@ export function formatAssistantErrorText(
   }
 
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isTimeoutErrorMessage(raw) && !(facts?.status !== undefined && facts.status >= 500)) {
@@ -309,7 +311,7 @@ export function formatAssistantErrorText(
   }
 
   if (isRawApiErrorPayload(raw) || isLikelyHttpErrorText(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
   if (isStreamingJsonParseError(raw)) {
@@ -389,16 +391,23 @@ export function formatUserFacingAssistantError(
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const names: Readonly<Record<string, string>> = bundledProviderNames;
-  if (
-    !facts.storageFailure &&
-    isRefusedProviderRoute(facts.reason, facts.signal) &&
-    Object.hasOwn(names, msg.provider)
-  ) {
-    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  if (!facts.storageFailure && isRefusedProviderRoute(facts.reason, facts.signal)) {
+    const refused = refusedProviderRoutePresentation(msg.provider);
+    if (refused) {
+      return { text: formatRunFailurePresentationText(refused) };
+    }
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  const credentialCopy = formatGatewayCredentialError(
+    rawError,
+    msg.errorCode,
+    facts.status,
+    msg.errorBody,
+  );
+  if (!facts.storageFailure && credentialCopy) {
+    return { text: credentialCopy };
   }
   const owner = opts?.providerOwner;
   if (
