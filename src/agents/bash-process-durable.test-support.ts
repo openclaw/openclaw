@@ -1080,6 +1080,8 @@ void it("delivers a result kept for the next start when the writer has room only
       await settleExecCompletionSaves(250);
       waited = performance.now() - calledAt + 1;
     }
+    // An attempt that is still under way must be refused too, before there is room.
+    await settleExecCompletionSaves(10_000);
     // From here the record can be closed, although the result was never saved.
     writer.release();
     await started;
@@ -1175,29 +1177,19 @@ for (const [ended, startedAfterMs] of [
   ["just as", 0],
   ["after", -1],
 ] as const) {
-  void it(`handles a result kept for the next start whose command ended ${ended} its chat began`, async () => {
+  void it(`delivers a result kept for the next start whose command ended ${ended} its chat began`, async () => {
     await withResultOwedToNextStart(1, async ({ state, store, logPath }) => {
-      const dropped = ended === "before";
-      const file = path.join(state.stateDir, "reset.log");
-      setLoggerOverride({ level: "warn", file });
-      try {
-        const sessionStartedAt = (await store.list())[0]!.endedAt! + startedAfterMs;
-        writeSessionEntry(
-          openOpenClawAgentDatabase({ agentId: "main", env: state.env }),
-          sessionKey,
-          { sessionId, sessionStartedAt, updatedAt: Date.now() },
-        );
-        await initializeDurableProcesses();
-        await waitUntil(async () => (await store.list()).length === 0);
-        assert.deepEqual(await store.list(), []);
-        await assert.rejects(fs.access(logPath), { code: "ENOENT" });
-        assert.equal((await readRetiredOutputs()).length, dropped ? 0 : 1, "delivered results");
-        await flushLogger();
-        const log = await fs.readFile(file, "utf8").catch(() => "");
-        assert.equal(log.includes("its chat was reset"), dropped);
-      } finally {
-        setLoggerOverride(null);
-      }
+      const sessionStartedAt = (await store.list())[0]!.endedAt! + startedAfterMs;
+      writeSessionEntry(
+        openOpenClawAgentDatabase({ agentId: "main", env: state.env }),
+        sessionKey,
+        { sessionId, sessionStartedAt, updatedAt: Date.now() },
+      );
+      await initializeDurableProcesses();
+      await waitUntil(async () => (await store.list()).length === 0);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+      assert.equal((await readRetiredOutputs()).length, 1, "delivered results");
     });
   });
 }
@@ -1229,7 +1221,7 @@ void it("delivers a result kept for the next start after its chat rolled over by
   });
 });
 
-void it("withdraws a restored result when its chat is reset while a queue stays full", async () => {
+void it("withdraws a result on a reset while a queue stays full, but delivers one that only the next start finds", async () => {
   await withResultOwedToNextStart(1, async ({ store, logPath, stop }) => {
     const [owed] = await store.list();
     const reads = fillSessionReadQueue();
@@ -1250,6 +1242,31 @@ void it("withdraws a restored result when its chat is reset while a queue stays 
     } finally {
       await reads.release();
     }
+  });
+
+  // No Gateway holds this result during the reset, so nothing can withdraw it.
+  await withResultOwedToNextStart(1, async ({ state, store }) => {
+    const { endedAt } = (await store.list())[0]!;
+    writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), sessionKey, {
+      sessionId,
+      updatedAt: Date.now(),
+    });
+    const { resetTriggered, sessionEntry } = await initSessionState({
+      ctx: buildTestCtx({
+        Body: "/new",
+        RawBody: "/new",
+        CommandBody: "/new",
+        SessionKey: sessionKey,
+      }),
+      cfg: { agents: { entries: { main: {} } } },
+      commandAuthorized: true,
+    });
+    assert.equal(resetTriggered, true);
+    assert.equal(sessionEntry.sessionId, sessionId);
+    assert.ok(sessionEntry.sessionStartedAt! > endedAt!, "the chat must have been reset");
+    await initializeDurableProcesses();
+    await waitUntil(async () => (await store.list()).length === 0);
+    assert.equal((await readRetiredOutputs()).length, 1, "delivered results");
   });
 });
 
