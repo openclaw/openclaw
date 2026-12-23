@@ -676,6 +676,7 @@ it("denies exec to a stream that runs in a fork of a restricted room", async () 
       },
     });
 
-    await expect(fixture.prepare()).rejects.toThrow("Sandbox stream session or resource changed");
+    await expect(fixture.prepare()).rejects.toThrow("Sandbox stream authority changed");
+    expect(mocks.sandbox).toHaveBeenCalledOnce();
   });
 });
