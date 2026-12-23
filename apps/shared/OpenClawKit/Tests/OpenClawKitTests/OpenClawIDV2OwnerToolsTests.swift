@@ -269,7 +269,7 @@ struct OpenClawIDV2OwnerToolsTests {
                 "rootPin": .string(channel.context.rootPin), "method": .string("approval"), "operationId": pending,
                 "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60000),
                 "keys": channel.device.keys, "scopeDigest": .string(channel.scopeDigest), "recoveryKey": .string(""),
-                "challenge": .string(Self.digest), "predecessorRevision": .integer(3),
+                "challenge": .string(Self.digest), "predecessorRevision": .integer(2),
                 "predecessorDigest": .string(Self.digest), "peerKey": .string(fixture.join.peerKey),
             ]
             let digest = OpenClawIDV2Device.enrollmentDigest(request)
