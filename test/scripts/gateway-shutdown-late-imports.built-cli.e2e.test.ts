@@ -53,10 +53,11 @@ it.skipIf(process.platform === "win32")(
     await instance.startGateway();
     expect(await instance.entrypoint()).toEqual([expect.stringMatching(/^dist\/index\.m?js$/u)]);
     await vi.waitFor(
-      () => {
+      async () => {
         const logs = instance?.logs();
         expect(logs).toMatch(/startup (?:phase|trace): post-ready\.startup-maintenance \d/u);
         expect(logs).toContain("Session registry maintenance completed");
+        expect(await readFile(`${log}.plugin-maintenance`, "utf8")).toBe("0");
       },
       { timeout: 60_000, interval: 250 },
     );

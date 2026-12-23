@@ -15,6 +15,9 @@ if (log) {
     });
   }
   if (isMainThread) {
+    if (process.argv[2] === "update" && process.argv[3] === "plugins") {
+      process.once("exit", (code) => fs.writeFileSync(`${log}.plugin-maintenance`, String(code)));
+    }
     const workerThreads = createRequire(import.meta.url)("node:worker_threads");
     const Worker = workerThreads.Worker;
     const self = import.meta.url;
