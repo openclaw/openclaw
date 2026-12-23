@@ -129,4 +129,104 @@ suite.define(() => {
       ).toHaveLength(0);
     });
   });
+
+  it.each(["first visit", "saved copy of a running chat"] as const)(
+    "shows a preload that lands before the opening reply: %s",
+    async (visit) => {
+      const running = visit !== "first visit";
+      const reportKey = "agent:main:weekly-report";
+      const workKey = "agent:main:workspace";
+      const workspace = createControlUiSessionRow(workKey, "Workspace", 2);
+      const report = createControlUiSessionRow(reportKey, "Weekly report", 1);
+      const entry = (seq: number, content: string) => ({
+        ...chatMessage(seq % 2 ? "user" : "assistant", content),
+        __openclaw: { id: `report-${seq}`, seq },
+      });
+      const saved = [entry(1, "Saved question"), entry(2, "Saved answer")];
+      const preloaded = entry(3, "Preloaded question");
+      const opened = entry(4, "Opening answer");
+      const page = (messages: unknown[], deltaCursor: string, sessionInfo: object = report) => ({
+        sessionId: report.sessionId,
+        sessionInfo,
+        messages,
+        deltaCursor,
+        completeSnapshot: true,
+        hasMore: false,
+        totalMessages: messages.length,
+      });
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page: tab }) => {
+        const gateway = await installMockGateway(tab, {
+          sessionKey: workKey,
+          methodResponses: { "sessions.list": sessionsListResponse([workspace, report]) },
+          sessionTranscripts: {
+            [workKey]: { messages: [{ role: "assistant", content: "Workspace ready." }] },
+            [reportKey]: page(saved, "saved-cursor"),
+          },
+        });
+        const pane = tab.locator('openclaw-chat-pane[aria-hidden="false"]');
+        const link = (key: string) =>
+          tab.locator(`openclaw-app-sidebar [data-session-key="${key}"] a`).first();
+        await tab.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
+        await pane.getByText("Workspace ready.").waitFor();
+        const row = { ...report, updatedAt: 5, lastActivityAt: Date.now() + 60_000 };
+        const current = running ? { ...row, hasActiveRun: true, status: "running" } : row;
+        if (running) {
+          await link(reportKey).click();
+          await pane.getByText("Saved answer").waitFor();
+          await link(workKey).click();
+          await pane.getByText("Workspace ready.").waitFor();
+          await gateway.setSessionsListResponse(sessionsListResponse([workspace, current]));
+          // A reload drops the kept pane, leaving only the stored copy.
+          await tab.reload();
+          await pane.getByText("Workspace ready.").waitFor();
+        }
+        const reply = (messages: ReturnType<typeof entry>[], cursor: string) =>
+          running
+            ? {
+                kind: "delta",
+                sessionInfo: current,
+                deltaCursor: cursor,
+                messages: messages.slice(saved.length).map((message) => ({
+                  message,
+                  messageId: message["__openclaw"].id,
+                  messageSeq: message["__openclaw"].seq,
+                })),
+              }
+            : page(messages, cursor, current);
+        const target = { sessionKey: reportKey };
+        const reads = (await gateway.getRequests("chat.history", target)).length;
+        await gateway.deferNext("chat.history", target);
+        await gateway.deferNext("sessions.messages.subscribe", { key: reportKey });
+        await link(reportKey).hover();
+        await expect
+          .poll(async () => (await gateway.getRequests("chat.history", target)).length)
+          .toBe(reads + 1);
+        await link(reportKey).click();
+        await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: reportKey } });
+
+        await gateway.resolveDeferred(
+          "chat.history",
+          reply([...saved, preloaded], "preload-cursor"),
+        );
+        await pane.getByText("Preloaded question").waitFor();
+
+        await gateway.setMethodResponse(
+          "chat.startup",
+          reply([...saved, preloaded, opened], "opening-cursor"),
+        );
+        await gateway.resolveDeferred("sessions.messages.subscribe");
+        await pane.getByText("Opening answer").waitFor();
+        await expect
+          .poll(async () =>
+            (await pane.locator(".chat-thread .chat-text").allTextContents()).map((text) =>
+              text.trim(),
+            ),
+          )
+          .toEqual(["Saved question", "Saved answer", "Preloaded question", "Opening answer"]);
+        // The held opening reply is still used: no replacement history request.
+        expect(await gateway.getRequests("chat.history", target)).toHaveLength(reads + 1);
+        expect(await gateway.getRequests("chat.startup", target)).toEqual([]);
+      });
+    },
+  );
 });
