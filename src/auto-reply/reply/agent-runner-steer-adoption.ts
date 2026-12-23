@@ -536,12 +536,12 @@ export async function runActiveReplySteer(
       const signals = [resolveFollowupAbortSignal(followupRun), params.opts?.abortSignal].filter(
         (signal) => signal !== undefined,
       );
-      const text = await waitForReplyMessageInjectionReply(
+      const replyText = await waitForReplyMessageInjectionReply(
         finalization.outcome.reply,
         injectionTarget,
         signals.length > 0 ? AbortSignal.any(signals) : undefined,
       );
-      return markReplyPayloadForSourceSuppressionDelivery({ text });
+      return markReplyPayloadForSourceSuppressionDelivery({ text: replyText });
     }
     return "handled";
   } finally {
