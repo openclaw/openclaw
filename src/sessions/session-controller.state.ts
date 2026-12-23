@@ -16,7 +16,8 @@ import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   clearBackgroundSessionOperation,
   currentSessionOperation,
-  getBackgroundSessionAttachment,
+  getBackgroundSessionOwner,
+  getSessionAttachmentOwner,
   wakeSessionForeground,
 } from "./session-controller.background.js";
 import {
@@ -277,7 +278,7 @@ export function* activeOperationsForEntry(
     yield entry.active;
   }
   for (const operation of entry.lifecycle?.operations ?? []) {
-    if (getBackgroundSessionAttachment(operation)) {
+    if (getBackgroundSessionOwner(operation)) {
       yield operation;
     }
   }
@@ -426,10 +427,8 @@ export function getOperationBackendRunIds(
 }
 
 export function getAttachedBackendAttachment(operation: ReplyOperation) {
-  const entry = controllerStorage.controllerEntryByOperation.get(operation);
-  return entry?.active === operation && entry.attachment?.operation === operation
-    ? entry.attachment.backend
-    : getBackgroundSessionAttachment(operation)?.backend;
+  const attachment = getSessionAttachmentOwner(operation)?.attachment;
+  return attachment?.operation === operation ? attachment.backend : undefined;
 }
 
 export function getAttachedBackend(operation: ReplyOperation): ReplyBackendHandle | undefined {

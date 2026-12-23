@@ -3,7 +3,6 @@ import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-e
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   sessionControllerOperationState,
-  type EmbeddedRunAttachment,
   type ReplyOperation,
   type SessionControllerEntry,
   type SessionControllerMailboxClaim,
@@ -15,7 +14,8 @@ type BackgroundOperation = {
   run: Readonly<{ runId: string; label: string; replyToId?: string }>;
   live?: {
     operation: SessionControllerOperation;
-    attachment: EmbeddedRunAttachment;
+    backendRunId?: string;
+    attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
   };
 };
@@ -36,7 +36,7 @@ export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
     const moved = background.get(candidate);
     if (moved?.live && selectBySessionId(candidate, operation?.sessionId)) {
       ids.add(moved.run.runId);
-      const backend = moved.live.attachment.handle.runId;
+      const backend = moved.live.backendRunId;
       if (backend) {
         ids.add(backend);
       }
@@ -45,8 +45,13 @@ export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
   return [...ids];
 }
 
-export function getBackgroundSessionAttachment(operation?: ReplyOperation) {
-  return operation && background.get(operation)?.live?.attachment;
+export function getBackgroundSessionOwner(operation: ReplyOperation) {
+  return background.get(operation)?.live;
+}
+
+export function getSessionAttachmentOwner(operation: ReplyOperation) {
+  const entry = controllerEntryByOperation.get(operation);
+  return entry?.active === operation ? entry : getBackgroundSessionOwner(operation);
 }
 
 export function getSessionOperationClaim(operation: ReplyOperation) {
@@ -125,7 +130,7 @@ export function moveSessionOperationToBackground(
   const claim = getSessionOperationClaim(operation);
   background.set(operation, {
     run: { runId, label, replyToId },
-    live: { operation: active, attachment, claim },
+    live: { operation: active, attachment, backendRunId: attachment.handle.runId, claim },
   });
   entry.active = undefined;
   entry.attachment = undefined;

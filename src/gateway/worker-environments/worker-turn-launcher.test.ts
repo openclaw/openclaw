@@ -12,6 +12,7 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
   resolveSessionPlacementRuntimeOverride,
+  withLocalSessionPlacementTurnSettlement,
 } from "../../agents/session-placement-admission.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
 import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
@@ -484,6 +485,8 @@ describe("worker turn launcher local placement", () => {
   );
 
   it("keeps local placement claimed when the background run finishes first", async () => {
+    using cleanup = new DisposableStack();
+    cleanup.defer(installSessionPlacementAdmissionProvider(localProvider));
     const original = createReplyOperation({ ...fx.sessionTarget, resetTriggered: false });
     const handle = { ...createEmbeddedRunHandle({ runId: "first" }), moveToBackground: () => true };
     try {
@@ -502,6 +505,9 @@ describe("worker turn launcher local placement", () => {
           const settle = resolveSessionPlacementForcedTerminalSettlement();
           assert(settle);
           expect(moveSessionOperationToBackground(original, "first", "First")).toBe(true);
+          await expect(
+            withLocalSessionPlacementTurnSettlement(runIdentity("cli"), localResult),
+          ).resolves.toEqual(await localResult());
           const next = createReplyOperation({ ...fx.sessionTarget, resetTriggered: false });
           try {
             return await localProvider.executeTurn(

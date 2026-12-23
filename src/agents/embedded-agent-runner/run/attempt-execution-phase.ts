@@ -16,7 +16,6 @@ import {
 import { isToolBatchBoundarySafe } from "../../context-pressure.js";
 import { agentSessionSetContextReplacementHook } from "../../sessions/agent-session-compaction.js";
 import { hasPendingSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
-import { sessionManagerDetachPersistence } from "../../sessions/session-manager.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
@@ -174,6 +173,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     applyPermissionMode: input.lifecycle.applyPermissionMode,
     background: {
       available: () =>
+        !!attempt.onBackgroundTranscript &&
         !attempt.sessionManager &&
         !attempt.nativePlacementSandbox &&
         isModelCallActive() &&
@@ -181,11 +181,10 @@ export async function runEmbeddedAttemptExecutionPhase(
         !sessionRuntime.sessionManager.hasPendingToolResults?.() &&
         !hasPendingSessionManagerWrite(sessionRuntime.sessionManager),
       detach: () => {
-        if (!sessionRuntime.sessionManager[sessionManagerDetachPersistence]()) {
+        if (!sessionRuntime.detachBackgroundTranscript()) {
           return false;
         }
         delete toolBase.nestedToolActivityState.accepted?.target;
-        attempt.sessionPersistence = "detached";
         return true;
       },
     },

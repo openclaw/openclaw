@@ -25,8 +25,8 @@ import {
 } from "./reply-operation-state.js";
 import { noteReplyOperationSourceReply } from "./reply-operation-steered-input.js";
 import {
-  getBackgroundSessionAttachment,
   getBackgroundSessionOperation,
+  getSessionAttachmentOwner,
 } from "./session-controller.background.js";
 import {
   flushReplyOperationAfterClear,
@@ -622,7 +622,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       markProgress("reply_operation:session_key_adopted");
     },
     attachBackend(handle) {
-      if (state.result || state.cleared || owner.active !== operation) {
+      const slot = getSessionAttachmentOwner(operation);
+      if (state.result || state.cleared || !slot) {
         handle.cancel(
           state.result?.kind === "aborted"
             ? state.result.code === "aborted_for_restart"
@@ -638,10 +639,10 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       toolAuthority.bindBackendFingerprint(handle.toolAuthorityFingerprint);
       recordOperationBackendRunId(operation, handle.runId);
       const backend = { handle };
-      if (owner.attachment?.operation === operation) {
-        owner.attachment.backend = backend;
+      if (slot.attachment?.operation === operation) {
+        slot.attachment.backend = backend;
       } else {
-        owner.attachment = { operation, backend };
+        slot.attachment = { operation, backend };
       }
       notifyBackendReady();
       if (controller.signal.aborted) {
@@ -649,8 +650,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
     },
     detachBackend(handle) {
-      const attachment = getBackgroundSessionAttachment(operation) ?? owner.attachment;
-      if (attachment?.operation === operation && attachment.backend?.handle === handle) {
+      const slot = getSessionAttachmentOwner(operation);
+      const attachment = slot?.attachment;
+      if (slot && attachment?.operation === operation && attachment.backend?.handle === handle) {
         backendReady.resolve();
         if (!ended() && !state.abortFrozen && !state.cleared) {
           backendReady = createDeferredCore();
@@ -658,7 +660,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         }
         attachment.backend = undefined;
         if (!("handle" in attachment) && attachment.projectSessionActive === undefined) {
-          owner.attachment = undefined;
+          slot.attachment = undefined;
         }
       }
     },

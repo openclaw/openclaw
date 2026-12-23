@@ -16,7 +16,10 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag, logSessionStateChange } from "../../logging/diagnostic.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
+import {
+  getBackgroundSessionOperation,
+  getSessionAttachmentOwner,
+} from "../../sessions/session-controller.background.js";
 import type {
   SessionControllerEntry,
   ReplyBackendHandle,
@@ -850,15 +853,15 @@ export function attachActiveEmbeddedRun(
   const operationalRunInstance = caller?.operationalRunInstance;
   const runContext = handle.runId ? getAgentRunContext(handle.runId) : undefined;
   const watchdogAttempt = handle.diagnosticOwner?.watchdogAttempt ?? toolAuthority?.watchdogAttempt;
+  const background = getBackgroundSessionOperation(operation);
+  const controllerAttachment = operation && getSessionAttachmentOwner(operation)?.attachment;
   const registration: EmbeddedRunRegistration = {
     handle,
     lifecycleGeneration: incomingLifecycleGeneration,
     settlement: createDeferredCore(),
     watchdogAttempt,
     projectSessionActive:
-      (operation
-        ? getSessionControllerEntryForOperation(operation).attachment?.projectSessionActive
-        : undefined) ??
+      controllerAttachment?.projectSessionActive ??
       (runContext?.lifecycleGeneration === incomingLifecycleGeneration
         ? runContext.projectSessionActive
         : undefined),
@@ -885,7 +888,6 @@ export function attachActiveEmbeddedRun(
   };
   let attachment: ActiveEmbeddedRunAttachment = registration;
   if (operation) {
-    const controllerAttachment = getSessionControllerEntryForOperation(operation).attachment;
     if (!controllerAttachment || controllerAttachment.operation !== operation) {
       throw new Error("Native registration requires its controller backend attachment");
     }
@@ -907,7 +909,7 @@ export function attachActiveEmbeddedRun(
     }).close;
   }
   if (operation) {
-    if (toolAuthority?.sourceTurnId) {
+    if (!background && toolAuthority?.sourceTurnId) {
       getSessionControllerEntryForOperation(operation).sourceTurnId ??= toolAuthority.sourceTurnId;
     }
     markReplyOperationExecutionStarted(operation);
@@ -923,7 +925,7 @@ export function attachActiveEmbeddedRun(
     ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.set(handle.runId, attachment);
   }
   const normalizedSessionFile = normalizeSessionFileRegistryKey(sessionFile);
-  if (normalizedSessionFile) {
+  if (normalizedSessionFile && !background) {
     ACTIVE_EMBEDDED_RUNS_BY_FILE.set(normalizedSessionFile, attachment);
   }
   notifyGatewayWorkMetricsChanged();
@@ -938,6 +940,9 @@ export function attachActiveEmbeddedRun(
     runId: handle.runId,
     owner: handle.diagnosticOwner,
   });
+  if (background) {
+    return attachment;
+  }
   for (const completionClaim of EMBEDDED_RUN_COMPLETION_CLAIMS) {
     const owner = completionClaimTarget(completionClaim);
     const matchesOwner = owner

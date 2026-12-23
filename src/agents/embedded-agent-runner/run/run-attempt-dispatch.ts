@@ -697,6 +697,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionForkRequest: params.sessionForkRequest,
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     sessionPersistence: params.sessionPersistence,
+    onBackgroundTranscript: sessionPromptState.adoptBackgroundTranscript,
     providerStateScope: params.providerStateScope,
     compactionCountOwner: "caller",
     onContextAccountingEvent: params.onContextAccountingEvent,

@@ -37,7 +37,8 @@ export function createShellCallAdmission(
 ) {
   if (
     attempt.oneShotCliRun ||
-    attempt.sessionPersistence === "detached" ||
+    (attempt.sessionPersistence === "detached" &&
+      !getBackgroundSessionOperation(attempt.replyOperation)) ||
     isIncognitoSessionKey(attempt.sessionKey) ||
     (attempt.sessionKey && restartResumeSkipReason(attempt.sessionKey))
   ) {

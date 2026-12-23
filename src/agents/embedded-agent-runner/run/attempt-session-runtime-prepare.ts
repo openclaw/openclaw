@@ -20,6 +20,7 @@ import {
   sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
 } from "../../sessions/session-manager-view-types.js";
+import { sessionManagerDetachPersistence } from "../../sessions/session-manager.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -763,6 +764,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     preparedUserTurnMessage,
     prepareSystemPromptUpdate,
     sessionManager,
+    detachBackgroundTranscript: () => {
+      if (!attempt.onBackgroundTranscript || !sessionManager[sessionManagerDetachPersistence]()) {
+        return false;
+      }
+      resources.ownsSessionManager = false;
+      attempt.sessionPersistence = "detached";
+      attempt.onBackgroundTranscript(sessionManager);
+      return true;
+    },
     sessionPromptState,
     settleTracker,
     state,

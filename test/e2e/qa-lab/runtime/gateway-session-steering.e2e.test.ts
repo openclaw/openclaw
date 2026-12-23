@@ -98,14 +98,19 @@ describe("session input lifecycle", () => {
   );
 
   it(
-    "delivers a moved answer once to the same chat and the next model turn",
+    "retries an empty background answer without reading a later turn or delivering twice",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
       const result = "The pickup code is CEDAR-42.";
-      const first = gateway.held(result);
+      const first = gateway.held("");
       const hours = "The shop closes at six.";
-      gateway.model.script(first.turn, reply(hours), reply("Use the pickup code at the counter."));
+      gateway.model.script(
+        first.turn,
+        reply(hours),
+        reply(result),
+        reply("Use the pickup code at the counter."),
+      );
       const original = await session.send("Find my pickup code.");
       await first.entered;
       expect(
@@ -120,11 +125,12 @@ describe("session input lifecycle", () => {
       expect(await session.finalReply(hours)).toBe(other.runId);
       first.release();
       expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+      expect(deliveries(session, "When does the shop close?")).toEqual([0, 1, 0]);
       expect(roleTexts(await session.history(), "assistant")).toEqual([hours, result]);
 
       const followup = await session.send("How do I use the code?");
       expect(await session.wait(followup.runId)).toMatchObject({ status: "ok" });
-      expect(JSON.stringify((await session.request(2)).input).match(/CEDAR-42/g)).toHaveLength(1);
+      expect(JSON.stringify((await session.request(3)).input).match(/CEDAR-42/g)).toHaveLength(1);
     },
   );
 

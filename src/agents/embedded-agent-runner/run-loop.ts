@@ -1,4 +1,3 @@
-import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../context-engine/registry.js";
 import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
@@ -6,7 +5,6 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
-import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import {
   createInactiveAdmittedRunError,
   getAdmittedRunDelegatedAuthority,
@@ -204,9 +202,6 @@ export async function runPreparedEmbeddedLoop(
     assertCurrent: assertAdmittedActive,
   });
   const originalCompactionTarget = { ...sessionPromptState.sessionTarget };
-  const durableCompactionAccounting =
-    params.sessionPersistence !== "detached" &&
-    !(params.sessionManager && !params.sessionManager.getSessionTarget());
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     retryState: refresh.providerRetries,
     runInput: admittedRunInput,
@@ -220,14 +215,6 @@ export async function runPreparedEmbeddedLoop(
     startupStages.mark("context-engine");
     notifyExecutionPhase("context_engine", { provider, model: modelId });
     await providerReview.admit();
-    const compactionRuntime = createEmbeddedRunCompactionRuntime({
-      runParams: params,
-      contextEngine,
-      hookRunner,
-      hookContext: hookCtx,
-      sessionPromptState,
-      isTurnTainted: turnTaintState.isTainted,
-    });
     let refreshedAccounts = runContext?.reactivelyRefreshedAccounts;
     const refreshAccountKey = (profileId: string | undefined) =>
       profileId ? `profile:${profileId}` : `provider:${provider}`;
@@ -251,9 +238,6 @@ export async function runPreparedEmbeddedLoop(
         );
       }
       assertAdmittedActive();
-      if (getBackgroundSessionOperation(params.replyOperation)) {
-        throw new SessionTranscriptWriterClaimReboundError();
-      }
       providerReview.beginAttempt();
       const attemptRuntimeSnapshot = preparedRuntime.snapshot();
       const {
@@ -525,7 +509,14 @@ export async function runPreparedEmbeddedLoop(
           runtimePlan,
           sessionPromptState,
           failoverRetryController,
-          compactionRuntime,
+          compactionRuntime: createEmbeddedRunCompactionRuntime({
+            runParams: params,
+            contextEngine,
+            hookRunner,
+            hookContext: hookCtx,
+            sessionPromptState,
+            isTurnTainted: turnTaintState.isTainted,
+          }),
           contextEngine,
           contextRecoveryState,
           resolveContextEnginePluginId: () =>
@@ -738,7 +729,9 @@ export async function runPreparedEmbeddedLoop(
         state: contextRecoveryState,
         session: sessionPromptState,
         originalTarget: originalCompactionTarget,
-        durable: durableCompactionAccounting,
+        durable:
+          params.sessionPersistence !== "detached" &&
+          !(params.sessionManager && !params.sessionManager.getSessionTarget()),
         authority: accountingAuthority,
       },
       ownedContextEngineLease: ownsContextEngineLogicalTurnLease

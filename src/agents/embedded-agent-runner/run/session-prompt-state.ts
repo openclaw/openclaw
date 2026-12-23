@@ -8,11 +8,12 @@ import type { ContextEngineSessionTarget } from "../../../context-engine/types.j
 import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
-import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CustomMessage } from "../../sessions/messages.js";
+import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
+import type { SessionManager } from "../../sessions/session-manager.js";
 import {
   persistedUserTurnKey,
   TOOL_FAILURE_INSTRUCTION,
@@ -71,6 +72,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
     onInterrupt: input.onInterrupt,
   });
   const initialWriter = initialOwner?.writer;
+  let backgroundTranscript: SessionManager | undefined;
   const initialTarget = initialWriter ? { ...activeSessionTarget } : undefined;
   let sessionTargetAdopted = false;
   let committedCompactionSuccessor: AcceptedCompactionSuccessor | undefined;
@@ -240,10 +242,16 @@ export async function createEmbeddedRunSessionPromptState(input: {
   }
 
   return {
+    adoptBackgroundTranscript(manager: SessionManager) {
+      backgroundTranscript = manager;
+      params.sessionManager = manager;
+      params.sessionPersistence = "detached";
+    },
     [Symbol.asyncDispose]: async () => {
       try {
         await initialOwner?.close();
       } finally {
+        backgroundTranscript?.[sessionManagerReleaseTranscript]();
         releaseContinuation();
       }
     },
@@ -292,9 +300,6 @@ export async function createEmbeddedRunSessionPromptState(input: {
         : withContext();
     },
     recordOutputLimitNotice: async (toolCallId: string | undefined) => {
-      if (getBackgroundSessionOperation(params.replyOperation)) {
-        return;
-      }
       const note: CustomMessage = {
         role: "custom",
         customType: "incomplete-tool-call",

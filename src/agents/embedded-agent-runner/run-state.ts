@@ -8,7 +8,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
-import { getBackgroundSessionAttachment } from "../../sessions/session-controller.background.js";
+import { getSessionAttachmentOwner } from "../../sessions/session-controller.background.js";
 import type {
   ReplyOperation,
   SessionControllerEntry,
@@ -25,7 +25,6 @@ import {
   resolveControllerNativeAttempt,
   activeSessionOperations,
   resolveReplyRunForCurrentSessionId,
-  getSessionControllerEntryForOperation,
   getAttachedBackend,
   isCurrentSessionControllerOperation,
 } from "../../sessions/session-controller.state.js";
@@ -85,11 +84,7 @@ const detachedAttempts = embeddedRunState.detachedAttempts;
 export function getControllerEmbeddedAttachment(
   operation: ReplyOperation,
 ): EmbeddedRunAttachment | undefined {
-  const background = getBackgroundSessionAttachment(operation);
-  if (background) {
-    return background.settled ? undefined : background;
-  }
-  const attachment = getSessionControllerEntryForOperation(operation).attachment;
+  const attachment = getSessionAttachmentOwner(operation)?.attachment;
   return attachment && "handle" in attachment && attachment.operation === operation
     ? attachment
     : undefined;
