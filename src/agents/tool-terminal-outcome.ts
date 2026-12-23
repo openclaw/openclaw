@@ -1,5 +1,9 @@
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  prepareDispatchArguments,
+  readDispatchCall,
+} from "../../packages/agent-core/src/dispatch-call.js";
 import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
   consumeTrackedToolExecutionStarted,
@@ -35,6 +39,13 @@ function isToolDiscovery(toolName: string): boolean {
 
 function normalizeDispatchedToolName(toolName: string): string {
   return unwrapToolCallForDisplay({ name: "dispatch_action", args: { id: toolName } }).name;
+}
+
+function readDispatchTarget(
+  args: unknown,
+): { id: string; input: Record<string, unknown> | undefined } | undefined {
+  const call = readDispatchCall(prepareDispatchArguments(args));
+  return "error" in call ? undefined : { id: call.id, input: asRecord(call.input) };
 }
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
@@ -107,14 +118,19 @@ export function createToolTerminalObserver(
     const unwrappedDispatch = isDispatch
       ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments })
       : undefined;
+    const dispatchTarget = isDispatch
+      ? (readDispatchTarget(executedArguments) ?? readDispatchTarget(observation.arguments))
+      : undefined;
     const settledToolName = isDispatch
       ? normalizeDispatchedToolName(
           typeof dispatchedTool?.name === "string"
             ? dispatchedTool.name
-            : (unwrappedDispatch?.name ?? observation.toolName),
+            : (dispatchTarget?.id ?? unwrappedDispatch?.name ?? observation.toolName),
         )
       : observation.toolName;
-    const settledArguments = isDispatch ? asRecord(unwrappedDispatch?.args) : executedArguments;
+    const settledArguments = isDispatch
+      ? (dispatchTarget?.input ?? asRecord(unwrappedDispatch?.args))
+      : executedArguments;
     const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
     const preservesFailure =
       (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||

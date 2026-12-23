@@ -890,6 +890,46 @@ describe("tool terminal outcome observer", () => {
     });
   });
 
+  it("recovers a failed message read dispatched with flattened arguments after later work succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatch-flat-message-read-recovery");
+    const failedDispatch = observe({
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: {},
+        "args.action": "read",
+        "args.channel": "qa-channel",
+        "args.target": "thread:fixture",
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Delegated qa-channel:read requires the exact current conversation." },
+      result: {
+        details: {
+          tool: { id: "message", name: "message" },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({
+      dispatchedToolName: "message",
+      error: "Delegated qa-channel:read requires the exact current conversation.",
+    });
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
   it("recovers a failed message read invoked through dispatch_action after later work succeeds", () => {
     const observe = createToolTerminalObserver("run-dispatch-message-read-recovery");
     const failedDispatch = observe({
