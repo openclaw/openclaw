@@ -412,7 +412,7 @@ function variableState(shell: ShellAttributes, name: string, global = false) {
 function recordDeclaration(
   argv: string[],
   index: number,
-  { expanded, unknown }: ReturnType<typeof declarationRisks>,
+  { expanded, unknown, dynamicOption }: ReturnType<typeof declarationRisks>,
   shell: ShellAttributes,
   conditional: boolean,
   locals: FunctionLocals | undefined,
@@ -456,8 +456,9 @@ function recordDeclaration(
       enabled = false;
     }
   }
-  if (functions) {
-    if (enabled === undefined || (!enabled && (conditional || unknown))) {
+  if (functions || dynamicOption) {
+    const exported = dynamicOption || enabled;
+    if (exported === undefined || (!exported && (conditional || unknown))) {
       return;
     }
     if (unknown) {
@@ -466,10 +467,12 @@ function recordDeclaration(
     for (const name of unknown ? shell.definitions.keys() : argv.slice(start)) {
       const definition = shell.definitions.get(name);
       if (definition) {
-        shell.definitions.set(name, { ...definition, exported: enabled });
+        shell.definitions.set(name, { ...definition, exported });
       }
     }
-    return;
+    if (functions) {
+      return;
+    }
   }
   for (const token of argv.slice(start)) {
     if (token === "-" && argv[index] === "local" && locals) {
@@ -595,7 +598,23 @@ function shoptSetArguments(args: string[]) {
     );
 }
 
-function declarationRisks(parsed: CommandArgv) {
+function hasDynamicOption(parsed: CommandArgv, index: number) {
+  const first = parsed.dynamicArguments[0];
+  if (!first || first.node.type === "variable_assignment") {
+    return false;
+  }
+  for (const argument of parsed.arguments.slice(index)) {
+    if (argument === first) {
+      return true;
+    }
+    if (argument.value === "--" || !/^[+-]/u.test(argument.value)) {
+      break;
+    }
+  }
+  return false;
+}
+
+function declarationRisks(parsed: CommandArgv, index: number) {
   let unknown = parsed.dynamicArguments.some((arg) => arg.node.type !== "variable_assignment");
   const expanded = new Set<string>();
   for (const { node, value } of parsed.arguments) {
@@ -613,7 +632,7 @@ function declarationRisks(parsed: CommandArgv) {
       expanded.add(value);
     }
   }
-  return { unknown, expanded };
+  return { unknown, expanded, dynamicOption: hasDynamicOption(parsed, index) };
 }
 
 function recordExpansionFailure(node: TreeSitterNode, calls: FunctionAction[]) {
@@ -708,8 +727,8 @@ function recordStandaloneAssignment(
   state.assignmentContext = context;
   const wrapper = state.outerWrapper;
   const array = value?.type === "array";
-  if (!loop) {
-    recordExpansionFailure(node, calls);
+  for (const input of loop ? node.childrenForFieldName("value") : [node]) {
+    recordExpansionFailure(input, calls);
   }
   calls.push({
     conditional,
@@ -1108,7 +1127,7 @@ function visitNode(
           builtin === "local" ||
           builtin === "readonly"
         ) {
-          const risks = declarationRisks(parsed);
+          const risks = declarationRisks(parsed, index);
           calls.push({
             conditional,
             builtin: step.executable,
@@ -1117,6 +1136,7 @@ function visitNode(
             },
           });
         } else if (builtin === "set" || builtin === "shopt") {
+          const dynamicOption = hasDynamicOption(parsed, index);
           const args = step.argv.slice(index + 1);
           const options = [
             state.shellArgv[0] ?? "",
@@ -1126,7 +1146,9 @@ function visitNode(
             conditional,
             builtin: step.executable,
             update(shell, uncertain) {
-              const next = resolvePosixShellOptions(options, shell);
+              const next = dynamicOption
+                ? { autoExport: true, errexit: true, nounset: true }
+                : resolvePosixShellOptions(options, shell);
               Object.assign(shell, uncertain ? possibleOptions(next, shell) : next);
             },
           });
@@ -1334,6 +1356,7 @@ function applyShellActions(
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
       if (action.traps) {
+        inspected.clear();
         const uncertain = conditional || (action.step && definitions.has(action.step.executable));
         const handler = action.handler ?? "";
         for (const token of action.traps) {

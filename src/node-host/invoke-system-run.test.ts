@@ -1728,6 +1728,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "BASH_ENV=./startup; set -a; readonly BASH_ENV; set +a; unset BASH_ENV; export BASH_ENV; /bin/bash -c true",
       "export BASH_ENV; export -nf BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "g() { if false; then local -; fi; set -a; local -; set +a; }; g; BASH_ENV=./startup; /bin/bash -c true",
+      'flag=-a; set "$flag"; BASH_ENV=./startup; /bin/bash -c true',
+      'flag=-so; shopt "$flag" allexport; BASH_ENV=./startup; /bin/bash -c true',
       "shopt -so allexport; BASH_ENV=./startup; /bin/bash -c true",
       'spec="([PATH=1]=x)"; declare -a items="$spec"; report; /bin/bash -c true',
       'spec="([PATH=1]=x)"; declare -a items; declare items="$spec"; report; /bin/bash -c true',
@@ -1759,6 +1761,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32").each([
+    ["a reset after a variable option", 'flag=-a; set "$flag"; set +a; BASH_ENV=./startup'],
+    ["a positional argument", 'value=file; set -- "$value"; BASH_ENV=./startup'],
     ["an inert seed", "RANDOM=2"],
     ["an inactive function", "f() { export BASH_ENV=./startup; }; RANDOM=2"],
     ["a function-local declaration", "f() { declare -x BASH_ENV; }; f; BASH_ENV=./startup"],

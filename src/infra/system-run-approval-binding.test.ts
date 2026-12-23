@@ -283,7 +283,7 @@ describe("mutable file operand binding", () => {
     async () => {
       await withTempDir("approval-inputs-", async (cwd) => {
         await fsp.mkdir(path.join(cwd, "~"));
-        for (const file of ["task.sh", "~/task.sh", "main.cjs", "extra.cjs"]) {
+        for (const file of ["task.sh", "task.*", "~/task.sh", "main.cjs", "extra.cjs"]) {
           await fsp.writeFile(path.join(cwd, file), "true\n");
         }
         for (const text of [
@@ -293,6 +293,9 @@ describe("mutable file operand binding", () => {
           "bash -xc \"PS4='\\$(true) '; /bin/sh task.sh\"",
           "bash -c 'RANDOM=2; /bin/cat task.sh | /bin/sh'",
           "bash -c '/bin/cat task.sh | /bin/sh; RANDOM=2'",
+          'x=local; /bin/sh "task.*"; /bin/sh task.*',
+          "x=local; /bin/sh -- task.*",
+          "x=local; /bin/l* -- *.txt",
           "bash -c '/bin/sh task.*; RANDOM=2; true'",
           "bash -c 'OPTIND=item[0]; /bin/sh task.sh'",
           "bash -ac 'HOME=profile; /bin/zsh task.sh'",
@@ -406,6 +409,7 @@ describe("mutable file operand binding", () => {
     ["gawk", "-p -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-pe -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
+    ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; "],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename, prefix = "") => {
     await withTempDir("approval-options-", async (cwd) => {
@@ -937,6 +941,11 @@ describe("mutable file operand binding", () => {
     "binds protected executable identity without hashing or requiring one-shot approval",
     async () => {
       vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
+      for (const text of ["x=local; /bin/ls -- *.ts", "/bin/ls -- *.ts; x=local; /bin/ls"]) {
+        const data = await bind({ kind: "shell", text });
+        expect(scriptPaths(data)).toEqual([]);
+        await expectRevalidation(data);
+      }
       const binding = await bind({ kind: "shell", text: "ls *.ts" }, undefined, { PATH: "/bin" });
       expect(binding.operands).toEqual([
         expect.objectContaining({
@@ -1045,6 +1054,12 @@ describe("mutable file operand binding", () => {
         fs.mkdirSync(path.join(cwd, "sub"));
         await expectRevalidation(parent, cwd);
         await expectRevalidation(direct, cwd);
+        const assigned = await bind(
+          { kind: "shell", text: "/bin/bash -lc 'x=local; sh report.sh'" },
+          cwd,
+        );
+        expect(scriptPaths(assigned)).toEqual([script]);
+        await expectRevalidation(assigned, cwd);
         const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
         const local = await bind(
           { kind: "shell", text: "x=local\n/bin/bash -lc ./report.sh" },
@@ -1070,6 +1085,7 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(parent, cwd, false);
         await expectRevalidation(binding, cwd, false);
 
+        await expectRevalidation(assigned, cwd, false);
         await expectRevalidation(local, cwd, false);
         for (const payload of [
           "rg x | head",

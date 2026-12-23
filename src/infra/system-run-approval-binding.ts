@@ -339,23 +339,29 @@ async function resolveCompoundLoginPayload(
       shellCommand: null,
     });
     if (!target.ok) {
-      if (!expands && target.reason === "unsupported-command-shape") {
+      if (
+        !expands &&
+        target.reason === "unsupported-command-shape" &&
+        isSystemRunCommandTextBoundInterpreterInvocation(argv)
+      ) {
         continue;
       }
       return null;
     }
-    if (expands && target.argvIndex !== null) {
-      return null;
-    }
-    if (target.programFile !== undefined) {
+    if (target.argvIndex !== null) {
+      if (expands && (sourceSegment.firstExpansion ?? 0) <= target.argvIndex) {
+        return null;
+      }
       return candidates.length === 1 && !shellBinding ? argv : null;
     }
   }
   return [];
 }
 
+type BindingCommand = Pick<ExecCommandSegment, "argv" | "firstExpansion">;
+
 async function prepareMutableFileBindingsForArgv(params: {
-  commands: readonly string[][];
+  commands: readonly BindingCommand[];
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand?: string | null;
@@ -363,17 +369,20 @@ async function prepareMutableFileBindingsForArgv(params: {
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   const commands: string[][] = [];
-  const seen = new Set<string>();
-  for (const argv of params.commands) {
-    const key = JSON.stringify(argv);
-    if (seen.has(key)) {
-      continue;
+  const unique = new Map<string, BindingCommand>();
+  for (const command of params.commands) {
+    const key = JSON.stringify(command.argv);
+    const previous = unique.get(key);
+    if (!previous || (command.firstExpansion ?? Infinity) < (previous.firstExpansion ?? Infinity)) {
+      unique.set(key, command);
     }
-    seen.add(key);
+  }
+  for (const { argv, firstExpansion } of unique.values()) {
     commands.push([...argv]);
     const shellCommand = params.shellCommand ?? extractShellCommandFromArgv(argv);
     const prepared = await resolveMutableFileOperandSnapshot({
       argv,
+      expansions: firstExpansion === undefined ? undefined : new Set([firstExpansion]),
       env: params.env,
       cwd: params.cwd,
       shellCommand,
@@ -410,11 +419,13 @@ async function prepareMutableFileBindingsForArgv(params: {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
       if (payloadArgv.length && expansions.size) {
-        const firstExpansion = expansions.values().next().value ?? Infinity;
+        const payloadExpansion = expansions.values().next().value ?? Infinity;
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
         if (
           isEnvAssignmentToken(payloadArgv[0] ?? "") ||
-          !plan.dispatchChain?.every((args) => firstExpansion > payloadArgv.length - args.length) ||
+          !plan.dispatchChain?.every(
+            (args) => payloadExpansion > payloadArgv.length - args.length,
+          ) ||
           plan.argv.length !== unwrapSystemRunMutableFileOperandArgv(payloadArgv).length
         ) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
@@ -460,7 +471,7 @@ async function prepareMutableFileBindingsForSegments(params: {
       message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
-  const ordinaryCommands: string[][] = [];
+  const ordinaryCommands: BindingCommand[] = [];
   const segments = segmentsForInspection(params.segments);
   if (segments.some((segment) => segment.shellBinding === "changed-path")) {
     return UNBOUND_LOOKUP;
@@ -529,8 +540,8 @@ async function prepareMutableFileBindingsForSegments(params: {
     } else {
       ordinaryCommands.push(
         segment.shellBinding === "program" && segment.resolution?.effectiveArgv
-          ? segment.resolution.effectiveArgv
-          : segment.argv,
+          ? { argv: segment.resolution.effectiveArgv }
+          : segment,
       );
     }
   }
@@ -659,7 +670,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
 }): Promise<SystemRunMutableFileBindingResult> {
   if (params.command.kind === "argv") {
     return await prepareMutableFileBindingsForArgv({
-      commands: [params.command.argv],
+      commands: [params.command],
       env: params.env,
       cwd: params.cwd,
       shellCommand: params.command.shellCommand,
@@ -742,7 +753,7 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   cwd?: string;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
   const current = await prepareMutableFileBindingsForArgv({
-    commands: params.binding.commands,
+    commands: params.binding.commands.map((argv) => ({ argv })),
     cwd: params.cwd,
   });
   if (!current.ok) {

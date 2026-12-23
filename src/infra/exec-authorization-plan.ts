@@ -195,7 +195,6 @@ export async function commandSegmentFromStep(
   const index = typeof scriptIndex === "number" ? offset + scriptIndex : -1;
   const script = step.argv[index];
   const source = sourceAt(index);
-  const start = (step.argvSpans?.[index]?.startIndex ?? 0) - step.span.startIndex;
   const home = context.unknownInheritedEnv || assignment?.home ? undefined : context.env?.HOME;
   const homeScript =
     script !== undefined &&
@@ -268,6 +267,14 @@ export async function commandSegmentFromStep(
     segment.shellBinding = "program";
   }
   if (assignment) {
+    const expansion = step.argv.findIndex((_, position) => {
+      const word = sourceAt(position);
+      if (!word) {
+        return hasUnquotedShellExpansionSource(step.text, zshEquals);
+      }
+      const resolvedHome = (homeScript && position === index) || (homeExecutable && position === 0);
+      return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
+    });
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
@@ -283,16 +290,11 @@ export async function commandSegmentFromStep(
           (segment.shellBinding === "program" || isLoginShell(step.argv))
         )) ||
       (step.pipeInput && shellWrapperExecutable) ||
-      hasUnquotedShellExpansionSource(
-        homeScript
-          ? step.text.slice(0, start) + step.text.slice(start + 1)
-          : homeExecutable
-            ? step.text.slice(executable.length)
-            : step.text,
-        zshEquals,
-      )
+      (expansion !== -1 && (assignment.kind !== "inert" || chain?.length !== 1 || expansion === 0))
     ) {
       segment.shellBinding = "unverified";
+    } else if (expansion > 0) {
+      segment.firstExpansion = expansion;
     }
   }
   return segment;

@@ -5,6 +5,7 @@ export type ExecCommandSegment = {
   raw: string;
   argv: string[];
   sourceArgv?: string[];
+  firstExpansion?: number;
   inspection?: ExecCommandSegment[];
   nestedInlineEval?: InterpreterInlineEvalHit;
   shellBinding?: "parsed" | "changed-path" | "unverified" | "program-search" | "program";
