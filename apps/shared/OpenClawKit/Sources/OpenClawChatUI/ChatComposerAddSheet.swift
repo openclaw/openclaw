@@ -829,7 +829,7 @@ private struct ChatComposerSkillsPage: View {
 
     private func turnOnButton(_ skill: OpenClawChatComposerSkill, blocked: Bool) -> some View {
         let busy = self.turningOn == skill.key
-        let title = String(localized: "Turn on and use")
+        let action = String(localized: "Turn on and use")
         return Button {
             self.turningOn = skill.key
             Task {
@@ -838,7 +838,9 @@ private struct ChatComposerSkillsPage: View {
                 if used { self.onUsed() }
             }
         } label: {
-            Text(verbatim: title)
+            Text(verbatim: String(
+                localized: "Enable",
+                comment: "Button on a skill that is off for this chat. Turns the skill on and uses it."))
                 .font(OpenClawChatTypography.settingsSubhead)
                 .fontWeight(.medium)
                 .opacity(busy ? 0 : 1)
@@ -848,7 +850,7 @@ private struct ChatComposerSkillsPage: View {
         .buttonBorderShape(.capsule)
         .controlSize(.small)
         .disabled(blocked || busy || self.turningOn != nil || self.viewModel.composerCapabilityMutationDisabled)
-        .accessibilityLabel(Text(verbatim: "\(title), \(self.viewModel.composerSkillInvocation(skill))"))
+        .accessibilityLabel(Text(verbatim: "\(action), \(self.viewModel.composerSkillInvocation(skill))"))
         .accessibilityHint(blocked ? Text("Remove attachments to use a skill.") : Text(verbatim: ""))
         .accessibilityIdentifier("chat-composer-skill-turn-on")
     }

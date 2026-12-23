@@ -462,6 +462,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9381a47780896a85","source":"%lld selected"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a31926bf4eadad61","source":"Add"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.63a83e0c06083c19","source":"Add ^[\\(count) photo](inflect: true)"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9b4d4abf8d149e93","source":"Enable"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.15518a2a743213b1","source":"No results for “%@”"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b6e20eab81dfed61","source":"Number %lld"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerAddSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1e7d46e6bf22b4da","source":"Off for this chat"},
