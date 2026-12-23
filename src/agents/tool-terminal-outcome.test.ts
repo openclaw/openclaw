@@ -826,6 +826,40 @@ describe("tool terminal outcome observer", () => {
     expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
   });
 
+  it("keeps a blocked read after a failed message read and a successful write", () => {
+    const observe = createToolTerminalObserver("run-kept-blocked-read");
+    observe(
+      failed("read", "Read blocked by policy.", {
+        arguments: { path: "notes.md" },
+        executionStarted: false,
+      }),
+    );
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "write",
+      arguments: { path: "notes.md", content: "proof" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "read",
+      error: "Read blocked by policy.",
+      executionStarted: false,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Read blocked"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
   it("classifies a tracked message read from its adjusted arguments", () => {
     const runId = "run-recovered-message-read-tracked";
     const toolCallId = "call-message-read-tracked";

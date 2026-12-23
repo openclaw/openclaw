@@ -170,7 +170,9 @@ export function createToolTerminalObserver(
           executionStarted &&
           nextReplaySafe &&
           lastToolError !== undefined &&
-          (!lastToolErrorReplaySafe || lastToolError.mutatingAction === true);
+          (!lastToolErrorReplaySafe ||
+            lastToolError.mutatingAction === true ||
+            lastToolError.executionStarted === false);
         if (!keepsEarlierFailure) {
           lastToolError = failure;
           failedDispatchTarget =
