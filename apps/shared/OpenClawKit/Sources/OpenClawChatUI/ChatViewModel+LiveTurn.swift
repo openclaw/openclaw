@@ -125,7 +125,7 @@ extension OpenClawChatViewModel {
             ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
                 ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
         }
-        let messages = self.messages
+        let messages = self.conversationMessages
         if self.cachedLiveReply == nil {
             let reply = messages.last { $0.role == "assistant" }
             self.cachedLiveReply = (reply?.id, reply.flatMap(Self.liveTurnReplyText))

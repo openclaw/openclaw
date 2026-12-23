@@ -5314,7 +5314,7 @@ struct ChatViewModelTests {
         let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
         let runId = try await waitForLastSentRunId(transport)
         await send.value
-        await vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
+        vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
             runId: runId, sessionKey: "main", agentId: nil, text: "Side answer.")))
         #expect(vm.messages.compactMap { $0.content.first?.text } == [
             "main question", "/btw what is left?", "Side answer.",
@@ -5328,11 +5328,31 @@ struct ChatViewModelTests {
         let earlier = vm.beginHistoryRequest()
         let later = vm.beginHistoryRequest()
         for (request, messages) in [(later, [question]), (earlier, [question, answer])] {
-            _ = await vm.applyHistoryPayload(
+            _ = vm.applyHistoryPayload(
                 historyPayload(messages: messages), for: request, preservingOptimisticLocalMessages: true,
                 decodedMessages: OpenClawChatViewModel.decodeMessages(messages))
         }
         #expect(vm.messages.contains { $0.content.first?.text == "Main answer." })
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test @MainActor func `side exchange does not split a main answer from its saved copy`() async throws {
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload(messages: [userText("main question", at: 1000)])],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer.")))
+
+        // The live answer and its saved copy carry different timestamps and only the first names its run.
+        let live = finalChatEvent(runId: "main-run", message: assistantText("Main answer.", at: 2000))
+        let saved = sessionMessageEvent(
+            role: "assistant", text: "Main answer.", timestamp: 3000, messageId: "saved-answer", messageSeq: 2)
+        vm.handleTransportEvent(live)
+        vm.handleTransportEvent(saved)
+        #expect(vm.messages.filter { $0.content.first?.text == "Main answer." }.count == 1)
         #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
     }
 

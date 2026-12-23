@@ -278,7 +278,7 @@ extension OpenClawChatViewModel {
     func currentRunMessageScope() -> RunMessageScope {
         RunMessageScope(
             session: self.currentSessionSnapshot(),
-            latestUserTurn: Self.latestUserTurn(in: self.messages))
+            latestUserTurn: Self.latestUserTurn(in: self.conversationMessages))
     }
 
     func runMessageScope(for runId: String?) -> RunMessageScope {
@@ -404,14 +404,16 @@ extension OpenClawChatViewModel {
                     Self.finalMessageRunID(for: existing) == runId
             }
         }
-        let searchRange = Self.messageRange(after: scope.latestUserTurn, in: self.messages)
+        let conversation = self.conversationMessages
+        let searchRange = Self.messageRange(after: scope.latestUserTurn, in: conversation)
         guard !searchRange.isEmpty else { return nil }
 
-        return self.messages[searchRange].firstIndex { existing in
+        let match = conversation[searchRange].first { existing in
             self.provisionalFinalMessagesByID[existing.id] == nil &&
                 ChatPayloadDecoding.trimmedNonEmptyString(existing.transcriptRunID) == nil &&
                 Self.finalMessageReconciliationKey(for: existing) == key
         }
+        return match.flatMap { match in self.messages.firstIndex { $0.id == match.id } }
     }
 
     func adoptingProvisionalFinalMessageIDs(
@@ -580,7 +582,7 @@ extension OpenClawChatViewModel {
         let incomingRunId = Self.finalMessageRunID(for: incoming)
         let incomingKey = Self.finalMessageReconciliationKey(for: incoming)
         guard incomingRunId != nil || incomingKey != nil else { return false }
-        lazy var canonicalUserTurn = Self.latestUserTurn(in: self.messages)
+        lazy var canonicalUserTurn = Self.latestUserTurn(in: self.conversationMessages)
         guard let matchIndex = messages.indices.last(where: { index in
             let existing = self.messages[index]
             guard let provisional = self.provisionalFinalMessagesByID[existing.id] else { return false }
