@@ -719,6 +719,20 @@ describe("fresh SQLite client credential binding", () => {
     expect(source.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 23 });
   });
 
+  it("recognizes the missing database while another connection holds the credential write lock", () => {
+    const f = fixture();
+    {
+      using source = openNodeSqliteDatabase(f.sourcePath);
+      createSqliteSource(source, 17);
+      bind(source, f);
+    }
+    fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);
+    using writer = openNodeSqliteDatabase(resolveClientCredentialStorePath(f.env));
+    runSqliteImmediateTransactionSync(writer, () => {
+      expect(hasMissingClientCredentialDatabase(f.env)).toBe(true);
+    });
+  });
+
   it("does not prescribe a backup restore for a missing pristine bootstrap", () => {
     const f = sqliteFixture();
     fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);

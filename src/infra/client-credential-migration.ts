@@ -155,19 +155,21 @@ export function hasMissingClientCredentialDatabase(env: NodeJS.ProcessEnv): bool
   if (readClientCredentialFileIdentity(resolveOpenClawStateSqlitePath(env))) {
     return false;
   }
-  using owner = openClientCredentialCustody(env, { readOnly: true, migration: true });
+  using owner = openClientCredentialCustody(env, { inspect: true, migration: true });
   if (!owner) {
     return false;
   }
-  const stored = readClientCredentialReceipt(owner.database);
-  return (
-    stored?.phase === "complete" &&
-    stored.receipt.sharedFile !== null &&
-    // Legacy bootstraps recorded the shared file before they recorded provenance.
-    stored.receipt.source?.kind !== "independent" &&
-    stored.receipt.source?.engine !== "postgres" &&
-    !isPristineSqliteBootstrap(owner.database, stored)
-  );
+  return owner.transaction(() => {
+    const stored = readClientCredentialReceipt(owner.database);
+    return (
+      stored?.phase === "complete" &&
+      stored.receipt.sharedFile !== null &&
+      // Legacy bootstraps recorded the shared file before they recorded provenance.
+      stored.receipt.source?.kind !== "independent" &&
+      stored.receipt.source?.engine !== "postgres" &&
+      !isPristineSqliteBootstrap(owner.database, stored)
+    );
+  });
 }
 
 export async function prepareClientCredentialMigrationCustody(options: {
