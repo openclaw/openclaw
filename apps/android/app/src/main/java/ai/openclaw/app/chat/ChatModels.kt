@@ -437,6 +437,7 @@ internal data class ChatActiveRunPresentation(
   val runId: String? = null,
   val clockKey: String? = null,
   val outputTokens: Long? = null,
+  val hasConfirmedRun: Boolean = false,
 )
 
 /**

@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -112,6 +113,7 @@ class ChatControllerUsageStreamTest {
 
       val presentation = controller.selectedActiveRunPresentation.value
       assertEquals(1, presentation.count)
+      assertTrue(presentation.hasConfirmedRun)
       assertNull(presentation.runId)
       assertEquals("main:active", presentation.clockKey)
     }
@@ -246,6 +248,8 @@ class ChatControllerUsageStreamTest {
       val clientRunId = requestSeen.await()
       runCurrent()
       val before = controller.selectedActiveRunPresentation.value
+      assertEquals(1, before.count)
+      assertFalse(before.hasConfirmedRun)
 
       releaseAck.complete(Unit)
       assertTrue(send.await())
@@ -256,5 +260,7 @@ class ChatControllerUsageStreamTest {
       assertEquals("server-run", after.runId)
       assertNotNull(before.clockKey)
       assertEquals(before.clockKey, after.clockKey)
+      controller.handleGatewayEvent("agent", lifecyclePayload("server-run", 1L, "start"))
+      assertTrue(controller.selectedActiveRunPresentation.value.hasConfirmedRun)
     }
 }

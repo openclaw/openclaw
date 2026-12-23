@@ -3740,6 +3740,9 @@ class ChatController internal constructor(
       selectedActiveRunPresentationState.value =
         ChatActiveRunPresentation(
           count = activeCount,
+          hasConfirmedRun =
+            hasUnknownAdvertisedRun || liveAdvertisedRunIds.isNotEmpty() ||
+              liveLocalRunIds.any { telemetry[it]?.terminal == false || latestAppliedRunSnapshot?.runId == it },
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
@@ -9152,7 +9155,7 @@ class ChatController internal constructor(
     return upsertSessionEntry(
       info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel),
       preserveExistingContextUsageWithoutTotal = true,
-      replaceActiveRunIds = includeSessionInfo && history.sessionInfo != null,
+      replaceRunActivity = includeSessionInfo && history.sessionInfo != null,
       publishRunState = publishRunState,
       preserveSessionSettings = preserveSessionSettings,
     )
@@ -9161,7 +9164,7 @@ class ChatController internal constructor(
   private fun upsertSessionEntry(
     entry: ChatSessionEntry,
     preserveExistingContextUsageWithoutTotal: Boolean = false,
-    replaceActiveRunIds: Boolean = false,
+    replaceRunActivity: Boolean = false,
     clearedFields: Set<String> = emptySet(),
     authoritativeSessionSettings: Boolean = false,
     publishRunState: Boolean = true,
@@ -9181,7 +9184,7 @@ class ChatController internal constructor(
           existing = existing ?: ChatSessionEntry(key = entry.key, updatedAtMs = null),
           next = entry,
           preserveExistingContextUsageWithoutTotal = preserveExistingContextUsageWithoutTotal,
-          replaceActiveRunIds = replaceActiveRunIds,
+          replaceRunActivity = replaceRunActivity,
           authoritativeSessionSettings = authoritativeSessionSettings,
           preserveSessionSettings = preserveSessionSettings,
         )
@@ -10274,7 +10277,7 @@ internal fun mergeChatSessionEntry(
   existing: ChatSessionEntry,
   next: ChatSessionEntry,
   preserveExistingContextUsageWithoutTotal: Boolean = false,
-  replaceActiveRunIds: Boolean = false,
+  replaceRunActivity: Boolean = false,
   authoritativeSessionSettings: Boolean = false,
   preserveSessionSettings: Boolean = false,
 ): ChatSessionEntry {
@@ -10287,7 +10290,7 @@ internal fun mergeChatSessionEntry(
   val replaceSessionUsage = next.hasSessionUsageMetadata || authoritativeUsageReset
   val hasActiveRun = if (next.hasActiveRunMetadata) next.hasActiveRun else existing.hasActiveRun
   val activeRunIds =
-    if (replaceActiveRunIds || next.hasActiveRunIdsMetadata) next.activeRunIds else existing.activeRunIds
+    if (replaceRunActivity || next.hasActiveRunIdsMetadata) next.activeRunIds else existing.activeRunIds
   val observerDigest =
     reconcileSessionObserverDigest(
       existing = existing.observerDigest,
@@ -10376,7 +10379,7 @@ internal fun mergeChatSessionEntry(
     activeRunIds = activeRunIds,
     hasActiveRunMetadata = existing.hasActiveRunMetadata || next.hasActiveRunMetadata,
     hasActiveRunIdsMetadata =
-      if (replaceActiveRunIds) {
+      if (replaceRunActivity) {
         next.hasActiveRunIdsMetadata
       } else {
         existing.hasActiveRunIdsMetadata || next.hasActiveRunIdsMetadata
@@ -10388,8 +10391,8 @@ internal fun mergeChatSessionEntry(
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,
     forkedFromParent = next.forkedFromParent ?: existing.forkedFromParent,
     spawnedBy = next.spawnedBy ?: existing.spawnedBy,
-    hasActiveSubagentRun = next.hasActiveSubagentRun ?: existing.hasActiveSubagentRun,
-    subagentRunState = next.subagentRunState ?: existing.subagentRunState,
+    hasActiveSubagentRun = if (replaceRunActivity) next.hasActiveSubagentRun else next.hasActiveSubagentRun ?: existing.hasActiveSubagentRun,
+    subagentRunState = if (replaceRunActivity) next.subagentRunState else next.subagentRunState ?: existing.subagentRunState,
     swarmGroupId = next.swarmGroupId ?: existing.swarmGroupId,
     swarmPhase = next.swarmPhase ?: existing.swarmPhase,
     swarmPhaseRank = next.swarmPhaseRank ?: existing.swarmPhaseRank,

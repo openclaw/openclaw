@@ -1232,7 +1232,7 @@ internal fun ChatScreen(
         }
       },
       progressCard = progressCard,
-      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count > 0, activeSession) } == true,
+      progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.hasConfirmedRun, activeSession) } == true,
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
