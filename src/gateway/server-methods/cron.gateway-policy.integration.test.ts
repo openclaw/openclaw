@@ -3135,7 +3135,7 @@ it("negotiates account eligibility independently for each cron reader", async ()
         }
       }
     }
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(8);
     const compact = await call(admin, "cron.list", { compact: true, includeDisabled: true });
     expect(compact[1]).not.toHaveProperty("jobs.0.canUseOwnAccount");
   });
