@@ -100,7 +100,7 @@ export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
 
 export function cancelChatInputRecall(state: ChatInputHistoryState) {
   const recall = activeChatInputRecall(state);
-  if (recall?.sessionId && recall.sessionId === state.currentSessionId) {
+  if (recall && (recall.sessionId ?? null) === (state.currentSessionId ?? null)) {
     Object.assign(state, recall.draft);
   }
   resetChatInputHistoryNavigation(state);

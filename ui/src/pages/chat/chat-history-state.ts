@@ -256,10 +256,6 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
-    const previousId = getAcceptedPaneHistory(state, false)?.sessionId;
-    if (previousId && load.sessionId !== undefined && previousId !== load.sessionId) {
-      delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
-    }
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
@@ -336,13 +332,13 @@ export function invalidateChatInputHistory(state: ChatState, replaceTranscript =
   state.resetChatInputHistoryNavigation?.();
 }
 
-export function canRecallChatInput(state: ChatState): boolean {
+export function canRecallChatInput(state: ChatState, phase: "start" | "continue"): boolean {
   const requests = chatHistoryRequests(state);
   return (
     !requests.recallInvalidated &&
     !requests.windowReset?.isCurrent() &&
     !pendingChatBranchChange(state) &&
-    (!state.chatLoading || Boolean(getAcceptedChatHistorySessionId(state)))
+    (phase === "continue" || !state.chatLoading || Boolean(getAcceptedChatHistorySessionId(state)))
   );
 }
 

@@ -79,13 +79,50 @@ it.each(["accepted", "cached"] as const)(
   },
 );
 
-it("does not recall local prompts after the Gateway confirms the chat is gone", async () => {
-  const { state, request, load } = await loadedComposer();
-  recordNonTranscriptInputHistory(state, "Old version prompt");
+it.each(["accepted", "cached"] as const)(
+  "retires %s local prompts when the chat is gone",
+  async (source) => {
+    const { state, request, load } = await loadedComposer(source);
+    recordNonTranscriptInputHistory(state, "Old version prompt");
+    request.mockResolvedValueOnce({ messages: [] });
+    await load();
+    expect(state.currentSessionId).toBeNull();
+    expect(await state.handleChatInputHistoryKey(up)).toBe(false);
+    expect(state.chatMessage).toBe("Ask @Sam");
+  },
+);
+
+it("preserves the parked draft before the chat has a transcript", async () => {
+  const { state, request, load } = await loadedComposer("cached");
+  state.currentSessionId = null;
+  state.chatMessages = [];
+  recordNonTranscriptInputHistory(state, "/status");
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("/status");
   request.mockResolvedValueOnce({ messages: [] });
   await load();
-  expect(state.currentSessionId).toBeNull();
-  expect(await state.handleChatInputHistoryKey(up)).toBe(false);
+  expect(state.chatMessage).toBe("Ask @Sam");
+  expect(state.chatMentions).toEqual([{ profileId: "sam", start: 4, end: 8 }]);
+});
+
+it("finishes an admitted cached lookup while its chat refreshes", async () => {
+  const { state, request, load } = await loadedComposer("cached");
+  state.chatMessages = [clipped("cached", 1)];
+  const lookup = Promise.withResolvers<typeof restored>();
+  const history = Promise.withResolvers<unknown>();
+  request.mockReturnValueOnce(lookup.promise).mockReturnValueOnce(history.promise);
+  const pending = state.handleChatInputHistoryKey(up);
+  await vi.waitFor(() => expect(request.mock.lastCall?.[0]).toBe("chat.message.get"));
+  const refresh = load();
+  try {
+    lookup.resolve(restored);
+    expect(await pending).toBe(true);
+    expect(state.chatMessage).toBe(full);
+  } finally {
+    history.resolve({ sessionId: "current", messages: state.chatMessages });
+    await refresh;
+  }
+  expect(state.handleChatInputHistoryKey(down)).toBe(true);
   expect(state.chatMessage).toBe("Ask @Sam");
 });
 

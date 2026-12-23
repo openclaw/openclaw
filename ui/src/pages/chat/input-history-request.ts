@@ -46,7 +46,7 @@ export function createInputHistoryNavigation(
       state.chatInputRecall === round &&
       round.pending?.controller === controller &&
       state.chatMessage === chatMessage &&
-      canRecallChatInput(state) &&
+      canRecallChatInput(state, "continue") &&
       page.ownsChat() &&
       resolveChatAgentId(state) === agentId;
     const result = (async () => {
@@ -74,5 +74,6 @@ export function createInputHistoryNavigation(
     };
     return result;
   };
-  return (input) => handleChatInputHistoryKey(state, input, read, canRecallChatInput(state));
+  return (input) =>
+    handleChatInputHistoryKey(state, input, read, canRecallChatInput(state, "start"));
 }
