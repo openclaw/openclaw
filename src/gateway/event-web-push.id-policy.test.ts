@@ -13,6 +13,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { sendWebPushTest } from "./web-push-authority.js";
 
 const mocks = vi.hoisted(() => ({ subscriptions: vi.fn(), paired: vi.fn(), send: vi.fn() }));
 let authorityCompleted = createDeferred();
@@ -74,6 +75,18 @@ afterEach(() => {
 });
 
 describe("Web Push ID membership policy", () => {
+  it("sends browser tests only to subscriptions with a current pairing", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const recipient = ensureProfileForEmail("push-recipient@example.test");
+      const current = makeSubscription("current", recipient.id);
+      setSubscriptions(current, makeSubscription("removed", recipient.id));
+      setPaired(pairedOperator("current", ["operator.admin"]));
+      const payload = { title: "Test", body: "Browser notification" };
+      await sendWebPushTest(() => ({}), payload);
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith({ subscriptions: [current], payload });
+    });
+  });
+
   it.each([
     "none",
     "view",

@@ -9,7 +9,11 @@ import {
   WEB_PUSH_USER_PREFERENCES_KEY,
   resolveEffectiveWebPushPreferences,
 } from "../infra/push-web-preferences.js";
-import { withBoundWebPushSubscriptions, type BoundWebPushSubscription } from "../infra/push-web.js";
+import {
+  prepareWebPushNotificationSender,
+  withBoundWebPushSubscriptions,
+  type BoundWebPushSubscription,
+} from "../infra/push-web.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { getUserPreferenceValues } from "../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -147,6 +151,20 @@ export function listCurrentWebPushTargets(
       },
     ];
   });
+}
+
+export async function sendWebPushTest(
+  getRuntimeConfig: () => OpenClawConfig,
+  payload: { title: string; body: string },
+) {
+  const send = await prepareWebPushNotificationSender();
+  const results = await withCurrentWebPushAuthority({ getRuntimeConfig }, (authority) => {
+    const subscriptions = listCurrentWebPushTargets({ ...authority, requiredScopes: [] }).map(
+      (target) => target.subscription,
+    );
+    return { start: () => send({ subscriptions, payload }) };
+  });
+  return results ?? [];
 }
 
 /** Keep both binding and pairing authority until the synchronous provider start. */

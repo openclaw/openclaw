@@ -68,15 +68,18 @@ import {
   shouldClearStoredApnsRegistration,
 } from "../../infra/push-apns.js";
 import {
-  broadcastWebPush,
   clearBoundWebPushSubscription,
   registerWebPushSubscription,
   setWebPushSubscriptionPreferences,
   type BoundWebPushSubscription,
 } from "../../infra/push-web.js";
+import { sendWebPushTest } from "../web-push-authority.js";
+
+// mock-isolation: Supply delivery outcomes without loading real pairing and push state.
+vi.mock("../web-push-authority.js", () => ({ sendWebPushTest: vi.fn() }));
 
 type ApnsPushResult = Awaited<ReturnType<typeof sendApnsAlert>>;
-type WebPushResults = Awaited<ReturnType<typeof broadcastWebPush>>;
+type WebPushResults = Awaited<ReturnType<typeof sendWebPushTest>>;
 
 type RespondCall = [boolean, unknown?, { code: string; message: string; details?: unknown }?];
 const endpoint = "https://push.example.test/subscription";
@@ -309,7 +312,7 @@ describe("push.test handler", () => {
 
 describe("push.web.test handler", () => {
   beforeEach(() => {
-    vi.mocked(broadcastWebPush).mockReset();
+    vi.mocked(sendWebPushTest).mockReset();
   });
 
   it.each([false, true])("returns delivery results with success=%s", async (success) => {
@@ -324,7 +327,7 @@ describe("push.web.test handler", () => {
           },
       { ok: false, subscriptionId: "expired-subscription", statusCode: 410, error: "Gone" },
     ];
-    vi.mocked(broadcastWebPush).mockResolvedValue(results);
+    vi.mocked(sendWebPushTest).mockResolvedValue(results);
     const respond = await request("push.web.test", {}, {});
     expect(respond).toHaveBeenCalledTimes(1);
     expect(firstRespondCall(respond)).toEqual(
@@ -338,11 +341,11 @@ describe("push.web.test handler", () => {
     );
   });
 
-  it("returns invalid request when no subscriptions are registered", async () => {
-    vi.mocked(broadcastWebPush).mockResolvedValue([]);
+  it("returns invalid request when no browsers are eligible", async () => {
+    vi.mocked(sendWebPushTest).mockResolvedValue([]);
 
     const respond = await request("push.web.test", {}, {});
-    expectErrorResponse(respond, "no web push subscriptions registered");
+    expectErrorResponse(respond, "No browsers can receive a test notification.");
   });
 });
 
