@@ -1,5 +1,8 @@
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
-import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  isAgentRunRestartAbortReason,
+} from "../agents/run-termination.js";
 import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import {
@@ -27,6 +30,7 @@ import { findSessionControllerOperationByRunId } from "../sessions/session-contr
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 import {
   activeSessionOperations,
+  getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -144,7 +148,14 @@ export async function selectLiveRestartResumeSessions(
         children.size === 1 ? operatorSource : { kind: "unavailable", reason: "no-source" };
     }
   };
+  const resetRunIds = new Set<string>();
   for (const operation of activeSessionOperations()) {
+    const reset = isAgentRunResetAbortReason(operation.abortSignal.reason);
+    if (reset) {
+      for (const runId of getOperationBackendRunIds(operation) ?? []) {
+        resetRunIds.add(runId);
+      }
+    }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
     if (operation.abortSignal.aborted && !restartAborted) {
       summary.record(
@@ -196,6 +207,7 @@ export async function selectLiveRestartResumeSessions(
       scheduledAutomation,
       needsResume:
         !scheduledAutomation &&
+        !reset &&
         (!operation.result || restartAborted) &&
         !hasCommittedReplyOperationOutcome(operation),
     });
@@ -204,7 +216,7 @@ export async function selectLiveRestartResumeSessions(
   const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
     JSON.stringify([agentId, sessionKey, sessionId]);
   for (const runId of listLiveAgentRunIds()) {
-    if (!hasAgentRunContextExecutionOwner(runId)) {
+    if (resetRunIds.has(runId) || !hasAgentRunContextExecutionOwner(runId)) {
       continue;
     }
     const run = getAgentRunContext(runId);

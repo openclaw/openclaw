@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -611,6 +612,74 @@ it.each([false, true])(
         }
         releaseAgentRunContext(runId, claim);
         subagentRuns.delete(oldRunId);
+      }
+    }),
+);
+
+it.each([false, true])(
+  "does not resume a reset backend while preserving other work (independent run: %s)",
+  (independent) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:reset-at-shutdown",
+        sessionId: "reset-at-shutdown",
+      };
+      const runId = "reset-backend";
+      const otherId = "independent-backend";
+      const writer = independent ? otherId : runId;
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        lifecycleRunId: writer,
+        activeWriterRunId: writer,
+      });
+      const { operation, release } = await withSessionTurn(target, async (active) => {
+        assert(active);
+        active.attachBackend({ kind: "embedded", runId, cancel() {} });
+        return { operation: active, release: active.retainExecution() };
+      });
+      const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+      const other = independent
+        ? claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true })
+        : undefined;
+      let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
+      try {
+        expect(
+          operation.abort(
+            Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+          ),
+        ).toBe(true);
+        queued = await stageSessionPendingInput(target, {
+          runId: "waiting-message",
+          message: {
+            role: "user",
+            content: "New request",
+            timestamp: 2,
+            idempotencyKey: "waiting-message:user",
+          },
+          assertCurrent() {},
+        });
+        assert(queued);
+        await persistRunningSessionsForRestart({ cfg: {} });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+          independent ? { sourceRunId: otherId } : undefined,
+        );
+        queued.finish("interrupted", "failed");
+        await queued.settled?.();
+        expect(await readSessionPendingInput(target, queued.inputId)).toMatchObject({
+          state: "queued",
+        });
+      } finally {
+        queued?.finish("interrupted", "failed");
+        await queued?.settled?.();
+        if (other) {
+          releaseAgentRunContext(otherId, other);
+        }
+        releaseAgentRunContext(runId, claim);
+        release();
+        await operation.ownerSettlement;
       }
     }),
 );
