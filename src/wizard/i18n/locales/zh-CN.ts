@@ -386,6 +386,8 @@ export const zh_CN = {
       failureUnknown: "Completion 因未知原因失败。",
       savedSignInModel: "使用已保存的 {provider} 登录验证的模型 ID（不含提供商前缀）",
       savedSignInModelNoProfile: "只输入模型 ID。已保存的登录信息保持不变。",
+      savedSignInModelNotFound:
+        "未找到此模型。要用已保存的登录尝试其他模型，请在下方选择“{group}”。",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",
