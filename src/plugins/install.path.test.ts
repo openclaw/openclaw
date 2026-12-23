@@ -60,6 +60,8 @@ it("preserves install input before plugin target creation", async () => {
     error: expect.stringContaining("where the install is staged"),
   });
   expect(exists(pluginDir, "state")).toBe(false);
+  const link = await installPluginFromPath({ path: pluginDir, extensionsDir, dryRun: true });
+  expect(link).toMatchObject({ ok: true });
 });
 
 it.each(["directory", "archive"] as const)(

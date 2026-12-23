@@ -22,7 +22,7 @@ export function describeInstallStagingOverlap(
       resolvePathViaExistingAncestorSync(parent),
     )
   ) {
-    return `source ${sourceDir} contains ${parent}, where the install is staged`;
+    return `source ${sourceDir} contains ${parent}, where the install is staged. Choose an install directory outside the source and retry.`;
   }
   return undefined;
 }

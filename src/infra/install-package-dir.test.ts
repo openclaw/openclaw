@@ -287,7 +287,7 @@ describe("installPackageDir", () => {
 
     expect(await installPackageDir(updateOptions(sourceDir, targetDir))).toEqual({
       ok: false,
-      error: `failed to copy plugin: source ${sourceDir} contains ${path.dirname(targetDir)}, where the install is staged`,
+      error: `failed to copy plugin: source ${sourceDir} contains ${path.dirname(targetDir)}, where the install is staged. Choose an install directory outside the source and retry.`,
     });
     await expectMissingPath(path.join(sourceDir, "state"));
   });

@@ -228,7 +228,7 @@ export async function ensureInstallTargetAvailableForMode(params: {
 export async function resolvePreparedDirectoryInstallTarget(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   pluginId: string;
-  sourceDir: string;
+  sourceDir: string | undefined;
   extensionsDir?: string;
   requestedMode: "install" | "update";
   nameEncoder?: (pluginId: string) => string;
@@ -326,7 +326,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   if (!targetDir) {
     const targetDirResult = await resolvePluginInstallTarget({
       runtime,
-      sourceDir: params.sourceDir,
+      sourceDir: params.dryRun ? undefined : params.sourceDir,
       pluginId: params.pluginId,
       extensionsDir: params.extensionsDir,
       nameEncoder: params.nameEncoder,
@@ -448,7 +448,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
 async function resolvePluginInstallTarget(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   pluginId: string;
-  sourceDir: string;
+  sourceDir: string | undefined;
   extensionsDir?: string;
   nameEncoder?: (pluginId: string) => string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
