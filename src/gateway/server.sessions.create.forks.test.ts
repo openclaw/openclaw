@@ -700,7 +700,7 @@ test.each<{
   },
 );
 
-test("sessions.create keeps explicit fork settings and inherits unchosen settings", async () => {
+test("sessions.create keeps explicit fork settings and validates the inherited model", async () => {
   const { storePath } = await createSessionStoreDir();
   testState.agentConfig = { model: { primary: "anthropic/claude-opus-5-6" } };
   agentDiscoveryMock.enabled = true;
@@ -716,24 +716,45 @@ test("sessions.create keeps explicit fork settings and inherits unchosen setting
       ],
       contextWindowDefault: "1m",
     },
+    {
+      id: "gpt-4.1",
+      name: "Non-reasoning parent model",
+      provider: "openai",
+      reasoning: false,
+      contextWindows: [{ id: "128k", label: "128K", contextWindow: 128_000 }],
+      contextWindowDefault: "128k",
+    },
   ];
   const parentKey = "agent:main:main";
+  const pinnedParentKey = "agent:main:pinned-parent";
+  const pinnedSelection = {
+    providerOverride: "openai",
+    modelOverride: "gpt-4.1",
+    contextWindow: "128k",
+    thinkingLevel: "off",
+  };
   await writeSessionStore({
     entries: {
       [parentKey]: sessionStoreEntry("sess-parent", {
         contextWindow: "200k",
         thinkingLevel: "low",
       }),
+      [pinnedParentKey]: sessionStoreEntry("sess-pinned-parent", pinnedSelection),
     },
   });
-  await seedSessionTranscript({
-    sessionId: "sess-parent",
-    sessionKey: parentKey,
-    storePath,
-    messages: [
-      { role: "assistant", content: [{ type: "text", text: "saved reply" }], stopReason: "stop" },
-    ],
-  });
+  for (const [sessionKey, sessionId] of [
+    [parentKey, "sess-parent"],
+    [pinnedParentKey, "sess-pinned-parent"],
+  ] as const) {
+    await seedSessionTranscript({
+      sessionId,
+      sessionKey,
+      storePath,
+      messages: [
+        { role: "assistant", content: [{ type: "text", text: "saved reply" }], stopReason: "stop" },
+      ],
+    });
+  }
 
   for (const [patch, expected] of [
     [{ contextWindow: "1m" }, { contextWindow: "1m", thinkingLevel: "low" }],
@@ -750,6 +771,36 @@ test("sessions.create keeps explicit fork settings and inherits unchosen setting
     expect(created.payload?.entry).toMatchObject(expected);
     expect(loadSessionEntry({ sessionKey: key, storePath })).toMatchObject(expected);
   }
+  for (const [name, patch, message] of [
+    ["thinking", { thinkingLevel: "high" }, /thinkingLevel.*(?:not supported|use off)/i],
+    ["context", { contextWindow: "1m" }, /contextWindow/i],
+  ] as const) {
+    const key = `agent:main:rejected-fork-${name}`;
+    const rejected = await directSessionReq("sessions.create", {
+      key,
+      parentSessionKey: pinnedParentKey,
+      fork: true,
+      ...patch,
+    });
+    expect(rejected.ok, JSON.stringify(rejected)).toBe(false);
+    expect(rejected.error).toMatchObject({
+      code: "INVALID_REQUEST",
+      message: expect.stringMatching(message),
+    });
+    expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
+  }
+  const inheritedModel = await directSessionReq<CreatedSession>("sessions.create", {
+    parentSessionKey: pinnedParentKey,
+    fork: true,
+    contextWindow: "128k",
+  });
+  expect(inheritedModel.ok, JSON.stringify(inheritedModel.error)).toBe(true);
+  expect(inheritedModel.payload?.entry).toMatchObject(pinnedSelection);
+  const inheritedKey = requireNonEmptyString(inheritedModel.payload?.key, "inherited model key");
+  expect(loadSessionEntry({ sessionKey: inheritedKey, storePath })).toMatchObject(pinnedSelection);
+  expect(loadSessionEntry({ sessionKey: pinnedParentKey, storePath })).toMatchObject(
+    pinnedSelection,
+  );
   expect(loadSessionEntry({ sessionKey: parentKey, storePath })).toMatchObject({
     contextWindow: "200k",
     thinkingLevel: "low",
