@@ -221,7 +221,9 @@ export function UsageInsights(props: {
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
         ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
-          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`)
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}${
+            totals.missingCostEntries > 0 ? ` (${t("usage.partialShort")})` : ""
+          }`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0

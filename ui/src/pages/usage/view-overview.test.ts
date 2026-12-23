@@ -160,6 +160,20 @@ describe("UsageInsights", () => {
       ?.closest(".usage-summary-card");
     expect(text(throughput, ".usage-summary-sub")).toBe("Unpriced");
   });
+  it.each([
+    [0, "$0.11 / min"],
+    [1, "$0.11 / min (Partial results)"],
+  ])("labels the cost rate with %i missing costs", (missingCostEntries, label) => {
+    const { container } = mountInsights(
+      () => ({ ...totals, totalCost: 0.111, missingCostEntries }),
+      () => aggregates,
+      0.111,
+    );
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe(label);
+  });
 });
 
 it("preserves filter-chip order, session-only title, labels, and clear callbacks", () => {

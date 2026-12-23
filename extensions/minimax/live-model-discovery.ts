@@ -56,7 +56,12 @@ function restrictM4AccountModel(
     model.contextTokens = inputLimit;
   }
   if (!model.reasoning) {
-    model.compat = { ...model.compat, thinkingLevels: ["off"], defaultThinkingLevel: "off" };
+    model.compat = {
+      ...model.compat,
+      thinkingLevels: ["off"],
+      supportedReasoningEfforts: [],
+      defaultThinkingLevel: "off",
+    };
   }
 }
 

@@ -31,6 +31,8 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
     compat: {
       ...MINIMAX_MULTIMODAL_PROFILE.compat,
       thinkingLevels: MINIMAX_EFFORT_LEVELS.slice(),
+      // The OpenAI-compatible route sends these as reasoning_effort.
+      supportedReasoningEfforts: MINIMAX_EFFORT_LEVELS.slice(),
       defaultThinkingLevel: "max",
     },
   },

@@ -10,6 +10,7 @@ import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-cata
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import minimax from "../../extensions/minimax/index.js";
+import { createOpenAICompletionsTransportStreamFn } from "../../packages/ai/src/transports/openai-completions-transport.js";
 import {
   buildInlineProviderModels,
   completeInlineProviderModel,
@@ -39,14 +40,20 @@ afterEach(() => {
 
 const modelId = "MiniMax-M4";
 const key = "sk-api-fixture";
-async function discoverM4(provider: ProviderPlugin, rows: object[]) {
+async function discoverM4(
+  provider: ProviderPlugin,
+  rows: object[],
+  endpoint?: { api: "openai-completions"; baseUrl: string },
+) {
   const portal = provider.id === "minimax-portal";
   const apiKey = portal ? "fixture-oauth" : key;
   const catalogFetch = vi.fn<typeof fetch>(async () => Response.json({ data: rows }));
   vi.stubGlobal("fetch", catalogFetch);
   const catalog = await runProviderCatalog({
     provider,
-    config: {},
+    config: endpoint
+      ? { models: { providers: { [provider.id]: { ...endpoint, models: [] } } } }
+      : {},
     env: {},
     resolveProviderApiKey: () => ({ apiKey: portal ? undefined : key }),
     resolveProviderAuth: () => ({
@@ -64,7 +71,7 @@ async function discoverM4(provider: ProviderPlugin, rows: object[]) {
   expect(call).toBeDefined();
   const headers = new Headers(call?.[1]?.headers);
   expect([headers.get("x-api-key"), headers.get("authorization")]).toEqual(
-    portal ? [null, "Bearer fixture-oauth"] : [key, null],
+    portal || endpoint ? [null, `Bearer ${apiKey}`] : [key, null],
   );
   const rowsForModel = buildInlineProviderModels({ [provider.id]: route }).filter(
     (row) => row.id === modelId,
@@ -99,6 +106,7 @@ async function discoverM4(provider: ProviderPlugin, rows: object[]) {
     providerPolicySource: { providers: [{ provider }] },
   };
   return {
+    listed: route.models?.find(({ id }) => id === modelId),
     model,
     profile: resolveThinkingProfile(query),
     select: (level?: "off" | "low" | "medium" | "high" | "xhigh" | "max") =>
@@ -116,7 +124,10 @@ async function captureM4Request(
     provider: provider.id,
     modelId: model.id,
     thinkingLevel: level,
-    streamFn: createAnthropicMessagesTransportStreamFn(),
+    streamFn:
+      model.api === "openai-completions"
+        ? createOpenAICompletionsTransportStreamFn()
+        : createAnthropicMessagesTransportStreamFn(),
   });
   if (!wrapped) {
     throw new Error("Missing registered stream wrapper");
@@ -124,7 +135,9 @@ async function captureM4Request(
   let body: unknown;
   const http: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
-    expect(new URL(request.url).pathname).toBe("/anthropic/v1/messages");
+    expect(new URL(request.url).pathname).toBe(
+      model.api === "openai-completions" ? "/v1/chat/completions" : "/anthropic/v1/messages",
+    );
     body = await request.json();
     return Response.json(
       { type: "error", error: { type: "invalid_request_error", message: "captured" } },
@@ -137,7 +150,11 @@ async function captureM4Request(
       { messages: [{ role: "user", content: "Hi", timestamp: 0 }] },
       {
         apiKey: provider.id === "minimax" ? key : "fixture-oauth",
-        reasoning: level === "max" || level === "xhigh" ? "high" : level,
+        // The Anthropic wrapper must keep the selected level when a caller passes high.
+        reasoning:
+          model.api === "anthropic-messages" && (level === "max" || level === "xhigh")
+            ? "high"
+            : level,
         maxTokens,
       },
     );
@@ -179,6 +196,38 @@ it.each(["minimax", "minimax-portal"])(
     }
   },
 );
+
+const openAIEndpoint = {
+  api: "openai-completions",
+  baseUrl: "https://api.minimax.io/v1",
+} as const;
+
+it("sends every advertised M4 effort on the OpenAI-compatible route", async () => {
+  const { model, profile, select } = await discoverM4(
+    apiProvider,
+    [{ id: "MiniMax-M4" }],
+    openAIEndpoint,
+  );
+  expect(model.api).toBe("openai-completions");
+  const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
+  expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual(efforts);
+  expect(select().level).toBe("max");
+  for (const level of efforts) {
+    expect(await captureM4Request(apiProvider, model, level)).toMatchObject({
+      reasoning_effort: level,
+    });
+  }
+});
+
+it("sends no M4 effort on the OpenAI-compatible route when the account lacks reasoning", async () => {
+  const { model, profile } = await discoverM4(
+    apiProvider,
+    [{ id: "MiniMax-M4", reasoning: false }],
+    openAIEndpoint,
+  );
+  expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual(["off"]);
+  expect(await captureM4Request(apiProvider, model, "max")).not.toHaveProperty("reasoning_effort");
+});
 
 it.each([
   ["minimax", false],
@@ -284,8 +333,11 @@ it.each([
         reasoning: false,
       },
     ];
-    const { model, profile } = await discoverM4(provider, reverse ? rows.toReversed() : rows);
-    expect(model.inference?.chat).not.toBe(false);
+    const { listed, model, profile } = await discoverM4(
+      provider,
+      reverse ? rows.toReversed() : rows,
+    );
+    expect(listed?.inference?.chat).not.toBe(false);
     expect(model).toMatchObject({
       reasoning: true,
       input: ["text", "image"],
