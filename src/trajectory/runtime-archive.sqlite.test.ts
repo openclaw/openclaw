@@ -8,6 +8,7 @@ import {
   deleteSessionEntryLifecycle,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import * as sessionArchive from "../config/sessions/session-accessor.sqlite-archive.js";
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
@@ -22,6 +23,7 @@ import {
   acknowledgeTrajectoryArchive,
   advanceTrajectoryArchive,
 } from "./runtime-archive.sqlite.js";
+import { readTrajectoryLogSource, retireTrajectoryLogSource } from "./runtime-log-source.worker.js";
 import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "./runtime-store.sqlite.js";
@@ -330,6 +332,46 @@ it("rejects a reopened run's SQL cursor before the first log has retired the old
   expect.soft((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
   expect.soft(await readTrajectoryArchiveRun({ ...options, cursor: 1 })).toBeNull();
   expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(false);
+});
+
+it("deletes an idle chat while its imported trajectory is retiring from SQLite", async () => {
+  const { storePath, options, db, write } = await setup();
+  const sessionKey = "agent:main:a";
+  const file = logs.trajectoryLogPath(options.path, "a");
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "import", "session.ended"),
+  ]);
+  const source = readTrajectoryLogSource(db, "a");
+  assert(source.kind === "session");
+  await logs.publishTrajectoryLog(file, source.log, () => {});
+  await replaceSessionEntry(
+    { storePath, sessionKey },
+    { sessionId: "current", previousSessionId: "a", updatedAt: 20 },
+  );
+  const materialize = sessionArchive.materializeSessionStateDeletePlans;
+  let retirement: Promise<void> | undefined;
+  using archive = vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans");
+  archive.mockImplementationOnce(async (plans) => {
+    const result = await materialize(plans);
+    retirement = logs.trajectoryLogQueue.enqueue(options.path, async () => {
+      const current = readTrajectoryLogSource(db, "a");
+      const digest = current.kind === "session" && current.log.importedDigest;
+      if (digest) {
+        write(() => retireTrajectoryLogSource(db, "a", digest));
+      }
+    });
+    return result;
+  });
+  const result = await deleteSessionEntryLifecycle({
+    storePath,
+    target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+    expectedSessionId: "current",
+    archiveTranscript: true,
+  });
+  assert(retirement);
+  await retirement;
+  expect(result.deleted).toBe(true);
+  expect(logs.hasTrajectoryLog(options.path, "a")).toBe(false);
 });
 
 it("does not republish a deleted session during archive migration", async () => {
