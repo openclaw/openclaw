@@ -50,7 +50,7 @@ const fallbackOptions = {
 };
 
 it("stops configured fallback when a real pool deadline fires during preparation", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const pool = new WorkerTaskPool<unknown, { label: string }>({ workerUrl, maxWorkers: 1 });
   pools.push(pool);
   let dispatched: Int32Array | undefined;

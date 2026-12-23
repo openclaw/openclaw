@@ -195,6 +195,10 @@ After the host wakes up, the Gateway notices within about 30 seconds and reconne
 channels once no work is running. The macOS app and the Linux companion pause a local Gateway
 before sleep and resume it afterwards. They do not pause remote Gateways.
 
+Time asleep does not count toward the Gateway's time limits for loading session history,
+searching transcripts, archiving sessions, or calculating usage. Work that was in progress
+when the host went to sleep continues after it wakes.
+
 ## Recovery after a failed update
 
 After a failed interactive update, OpenClaw opens [`openclaw triage`](/cli/triage). It starts

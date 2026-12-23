@@ -184,6 +184,11 @@ Task deadlines include queueing by default. Internal retained owners can select
 the budget then starts at slot assignment and still covers input preparation,
 execution, and host exchanges. The scheduler owns both deadline modes.
 
+Deadlines count the time the process was running. `startRunningDeadline` samples
+the clock every second and counts a gap longer than two seconds, such as host
+sleep or a stopped process, as one second. Healthy work continues after the gap,
+and stuck work still times out.
+
 The caller's execution deadline also bounds host exchanges. Responses may
 shorten that deadline, never renew it. Code Mode explicitly uses
 `hostTimeout: "owner"` because its host budget already accounts for approval

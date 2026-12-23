@@ -7,6 +7,7 @@ export {
   DEFAULT_WORKER_PENDING_BYTES,
   type WorkerComputeCapacity,
 } from "./worker-task-capacity.js";
+export { startRunningDeadline, type RunningDeadline } from "./running-deadline.js";
 export { joinOwnedWorkerTasks } from "./worker-task-pool-owned.js";
 export type {
   WorkerTaskHost,

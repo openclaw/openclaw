@@ -63,7 +63,7 @@ export function createWorkerTaskCompletion<Input, Output>(
   task.observation?.completed();
   task.observation = undefined;
   task.runInContext(() => task.controller?.abort(error));
-  clearTimeout(task.timer);
+  task.deadline?.clear();
   task.deadline = undefined;
   task.options.signal?.removeEventListener("abort", task.abort);
   const slot = task.slot;

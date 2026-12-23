@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
+import { freezeProcess } from "../../test/helpers/process-freeze.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -320,6 +321,52 @@ it.each([
       for (const response of responses) {
         response.resolve({ input: null, timeoutMs: 1_000 });
       }
+      await outcome;
+    }
+  },
+);
+
+it.each(["healthy", "stuck"])(
+  "does not count process freezes toward %s task deadlines",
+  async (state) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pool = createPool({ maxWorkers: 1, idleTimeoutMs: 0 });
+    const entered = createDeferredCore();
+    const response = createDeferredCore<{ input: null }>();
+    const active = pool.run(
+      { label: "active", exchanges: 1 },
+      {
+        timeoutMs: 60_000,
+        onRequest: () => {
+          entered.resolve();
+          return response.promise;
+        },
+      },
+    );
+    const queued = pool.run({ label: "queued" }, { timeoutMs: 60_000 });
+    const outcome = Promise.allSettled([active, queued]);
+    try {
+      await entered.promise;
+      freezeProcess(180_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      freezeProcess(180_000);
+      if (state === "stuck") {
+        await vi.advanceTimersByTimeAsync(55_000);
+        const timedOut = {
+          status: "rejected",
+          reason: expect.objectContaining({ code: "timeout" }),
+        };
+        expect(await outcome).toEqual([timedOut, timedOut]);
+      } else {
+        response.resolve({ input: null });
+        expect(await outcome).toMatchObject([
+          { status: "fulfilled", value: { label: "active" } },
+          { status: "fulfilled", value: { label: "queued" } },
+        ]);
+      }
+    } finally {
+      response.resolve({ input: null });
+      await pool.close();
       await outcome;
     }
   },

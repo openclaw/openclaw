@@ -1,6 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { freezeProcess } from "../../../test/helpers/process-freeze.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
@@ -260,10 +261,10 @@ it.each(["main", "all"])("does not cache refreshing usage.cost as fresh for %s",
   expect(loadCost).toHaveBeenCalledTimes(2);
 });
 
-it.each(["reply", "disconnect", "deadline"] as const)(
-  "stops request-owned cost work at %s",
+it.each(["reply", "process freeze", "disconnect", "deadline"] as const)(
+  "settles request-owned cost work after %s",
   async (cause) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const scope = new AsyncWorkScope();
     const controller = new AbortController();
     const started = createDeferred<AbortSignal | undefined>();
@@ -289,6 +290,12 @@ it.each(["reply", "disconnect", "deadline"] as const)(
       const signal = await started.promise;
       expect(signal).toBeDefined();
       if (cause === "reply") {
+        await pending;
+        expectUsage(usageReply(respond), { totals: { totalTokens: 7 } });
+      } else if (cause === "process freeze") {
+        freezeProcess(60_000);
+        expect(signal!.aborted).toBe(false);
+        release.resolve();
         await pending;
         expectUsage(usageReply(respond), { totals: { totalTokens: 7 } });
       } else if (cause === "disconnect") {

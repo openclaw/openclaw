@@ -1,3 +1,4 @@
+import { startRunningDeadline } from "@openclaw/worker-runtime";
 import { captureDefaultedModelInputs } from "../config/model-provider-rows.js";
 import {
   getConfigResolutionFacts,
@@ -73,34 +74,11 @@ import {
 import type { AuthStorageData } from "./sessions/auth-storage.js";
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
-const WATCHDOG_TICK_MS = 1_000;
 const EMPTY_CATALOG_FACTS = {
   configuredModelRefs: [],
   configuredRuntimeModels: [],
 } as const satisfies PreparedModelCatalogWorkerInput["catalogFacts"];
 
-function startCatalogWatchdog(expire: () => void) {
-  let idleMs = 0;
-  let lastTickAt = performance.now();
-  const tick = () => {
-    const now = performance.now();
-    idleMs += Math.min(now - lastTickAt, 2 * WATCHDOG_TICK_MS);
-    lastTickAt = now;
-    if (idleMs >= PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS) {
-      expire();
-    } else {
-      timer = setTimeout(tick, WATCHDOG_TICK_MS);
-    }
-  };
-  let timer = setTimeout(tick, WATCHDOG_TICK_MS);
-  return {
-    refresh: () => {
-      idleMs = 0;
-      lastTickAt = performance.now();
-    },
-    stop: () => clearTimeout(timer),
-  };
-}
 type CatalogPool = CatalogWorkerTaskPool;
 const acknowledgedContexts = new WeakMap<CatalogPool, Map<string | undefined, string>>();
 type CatalogPoolBorrower = {
@@ -459,7 +437,7 @@ export function createPreparedModelCatalogWorker(
     const controller = new AbortController();
     let progress: NativeReferenceProgress | undefined;
     let expire = () => controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
-    const watchdog = startCatalogWatchdog(() => expire());
+    const watchdog = startRunningDeadline(PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS, () => expire());
     try {
       assertCurrent();
       releaseProcessLifetime ??= registerPreparedModelRuntimeClose(stop);
@@ -602,7 +580,7 @@ export function createPreparedModelCatalogWorker(
               }
               return { input: accepted };
             }
-            watchdog.stop();
+            watchdog.clear();
             return {
               input: !stoppedError && params.isCurrent(),
               timeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
@@ -650,7 +628,7 @@ export function createPreparedModelCatalogWorker(
       if (pending) {
         tasks.delete(pending);
       }
-      watchdog.stop();
+      watchdog.clear();
     }
     if (message.status === "failed") {
       throw new Error(message.error);

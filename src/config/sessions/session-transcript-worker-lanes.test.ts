@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { freezeProcess } from "../../../test/helpers/process-freeze.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import {
   resolveSessionHistoryWorkerCount,
@@ -201,6 +202,29 @@ it.each(["deadline", "revocation"])(
     }
   },
 );
+
+it("keeps a cold read queued behind a writer through a process freeze", async () => {
+  observed.preparedDatabase = false;
+  const request = input();
+  const entered = createDeferredCore();
+  const ready = createDeferredCore();
+  const writer = runOpenClawAgentWriteAdmission(request.database, async () => {
+    entered.resolve();
+    await ready.promise;
+  });
+  await entered.promise;
+  observed.run.mockResolvedValue(absent);
+  const read = request.read();
+  void read.catch(() => {});
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    freezeProcess(120_000);
+  } finally {
+    ready.resolve();
+    await writer;
+  }
+  await expect(read).resolves.toBe(false);
+});
 
 it("admits foreground writes while 65 prepared history reads remain queued", async ({ signal }) => {
   observed.serializePools = true;

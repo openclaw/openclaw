@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { freezeProcess } from "../../../../test/helpers/process-freeze.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { GatewayRequestStartTimeoutError, scheduleGatewayRequestStart } from "./request-start.js";
 
@@ -238,15 +239,12 @@ describe("Gateway request start fairness", () => {
 
   it("expires a parked start without releasing active preparation capacity", async () => {
     const { held, start } = holdPreparations();
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const request = { method: "models.list" };
     await start();
     const waiting = scheduleGatewayRequestStart(100, request, "waiting", Promise.resolve());
     const rejected = expect(waiting).rejects.toBeInstanceOf(GatewayRequestStartTimeoutError);
     await nextTurn();
-    now = 30_000;
     await vi.advanceTimersByTimeAsync(30_000);
     await rejected;
     const later = requestStart(100, request, "later");
@@ -258,6 +256,19 @@ describe("Gateway request start fairness", () => {
     expect(started).toBe(false);
     held[0]!.resolve();
     await later;
+  });
+
+  it("keeps a parked start waiting through a process freeze", async () => {
+    const { held, start } = holdPreparations();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    vi.spyOn(performance, "now").mockImplementation(() => globalThis.performance.now());
+    await start();
+    const waiting = requestStart(100, { method: "models.list" }, "waiting");
+    await nextTurn();
+    freezeProcess(60_000);
+    await nextTurn();
+    held[0]!.resolve();
+    await expect(waiting).resolves.toBeUndefined();
   });
 
   it.each(["settled", "cancelled"] as const)(

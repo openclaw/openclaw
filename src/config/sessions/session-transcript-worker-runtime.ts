@@ -1,3 +1,4 @@
+import { startRunningDeadline } from "@openclaw/worker-runtime";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
   hasSqliteDatabaseSchemaAdmissionForPath,
@@ -210,9 +211,12 @@ export function retainSessionHistoryWorkerDatabase(
       if (creationClaim) {
         reserveAgentCreationClaimAdmission(database, readOptions, () => owned.retire());
       }
-      const deadline = performance.now() + readRequest.timeoutMs;
+      let expireAdmission: (() => void) | undefined;
+      const deadline = startRunningDeadline(readRequest.timeoutMs, () => expireAdmission?.(), {
+        unref: true,
+      });
       const remainingTime = () => {
-        const remaining = deadline - performance.now();
+        const remaining = deadline.remainingMs();
         if (remaining <= 0) {
           throw new WorkerTaskError("worker task timed out", "timeout");
         }
@@ -246,16 +250,13 @@ export function retainSessionHistoryWorkerDatabase(
                 new WorkerTaskError("Session history database read was revoked", "unavailable"),
               );
             readRequest.aborters.add(abort);
-            const timer = setTimeout(
-              () => controller.abort(new WorkerTaskError("worker task timed out", "timeout")),
-              Math.max(1, deadline - performance.now()),
-            );
-            timer.unref?.();
+            expireAdmission = () =>
+              controller.abort(new WorkerTaskError("worker task timed out", "timeout"));
             try {
               return await runWithAgentDatabaseReadAdmissionTurn(
                 [readOptions.path],
                 () => {
-                  clearTimeout(timer);
+                  expireAdmission = undefined;
                   return start(admissionSignal);
                 },
                 [],
@@ -263,7 +264,7 @@ export function retainSessionHistoryWorkerDatabase(
                 readAdmissionOptions,
               );
             } finally {
-              clearTimeout(timer);
+              expireAdmission = undefined;
               readRequest.aborters.delete(abort);
             }
           };
@@ -449,6 +450,7 @@ export function retainSessionHistoryWorkerDatabase(
           await Promise.allSettled(hostEffects);
         }
       } finally {
+        deadline.clear();
         if (additionalLane) {
           additionalLane.pending--;
           armDatabaseWorkerIdleRetirement(additionalLane);

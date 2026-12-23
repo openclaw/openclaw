@@ -407,6 +407,7 @@ it.each(["service", "timer"] as const)(
         clock.mockReturnValue(now + 1_101);
         expect(() => read(queued)).toThrow("worker task timed out");
       } else {
+        clock.mockRestore();
         await expect(queued.result).rejects.toThrow("worker task timed out");
       }
       read(queued.release());

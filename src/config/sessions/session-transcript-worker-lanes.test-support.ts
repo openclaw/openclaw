@@ -226,7 +226,7 @@ beforeEach(() => {
   observed.serializePools = false;
   observed.queued.mockReset();
   observed.explicitSqliteCloseReleasesNativeResources = true;
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   observed.setTimeout.mockImplementation(globalThis.setTimeout);
   observed.clearTimeout.mockImplementation(globalThis.clearTimeout);
   observed.run.mockReset();

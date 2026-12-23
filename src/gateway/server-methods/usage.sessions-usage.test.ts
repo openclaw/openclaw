@@ -196,7 +196,7 @@ it.each(["client cancellation", "time budget"] as const)(
     const controller = new AbortController();
     const respond = vi.fn();
     if (cause === "time budget") {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     }
     summaryLoader.mockImplementationOnce(async () => {
       const signal = getAsyncWorkSignal();
@@ -242,7 +242,7 @@ it.each(["client cancellation", "time budget"] as const)(
 it("keeps the request admitted for restart readiness while a read past its time budget still runs", async () => {
   const gate = createEnteredGate();
   const respond = vi.fn();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   summaryLoader.mockImplementationOnce(async () => {
     await gate.hold();
     return tokenBatch(1);
@@ -382,7 +382,7 @@ it("keeps completed batches after exhausting the report allowance", async () => 
 });
 
 it("keeps completed agent overviews past 20,000 instances after exhausting time", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const started = createDeferred();
   const release = createDeferred();
   const originalDiscovery = discovery.getMockImplementation()!;
@@ -719,7 +719,7 @@ it.each(["available", "time budget"])(
       const reads = vi.spyOn(sessionSharingPreparation, "prepareSessionMutationFacts");
       const gate = createEnteredGate();
       if (mode === "time budget") {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         reads.mockImplementationOnce(async () => {
           await gate.hold();
           throw new sessionSharingPreparation.SessionMutationFactsUnavailableError();

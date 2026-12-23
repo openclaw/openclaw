@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { startRunningDeadline, type RunningDeadline } from "@openclaw/worker-runtime";
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/index.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
@@ -19,7 +20,7 @@ type StartConnection = { id: string; count: number };
 type RequestStart = {
   grant: () => void;
   reject: (error: Error) => void;
-  expiresAt: number;
+  deadline: RunningDeadline;
   preparation: boolean;
   independentRead: boolean;
   lifecycle: boolean;
@@ -66,10 +67,9 @@ async function grantStarts(): Promise<void> {
   let turnStartedAt = 0;
   let turnStarts = MAX_STARTS_PER_TURN;
   while (pending.length > 0) {
-    const now = performance.now();
     const blockedConnections = new Set<string>();
     const index = pending.findIndex((work) => {
-      if (work.signal?.aborted || now >= work.expiresAt) {
+      if (work.signal?.aborted || work.deadline.expired()) {
         return true;
       }
       if (
@@ -86,12 +86,7 @@ async function grantStarts(): Promise<void> {
     if (index === -1) {
       const changed = createDeferredCore();
       notifyQueueChanged = changed.resolve;
-      const timeout = setTimeout(
-        changed.resolve,
-        Math.max(0, pending[0]!.expiresAt - performance.now()),
-      );
       await racePromiseWithAbortSignal(changed.promise, pending[0]!.signal).catch(() => {});
-      clearTimeout(timeout);
       notifyQueueChanged = undefined;
       continue;
     }
@@ -112,7 +107,9 @@ async function grantStarts(): Promise<void> {
       turnStarts = 0;
     }
     turnStarts++;
-    if (performance.now() >= current.expiresAt) {
+    const expired = current.deadline.expired();
+    current.deadline.clear();
+    if (expired) {
       current.reject(new GatewayRequestStartTimeoutError());
       continue;
     }
@@ -206,7 +203,7 @@ export function scheduleGatewayRequestStart(
     pending.splice(insertion, 0, {
       grant,
       reject,
-      expiresAt: performance.now() + MAX_QUEUE_WAIT_MS,
+      deadline: startRunningDeadline(MAX_QUEUE_WAIT_MS, () => notifyQueueChanged?.()),
       preparation,
       independentRead,
       lifecycle,
