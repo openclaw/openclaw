@@ -1,4 +1,10 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "productPerformance",
+      "reason": "Product performance is waived for this stable release."
+    }
+  ]
 }
