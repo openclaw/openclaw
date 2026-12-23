@@ -35,7 +35,7 @@ it.each([null, "retired-node"])(
         ...environmentBase.profileSnapshot,
         machineClass: "large",
         os: "linux",
-        executionMode: "worker-turn",
+        ...(nodeDeviceId ? { executionMode: "worker-turn" } : {}),
       },
     };
     const requirement = { requiredNodeCommands: [], consumesWorkerSlot: true };
