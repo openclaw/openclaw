@@ -91,11 +91,13 @@ export async function executeSessionsSend(
     mode,
     timeoutSeconds,
     onAdmissionComplete,
+    onSteerPending,
   }: {
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
     onAdmissionComplete: () => void;
+    onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
 ) {
@@ -659,6 +661,7 @@ export async function executeSessionsSend(
             sessionStoreTarget: targetSession,
             preparedTargetSessionId: targetSessionEntry?.sessionId,
             assertSendCurrent: communication.assertCurrent,
+            onSteerPending: (pending) => onSteerPending(pending ? displayKey : undefined),
             displayKey,
           });
         }
@@ -710,6 +713,7 @@ export async function executeSessionsSend(
           ...targetScope,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
+          onSteerPending: (pending) => onSteerPending(pending ? receiptKey : undefined),
           prepareFallback: async (fallbackSessionKey) => {
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({

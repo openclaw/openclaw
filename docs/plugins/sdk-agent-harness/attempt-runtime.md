@@ -49,6 +49,8 @@ backends retain and revalidate each item's assertion, including before retries;
 omit revoked items without cancelling independently accepted work or poisoning
 later authorized controls.
 
+If the provider confirms reading later than it receives the input, call `options.onInputSubmitted()` once it has the input. A waiting sender then knows it was sent, and the next queued input can follow.
+
 When supplied, call `options.onQueueSettled()` once after that input commits,
 is canceled, or is terminally rejected. `onQueueAccepted(true)` only reports
 admission. A backend that returns early for `waitForTranscriptCommit: false`

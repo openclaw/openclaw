@@ -444,6 +444,8 @@ result is still `status: "accepted"` with `delivery.status: "skipped"` and
 `replyWait: { status: "unavailable", reason }`. Do not resend; read the reply later
 with `sessions_history`.
 
+A `note` can indicate that input was sent but not yet confirmed as read. Do not resend it while the run is active, even if it is missing from `sessions_history`.
+
 A steered message belongs to the receiving run once accepted. It is withdrawn if
 that run is cancelled, fails, or the Gateway restarts before its next step.
 Acknowledgment does not mean the model has read it. `mode: "followup"` always
