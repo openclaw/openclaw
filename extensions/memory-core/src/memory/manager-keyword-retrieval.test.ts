@@ -135,7 +135,7 @@ describe("memory index", () => {
       runSqliteImmediateTransactionSync(db, () => {
         for (let index = 0; index < 200; index++) {
           const vector = index === 9 ? [0.49, Math.sqrt(1 - 0.49 ** 2), 0, 0] : [0, 1, 0, 0];
-          add(`ticket-${index}`, `Support ticket number ${index}.`, vector);
+          add(`support-number/${index}`, `Support ticket number ${index}.`, vector);
         }
         add(
           "printer",
@@ -157,7 +157,7 @@ describe("memory index", () => {
         expect(results[0]?.path).toBe("memory/printer.md");
       } else {
         expect(results.find((entry) => entry.path === "memory/printer.md")).toBeDefined();
-        const semantic = results.find((entry) => entry.path === "memory/ticket-9.md");
+        const semantic = results.find((entry) => entry.path === "memory/support-number/9.md");
         expect(semantic?.vectorScore).toBeCloseTo(0.49);
         expect(semantic?.textScore).toBeGreaterThan(0);
       }

@@ -46,22 +46,24 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US private email" });
 
   const options = { limit: 1, boostFallbackRanking: true };
-  const vat = await search("VAT", options);
-  expect(vat.toSorted((left, right) => right.score - left.score)[0]?.id).toBe("project");
+  expect((await search("VAT", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
-itWithTrigramFts("keeps the best partial match when no note has more of the words", async () => {
+itWithTrigramFts.each([
+  { query: "alpha port", best: "Support", other: "alpha draft" },
+  { query: "有虫 退款 supplier", best: "suppliers 有虫，退款。", other: "supplier draft" },
+])("keeps the best match when no note has more of the words in $query", async (row) => {
   const { db, search } = createKeywordSearch("trigram");
-  insertKeywordFixture(db, { id: "partial", path: "memory/support.md", text: "Support" });
-  for (let index = 0; index < 4; index++) {
-    insertKeywordFixture(db, { id: `${index}`, path: `memory/${index}.md`, text: "alpha draft" });
+  insertKeywordFixture(db, { id: "best", path: "memory/best.md", text: row.best });
+  for (const [index, text] of ["suppliers", "suppliers", row.other, row.other].entries()) {
+    insertKeywordFixture(db, { id: `${index}`, path: `memory/${index}.md`, text });
   }
-  const hits = await search("alpha port", { limit: 2, boostFallbackRanking: true, matchAny: true });
-  expect(hits.toSorted((left, right) => right.score - left.score)[0]?.id).toBe("partial");
+  const hits = await search(row.query, { limit: 2, boostFallbackRanking: true, matchAny: true });
+  expect(hits.toSorted((left, right) => right.score - left.score)[0]?.id).toBe("best");
 });
 
 itWithTrigramFts(
