@@ -28,7 +28,12 @@ const pluginModule = (sessionKey: string, focusComposer?: boolean) => `export de
       const notes = document.createElement("textarea");
       notes.placeholder = "Card notes";
       editor.attachShadow({ mode: "open" }).append(notes);
-      container.append(open, editor);
+      const rich = document.createElement("rich-editor");
+      rich.role = "textbox";
+      const surface = document.createElement("div");
+      surface.tabIndex = 0;
+      rich.attachShadow({ mode: "open" }).append(surface);
+      container.append(open, editor, rich);
     }});
   },
 };`;
@@ -117,16 +122,16 @@ suite.define(() => {
         workContext: card,
       });
       expect(await sendAndWait("Thanks")).not.toHaveProperty("workContext");
-      const notes = page.getByPlaceholder("Card notes");
-      await notes.evaluate((field) =>
-        document.addEventListener("click", () => field.focus(), { once: true }),
-      );
-      await open.click();
-      await chip.waitFor();
-      await page.keyboard.type("Still editing");
-      expect(await notes.inputValue()).toBe("Still editing");
-      await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
-      await chip.waitFor({ state: "detached" });
+      for (const field of [page.getByPlaceholder("Card notes"), page.locator("rich-editor div")]) {
+        await field.evaluate((element) =>
+          document.addEventListener("click", () => element.focus(), { once: true }),
+        );
+        await open.click();
+        await chip.waitFor();
+        expect(await field.evaluate((element) => element.matches(":focus"))).toBe(true);
+        await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
+        await chip.waitFor({ state: "detached" });
+      }
       expect(await sendAndWait("Without the card")).not.toHaveProperty("workContext");
     });
   });

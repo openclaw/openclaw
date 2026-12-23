@@ -6,12 +6,14 @@ import {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { capturePlacementStartupConnection } from "../../app/session-placement-startup.ts";
+import { activeElement } from "../../components/focus-navigation.ts";
 import { findMenuSearch, menuOwnsShortcut } from "../../components/menu-shortcuts.ts";
 import { hasModalSurface, registryFor } from "../../components/overlay-registry.ts";
 import type { BoardProvider } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { BoardSnapshot } from "../../lib/board/types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
+import { composedAncestors } from "../../lib/navigation-click.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
   PANE_SESSION_HANDOFF_TTL_MS,
@@ -140,7 +142,7 @@ export type ChatPaneConnectionScope = {
   headerOutcomeOwner: string;
   sessions: ApplicationContext["sessions"];
 };
-export const CHAT_PRINTABLE_KEY_TARGET_SELECTOR =
+const CHAT_PRINTABLE_KEY_TARGET_SELECTOR =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='combobox'], [role='listbox'], [role='textbox'], [data-chat-autotype-exempt]";
 const CHAT_SPACE_KEY_TARGET_SELECTOR =
   "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab'], .chat-thread";
@@ -160,6 +162,12 @@ function questionOwnsNumericShortcut(target: HTMLElement, key: string): boolean 
     target.matches(
       `[data-chat-autotype-shortcuts="active"]:has([data-shortcut="${key}"]:not(:disabled))`,
     )
+  );
+}
+
+export function chatEditorHasFocus(root: HTMLElement): boolean {
+  return composedAncestors(activeElement(root)).some(
+    (node) => node instanceof HTMLElement && node.matches(CHAT_PRINTABLE_KEY_TARGET_SELECTOR),
   );
 }
 
