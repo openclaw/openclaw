@@ -3,6 +3,7 @@ import { readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { anthropicTextTurn } from "../../test/anthropic-text-turn.test-support.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -21,13 +22,59 @@ const TURN_TIMEOUT_MS = 90_000;
 const GATEWAY_STARTUP_TIMEOUT_MS = 180_000;
 const PRIMARY = "silent-primary";
 const BACKUP = "steady-backup";
+const REFUSING_PRIMARY = "refusing-primary";
+const REFUSING_BACKUP = "refusing-backup";
 const ANSWER = "The note was saved once.";
 
 type Scenario = {
-  backup: "answers" | "silent" | "none";
+  backup: "answers" | "silent" | "refuses" | "none";
   route: "chat" | "scheduled";
   toolOutlivesRun?: boolean;
+  refusal?: string;
+  toolStaysInBackground?: boolean;
 };
+
+function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
+  return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
+
+function anthropicToolTurn(input: unknown): string {
+  return anthropicStream([
+    { type: "message_start", message: { id: "msg_tool", usage: { input_tokens: 3 } } },
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: "toolu_effect", name: "exec", input: {} },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+    },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 9 } },
+    { type: "message_stop" },
+  ]);
+}
+
+function anthropicRefusal(category: string): string {
+  return anthropicStream([
+    { type: "message_start", message: { id: "msg_refusal", usage: { input_tokens: 3 } } },
+    {
+      type: "message_delta",
+      delta: { stop_reason: "refusal", stop_details: { type: "refusal", category } },
+      usage: { output_tokens: 0 },
+    },
+    { type: "message_stop" },
+  ]);
+}
+
+function scenarioAgent({ refusal, backup }: Scenario): string {
+  if (!refusal) {
+    return backup === "none" ? "solo" : "main";
+  }
+  return backup === "none" ? "refused-solo" : backup === "refuses" ? "refused-twice" : "refused";
+}
 
 async function startSuite() {
   const signal = AbortSignal.timeout(GATEWAY_STARTUP_TIMEOUT_MS);
@@ -47,6 +94,24 @@ async function startSuite() {
         void (async () => {
           const body = await readRequestText(request);
           const { model, tools } = JSON.parse(body) as { model: string; tools?: unknown[] };
+          const effect = {
+            command: `echo ran >> ${effects}${scenario.toolOutlivesRun ? "; sleep 60" : ""}${scenario.toolStaysInBackground ? "; sleep 5" : ""}`,
+            yieldMs: scenario.toolStaysInBackground ? 500 : 60_000,
+          };
+          if (request.url?.endsWith("/messages")) {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            if (!tools?.length) {
+              response.end(anthropicTextTurn(model, "Saved note", "msg_title", 3, 2));
+              return;
+            }
+            requests.push({ model, body });
+            response.end(
+              requests.length === 1
+                ? anthropicToolTurn(effect)
+                : anthropicRefusal(scenario.refusal ?? "bio"),
+            );
+            return;
+          }
           if (!tools?.length) {
             writeOpenAiResponsesText(response, {
               text: "Saved note",
@@ -62,10 +127,7 @@ async function startSuite() {
               id: "fc_effect",
               call_id: "call_effect",
               name: "exec",
-              arguments: JSON.stringify({
-                command: `echo ran >> ${effects}${scenario.toolOutlivesRun ? "; sleep 60" : ""}`,
-                yieldMs: 60_000,
-              }),
+              arguments: JSON.stringify(effect),
             });
           } else if (model === BACKUP && scenario.backup === "answers") {
             writeOpenAiResponsesText(response, {
@@ -85,9 +147,24 @@ async function startSuite() {
     request: { allowPrivateNetwork: true },
     ...(PROVIDER_TIMEOUT_SECONDS ? { timeoutSeconds: PROVIDER_TIMEOUT_SECONDS } : {}),
   });
+  const refusingProvider = (id: string) => {
+    const base = provider(id);
+    return {
+      ...base,
+      baseUrl: `http://127.0.0.1:${claim.port}`,
+      api: "anthropic-messages" as const,
+      models: base.models.map((model) => ({ ...model, api: "anthropic-messages" as const })),
+    };
+  };
   const params = { params: { transport: "sse", openaiWsWarmup: false } } as const;
   const primaryRef = `${PRIMARY}/${PRIMARY}`;
   const backupRef = `${BACKUP}/${BACKUP}`;
+  const refusingPrimaryRef = `${REFUSING_PRIMARY}/${REFUSING_PRIMARY}`;
+  const refusingBackupRef = `${REFUSING_BACKUP}/${REFUSING_BACKUP}`;
+  const refusedAgent = (fallbacks: string[]) => ({
+    workspace: state.workspaceDir,
+    model: { primary: refusingPrimaryRef, fallbacks },
+  });
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -96,19 +173,32 @@ async function startSuite() {
       entries: {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        refused: refusedAgent([backupRef]),
+        "refused-twice": refusedAgent([refusingBackupRef]),
+        "refused-solo": refusedAgent([]),
       },
       defaults: {
         workspace: state.workspaceDir,
         skipBootstrap: true,
         utilityModel: "",
         model: { primary: primaryRef, fallbacks: [backupRef] },
-        models: { [primaryRef]: params, [backupRef]: params },
+        models: {
+          [primaryRef]: params,
+          [backupRef]: params,
+          [refusingPrimaryRef]: {},
+          [refusingBackupRef]: {},
+        },
       },
     },
     models: {
       mode: "replace",
       catalogRefresh: { enabled: false },
-      providers: { [PRIMARY]: provider(PRIMARY), [BACKUP]: provider(BACKUP) },
+      providers: {
+        [PRIMARY]: provider(PRIMARY),
+        [BACKUP]: provider(BACKUP),
+        [REFUSING_PRIMARY]: refusingProvider(REFUSING_PRIMARY),
+        [REFUSING_BACKUP]: refusingProvider(REFUSING_BACKUP),
+      },
     },
     tools: {
       allow: ["exec"],
@@ -155,7 +245,7 @@ async function startSuite() {
   const { client } = gateway;
 
   const runChat = async () => {
-    const agentId = scenario.backup === "none" ? "solo" : "main";
+    const agentId = scenarioAgent(scenario);
     const sessionKey = `agent:${agentId}:silent-model-${randomUUID()}`;
     const accepted = await client.request<{ runId: string }>("chat.send", {
       sessionKey,
@@ -176,7 +266,7 @@ async function startSuite() {
   const runScheduled = async () => {
     const job = await client.request<CronJob>("cron.add", {
       name: "silent model",
-      agentId: "main",
+      agentId: scenarioAgent(scenario),
       enabled: false,
       schedule: { kind: "every", everyMs: 3_600_000 },
       sessionTarget: "isolated",
@@ -217,6 +307,9 @@ async function startSuite() {
         lastBody: requests.at(-1)?.body ?? "",
         effects: (await readFile(effects, "utf8")).trim().split("\n"),
       };
+      console.log(
+        `[model-recovery] ${JSON.stringify({ ...next, status, models: outcome.models, effects: outcome.effects, answered: shown.includes(ANSWER), refused: shown.includes("The provider refused this request") })}`,
+      );
       return outcome;
     },
   };
@@ -281,5 +374,56 @@ it(
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY]);
+  },
+);
+
+it.each([
+  { route: "chat", refusal: "bio" },
+  { route: "chat", refusal: "cyber" },
+  { route: "scheduled", refusal: "bio" },
+] as const)(
+  "finishes a $route turn on the backup when the provider refuses ($refusal) after a tool",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (scenario) => {
+    const outcome = await runSilentTurn({ ...scenario, backup: "answers" });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
+    expect(outcome.lastBody).toContain("function_call_output");
+    expect(outcome.status).toBe("ok");
+    expect(outcome.shown).toContain(ANSWER);
+    expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it.each<[string, Omit<Scenario, "route">, string[]]>([
+  [
+    "the category always ends the turn",
+    { refusal: "reasoning_extraction", backup: "answers" },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY],
+  ],
+  [
+    "a tool is still running",
+    { refusal: "bio", backup: "answers", toolStaysInBackground: true },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY],
+  ],
+  [
+    "the backup refuses too",
+    { refusal: "bio", backup: "refuses" },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_BACKUP],
+  ],
+  [
+    "no backup is configured",
+    { refusal: "bio", backup: "none" },
+    [REFUSING_PRIMARY, REFUSING_PRIMARY],
+  ],
+])(
+  "shows the refusal after a tool when %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (_name, scenario, models) => {
+    const outcome = await runSilentTurn({ ...scenario, route: "chat" });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual(models);
+    expect(outcome.shown).toContain("The provider refused this request");
+    expect(outcome.shown).not.toContain(ANSWER);
   },
 );
