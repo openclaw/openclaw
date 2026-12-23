@@ -14,6 +14,7 @@ import { resolveFinalAssistantText } from "./tui-formatters.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import {
   formatTuiAuthCommandArgv,
+  formatTuiCtrlCHint,
   createBackspaceDeduper,
   createDeferredTuiFinish,
   createTuiConnectionLineage,
@@ -49,6 +50,15 @@ it("resolveFinalAssistantText formats malformed fragments when final text is emp
 
 it("isTuiBusyActivityStatus treats post-connect initialization as visibly busy", () => {
   expect(isTuiBusyActivityStatus("starting up")).toBe(true);
+});
+
+describe("formatTuiCtrlCHint", () => {
+  it("states the 1s exit window and /exit alternative in both hints", () => {
+    expect(formatTuiCtrlCHint("clear")).toBe(
+      "cleared input; press ctrl+c again within 1s to exit, or use /exit",
+    );
+    expect(formatTuiCtrlCHint("warn")).toBe("press ctrl+c again within 1s to exit, or use /exit");
+  });
 });
 
 it.each([

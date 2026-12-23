@@ -486,6 +486,12 @@ export function resolveTuiCtrlCAction(params: {
   return resolveCtrlCAction(params);
 }
 
+export function formatTuiCtrlCHint(action: "clear" | "warn"): string {
+  return action === "clear"
+    ? "cleared input; press ctrl+c again within 1s to exit, or use /exit"
+    : "press ctrl+c again within 1s to exit, or use /exit";
+}
+
 export function createTuiConnectionLineage() {
   let phase: "initial" | "connected" | "disconnected" = "initial";
   return {
@@ -2259,13 +2265,13 @@ async function runTuiUnlocked(
         setPendingImages(editor, []);
         renderPendingAttachments();
       }
-      chatLog.addSystem("cleared input; press ctrl+c again to exit");
+      chatLog.addSystem(formatTuiCtrlCHint("clear"));
     } else {
       const unsent = busyQueue.count();
       chatLog.addSystem(
         unsent > 0
           ? `press ctrl+c again to exit; ${unsent} queued item${unsent === 1 ? "" : "s"} will not be sent`
-          : "press ctrl+c again to exit",
+          : formatTuiCtrlCHint("warn"),
       );
     }
     tui.requestRender();
