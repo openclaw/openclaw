@@ -24,7 +24,7 @@ import {
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
   canRetainCronRecipientSource,
-  clearCronInferenceBindingForUpdate,
+  clearCronInferenceBinding,
   isCronReceivingOwnerSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
@@ -280,10 +280,10 @@ export function planCronJobMutation(
           enabledExplicit: options.enabledExplicit === true,
           nowMs: now,
         });
-        clearCronInferenceBindingForUpdate(
+        clearCronInferenceBinding(
           previousJob,
           nextJob,
-          mutation.input,
+          undefined,
           defaultAgentId,
           options.inferenceBinding === null,
         );
@@ -445,7 +445,7 @@ export function planCronJobMutation(
         assertCronBindApplies(previousJob, options.bindSourceConversation);
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
-      clearCronInferenceBindingForUpdate(
+      clearCronInferenceBinding(
         previousJob,
         nextJob,
         mutation.patch,

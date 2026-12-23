@@ -588,6 +588,12 @@ it("clears a legacy account pin when a matching declaration changes its model", 
   expect(
     redeclare({ ...definition, schedule: { kind: "every", everyMs: 7_200_000 } })?.inferenceBinding,
   ).toEqual(legacyPin);
+  expect(
+    redeclare({
+      ...definition,
+      payload: agentPayload({ model: "openai/original", message: "new instructions" }),
+    })?.inferenceBinding,
+  ).toEqual(legacyPin);
   const changed = redeclare({
     ...definition,
     payload: agentPayload({ model: "openai/changed" }),

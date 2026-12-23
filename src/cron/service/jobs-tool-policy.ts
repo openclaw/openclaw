@@ -244,10 +244,10 @@ export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronS
   };
 }
 
-export function clearCronInferenceBindingForUpdate(
+export function clearCronInferenceBinding(
   previous: CronStoredJob,
   next: CronStoredJob,
-  patch: CronJobPatch,
+  patch: CronJobPatch | undefined,
   defaultAgentId: string | undefined,
   explicit = false,
 ): void {
@@ -255,7 +255,7 @@ export function clearCronInferenceBindingForUpdate(
     return;
   }
   const modelSelection =
-    patch.payload?.kind === "agentTurn" && Object.hasOwn(patch.payload, "model")
+    patch?.payload?.kind === "agentTurn" && Object.hasOwn(patch.payload, "model")
       ? patch.payload
       : undefined;
   const passiveFormEcho =

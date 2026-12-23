@@ -28,7 +28,7 @@ import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   canRetainCronRecipientSource,
-  clearCronInferenceBindingForUpdate,
+  clearCronInferenceBinding,
   isCronReceivingOwnerSource,
   reconcileRuntimeAuthority,
   resolveCronExecutionChanges,
@@ -471,7 +471,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           cronConfig: cfg.cron,
         });
       }
-      clearCronInferenceBindingForUpdate(
+      clearCronInferenceBinding(
         jobToUpdate,
         nextJob,
         definitionPatch,
