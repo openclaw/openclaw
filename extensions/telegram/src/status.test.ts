@@ -94,7 +94,7 @@ describe("collectTelegramStatusIssues", () => {
     ok,
     bot: { canReadAllGroupMessages },
   });
-  const privacyOn = /privacy mode is on for this bot/;
+  const privacyOn = /but Telegram privacy mode is on for this bot/;
   const privacyUnknown = /could not check whether Telegram privacy mode is on/;
   it.each<[string, Partial<ChannelAccountSnapshot>, RegExp | undefined]>([
     ["requireMention=false, privacy off", { probe: probe(true) }, undefined],
