@@ -36,7 +36,9 @@ When the cause is known, prefer the fix:
 
 A provider-side cause may also have a usable OpenClaw alternative, such as switching models or configuring a fallback. Add that only when available to this reader. Billing does not warrant a guessed provider billing URL.
 
-Render settings destinations using the three forms in [product text](product-text.md#settings-and-recovery-links): a linked phrase, a phrase followed by an address, or the place in words when no reachable address exists. Verify the actual destination. A link to the wrong page is not a recovery step.
+On a **Chat error card**, put every action in the button row. Never put a hyperlink or a bare URL in the title, description, or details. This includes settings, documentation, and logs. Use a specific button label such as **Sign in to Claude Code**, **View setup instructions**, or **View logs**. Keep the explanation in plain text and commands in code style. If the action is unavailable, explain the next step instead of offering a button that cannot work.
+
+For other surfaces, follow [settings and recovery links](product-text.md#settings-and-recovery-links). Verify the actual destination. A link to the wrong page is not a recovery step.
 
 ## Model sign-in and API keys
 

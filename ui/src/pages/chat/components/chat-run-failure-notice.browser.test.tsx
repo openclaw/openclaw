@@ -1,4 +1,5 @@
 import { cleanup, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import {
@@ -50,18 +51,78 @@ it.each([
 });
 
 it.each([CLAUDE_CODE_HOST_LOGIN_PRESENTATION, CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION])(
-  "links to the Claude configuration guide in $description",
+  "offers setup as a button, never an inline hyperlink, in $description",
   ({ title, description }) => {
     const view = render(() => (
       <ChatRunFailureNotice title={title} description={description} actions={[]} />
     ));
-    expect(view.getByRole("link", { name: "Claude configuration" }).getAttribute("href")).toBe(
-      "https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration",
-    );
+    expect(view.queryByRole("link")).toBeNull();
+    const guide = view.getByRole("button", { name: "View setup instructions" });
+    expect(guide.closest(".chat-run-failure__actions")).not.toBeNull();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      guide.click();
+      expect(open.mock.calls[0]?.[0]).toBe(
+        "https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration",
+      );
+    } finally {
+      open.mockRestore();
+    }
     expect(view.getByRole("status").querySelector("code")?.textContent).toBe("claude auth login");
     expect(view.getByRole("status").textContent).toContain(description);
   },
 );
+
+it.each([CLAUDE_CODE_HOST_LOGIN_PRESENTATION, CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION])(
+  "starts Claude sign-in once and restores manual instructions if launch fails: $description",
+  async ({ title, description }) => {
+    const launch = Promise.withResolvers<void>();
+    const signIn = vi.fn(() => launch.promise);
+    const view = render(() => (
+      <ChatRunFailureNotice
+        title={title}
+        description={description}
+        onClaudeSignIn={signIn}
+        actions={[]}
+      />
+    ));
+    const button = view.getByRole("button", { name: "Sign in to Claude Code" });
+    expect(view.queryByRole("link")).toBeNull();
+    expect(view.getByRole("status").textContent).not.toContain("claude auth login");
+    expect(signIn).not.toHaveBeenCalled();
+    button.click();
+    button.click();
+    expect(signIn).toHaveBeenCalledTimes(1);
+    flush();
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(button.textContent).toBe("Opening sign-in…");
+    launch.reject(new Error("private diagnostic"));
+    await launch.promise.catch(() => {});
+    flush();
+    expect(
+      view.getByRole("status").querySelector(".chat-run-failure__description")?.textContent,
+    ).toBe(`Couldn’t open the sign-in terminal. ${description}`);
+    expect(view.getByRole("status").textContent).not.toContain("private diagnostic");
+    expect(view.getByRole("status").querySelector("code")?.textContent).toBe("claude auth login");
+    expect(
+      view.getByRole("button", { name: "View setup instructions" }).hasAttribute("disabled"),
+    ).toBe(false);
+  },
+);
+
+it("keeps sign-in on the paired device instead of starting it on the Gateway", () => {
+  const view = render(() => (
+    <ChatRunFailureNotice
+      {...CLAUDE_CODE_HOST_LOGIN_PRESENTATION}
+      remoteClaudeHost={true}
+      actions={[]}
+    />
+  ));
+  expect(view.getByRole("status").textContent).toContain("on the paired device");
+  expect(view.getByRole("status").querySelector("code")?.textContent).toBe("claude auth login");
+  expect(view.queryByRole("button", { name: "Sign in to Claude Code" })).toBeNull();
+  expect(view.queryByRole("link")).toBeNull();
+});
 
 it("leaves unrelated configuration advice as plain text", () => {
   const description = "Check the Claude configuration before changing your API key.";

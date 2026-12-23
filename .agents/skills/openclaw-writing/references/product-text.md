@@ -17,7 +17,7 @@ Before rewriting a notice, decide whether the reader needs it. Trace the event f
 
 Explain the effect on the reader's work in everyday words. Name a known limitation without blaming the reader. When action is needed, give a step the reader can take. Use [a reachable link or directions](#settings-and-recovery-links).
 
-In Control UI chat, use a flat SYSTEM row for ordinary notices. Put links inline and leave out expandable details. Use the failed-reply card when the reply fails.
+In Control UI chat, use a flat SYSTEM row for ordinary notices. Put links inline and leave out expandable details. When the reply fails, use a [failed-reply card with buttons, not inline links](error-messages.md#link-to-the-fix).
 
 Base the decision on what the feature knows, not the wording of a warning. Reuse existing delivery paths. Separate changes to timing, visibility, or placement from copy-only changes. Verify both the event that should notify and the one that should stay quiet.
 
@@ -45,7 +45,7 @@ Removing ellipses is a copy-only change. Preserve the existing loading behavior.
 
 For errors, [choose the destination](error-messages.md#link-to-the-fix) first. Render the resolver’s result for the surface:
 
-- **Control UI:** the action opens the exact setting. Verify navigation, scrolling, and highlighting.
+- **Control UI:** the action opens the exact setting. On [Chat error cards](error-messages.md#link-to-the-fix), use a button. Verify navigation, scrolling, and highlighting.
 - **Formatted channel:** link the action phrase, such as “Update the OpenAI account”.
 - **Plain-text channel:** write the phrase, then the address.
 - **No reachable address:** name the place in words, such as “Update the OpenAI account in Settings → Models”.

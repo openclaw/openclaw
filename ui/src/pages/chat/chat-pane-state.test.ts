@@ -555,6 +555,33 @@ describe("failed run recovery actions", () => {
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
+  it("only opens Claude sign-in for the active failure and drops the handoff after switching chats", async () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    const startClaudeLogin = vi.fn(async (current: () => boolean) => {
+      expect(current()).toBe(true);
+      state.sessionKey = "session-b";
+      expect(current()).toBe(false);
+    });
+    const actions = createChatPaneRunRecoveryActions(state, {
+      canSend: true,
+      isCurrent: () => true,
+      latestFailedRunId: () => "run-a",
+      startClaudeLogin,
+    });
+    await actions.onClaudeSignIn?.("old-run");
+    expect(startClaudeLogin).not.toHaveBeenCalled();
+    await actions.onClaudeSignIn?.("run-a");
+    await actions.onClaudeSignIn?.("run-a");
+    expect(startClaudeLogin).toHaveBeenCalledTimes(1);
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+  });
+
   it("binds settings, refresh, and new session only to the current idle failure", () => {
     const state = {
       sessionKey: "session-a",

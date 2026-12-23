@@ -1,11 +1,11 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
 import {
   CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
   CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
 } from "../../../../../src/shared/provider-run-failure-presentation.js";
 import { ErrorDetails } from "../../../components/config-error.tsx";
-import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../../lib/external-link.ts";
+import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -17,6 +17,8 @@ const RECOVERY_LABELS = {
   continue: "common.continue",
   choose_model: "chat.recovery.chooseAnotherModel",
   open_models: "chat.recovery.openModels",
+  claude_sign_in: "chat.recovery.claudeSignIn",
+  claude_setup: "chat.recovery.claudeSetup",
   start_new_session: "chat.recovery.startNewSession",
   refresh: "common.refresh",
 };
@@ -41,11 +43,66 @@ export function ChatRunFailureNotice(props: {
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
+  remoteClaudeHost?: boolean;
+  onClaudeSignIn?: () => Promise<void>;
   onFocusComposer?: () => void;
 }) {
   const isClaudeLogin = () =>
     props.description === CLAUDE_CODE_HOST_LOGIN_PRESENTATION.description ||
     props.description === CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION.description;
+  const [launch, setLaunch] = createSignal<"idle" | "opening" | "failed">("idle");
+  const description = () => {
+    if (isClaudeLogin() && props.remoteClaudeHost) {
+      return props.description === CLAUDE_CODE_HOST_LOGIN_PRESENTATION.description
+        ? t("chat.recovery.claudeRemoteHint")
+        : t("chat.recovery.claudeRemoteUnknownHint");
+    }
+    if (!isClaudeLogin() || !props.onClaudeSignIn) {
+      return props.description;
+    }
+    if (launch() === "failed") {
+      return `${t("chat.recovery.claudeLaunchFailed")} ${props.description}`;
+    }
+    return props.description === CLAUDE_CODE_HOST_LOGIN_PRESENTATION.description
+      ? t("chat.recovery.claudeSignInHint")
+      : t("chat.recovery.claudeUnknownHint");
+  };
+  // Two clicks can arrive before the pending signal disables the button.
+  let opening = false;
+  const signIn = async () => {
+    if (opening || !props.onClaudeSignIn) {
+      return;
+    }
+    opening = true;
+    setLaunch("opening");
+    try {
+      await props.onClaudeSignIn();
+      setLaunch("idle");
+    } catch {
+      setLaunch("failed");
+    } finally {
+      opening = false;
+    }
+  };
+  const actions = (): readonly ChatRunFailureAction[] => {
+    if (!isClaudeLogin()) {
+      return props.actions;
+    }
+    const result: ChatRunFailureAction[] = [
+      {
+        id: "claude_setup",
+        run: () =>
+          openExternalUrlSafe(
+            "https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration",
+          ),
+      },
+      ...props.actions,
+    ];
+    if (props.onClaudeSignIn && !props.remoteClaudeHost) {
+      result.push({ id: "claude_sign_in", run: () => void signIn() });
+    }
+    return result;
+  };
   const waiting = () => (props.description ? props.waiting : undefined);
   return (
     <openclaw-chat-run-failure-notice style={{ display: "contents" }}>
@@ -73,32 +130,13 @@ export function ChatRunFailureNotice(props: {
           />
           <Show when={props.description}>
             <p class="chat-run-failure__description" dir="auto">
-              {/* Keep plain-text receipts readable. Only this known guide can become a link. */}
-              <For
-                each={(props.description ?? "").split(
-                  isClaudeLogin()
-                    ? /(claude auth login|Claude configuration)/u
-                    : /(`[^`\n]+`|\bclaude auth login\b)/u,
-                )}
-              >
+              {/* Render code, not Markdown links or other actions from the receipt. */}
+              <For each={(description() ?? "").split(/(`[^`\n]+`|\bclaude auth login\b)/u)}>
                 {(part, index) => (
                   <Show when={index() % 2 === 1} fallback={part}>
-                    <Show
-                      when={part === "Claude configuration"}
-                      fallback={
-                        <span class="chat-text">
-                          <code dir="ltr">{part.startsWith("`") ? part.slice(1, -1) : part}</code>
-                        </span>
-                      }
-                    >
-                      <a
-                        href="https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration"
-                        target={EXTERNAL_LINK_TARGET}
-                        rel={buildExternalLinkRel()}
-                      >
-                        {part}
-                      </a>
-                    </Show>
+                    <span class="chat-text">
+                      <code dir="ltr">{part.startsWith("`") ? part.slice(1, -1) : part}</code>
+                    </span>
                   </Show>
                 )}
               </For>
@@ -110,26 +148,25 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
-          <Show when={props.description && (waiting() || props.actions.length > 0)}>
+          <Show when={props.description && (waiting() || actions().length > 0)}>
             <div class="chat-run-failure__actions">
               <For
                 each={
-                  waiting()
-                    ? props.actions.filter((action) => action.id === "choose_model")
-                    : props.actions
+                  waiting() ? actions().filter((action) => action.id === "choose_model") : actions()
                 }
                 keyed={(action) => action.id}
               >
                 {(current, index) => (
                   <button
                     type="button"
+                    disabled={current().id === "claude_sign_in" && launch() === "opening"}
                     title={current().title}
                     class={[
                       "btn btn--sm chat-run-failure__action",
                       {
                         "chat-run-failure__retry":
                           current().id === "retry" || current().id === "continue",
-                        primary: !waiting() && index() === props.actions.length - 1,
+                        primary: !waiting() && index() === actions().length - 1,
                       },
                     ]}
                     onClick={(event) => {
@@ -145,7 +182,9 @@ export function ChatRunFailureNotice(props: {
                       action.run();
                     }}
                   >
-                    {recoveryLabel(current())}
+                    {current().id === "claude_sign_in" && launch() === "opening"
+                      ? t("chat.recovery.claudeOpening")
+                      : recoveryLabel(current())}
                   </button>
                 )}
               </For>

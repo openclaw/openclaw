@@ -48,6 +48,8 @@ export type ChatNoticeProps = {
       | "providerFailureContinue"
       | "onStartNewSession"
       | "runFailureModelsAction"
+      | "remoteClaudeHost"
+      | "onClaudeSignIn"
       | "onRefreshRunFailure"
       | "onDismissPendingInput"
     >;

@@ -95,6 +95,19 @@ function RunFailure(props: ChatNoticeProps) {
       chooseModel: Boolean(activeRecovery()?.onChooseRunFailureModel),
     }),
   );
+  const canSignInToClaude = () => {
+    const cause = failure().cause;
+    return (
+      activeRecovery()?.onClaudeSignIn &&
+      cause?.failoverReason === "auth" &&
+      (cause.provider === "claude-cli" || cause.provider === "anthropic")
+    );
+  };
+  const signInToClaude = async () => {
+    if (canSignInToClaude()) {
+      await activeRecovery()?.onClaudeSignIn?.(failure().runId);
+    }
+  };
   const feedback = () => {
     const recovery = retired() ? undefined : props.recovery;
     const agentId = recovery?.currentAgentId ?? recovery?.fullMessageAgentId;
@@ -212,6 +225,8 @@ function RunFailure(props: ChatNoticeProps) {
           feedback={feedback()}
           title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
+          remoteClaudeHost={props.recovery?.remoteClaudeHost}
+          onClaudeSignIn={canSignInToClaude() ? signInToClaude : undefined}
           details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}
           actions={actions()}

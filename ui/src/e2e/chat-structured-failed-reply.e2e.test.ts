@@ -190,9 +190,11 @@ suite.define(() => {
             expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
             expect(await row.getByRole("button").count()).toBe(1);
           } else if (kind === "savedLogin") {
-            expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
-              fixtures.savedLogin.description,
+            const description = row.locator(".chat-run-failure__description");
+            expect(await description.textContent()).toBe(
+              "Choose another login under Models in the OpenClaw app or run openclaw configure.",
             );
+            expect(await description.locator("code").textContent()).toBe("openclaw configure");
             expect(await row.locator(".chat-run-failure--card").count()).toBe(1);
             expect(await row.getByRole("button").count()).toBe(0);
             expect(await row.getByRole("link").count()).toBe(0);

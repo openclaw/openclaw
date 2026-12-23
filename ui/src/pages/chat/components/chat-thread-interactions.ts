@@ -210,6 +210,8 @@ export type ChatThreadProps = Omit<
       runId: string,
       provider: string,
     ) => ModelProviderSettingsAction | undefined;
+    remoteClaudeHost?: boolean;
+    onClaudeSignIn?: (runId: string) => Promise<void>;
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
     failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;

@@ -1,7 +1,9 @@
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pathForTerminalSession } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
@@ -23,12 +25,14 @@ export function bindChatPaneRunRecovery(
   state: ChatPageHost,
   context: Pick<
     ApplicationContext,
-    "gateway" | "navigate" | "placementStartup" | "settingsAgentSelection"
+    "basePath" | "gateway" | "navigate" | "placementStartup" | "settingsAgentSelection"
   >,
   options: Omit<
     Parameters<typeof createChatPaneRunRecoveryActions>[1],
     | "isCurrent"
     | "latestFailedRunId"
+    | "remoteClaudeHost"
+    | "startClaudeLogin"
     | "onRefreshRunFailure"
     | "onStartNewSession"
     | "runFailureModelsAction"
@@ -41,9 +45,37 @@ export function bindChatPaneRunRecovery(
 ) {
   const { modelSettingsAgentId, refreshHistory } = options;
   const selected = () => selectedChatSessionRow(state);
+  const agentId = resolveChatAgentId(state);
+  const client = state.client;
+  const remote = () => {
+    const row = selected();
+    return Boolean(row?.execNode) || isCloudWorkerPlacementState(row?.placement?.state);
+  };
   return createChatPaneRunRecoveryActions(state, {
     ...options,
     latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected()),
+    remoteClaudeHost: remote(),
+    startClaudeLogin:
+      agentId && client && state.connected && state.terminalAvailable && selected() && !remote()
+        ? async (isCurrent) => {
+            const { startClaudeCodeLoginTerminal } =
+              await import("../../lib/sessions/catalog-terminal.ts");
+            const current = () =>
+              isCurrent() &&
+              state.client === client &&
+              Boolean(state.terminalAvailable) &&
+              Boolean(selected()) &&
+              !remote();
+            const result = await startClaudeCodeLoginTerminal(client, agentId, current);
+            if (current()) {
+              context.navigate("terminal", {
+                pathname: pathForTerminalSession(result.sessionId, context.basePath),
+                search: "",
+                hash: "",
+              });
+            }
+          }
+        : undefined,
     runFailureModelsAction: modelSettingsAgentId
       ? (provider) =>
           readModelProviderSettingsAction(
@@ -106,6 +138,8 @@ export function createChatPaneRunRecoveryActions(
     openFailureModelPicker?: () => void;
     onStartNewSession?: (harnessUpdateSummary?: string) => void;
     runFailureModelsAction?: (provider: string) => ModelProviderSettingsAction | undefined;
+    remoteClaudeHost?: boolean;
+    startClaudeLogin?: (isCurrent: () => boolean) => Promise<void>;
     onRefreshRunFailure?: () => void;
   },
 ): Pick<
@@ -115,6 +149,8 @@ export function createChatPaneRunRecoveryActions(
   | "onChooseRunFailureModel"
   | "onStartNewSession"
   | "runFailureModelsAction"
+  | "remoteClaudeHost"
+  | "onClaudeSignIn"
   | "onRefreshRunFailure"
 > {
   const sessionKey = state.sessionKey;
@@ -204,6 +240,14 @@ export function createChatPaneRunRecoveryActions(
               options.runFailureModelsAction?.(provider)?.();
             }
           };
+        }
+      : undefined,
+    remoteClaudeHost: options.remoteClaudeHost,
+    onClaudeSignIn: options.startClaudeLogin
+      ? async (runId) => {
+          if (canAct(runId)) {
+            await options.startClaudeLogin?.(() => canAct(runId));
+          }
         }
       : undefined,
     onRefreshRunFailure: options.onRefreshRunFailure
