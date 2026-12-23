@@ -154,7 +154,10 @@ function* readSessionNodeReferences(
           ),
         )
         .unionAll(
-          db.selectFrom("session_nodes").select("rowid").where("has_optional_references", "=", 1),
+          db
+            .selectFrom("session_nodes")
+            .select("rowid")
+            .where((eb) => eb("has_optional_references", "=", eb.lit(1))),
         );
       query = query.where("rowid", "in", matchingRowids);
     }
