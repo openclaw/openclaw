@@ -16,6 +16,7 @@ import {
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
+import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { emulateDesktopSafariTouch } from "./browser-dictation-phone-proof.test-support.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
@@ -59,6 +60,7 @@ const custodianScenario: ControlUiMockGatewayScenario = {
     "openclaw.chat": {
       sessionId: MOCK_SESSION_ID,
       reply: "Machine is healthy. Ask me anything.",
+      question: QUICK_ACTIONS_QUESTION,
       action: "none",
     },
     "openclaw.chat.history": {
@@ -260,6 +262,13 @@ suite.define(() => {
       await expect.poll(width).toBe(400);
       await divider.press("End");
       await expect.poll(width).toBe(360);
+      const choice = sheet.getByRole("radio", { name: /Talk to my agent.*Recommended/i });
+      const lines = await choice.getByText("Talk to my agent").evaluate((label) => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        return range.getClientRects().length;
+      });
+      expect(lines).toBeLessThanOrEqual(2);
       await page.reload();
       await panel.getByText("Channel repaired.").waitFor();
       await expect.poll(width).toBe(360);
