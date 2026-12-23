@@ -29,7 +29,7 @@ import {
   splitRespectingBrackets,
   unquoteSeg,
 } from "./oc-path.js";
-import { findBySlug } from "./slug.js";
+import { addressOf, findBySlug } from "./slug.js";
 import type { OcAst, OcMatch } from "./universal.js";
 import { resolveOcPath } from "./universal.js";
 import { derefYamlNode, resolveYamlPositionalSegment } from "./yaml/resolve.js";
@@ -590,11 +590,12 @@ const mdOps: WalkOps<MdLevel> = {
       const blocks = level.ast.blocks;
       for (const block of blocks) {
         const child = { kind: "block" as const, block };
-        if (findBySlug(blocks, block.slug) !== block) {
+        const address = addressOf(blocks, block);
+        if (address === undefined) {
           continue;
         }
         if (!matches || matches(child)) {
-          yield { keySub: quoteSeg(block.slug), child };
+          yield { keySub: quoteSeg(address), child };
         }
       }
       return;
@@ -605,10 +606,8 @@ const mdOps: WalkOps<MdLevel> = {
       for (const [idx, item] of items.entries()) {
         const child = { kind: "item" as const, item };
         if (!matches || matches(child)) {
-          const seg =
-            (counts.get(item.slug) ?? 0) > 1 || findBySlug(items, item.slug) !== item
-              ? `#${idx}`
-              : quoteSeg(item.slug);
+          const address = (counts.get(item.slug) ?? 0) > 1 ? undefined : addressOf(items, item);
+          const seg = address === undefined ? `#${idx}` : quoteSeg(address);
           yield { keySub: seg, child };
         }
       }
@@ -620,7 +619,10 @@ const mdOps: WalkOps<MdLevel> = {
       const block = findBySlug(level.ast.blocks, target);
       return block === undefined
         ? null
-        : { keySub: quoteSeg(target), child: { kind: "block", block } };
+        : {
+            keySub: quoteSeg(addressOf(level.ast.blocks, block) ?? target),
+            child: { kind: "block", block },
+          };
     }
     if (level.kind === "block") {
       if (isOrdinalSeg(key)) {
@@ -640,7 +642,10 @@ const mdOps: WalkOps<MdLevel> = {
       const item = findBySlug(level.block.items, target);
       return item === undefined
         ? null
-        : { keySub: quoteSeg(target), child: { kind: "item", item } };
+        : {
+            keySub: quoteSeg(addressOf(level.block.items, item) ?? target),
+            child: { kind: "item", item },
+          };
     }
     return null;
   },

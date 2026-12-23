@@ -39,6 +39,10 @@ export function findBySlug<T extends SlugNode>(
   return indexBySlug(nodes).get(segment.toLowerCase().normalize("NFC")) as T | undefined;
 }
 
+export function addressOf(nodes: readonly SlugNode[], node: SlugNode): string | undefined {
+  return [node.slug, asciiSlug(node.slug)].find((slug) => findBySlug(nodes, slug) === node);
+}
+
 export function slugify(text: string): string {
   return text
     .toLowerCase()

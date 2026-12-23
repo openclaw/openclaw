@@ -452,6 +452,31 @@ describe("findOcPaths — Markdown", () => {
     expect(leafValues(out)).toEqual(["a", "b", "c"]);
   });
 
+  it("lists sections and items whose Unicode addresses are equivalent", () => {
+    const names = ["R\u00e9sum\u00e9", "Re\u0301sume\u0301"];
+    const sections = parseMd(names.map((name, i) => `## ${name}\n- name: ${i}\n`).join("\n"));
+    const foundSections = find(sections, "oc://notes.md/*/*/name");
+    expect(foundSections.map(({ path }) => path.section)).toEqual(["r\u00e9sum\u00e9", "re-sume"]);
+    expect(leafValues(foundSections)).toEqual(["0", "1"]);
+
+    const items = parseMd(`## Tools\n${names.map((name, i) => `- ${name}: ${i}\n`).join("")}`);
+    const foundItems = find(items, "oc://notes.md/tools/*/*");
+    expect(foundItems.map(({ path }) => path.item)).toEqual(["r\u00e9sum\u00e9", "re-sume"]);
+    expect(leafValues(foundItems)).toEqual(["0", "1"]);
+  });
+
+  it("prints one address for a target matched by its old and new address", () => {
+    const ast = parseMd("## R\u00e9sum\u00e9\n- caf\u00e9: Anna\n");
+    for (const pattern of [
+      "oc://notes.md/{*,r-sum}/{*,caf}/*",
+      "oc://notes.md/{r-sum,r\u00e9sum\u00e9}/{caf,caf\u00e9}/*",
+    ]) {
+      expect(formattedPaths(find(ast, pattern))).toEqual([
+        "oc://notes.md/r\u00e9sum\u00e9/caf\u00e9/caf\u00e9",
+      ]);
+    }
+  });
+
   it("uses ordinals to distinguish duplicate slugs", () => {
     const out = find(md, 'oc://AGENTS.md/{tools,"tools"}/*/foo');
     expect(out.map(({ path }) => path.item)).toEqual(["#0", "#1"]);
