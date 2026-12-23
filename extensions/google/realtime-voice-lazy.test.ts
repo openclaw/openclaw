@@ -140,6 +140,20 @@ describe("Google lazy realtime voice", () => {
     await bridge.close();
   });
 
+  it("passes a submitted text to the loaded provider and refuses it before", async () => {
+    const accepted = Promise.resolve();
+    const submitUserMessage = vi.fn(() => accepted);
+    loaded.bridge.submitUserMessage = submitUserMessage;
+    const bridge: typeof loaded.bridge = createLazyRealtimeBridge().bridge;
+    const options = { signal: new AbortController().signal };
+
+    expect(() => bridge.submitUserMessage?.("Speak this", options)).toThrow("not connected");
+    await bridge.connect();
+    expect(bridge.submitUserMessage?.("Speak this", options)).toBe(accepted);
+    expect(submitUserMessage).toHaveBeenCalledExactlyOnceWith("Speak this", options);
+    await bridge.close();
+  });
+
   it("copies lazy audio and evicts oldest chunks to enforce the byte limit", async () => {
     const { bridge } = createLazyRealtimeBridge();
     const backing = Buffer.alloc(2 * 1024 * 1024, 0x02);

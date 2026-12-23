@@ -12,14 +12,16 @@ import type {
   ClientVoiceSessionWriter,
 } from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
-import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
+import type {
+  InternalRealtimeVoiceProviderCapabilities,
+  InternalRealtimeVoiceToolResultOptions,
+} from "../../../talk/provider-internal.js";
 import type {
   RealtimeVoiceAudioClearReason,
   RealtimeVoiceAgentConsultRunner,
   RealtimeVoiceBrowserAudioContract,
   RealtimeVoiceProviderConfig,
   RealtimeVoiceTool,
-  RealtimeVoiceToolResultOptions,
 } from "../../../talk/provider-types.js";
 import type { RealtimeVoiceSessionHarness } from "../../../talk/realtime-session-harness.js";
 import type { RealtimeVoiceBridgeSession } from "../../../talk/session-runtime.js";
@@ -91,11 +93,13 @@ type TalkRealtimeRelayEvent = TalkRealtimeRelayEventData & { talkEvent?: TalkEve
 
 export type ForcedTerminalProviderResult = {
   result: unknown;
-  options?: RealtimeVoiceToolResultOptions;
+  options?: InternalRealtimeVoiceToolResultOptions;
   turnId: string;
   epoch: number;
   nativeCallIds?: readonly string[];
   signal?: AbortSignal;
+  /** Takes back a spoken answer that the provider still holds. */
+  withdrawSpeech?: () => void;
 };
 
 export type RelayAgentControlProviderSubmission = {
@@ -272,6 +276,8 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
+  /** The provider lost the call before it was answered, so no reply can reach the caller. */
+  lost?: boolean;
 };
 
 export type RelaySession = {
@@ -514,11 +520,19 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
   session.activeAgentToolCalls.clear();
 }
 
+/** Call before the registrations are retired. Answered and cancelled calls are no longer listed. */
+export function markRelayAgentCallsLost(session: RelaySession): void {
+  for (const registration of session.activeAgentToolCalls.values()) {
+    registration.lost = true;
+  }
+}
+
 export function resetTalkRealtimeRelayContinuity(
   session: RelaySession,
   reason = "session.continuity.reset",
 ): TalkEvent | undefined {
   session.toolResultEpoch += 1;
+  markRelayAgentCallsLost(session);
   const retiredCallIds = new Set<string>([
     ...session.activeAgentToolCalls.keys(),
     ...session.toolCalls.cancelledCallIds(),

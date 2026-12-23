@@ -1,6 +1,8 @@
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
-import type { InternalRealtimeVoiceBridge } from "../../../talk/provider-internal.js";
-import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
+import type {
+  InternalRealtimeVoiceBridge,
+  InternalRealtimeVoiceToolResultOptions,
+} from "../../../talk/provider-internal.js";
 import {
   broadcastToOwner,
   hasRelayAgentRunRegistrations,
@@ -14,7 +16,7 @@ export const CANCELLED_CONSULT_MESSAGE =
 
 export function suppressedToolResultOptions(
   session: RelaySession,
-): RealtimeVoiceToolResultOptions | undefined {
+): InternalRealtimeVoiceToolResultOptions | undefined {
   return session.bridge.bridge.supportsToolResultSuppression === false
     ? undefined
     : { suppressResponse: true };
@@ -87,7 +89,7 @@ function submitReplaceableProviderToolResult(params: {
   session: RelaySession;
   providerCallId: string;
   result: unknown;
-  options?: RealtimeVoiceToolResultOptions;
+  options?: InternalRealtimeVoiceToolResultOptions;
   signal?: AbortSignal;
 }): void | Promise<void> {
   const { session, providerCallId, signal } = params;
@@ -119,7 +121,7 @@ export function submitFinalProviderToolResult(params: {
   session: RelaySession;
   callId: string;
   result: unknown;
-  options?: RealtimeVoiceToolResultOptions;
+  options?: InternalRealtimeVoiceToolResultOptions;
   signal?: AbortSignal;
   onAccepted?: () => void;
 }): void | Promise<void> {

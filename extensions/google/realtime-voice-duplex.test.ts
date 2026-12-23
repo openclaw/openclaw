@@ -1,6 +1,9 @@
 import { PassThrough } from "node:stream";
 import { ApiError, APIWebSocketError } from "@google/genai";
-import { REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM } from "openclaw/plugin-sdk/realtime-voice";
+import {
+  REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM,
+  type RealtimeVoiceToolResultOptions,
+} from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cancelGoogleDuplexBrowserSession } from "./realtime-voice-duplex.js";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
@@ -159,7 +162,10 @@ describe("Google Live Duplex relay", () => {
     await expect(bridge.submitToolResult("call", {}, { willContinue: true })).rejects.toThrow(
       "final result",
     );
-    await bridge.submitToolResult("call", { ok: true }, { preferSilent: true });
+    const silent: RealtimeVoiceToolResultOptions & { preferSilent: boolean } = {
+      preferSilent: true,
+    };
+    await bridge.submitToolResult("call", { ok: true }, silent);
     expect(socket.send).toHaveBeenCalledWith({
       event_type: "function_result",
       call_id: "call",

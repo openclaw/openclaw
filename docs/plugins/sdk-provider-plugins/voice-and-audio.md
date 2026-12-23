@@ -205,8 +205,6 @@ Register each capability inside `register(api)` alongside your existing
     - `submitToolResult` may return `void` or a `Promise<void>` that the relay awaits before confirming a final result. Reject
       it when submission fails.
     - Set `supportsToolResultSuppression: false` when you cannot honor `options.suppressResponse`.
-    - `options.preferSilent` is a hint that the result was already spoken. Add it to the context without prompting a new
-      response if you can. Otherwise ignore it and submit the result normally.
     - `sendUserMessage(text, { toolChoice })` can force one named function for one idle response.
     - `onToolCall` consumers may return a promise; errors go to `onError`.
     - `close` may return `void` or a `Promise<void>` that settles after cleanup. Stop audio, tool, and delegation admission

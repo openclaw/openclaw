@@ -10,10 +10,8 @@ import {
   type RealtimeVoiceAgentControlResult,
 } from "../../../talk/agent-run-control.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
-import type {
-  RealtimeVoiceCloseOptions,
-  RealtimeVoiceToolResultOptions,
-} from "../../../talk/provider-types.js";
+import type { InternalRealtimeVoiceToolResultOptions } from "../../../talk/provider-internal.js";
+import type { RealtimeVoiceCloseOptions } from "../../../talk/provider-types.js";
 import { resolveRealtimeVoiceBargeIn } from "../../../talk/realtime-session-policy.js";
 import { removeSpokenSteeredReplies } from "../../../talk/steered-consult-speech.js";
 import { abortChatRunById } from "../../chat-abort.js";
@@ -54,9 +52,11 @@ import {
   cancelRelayTurn,
   drainingRelaySessions,
   ensureRelayTurn,
+  markRelayAgentCallsLost,
   relaySessions,
   resolveRelayProviderToolCallId,
   retireRelayAgentRuns,
+  type RelayAgentRunRegistration,
   type RelaySession,
 } from "./state.js";
 import {
@@ -199,6 +199,9 @@ function finishRelaySessionClose(
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
+  if (closing.reason === "error") {
+    markRelayAgentCallsLost(session);
+  }
   retireRelayAgentRuns(
     session,
     disposition === "detach" ? undefined : reason === "error" ? "relay-error" : "relay-closed",
@@ -316,7 +319,7 @@ type RelayToolResultParams = {
   connId: string;
   callId: string;
   result: unknown;
-  options?: RealtimeVoiceToolResultOptions;
+  options?: InternalRealtimeVoiceToolResultOptions;
   signal?: AbortSignal;
 };
 
@@ -360,18 +363,21 @@ function isForcedConsultCall(session: RelaySession, callId: string): boolean {
   return session.harness.forcedConsults.handles().some(({ id }) => id === callId);
 }
 
-function relayCallsForRun(connId: string, runId: string) {
+type RelayRunCall = {
+  session: RelaySession;
+  callId: string;
+  registration: RelayAgentRunRegistration;
+};
+
+/** The calls still waiting for this run. Keep them: a lost provider session unregisters its calls. */
+export function listTalkRealtimeRelayRunCalls(connId: string, runId: string): RelayRunCall[] {
   return [...relaySessions.values()]
     .filter((session) => session.connId === connId)
     .flatMap((session) =>
       [...session.activeAgentToolCalls]
         .filter(([, registration]) => registration.run.runId === runId)
-        .map(([callId]) => ({ session, callId })),
+        .map(([callId, registration]) => ({ session, callId, registration })),
     );
-}
-
-export function hasTalkRealtimeRelayRunCall(connId: string, runId: string): boolean {
-  return relayCallsForRun(connId, runId).length > 0;
 }
 
 /** The browser holds its own final results the same way before it submits them. */
@@ -383,38 +389,50 @@ function waitForRelayOutput(session: RelaySession, signal: AbortSignal): void | 
     : session.playback.wait(signal);
 }
 
-/** Resolves once the provider settled every call; false if a live relay rejected one. */
+/** Resolves once the provider settled every call; false if one can no longer reach the caller. */
 export async function submitTalkRealtimeRelayRunResult(params: {
-  connId: string;
-  runId: string;
+  calls: readonly RelayRunCall[];
   result: unknown;
   signal: AbortSignal;
   spoken?: { activeRunId: string; text: string };
 }): Promise<boolean> {
-  const { connId, signal, spoken } = params;
-  const submit = async ({ session, callId }: { session: RelaySession; callId: string }) => {
+  const { signal, spoken } = params;
+  const submit = async ({ session, callId, registration }: RelayRunCall) => {
     const epoch = session.toolResultEpoch;
+    /** Set once nothing is left to submit: true if the caller expects no reply, false if it got lost. */
+    const settled = (): boolean | undefined => {
+      if (signal.aborted) {
+        return true;
+      }
+      if (registration.lost) {
+        return false;
+      }
+      return session.closing?.reason === "completed" ||
+        session.toolResultEpoch !== epoch ||
+        session.activeAgentToolCalls.get(callId) !== registration
+        ? true
+        : undefined;
+    };
     const isSuperseded = () =>
       session.pendingFinalToolResults.has(callId) || session.toolCalls.hasCancelled(callId);
     // Forced consults speak a capped prompt, so a longer reply was not heard in full.
     const cut =
       isForcedConsultCall(session, callId) &&
       (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
-    // A hung-up call or a cancelled turn no longer expects this reply.
-    const obsolete = () =>
-      session.closing?.reason === "completed" || session.toolResultEpoch !== epoch;
-    const outputSettled = isSuperseded() ? undefined : waitForRelayOutput(session, signal);
-    if (outputSettled) {
-      await outputSettled;
-      if (signal.aborted || obsolete() || session.toolCalls.isAgentCompleted(callId)) {
-        return true;
-      }
+    const output =
+      settled() === undefined && !isSuperseded() ? waitForRelayOutput(session, signal) : undefined;
+    if (output) {
+      await output;
+    }
+    const early = settled();
+    if (early !== undefined) {
+      return early;
     }
     const superseded = isSuperseded();
     try {
       await submitTalkRealtimeRelayToolResult({
         relaySessionId: session.id,
-        connId,
+        connId: session.connId,
         callId,
         result: params.result,
         signal,
@@ -423,7 +441,10 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       session.context.logGateway.warn(
         `failed to submit steered consult reply to realtime relay: ${formatError(error)}`,
       );
-      return signal.aborted || obsolete();
+      return settled() ?? false;
+    }
+    if (registration.lost) {
+      return signal.aborted;
     }
     if (
       spoken &&
@@ -441,7 +462,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
     }
     return true;
   };
-  const submissions = relayCallsForRun(connId, params.runId).map((call) =>
+  const submissions = params.calls.map((call) =>
     spoken ? trackSteeredReply(call.session, spoken.activeRunId, submit(call)) : submit(call),
   );
   return (await Promise.all(submissions)).every(Boolean);
@@ -809,6 +830,9 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     }
   }
   const terminalEpoch = ++session.toolResultEpoch;
+  for (const terminal of session.forcedTerminalProviderResults.values()) {
+    terminal.withdrawSpeech?.();
+  }
   session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");

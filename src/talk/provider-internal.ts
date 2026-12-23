@@ -15,6 +15,7 @@ import type {
   RealtimeVoiceBrowserSession,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
+  RealtimeVoiceToolResultOptions,
 } from "./provider-types.js";
 
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
@@ -36,7 +37,17 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   browserSessionProtocol?: string;
 };
 
+export type InternalRealtimeVoiceToolResultOptions = RealtimeVoiceToolResultOptions & {
+  /** The caller heard all of this result. Google Live adds it without prompting a new answer. */
+  preferSilent?: boolean;
+};
+
 export type InternalRealtimeVoiceBridge = RealtimeVoiceBridge & {
+  /**
+   * Like `sendUserMessage`, but reports whether the text went out. A text held for a reconnect stays
+   * pending until it is sent and rejects when the provider drops it. Aborting takes it back.
+   */
+  submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
   /**
    * Takes back a final tool result that is still held for a reconnect. Returns false once it was
    * sent. The pending submission then resolves and the call accepts another result.

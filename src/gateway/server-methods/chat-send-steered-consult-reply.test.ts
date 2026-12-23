@@ -14,7 +14,7 @@ import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../shared/run-failure-notice.js
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../talk/agent-run-control-shared.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import {
-  hasTalkRealtimeRelayRunCall,
+  listTalkRealtimeRelayRunCalls,
   submitTalkRealtimeRelayRunResult,
 } from "../talk/relay/operations.js";
 import {
@@ -25,7 +25,7 @@ import {
 
 vi.mock(import("../talk/relay/operations.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  hasTalkRealtimeRelayRunCall: vi.fn(() => true),
+  listTalkRealtimeRelayRunCalls: vi.fn(),
   submitTalkRealtimeRelayRunResult: vi.fn(async () => true),
 }));
 vi.mock(import("../../talk/client-voice-session.js"), async (importOriginal) => ({
@@ -54,6 +54,8 @@ const VOICE_BINDING = {
   sessionKey: "agent:main:main",
   voiceSessionId: "voice-1",
 } as never;
+const relayCalls = (connId: string, runId: string) =>
+  [{ session: { connId }, callId: runId, registration: {} }] as never[];
 let activeRunCount = 0;
 let activeRun = "active-run-0";
 let ended: string[] = [];
@@ -90,7 +92,7 @@ function submissions(runId: string) {
   return vi
     .mocked(submitTalkRealtimeRelayRunResult)
     .mock.calls.map(([params]) => params)
-    .filter((params) => params.runId === runId);
+    .filter((params) => params.calls.some(({ callId }) => callId === runId));
 }
 
 async function settledResults(runId: string) {
@@ -100,7 +102,7 @@ async function settledResults(runId: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(hasTalkRealtimeRelayRunCall).mockReturnValue(true);
+  vi.mocked(listTalkRealtimeRelayRunCalls).mockImplementation(relayCalls);
   vi.mocked(resolveClientVoiceRunBinding).mockReturnValue(undefined);
   resetAgentEventsForTest();
   activeRun = `active-run-${++activeRunCount}`;
@@ -133,8 +135,7 @@ describe("steered realtime Talk consult reply", () => {
 
     expect(submissions("consult-1")).toEqual([
       {
-        connId: "talk-conn",
-        runId: "consult-1",
+        calls: relayCalls("talk-conn", "consult-1"),
         signal: expect.any(AbortSignal),
         result: { result: "I'll add the photos too." },
       },
@@ -369,7 +370,9 @@ describe("steered realtime Talk consult reply", () => {
     ["a consult without a requester connection", { requesterConnId: null }, true],
     ["a consult without a relay call", {}, false],
   ] as const)("does not wait for %s", (_name, options, relayCall) => {
-    vi.mocked(hasTalkRealtimeRelayRunCall).mockReturnValue(relayCall);
+    if (!relayCall) {
+      vi.mocked(listTalkRealtimeRelayRunCalls).mockReturnValue([]);
+    }
     const listenersBefore = runListeners.live;
     expect(steer("plain", options)).toBe(false);
     expect(runListeners.live).toBe(listenersBefore);

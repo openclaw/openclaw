@@ -59,7 +59,7 @@ import {
   closeRelaySession,
   ensureTalkRealtimeRelayVoiceSession,
   flushTalkRealtimeRelayVoiceWrites,
-  hasTalkRealtimeRelayRunCall,
+  listTalkRealtimeRelayRunCalls,
   registerTalkRealtimeRelayAgentRun,
   sendTalkRealtimeRelayAudio as sendRelayAudio,
   steerTalkRealtimeRelayAgentRun,
@@ -1665,14 +1665,16 @@ describe("talk realtime gateway relay", () => {
     return await submitSteeredReply(text, activeRunId);
   }
 
+  const steeredCalls = (connId = "conn-1") => listTalkRealtimeRelayRunCalls(connId, "run-steered");
+
   function submitSteeredReply(
     text: string,
     activeRunId: string,
     signal = new AbortController().signal,
+    calls = steeredCalls(),
   ) {
     return submitTalkRealtimeRelayRunResult({
-      connId: "conn-1",
-      runId: "run-steered",
+      calls,
       signal,
       result: { result: text },
       spoken: { activeRunId, text },
@@ -1805,8 +1807,8 @@ describe("talk realtime gateway relay", () => {
         consultCall(fixture.bridgeRequest, "other-item", callId, "And the photos?");
       }
       await registerRun(fixture.session, callId, "run-steered");
-      expect(hasTalkRealtimeRelayRunCall("conn-1", "run-steered")).toBe(true);
-      expect(hasTalkRealtimeRelayRunCall("conn-2", "run-steered")).toBe(false);
+      expect(steeredCalls()).toHaveLength(1);
+      expect(steeredCalls("conn-2")).toEqual([]);
 
       void submitSteeredReply("Photos are added.", "run-active");
       const pending = submitResult(fixture.session, callId, { result: "" });
@@ -1824,7 +1826,7 @@ describe("talk realtime gateway relay", () => {
       expect(fixture.sendUserMessage.mock.calls).toEqual(
         forced ? [[expect.stringContaining("Photos are added.")]] : [],
       );
-      expect(hasTalkRealtimeRelayRunCall("conn-1", "run-steered")).toBe(false);
+      expect(steeredCalls()).toEqual([]);
     },
   );
 
@@ -1945,6 +1947,7 @@ describe("talk realtime gateway relay", () => {
     { label: "a hang-up", end: "hang-up", expected: true },
     { label: "the client's own result", end: "client", expected: true },
     { label: "a provider failure", end: "failure", expected: false },
+    { label: "a continuity reset", end: "reset", expected: false },
   ])("drops a held steered reply after $label", async ({ end, expected }) => {
     const fixture = await createSteeredPlaybackFixture();
     const controller = new AbortController();
@@ -1963,6 +1966,8 @@ describe("talk realtime gateway relay", () => {
     } else if (end === "client") {
       await submitResult(fixture.session, "steered-call", { result: "" });
       fixture.acknowledge(fixture.playbackMark());
+    } else if (end === "reset") {
+      resetContinuity(fixture.request);
     } else {
       fixture.request?.onClose?.("error");
     }
@@ -1975,6 +1980,106 @@ describe("talk realtime gateway relay", () => {
       undefined,
     );
     expect(relaySessions.get(fixture.session.relaySessionId)?.spokenSteeredReplies).toBeUndefined();
+  });
+
+  it.each([
+    { label: "a continuity reset", end: "reset", expected: false },
+    { label: "a provider failure", end: "failure", expected: false },
+    { label: "a hang-up", end: "hang-up", expected: true },
+    { label: "the client's own result", end: "client", expected: true },
+  ])("reports a reply that gets ready after $label", async ({ end, expected }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    const calls = steeredCalls();
+    if (end === "reset") {
+      resetContinuity(fixture.request);
+    } else if (end === "failure") {
+      fixture.request?.onClose?.("error");
+    } else if (end === "hang-up") {
+      void stopRelay(relayTarget(fixture.session));
+    } else {
+      await submitResult(fixture.session, "steered-call", { result: "" });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.submitToolResult.mockClear();
+
+    await expect(submitSteeredReply("Photos are added.", "run-1", undefined, calls)).resolves.toBe(
+      expected,
+    );
+    expect(fixture.submitToolResult).not.toHaveBeenCalled();
+    expect(relaySessions.get(fixture.session.relaySessionId)?.spokenSteeredReplies).toBeUndefined();
+  });
+
+  async function createHeldSpeechFixture() {
+    const fixture = await createForcedConsultFixture([]);
+    const acceptance = createDeferred();
+    const submitUserMessage = vi.fn((_text: string, options?: { signal?: AbortSignal }) => {
+      options?.signal?.addEventListener("abort", () => acceptance.resolve());
+      return acceptance.promise;
+    });
+    Object.assign(fixture.bridge, { submitUserMessage });
+    await registerRun(fixture.session, fixture.callId, "run-steered");
+    const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay fixture");
+    const finals = () => eventPayloads(fixture.events, "toolResult", fixture.callId);
+    return { ...fixture, acceptance, submitUserMessage, relay, finals };
+  }
+
+  it.each([
+    { label: "sent", expected: true, spoken: true, result: { result: "Photos are added." } },
+    { label: "refused", expected: false, spoken: false },
+    { label: "withdrawn by a stop", expected: true, spoken: false, result: CANCELLED_RESULT },
+    { label: "withdrawn by a turn cancellation", expected: true, spoken: false },
+    { label: "lost in a continuity reset", expected: false, spoken: false },
+  ])("waits until a held forced answer is $label", async ({ label, expected, spoken, result }) => {
+    const fixture = await createHeldSpeechFixture();
+    const controller = new AbortController();
+    const submission = submitSteeredReply("Photos are added.", "run-active", controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.submitUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Photos are added."),
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(fixture.finals()).toEqual([]);
+
+    if (label === "sent") {
+      fixture.acceptance.resolve();
+    } else if (label === "refused") {
+      fixture.acceptance.reject(new Error("offline"));
+    } else if (label === "withdrawn by a stop") {
+      controller.abort();
+    } else if (label === "withdrawn by a turn cancellation") {
+      void fixture.cancel("user");
+    } else {
+      resetContinuity(fixture.bridgeRequest);
+      fixture.acceptance.reject(new Error("context lost"));
+    }
+
+    await expect(submission).resolves.toBe(expected);
+    const signal = fixture.submitUserMessage.mock.lastCall?.[1]?.signal;
+    expect(signal?.aborted).toBe(label.startsWith("withdrawn"));
+    expect(fixture.relay.spokenSteeredReplies !== undefined).toBe(spoken);
+    if (result) {
+      expect(fixture.finals().at(-1)).toMatchObject({
+        talkEvent: { final: true, payload: { result } },
+      });
+    }
+    expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "refuses", reset: false },
+    { label: "loses in a continuity reset", reset: true },
+  ])("settles the client's forced result that the provider $label", async ({ reset }) => {
+    const fixture = await createHeldSpeechFixture();
+    const submission = Promise.resolve(fixture.submit({ result: "Photos are added." }));
+    if (reset) {
+      resetContinuity(fixture.bridgeRequest);
+    }
+    fixture.acceptance.reject(new Error("offline"));
+
+    await (reset
+      ? expect(submission).resolves.toBeUndefined()
+      : expect(submission).rejects.toThrow("offline"));
+    expect(fixture.finals()).toEqual([]);
   });
 
   it.each([
@@ -2018,7 +2123,7 @@ describe("talk realtime gateway relay", () => {
       expect(eventPayloads(fixture.events, "toolResult", callId).at(-1)).toMatchObject({
         talkEvent: { final: true, payload: { result: CANCELLED_RESULT } },
       });
-      expect(hasTalkRealtimeRelayRunCall("conn-1", "run-steered")).toBe(false);
+      expect(steeredCalls()).toEqual([]);
       expect(
         relaySessions.get(fixture.session.relaySessionId)?.spokenSteeredReplies,
       ).toBeUndefined();
@@ -2061,6 +2166,7 @@ describe("talk realtime gateway relay", () => {
     { label: "after a hang-up", end: "hang-up", expected: true },
     { label: "after a turn cancellation", end: "cancel", expected: true },
     { label: "after a provider failure closed the call", end: "failure", expected: false },
+    { label: "after a continuity reset", end: "reset", expected: false },
   ])("settles a rejected run result $label", async ({ end, expected }) => {
     const acceptance = createDeferred();
     const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
@@ -2073,6 +2179,8 @@ describe("talk realtime gateway relay", () => {
       void stopRelay(relayTarget(session));
     } else if (end === "cancel") {
       void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "user");
+    } else if (end === "reset") {
+      resetContinuity(captured.request);
     } else {
       captured.request?.onClose?.("error");
     }

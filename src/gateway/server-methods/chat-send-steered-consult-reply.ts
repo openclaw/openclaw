@@ -16,7 +16,7 @@ import { buildRealtimeVoiceAgentCancelProviderResult } from "../../talk/agent-ru
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { projectPublicLifecycleChatError } from "../server-chat-error-kind.js";
 import {
-  hasTalkRealtimeRelayRunCall,
+  listTalkRealtimeRelayRunCalls,
   submitTalkRealtimeRelayRunResult,
 } from "../talk/relay/operations.js";
 
@@ -251,11 +251,11 @@ export function beginSteeredConsultReply(params: {
   steeredRunId: string;
 }): SteeredConsultReplyHandle | undefined {
   const { requesterConnId: connId, consultRunId, steeredRunId } = params;
-  if (
-    !connId ||
-    !isRealtimeVoiceConsultProvenance(params.ctx.InputProvenance) ||
-    !hasTalkRealtimeRelayRunCall(connId, consultRunId)
-  ) {
+  if (!connId || !isRealtimeVoiceConsultProvenance(params.ctx.InputProvenance)) {
+    return undefined;
+  }
+  const calls = listTalkRealtimeRelayRunCalls(connId, consultRunId);
+  if (calls.length === 0) {
     return undefined;
   }
   const activeRunSpeaksFinal = resolveClientVoiceRunBinding(steeredRunId) !== undefined;
@@ -273,8 +273,7 @@ export function beginSteeredConsultReply(params: {
         return undefined;
       }
       const submission = submitTalkRealtimeRelayRunResult({
-        connId,
-        runId: consultRunId,
+        calls,
         signal: abortSignal,
         result:
           settled.kind === "text"

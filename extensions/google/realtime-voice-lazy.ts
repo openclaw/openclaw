@@ -28,6 +28,7 @@ const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGES = 128;
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES = 256 * 1024;
 
 type GoogleRealtimeVoiceBridge = RealtimeVoiceBridge & {
+  submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
   withdrawToolResult?: (callId: string) => boolean;
 };
 
@@ -138,6 +139,12 @@ function createLazyGoogleRealtimeVoiceBridge(
           }
           pendingUserMessages.push(text);
           pendingUserMessageBytes += messageBytes;
+        },
+    submitUserMessage: duplex
+      ? undefined
+      : (text, options) => {
+          const bridge: GoogleRealtimeVoiceBridge = requireBridge();
+          return bridge.submitUserMessage?.(text, options);
         },
     triggerGreeting: duplex
       ? undefined
