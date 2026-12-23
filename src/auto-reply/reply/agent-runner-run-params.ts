@@ -7,7 +7,6 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
@@ -52,6 +51,7 @@ export function resolveReplyScheduledToolPolicy(
 export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
 ) {
   // Only agent-turn jobs pick a model; system-event turns keep the session's fallback policy.
   const automation =
@@ -67,11 +67,7 @@ export function resolveModelSelectionFallbackPolicy(
         run.hasSessionModelOverride === true &&
         run.modelOverrideSource === "user" &&
         isHostGeneratedInputProvenance(run.inputProvenance)),
-    selectionContext:
-      !isHostGeneratedInputProvenance(run.inputProvenance) &&
-      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
-        ? "chat"
-        : undefined,
+    selectionContext,
     ...(automation
       ? {
           hasSessionModelOverride: false,
@@ -96,17 +92,14 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
-  if (
-    modelFallbackAvailability.kind === "disabled_by_model_override" &&
-    run.modelOverrideSource === "user" &&
-    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
-  ) {
-    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
-    if (models.length > 0) {
-      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
-    }
-  }
+  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
+    run,
+    config,
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+      ? "chat"
+      : undefined,
+  );
   return {
     cfg: config,
     provider: run.provider,
