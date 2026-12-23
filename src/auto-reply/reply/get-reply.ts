@@ -1,7 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isImplicitAcpWorkspaceCandidate } from "../../agents/agent-scope-config.js";
 import {
-  hasLegacyAutoFallbackWithoutOrigin,
   resolveAgentConfig,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -9,24 +8,17 @@ import {
 } from "../../agents/agent-scope.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
-import {
-  NO_MODEL_CONFIGURED_MESSAGE,
-  resolveSessionModelFallbackAvailability,
-} from "../../agents/model-selection-config.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
-import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
-import {
-  hasSessionActiveAutoModelFallback,
-  resolveSessionModelOverrideSource,
-} from "../../config/sessions/model-override-provenance.js";
+import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -36,21 +28,13 @@ import type { ExtractedFileImage } from "../../media-understanding/extracted-fil
 import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
-import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
-import { readSessionFallbackModelAsync } from "../../status/session-fallback-model.js";
-import {
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
-import { resolveSelectedAndActiveModel } from "../model-runtime.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -83,11 +67,7 @@ import {
 import { finalizeInboundContext } from "./inbound-context.js";
 import { hasInboundMedia, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { emitPreAgentMessageHooks } from "./message-preprocess-hooks.js";
-import {
-  createModelSelectionState,
-  resolveStoredModelAlias,
-  resolveTurnModelSelection,
-} from "./model-selection.js";
+import { createModelSelectionState, resolveTurnModelSelection } from "./model-selection.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -516,7 +496,6 @@ async function resolveReplyFromConfig(
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
-    const progressRefresh = isProgressCardRefreshInputProvenance(finalized.InputProvenance);
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,
@@ -609,27 +588,12 @@ async function resolveReplyFromConfig(
     }
 
     const channelModelOverride = cfg.channels?.modelByChannel
-      ? resolveChannelModelOverride({
+      ? resolveSessionChannelModelOverride({
           cfg,
-          channel:
-            groupResolution?.channel ??
-            sessionDeliveryChannel(sessionEntry) ??
-            finalized.OriginatingChannel ??
-            finalized.Provider,
-          groupId: groupResolution?.id ?? sessionEntry.groupId,
-          groupChatType: sessionEntry.chatType ?? sessionCtx.ChatType ?? finalized.ChatType,
-          groupChannel:
-            sessionEntry.groupChannel ?? sessionCtx.GroupChannel ?? finalized.GroupChannel,
-          groupSubject: sessionEntry.subject ?? sessionCtx.GroupSubject ?? finalized.GroupSubject,
-          parentSessionKey: sessionCtx.ModelParentSessionKey ?? sessionCtx.ParentSessionKey,
-          directUserIds: [
-            sessionDeliveryOrigin(sessionEntry)?.nativeDirectUserId,
-            sessionDeliveryOrigin(sessionEntry)?.from,
-            sessionDeliveryOrigin(sessionEntry)?.to,
-            finalized.OriginatingTo,
-            finalized.From,
-            finalized.SenderId,
-          ],
+          sessionEntry,
+          sessionKey,
+          ctx: sessionCtx,
+          groupResolution,
         })
       : null;
     const resolvedChannelModelOverride =
@@ -660,7 +624,7 @@ async function resolveReplyFromConfig(
       defaultModel,
       primaryProvider,
       primaryModel,
-      sessionModelSelectionLocked: sessionModelSelectionLocked || progressRefresh,
+      sessionModelSelectionLocked,
       hasResolvedTurnModelOverride,
     });
     if (storedModelOverride) {
@@ -685,125 +649,6 @@ async function resolveReplyFromConfig(
     ) {
       provider = producingRunModel.provider;
       model = producingRunModel.model;
-    }
-
-    let progressFallback: ModelFallbackCandidate | undefined;
-    if (progressRefresh && model) {
-      const snapshot = initialSessionEntry ?? sessionEntry;
-      const notice = normalizeOptionalString(snapshot.fallbackNotice?.selectedModel);
-      const ref = { provider, model };
-      const alias =
-        storedModelOverride?.routeResolution === "raw"
-          ? resolveStoredModelAlias(
-              { cfg, agentId, defaultProvider, aliasIndex, ...ref },
-              preparedModelCatalog?.entries,
-            )
-          : null;
-      const selection = alias ?? ref;
-      const automatic =
-        storedModelOverride &&
-        (hasSessionActiveAutoModelFallback(snapshot) ||
-          hasLegacyAutoFallbackWithoutOrigin(snapshot));
-      if (automatic && !primaryModel) {
-        return rejectSessionPreparation(new Error("No configured primary for progress refresh."));
-      }
-      const lookup =
-        automatic && primaryModel
-          ? { selectedProvider: primaryProvider, selectedModel: primaryModel }
-          : { selectedProvider: selection.provider, selectedModel: selection.model };
-      const recorded =
-        automatic &&
-        snapshot.modelOverrideFallbackOriginProvider &&
-        snapshot.modelOverrideFallbackOriginModel
-          ? {
-              selectedProvider: snapshot.modelOverrideFallbackOriginProvider,
-              selectedModel: snapshot.modelOverrideFallbackOriginModel,
-            }
-          : lookup;
-      const completed = await readSessionFallbackModelAsync({
-        ...recorded,
-        sessionEntry: snapshot,
-        config: cfg,
-        sessionScope: { agentId, sessionKey, storePath },
-      });
-      const { selected, active: serving } = resolveSelectedAndActiveModel({
-        ...lookup,
-        sessionEntry: completed,
-      });
-      const active = completed ? serving : selection;
-      if (
-        snapshot.liveModelSwitchPending ||
-        snapshot.modelFallback?.source === "agent-patch" ||
-        (!completed &&
-          ((automatic && notice) ||
-            notice === selected.label ||
-            (snapshot.status === undefined &&
-              sessionEntry.activeWriterRunId &&
-              sessionEntry.activeWriterRunId !== opts?.runId) ||
-            isCompetingSessionControllerWorkActive(storePath, [sessionKey, sessionId], agentId)))
-      ) {
-        return rejectSessionPreparation(new Error("No confirmed model for progress refresh."));
-      }
-      if (
-        automatic &&
-        completed &&
-        (selection.provider !== active.provider || selection.model !== active.model)
-      ) {
-        return rejectSessionPreparation(
-          new Error("The automatic route no longer matches the completed chat."),
-        );
-      }
-      if (
-        (completed || automatic) &&
-        (active.provider !== selected.provider || active.model !== selected.model)
-      ) {
-        const availability = resolveSessionModelFallbackAvailability(
-          cfg,
-          agentId,
-          sessionKey,
-          snapshot,
-          selected,
-          completed &&
-            snapshot.lastSubmittedModel?.provider === selected.provider &&
-            snapshot.lastSubmittedModel.model === selected.model
-            ? "chat"
-            : undefined,
-          sessionModelSelectionLocked,
-        );
-        if (
-          availability.kind !== "active" ||
-          hasResolvedTurnModelOverride ||
-          opts?.scheduledAutomation
-        ) {
-          return rejectSessionPreparation(new Error("No eligible fallback for progress refresh."));
-        }
-        const { resolveModelCandidateChain } =
-          await import("../../agents/model-fallback-candidates.js");
-        const candidates = resolveModelCandidateChain({
-          cfg,
-          agentId,
-          provider: selected.provider,
-          model: selected.model,
-          requestedRouteResolution: "resolved",
-          fallbacksOverride: availability.models,
-        }).filter(
-          (candidate) =>
-            candidate.routeOrigin === "configured-fallback" &&
-            candidate.provider === active.provider &&
-            candidate.model === active.model,
-        );
-        if (candidates.length !== 1) {
-          return rejectSessionPreparation(new Error("No unique fallback for progress refresh."));
-        }
-        progressFallback = candidates[0];
-        provider = selected.provider;
-        model = selected.model;
-        hasResolvedTurnModelOverride = true;
-        const profileId = progressFallback?.configuredFallbackProfileId;
-        turnAuthProfile = profileId
-          ? { provider: active.provider, model: active.model, profileId }
-          : undefined;
-      }
     }
 
     const conversation =
@@ -835,7 +680,6 @@ async function resolveReplyFromConfig(
         provider,
         model,
         hasResolvedTurnModelOverride,
-        progressFallback,
         typing,
         opts: withExtractedFileImages(resolvedOpts, extractedFileImages),
         skillFilter: mergedSkillFilter,
@@ -943,7 +787,7 @@ async function resolveReplyFromConfig(
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
-    const runAutoFallbackPrimaryProbe =
+    let runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
@@ -986,7 +830,14 @@ async function resolveReplyFromConfig(
         }
         throw error;
       }
-      if (runModelState.operatorModelOverride && runModelState.model) {
+      const recording = finalized.media?.some((fact) => fact.nativeAudio);
+      if (runModelState.model && (recording || runModelState.operatorModelOverride)) {
+        if (
+          recording &&
+          (runProvider !== runModelState.provider || runModel !== runModelState.model)
+        ) {
+          runAutoFallbackPrimaryProbe = undefined;
+        }
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }

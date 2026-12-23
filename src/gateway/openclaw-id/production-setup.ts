@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { isMemberRole, MAX_MEMBERS } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { discoveryErrorCode, OpenClawIdSetupRefusal } from "./authority-result.js";
 import type { OpenClawIdAccount, UpgradeMember } from "./claw-store.js";
 import { pendingInitialSetup } from "./client-trust.js";
 import type { BindingApproval } from "./joint-binding.js";
@@ -287,11 +288,18 @@ export function createProductionSetup(
             headers: { authorization: `Bearer ${params.idToken}` },
           });
           if (session.status !== 201) {
-            return null;
+            throw new OpenClawIdSetupRefusal("account_session", {
+              status: session.status,
+              code: await discoveryErrorCode(session),
+            });
           }
-          const identity = z
+          const started = z
             .object({ account_id: z.literal(accountId), session: z.string().min(1) })
-            .parse(await session.json());
+            .safeParse(await session.json().catch(() => undefined));
+          if (!started.success) {
+            throw new OpenClawIdSetupRefusal("account_session");
+          }
+          const identity = started.data;
           assertCurrent();
           const response = await fetch(new URL("/v2/claws/confirm", audience), {
             method: "POST",
@@ -304,18 +312,21 @@ export function createProductionSetup(
             body: JSON.stringify({ code, ...approval }),
           });
           if (response.status !== 204) {
-            return null;
+            throw new OpenClawIdSetupRefusal("discovery_confirm", {
+              status: response.status,
+              code: await discoveryErrorCode(response),
+            });
           }
           assertCurrent();
           confirmed = { clawId, code, assertCurrent };
           if (params.action === "setup_commit" && !(await api.commitSetup(connection, params))) {
-            return null;
+            throw new OpenClawIdSetupRefusal("local_commit");
           }
           assertCurrent();
           if (upgrade) {
             const successor = authority.current()?.client_trust;
             if (!successor) {
-              return null;
+              throw new OpenClawIdSetupRefusal("local_commit");
             }
             published = await upgrade.commit(
               successor,
@@ -327,11 +338,17 @@ export function createProductionSetup(
             if (published !== undefined && attempt === candidate) {
               setAttempt(undefined);
             }
+            if (published === false) {
+              throw new OpenClawIdSetupRefusal("switch");
+            }
             return published ? { published: true, clawId } : null;
           }
           setAttempt(undefined);
           const publication = await authority.clientRecovery.publish(signal);
-          return publication?.state === "published" ? { published: true, clawId } : null;
+          if (publication?.state !== "published") {
+            throw new OpenClawIdSetupRefusal("publish");
+          }
+          return { published: true, clawId };
         } finally {
           confirmed = undefined;
           confirming = undefined;

@@ -8,10 +8,6 @@ import {
   MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
   oversizedTranscriptStandIn,
 } from "../../sessions/transcript-display-row.js";
-import {
-  projectSessionTranscriptTerminalEvidence,
-  type SessionTranscriptTerminalEvidence,
-} from "../../sessions/transcript-terminal-model.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
@@ -54,9 +50,8 @@ export function memoryHistoryDisplayEvent(row: SessionActorMemoryHistoryRow, thr
 
 export function createSessionActorMemoryHistoryNavigation(
   window: SessionActorMemoryWindow,
-  includeTerminalModel = false,
+  tree = scanSessionTranscriptTree(window.events.map((row) => row.event)),
 ) {
-  const tree = scanSessionTranscriptTree(window.events.map((row) => row.event));
   const nodes = new Map(tree.nodes.map((node) => [window.events[node.index], node]));
   let messagePosition = 0;
   const active = selectSessionTranscriptActiveEntries({
@@ -103,16 +98,10 @@ export function createSessionActorMemoryHistoryNavigation(
     retained.has(event) && row.messagePosition !== null ? [row] : [],
   );
   const afterReset = reset ? active.slice(reset.activePosition + 1) : active;
-  const visibleMessages = [...keptMessages];
-  let evidence: SessionTranscriptTerminalEvidence | undefined;
-  for (const row of afterReset) {
-    if (row.messagePosition !== null) {
-      visibleMessages.push(row);
-      if (includeTerminalModel) {
-        evidence = projectSessionTranscriptTerminalEvidence(row.event, evidence);
-      }
-    }
-  }
+  const visibleMessages = [
+    ...keptMessages,
+    ...afterReset.filter((row) => row.messagePosition !== null),
+  ];
   const visibleHistory = [
     ...keptMessages,
     ...(reset ? [reset] : []),
@@ -126,7 +115,6 @@ export function createSessionActorMemoryHistoryNavigation(
     tree,
     active,
     visibleMessages,
-    terminalModel: evidence?.terminalModel ?? null,
     visibleHistory,
     latestResetRawSeq: reset?.rawSeq ?? null,
     latestResetId:

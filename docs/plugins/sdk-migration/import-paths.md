@@ -7,13 +7,13 @@ title: "Import path reference"
 sidebarTitle: "Import paths"
 ---
 
-How to pick the narrowest documented subpath, and the per-export mappings for the removed channel facades. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
+Use the narrowest public subpath for each import. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
 
 ## Import path reference
 
-Use the narrowest documented typed-public subpath from the [SDK overview](/plugins/sdk-overview). Typed-public subpaths have both `types` and `default` export targets in `package.json`. JavaScript-only private exports and source files are not typed third-party SDK contracts.
+Pick a typed-public subpath from the [SDK overview](/plugins/sdk-overview). These have both `types` and `default` export targets in `package.json`. JavaScript-only private exports and source files are not third-party SDK contracts.
 
-This page is a migration subset, not the full SDK surface. Check both the subpath and its named exports before you replace an import. Owner-specific helpers live in the owning plugin package; shared host behavior uses generic contracts such as `plugin-sdk/gateway-runtime`, `plugin-sdk/security-runtime`, and the injected plugin API. If you cannot find an export, ask maintainers which generic contract should own it.
+Check both the subpath and its named exports before you replace an import. This page lists only migration mappings. If you cannot find an export, ask maintainers which contract should own it.
 
 ### Removed command and channel facades
 
@@ -31,7 +31,7 @@ The `command-auth`, `discord`, and `telegram-account` subpaths were removed on O
 | `discord` channel-owned helpers and types                                               | Repository consumers use the Discord plugin's `api.ts` / `runtime-api.ts`; external plugins use generic channel contracts and the injected runtime.     |
 | `telegram-account` account resolution and types                                         | Repository consumers use the Telegram plugin's `api.ts`; external plugins use generic channel contracts and injected runtime helpers.                   |
 
-The legacy sender-authorization types and the Discord facade's component/thread-binding types are removed. Some exports have no typed-public replacement and need caller changes; do not substitute private host exports or another plugin's `src/*` files. Upgrade published packages that import these facades before upgrading the host.
+Some exports have no typed-public replacement and need caller changes. Do not substitute private host exports or another plugin's `src/*` files. Upgrade published packages that import these facades before you upgrade the host.
 
 <a id="retained-channel-facade-mappings" />
 

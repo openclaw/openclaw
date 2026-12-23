@@ -9,14 +9,11 @@ title: "Plugin SDK subpaths"
 
 Catalog of the subpaths under `openclaw/plugin-sdk/`. For the authoring guide, see [Plugin SDK overview](/plugins/sdk-overview).
 
-Subpaths listed under **Private-local** are excluded from the typed public SDK.
-They serve bundled and separately published official plugins, some as
-JavaScript-only exports. Third-party plugins must not import them.
+Subpaths listed under **Private-local** serve bundled and official plugins only.
+Third-party plugins must not import them.
 
 Maintainers: after changing the entrypoint inventories in `scripts/lib/`, run
-`pnpm plugin-sdk:sync-exports`, then `pnpm plugin-sdk:check-exports`. Audit the
-public export count with `pnpm plugin-sdk:surface` and the compatibility queue with
-`pnpm plugins:boundary-report:summary`.
+`pnpm plugin-sdk:sync-exports`, then `pnpm plugin-sdk:check-exports`.
 
 ## Plugin entry
 
@@ -57,17 +54,15 @@ dock?: {
 - Check `host.dock` before presenting a dock action. `label` is the dock tab title.
 - `openSession` replaces Home, Ask OpenClaw, or a previously docked conversation. `close()` does not restore it.
 - Navigation keeps the dock open, but it hides while the same session and agent are open as the Chat or Dashboard page.
-- `openSessionKey` is the visible plugin-opened session key, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
-- Disposing a view keeps the dock open. Disposing the plugin activation closes it only if that activation still owns it.
+- `openSessionKey` is the session key your plugin opened, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
 - Docking grants no additional session access. Read-only viewers get the read-only composer, and a session the viewer cannot open shows an error.
 
 `context` adds an untrusted reference that the composer shows as a removable chip
-labeled with `title` or the dock `label`. It accompanies only the next accepted
-send, as quoted reference data. `detail` keeps at most four nonempty fields in
-sorted key order, with escaped keys up to 32 characters and JSON-encoded values up
-to 128 characters, including quotes; `page` is limited to 64 characters. When
-`context` is omitted, the host attaches the current page's reference to every send
-until the operator removes it.
+labeled with `title` or the dock `label`. It goes with the next accepted send only,
+as quoted reference data. `detail` keeps at most four nonempty fields, with keys up
+to 32 characters and JSON-encoded values up to 128; `page` is limited to 64 characters. When
+`context` is omitted, the current page's reference goes with every send until the
+operator removes it.
 
 ### Capability catalog entry
 
@@ -90,36 +85,28 @@ The export may instead be a synchronous factory receiving
 `PluginCapabilityCatalogHostContext`, typed as `PluginCapabilityCatalogHostEntry`.
 The context supplies host operations for readiness, auth resolution, provider
 headers, bounded HTTP responses, WebSocket transcription, and capture/logging
-(including `captureWsEventAsync`). Keep constructors synchronous and invoke these
-operations only when needed. Construction must not query auth stores, start
-sessions, or import broad host or plugin runtime modules.
+(including `captureWsEventAsync`). Call these operations only when needed. The
+factory must not query auth stores, start sessions, or import broad host or plugin
+runtime modules.
 
 The older `PluginCapabilityCatalogContext` and `PluginCapabilityCatalogEntry` types
 remain available, including the deprecated synchronous `captureWsEvent` member. See
-[manifest capability catalogs](/plugins/manifest#capability-catalogs) for family
-coverage, artifact selection, and failure behavior.
+[manifest capability catalogs](/plugins/manifest#capability-catalogs).
 
 ### Compatibility and private-local helpers
 
-Deprecated compatibility subpaths stay exported until their recorded blockers are
-resolved; see the [removal timeline](/plugins/sdk-migration#removal-timeline). CI
-rejects bundled imports of them. The broad barrels `plugin-sdk/agent-runtime`,
-`plugin-sdk/conversation-runtime`, `plugin-sdk/hook-runtime`,
-`plugin-sdk/media-runtime`, `plugin-sdk/plugin-runtime`, and
-`plugin-sdk/security-runtime` are deprecated in favor of focused subpaths.
+For when deprecated subpaths are removed, see the
+[removal timeline](/plugins/sdk-migration#removal-timeline). The broad barrels
+`plugin-sdk/agent-runtime`, `plugin-sdk/conversation-runtime`,
+`plugin-sdk/hook-runtime`, `plugin-sdk/media-runtime`, `plugin-sdk/plugin-runtime`,
+and `plugin-sdk/security-runtime` are deprecated in favor of focused subpaths.
 
 The `channel-lifecycle`, `channel-message`, `channel-reply-pipeline`,
 `config-runtime`, and `infra-runtime` subpaths were removed on September 30, 2026.
 See the [migration guide](/plugins/sdk-migration) for replacements.
 
-These test-helper subpaths are repo-local and not package exports:
-`agent-runtime-test-contracts`, `channel-contract-testing`, `channel-test-helpers`,
-`compiled-subprocess-testing`, `plugin-state-test-runtime`, `plugin-test-api`,
-`plugin-test-contracts`, `plugin-test-runtime`, `provider-http-test-mocks`,
-`provider-test-contracts`, `reply-payload-testing`, `sqlite-runtime-testing`,
-`test-env`, `test-fixtures`, `test-live`, `test-live-auth`,
-`test-media-generation`, `test-media-understanding`, `test-node-mocks`,
-`test-state`, and `testing`.
+Test-helper subpaths are repo-local, not package exports. See
+[Plugin testing](/plugins/sdk-testing#available-exports).
 
 Two more private-local runtimes: `session-key-runtime` (session-key
 classification and transcript filename parsing) and `node-crypto-runtime`
@@ -164,7 +151,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/interactive-runtime` | Semantic message presentation, delivery, and legacy interactive reply helpers. See [Message Presentation](/plugins/message-presentation) |
     | `plugin-sdk/question-gateway-runtime` | Resolve runtime-authored `ask_user` choices through the Gateway from channel interaction handlers |
     | `plugin-sdk/channel-inbound` | Event classification, context building, formatting, roots, debounce, mention matching and policy, and inbound logging |
-    | `plugin-sdk/channel-inbound-debounce` | Keyed inbound batching with `resolveDebounceMs`, optional `canAppend` batch boundaries, and `maxWaitMs` (default five initial quiet windows, never shorter than the first). `shouldBuffer(item)` checks admission before `enqueue(item)`. Cancellation covers sealed waiting batches, not active work |
+    | `plugin-sdk/channel-inbound-debounce` | Keyed inbound batching with `resolveDebounceMs`, optional `canAppend` batch boundaries, and `maxWaitMs` (default five initial quiet windows). `shouldBuffer(item)` checks before `enqueue(item)`. Cancellation covers waiting batches, not active work |
     | `plugin-sdk/channel-streaming-config` | Light config readers (`getChannelStreamingConfigObject`, `resolveChannelStreamingNativeTransport`) that do not load the reply pipeline |
     | `plugin-sdk/channel-send-result` | Reply result types |
     | `plugin-sdk/channel-actions` | Channel message-action helpers, plus deprecated native schema helpers |
@@ -180,7 +167,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/access-groups` | Access-group allowlist parsing and redacted group diagnostics helpers |
     | `plugin-sdk/bundled-channel-config-schema` | Bundled OpenClaw channel config schemas for maintained bundled plugins only |
     | `plugin-sdk/chat-channel-ids` | `BUNDLED_CHAT_CHANNEL_IDS`, `BUNDLED_CHAT_CHANNEL_ENVELOPE_PREFIXES`, `ChatChannelId` |
-    | `plugin-sdk/outbound-media` | Shared outbound media loading and hosted-media state helpers |
+    | `plugin-sdk/outbound-media` | Shared outbound media loading, hosted-media state helpers, and `readMediaDurationMs` for audio/video playback length |
     | `plugin-sdk/poll-runtime` | Narrow poll normalization helpers |
     | `plugin-sdk/thread-bindings-runtime` | Thread-binding lifecycle and adapter helpers |
     | `plugin-sdk/channel-config-writes` | Channel config-write authorization helpers |
@@ -283,7 +270,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/runtime` | Runtime/logging/backup helpers, plugin install-path warnings, and process helpers |
     | `plugin-sdk/runtime-env` | Narrow runtime env, logger, timeout, retry, and backoff helpers |
     | `plugin-sdk/runtime-profile` | `getRuntimeExecutionProfile`, `RuntimeExecutionProfile` |
-    | `plugin-sdk/agent-harness-runtime` | Agent-harness helpers, including `agentHarnessStructuredInput`. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated: the lock provides no mutual exclusion, and its `assertOwned()` and `release()` do nothing |
+    | `plugin-sdk/agent-harness-runtime` | Agent-harness helpers, including `agentHarnessStructuredInput`. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated and provide no locking |
     | `plugin-sdk/channel-runtime-context` | Generic channel runtime-context registration and lookup helpers |
     | `plugin-sdk/runtime-store` | `createPluginRuntimeStore` |
     | `plugin-sdk/plugin-command-runtime` | Native plugin command candidates, catalog decisions, and selected dispatch execution |
@@ -309,8 +296,8 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/session-catalog` | External session catalog contracts, paging, local-plus-node families, node-host bindings, adoption helpers, and history import |
     | `plugin-sdk/session-discussion` | External session discussion provider contracts, registration, and Control UI session paths |
     | `plugin-sdk/context-engine-transcript-runtime` | `readSessionTranscriptVisibleMessageDelta`, `readSessionTranscriptReplayGroups`, `SessionTranscriptMessageEntry`, `SessionTranscriptReadFenceError`; see [transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor) and [replay groups](/plugins/sdk-runtime/agent#canonical-replay-groups) |
-    | `plugin-sdk/cron-tool-defaults` | `resolveCronToolDefaults({ toolsAllow, defaultTools, mode })` unions nonempty selections with configured defaults; `mode: "exact"`, empty, omitted, and null selections are unchanged. Call it before approval, never on an approved shape. It grants no authority |
-    | `plugin-sdk/state-paths` | Config/state/OAuth paths, `resolveUserPath`, `resolveStateDir()` (session data), `resolveManagedResourceStateDir()` (shared model caches and managed binaries), and `resolveConfigPath(env?, stateDir?, homedir?)`, which honors `OPENCLAW_CONFIG_PATH` without loading config |
+    | `plugin-sdk/cron-tool-defaults` | `resolveCronToolDefaults({ toolsAllow, defaultTools, mode })` adds configured defaults to a nonempty selection; `mode: "exact"`, empty, omitted, and null selections are unchanged. Call it before approval, never on an approved shape |
+    | `plugin-sdk/state-paths` | Config/state/OAuth paths, `resolveStateDir()` (session data), `resolveManagedResourceStateDir()` (shared model caches and managed binaries), and `resolveConfigPath(env?, stateDir?, homedir?)`, which honors `OPENCLAW_CONFIG_PATH` without loading config |
     | `plugin-sdk/routing` | `resolveAgentRoute`, `buildAgentSessionKey`, `resolveDefaultAgentBoundAccountId`. `normalizeAgentId` resolves omitted input to `main`; `normalizeAgentIdStrict` returns a Result and never falls back |
     | `plugin-sdk/status-helpers` | Shared channel/account status summary helpers, runtime-state defaults, and issue metadata helpers |
     | `plugin-sdk/run-command` | Timed command runner with normalized stdout/stderr results |
@@ -338,7 +325,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/diagnostic-runtime` | Diagnostic flag, event, trace-context, and low-cardinality dimension normalization helpers |
     | `plugin-sdk/error-runtime` | Error graph, formatting, unknown-value coercion, shared error classification helpers, `PlatformMessageNotDispatchedError`, `isApprovalNotFoundError` |
     | `plugin-sdk/proxy-capture` | Debug proxy configuration, [async capture](/plugins/sdk-subpaths#asynchronous-proxy-capture), lifecycle helpers, and deprecated synchronous APIs |
-    | `plugin-sdk/string-coerce-runtime` | Browser-safe coercion, normalization, timestamps, UTF-16 slicing/truncation, and `safeParseJsonRecord` |
+    | `plugin-sdk/string-coerce-runtime` | Browser-safe coercion, normalization, timestamps, and UTF-16 truncation |
     | `plugin-sdk/widget-html` | Widget CDN origins, complete-document detection, size validation, and tool input errors |
     | `plugin-sdk/agent-runtime` | Deprecated broad barrel, including `resolveAgentDir`, `resolveDefaultAgentDir`, and the deprecated `resolveOpenClawAgentDir`; prefer focused subpaths |
     | `plugin-sdk/directory-runtime` | Config-backed directory query/dedup |
@@ -369,7 +356,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/cron-store-runtime` | Cron store path/load/save helpers |
     | `plugin-sdk/plugin-state-runtime` | Keyed-state and BLOB contracts, connection pragma, WAL maintenance, and STRICT-schema migration helpers. Plugin-state leases were removed; use SQLite transactions and keyed stores |
     | `plugin-sdk/target-resolver-runtime` | Shared target resolver helpers |
-    | `plugin-sdk/string-normalization-runtime` | Slug/string normalization, ASCII control-character detection, chat-display sanitization, and POSIX shell quoting |
+    | `plugin-sdk/string-normalization-runtime` | Slug/string normalization, UTF-16 slicing, `safeParseJsonRecord`, ASCII control-character detection, chat-display sanitization, and POSIX shell quoting |
     | `plugin-sdk/request-url` | Extract string URLs from fetch/request-like inputs |
     | `plugin-sdk/tool-payload` | Extract normalized payloads from tool result objects |
     | `plugin-sdk/sandbox` | Sandbox backend types, SSH/OpenShell command helpers, exec command preflight, and `resolveReadOnlyWorkspaceSkillMounts` |
@@ -389,7 +376,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/concurrency-runtime` | `runTasksWithConcurrency`, `createPermitPool`, and `AsyncWorkScope`. Owners await `drain()` before releasing resources |
     | `plugin-sdk/delivery-queue-runtime` | Outbound pending-delivery drain helper |
     | `plugin-sdk/file-access-runtime` | Local-file, containment, temp-root, and media-source paths; `readFileHandleBounded`, `readFileWindowFully`, `writeFileWindowFully`, `sha256File`, `tempFile`, `resolvePathPrefixSync`. Borrowed handles stay open |
-    | `plugin-sdk/path-existence-runtime` | Filesystem discovery, executable checks, directory entries, and Node filesystem error predicates |
+    | `plugin-sdk/path-existence-runtime` | User-path expansion (`resolveUserPath`), filesystem discovery, executable checks, directory entries, and Node filesystem error predicates |
     | `plugin-sdk/expect-runtime` | Required-value assertion helper for provable runtime invariants |
     | `plugin-sdk/number-runtime` | Numeric coercion and `clamp` |
     | `plugin-sdk/secure-random-runtime` | Secure token/UUID helpers |
@@ -447,7 +434,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/realtime-voice-playback` | Audio audibility and output activity tracking |
     | `plugin-sdk/realtime-voice-provider` | Provider types, audio formats/codecs, audio energy, response outcomes, and connection lifecycle without host registries |
     | `plugin-sdk/realtime-voice-activation` | Activation-name validation and prefix normalization |
-    | `plugin-sdk/realtime-voice` | Provider types, registry, speech-onset gates, the session harness, `registerRealtimeVoiceSelection`, and `resolveSandboxedSessionCreation(client, config)`. Bind each agent run to the exact call and speaker authority, release it after the turn, and unregister when the call closes. Sender-auth contract revision 1 forwards authenticated `senderId` and `senderIsOwner`; consumers must reject other revisions |
+    | `plugin-sdk/realtime-voice` | Provider types, registry, speech-onset gates, the session harness, `registerRealtimeVoiceSelection`, and `resolveSandboxedSessionCreation(client, config)`. Bind each agent run to the exact call and speaker, release it after the turn, and unregister when the call closes. Sender-auth contract revision 1 forwards authenticated `senderId` and `senderIsOwner`; consumers must reject other revisions |
     | `plugin-sdk/meeting-page-script-runtime` | Audio capture, transcript, and leave page-script builders; see [Meeting audio capture](#meeting-audio-capture) |
     | `plugin-sdk/meeting-plugin-entry` | Registers a lazy meeting runtime and its live-caption source, and dispatches tool actions through the selected Gateway |
     | `plugin-sdk/image-generation` | Image provider types, asset/data URL helpers, the OpenAI-compatible provider builder, and `resolveImageSourceUrl` |
@@ -505,27 +492,23 @@ classification and transcript filename parsing) and `node-crypto-runtime`
 
 ### Provider streams and OAuth helpers
 
-Official plugins using the JavaScript-only provider helpers should import
-`generateOAuthState` from `openclaw/plugin-sdk/provider-oauth-runtime`, not
-`openclaw/plugin-sdk/provider-auth-runtime`. Replace `parseOAuthCallbackInput` with
+Official plugins import `generateOAuthState` from `openclaw/plugin-sdk/provider-oauth-runtime`.
+Replace `parseOAuthCallbackInput` with
 `parseOAuthAuthorizationInput(input, { state })` from the same module. It also
 accepts a bare code, and throws where the old helper returned `{ error }`. If your
 flow requires the full redirect URL and a returned state, keep both checks. The
 deprecated one-argument parser does not validate the expected state.
 
-`createBoundedProviderBinaryStream` requires a request `cleanup` callback. Stream
-cancellation and `release()` cancel the source, unlock the reader, and run cleanup
-once. Cancellation propagates source failures; `release()` ignores them. Cleanup
-failures take precedence. Overflow keeps its fitting prefix and error. After EOF or
-a read error, still await `release()`.
+`createBoundedProviderBinaryStream` requires a request `cleanup` callback, which
+runs once on stream cancellation or `release()`. After EOF or a read error, still
+await `release()`.
 
 ### Provider usage snapshots
 
-Snapshots normally report quota `windows`, each with a label, percent used, and
-optional reset time. Providers that expose balance or account-state text should
-return `summary` with an empty `windows` array rather than fabricating
-percentages. Use `error` only when the usage endpoint failed or returned no usable
-data.
+Providers normally report quota `windows`, each with a label, percent used, and
+optional reset time. If yours exposes only balance or account text, return
+`summary` with an empty `windows` array; do not invent percentages. Use `error`
+only when the usage endpoint failed or returned no usable data.
 
 ### Sensitive text redaction
 
@@ -578,16 +561,15 @@ Pass `env`, `networkInterfaces`, optional `publicUrl`, and an optional
 
 ### Secret input descriptors
 
-Private process callers declare `using prepared = prepareSecretInputStdio(stdio, secretInput)`
-before spawning, then call `await prepared?.deliverTo(child)` once. Delivery closes the writer
-and zeroes the credential buffer; disposal closes untransferred descriptors, including when
-spawning throws. Callers own child cleanup when delivery fails.
+Declare `using prepared = prepareSecretInputStdio(stdio, secretInput)` before
+spawning, then call `await prepared?.deliverTo(child)` once. Clean up the child
+yourself when delivery fails.
 
 ### Meeting audio capture
 
 `createMeetingBrowserAudioCaptureSource` accepts an optional `webAudioPlaybackGlobal`
-naming a page-global playback registry installed before page audio initialization. It
-exposes `early: boolean`, `sources(): { node: AudioNode; output: number }[]`, and
+naming a page-global playback registry installed before page audio starts. It exposes `early: boolean`,
+`sources(): { node: AudioNode; output: number }[]`, and
 `has(node: AudioNode, output: number): boolean`. Omitting it keeps DOM media capture.
 
 ### Markdown table source
@@ -603,19 +585,15 @@ Use `initializeDebugProxyCaptureAsync`, `captureHttpExchangeAsync`,
 `captureWsEventAsync`, and `finalizeDebugProxyCaptureAsync` from
 `openclaw/plugin-sdk/proxy-capture` for runtime capture.
 
-- Await initialization, store operations, and capture calls where the flow permits. HTTP capture reads a cloned response body; do not delay handing the original response to its caller.
-- The 2026.9.6 host does not expose these operations. Plugins supporting it must check availability on the module namespace before calling them, and must not fall back to synchronous writes. Features that need capture storage or readback must report it as unavailable.
-- An ignored callback call must still observe the returned Promise, for example `void captureWsEventAsync(event, settings).catch(() => {});`. Failures are rethrown by `finalizeDebugProxyCaptureAsync(settings)`, which you must still await at shutdown.
-- Use the capture signal when the owning request must end its read before EOF.
-- Acquire a store with `await acquireDebugProxyCaptureStoreAsync({ env })` and always `await lease.release()` in `finally`. Finalize capture and release owned leases before closing the database.
-- For inspection, use `createDebugProxyCaptureReaderAsync({ env })`. Its async `getSessionEvents` and `readBlob` return `[]` or `null` when no database exists and never create one.
+- Await initialization, store operations, and capture calls where you can. Do not delay handing the original response to its caller.
+- The 2026.9.6 host does not expose these operations. Plugins supporting it must check for them on the module namespace, and must not fall back to synchronous writes.
+- If you do not await a capture call, still handle its rejection, for example `void captureWsEventAsync(event, settings).catch(() => {});`. `finalizeDebugProxyCaptureAsync(settings)` rethrows failures; always await it at shutdown.
+- Acquire a store with `await acquireDebugProxyCaptureStoreAsync({ env })` and always `await lease.release()` in `finally`. Finalize capture and release leases before closing the database.
+- For inspection, use `createDebugProxyCaptureReaderAsync({ env })`. Its async `getSessionEvents` and `readBlob` return `[]` or `null` when no database exists.
 
-Synchronous capture writers, initialization/finalization, and store
-constructors/accessors are deprecated; removal requires a breaking Plugin SDK
-release. Migrate callers and lifecycle cleanup together: synchronous writes may
-interleave with async commands. `finalizeDebugProxyCapture` settles only legacy
-capture. Use `await finalizeDebugProxyCaptureAsync(settings)` when you own shutdown
-of a mixed session.
+The synchronous capture APIs are deprecated; removal requires a breaking Plugin SDK
+release. Migrate callers and shutdown together: `finalizeDebugProxyCapture` settles
+only synchronous capture.
 
 ## Related
 

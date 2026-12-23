@@ -298,7 +298,6 @@ type EnglishCatalog = TranslationMap & {
       | "showChildSessions"
       | "hideChildSessions"
       | "childSessions"
-      | "showMoreChildren"
       | "archived"
       | "unread"
       | "incognito"
@@ -683,7 +682,6 @@ const startupEnglish = {
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
     childSessions: "Child sessions",
-    showMoreChildren: "Show {count} more",
     archived: "Archived",
     unread: "Unread",
     incognito: "Incognito session",
@@ -1230,7 +1228,7 @@ const startupEnglish = {
       stillRequired: {},
       unavailable: {},
     },
-    connecting: "Connecting…",
+    connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",
     "reload-required": "Refresh required",

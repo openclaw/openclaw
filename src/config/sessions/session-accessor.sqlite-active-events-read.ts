@@ -24,6 +24,7 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import {
   hasOversizedVisibleMessages,
+  iterateBoundedVisibleMessageMetadata,
   iterateVisibleMessageMetadata,
   readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
@@ -208,7 +209,7 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0
-      ? Array.from(iterateVisibleMessageMetadata(projection, start, endExclusive))
+      ? Array.from(iterateBoundedVisibleMessageMetadata(projection, start, endExclusive, maxBytes))
       : [];
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
@@ -242,6 +243,7 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
     throw new Error("Active transcript bounded message page is incomplete");
   }
   const selected: typeof metadata = [];
+  const missing: number[] = [];
   let newestContiguousEventCount: number | undefined;
   let serializedBytes = 0;
   for (let index = metadata.length - 1; index >= 0; index -= 1) {
@@ -251,21 +253,21 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
       continue;
     }
     selected.push(row);
+    if (row.needsPayload) {
+      missing.push(row.event_seq);
+    }
     serializedBytes += row.serialized_bytes;
   }
   const payloads = new Map(
-    selected.length === 0
+    missing.length === 0
       ? []
-      : readSnapshotEventRows(
-          projection,
-          selected.map((row) => row.event_seq),
-        ).map((row) => [row.seq, row]),
+      : readSnapshotEventRows(projection, missing).map((row) => [row.seq, row]),
   );
   const events = selected
     // oxlint-disable-next-line unicorn/no-array-sort -- This selection is private to the page read.
     .sort((left, right) => left.message_position - right.message_position)
     .flatMap((row) => {
-      const payload = payloads.get(row.event_seq);
+      const payload = row.needsPayload ? payloads.get(row.event_seq) : row;
       return payload === undefined
         ? []
         : [parseActiveTranscriptMessageRow({ ...row, ...payload }, projection)];

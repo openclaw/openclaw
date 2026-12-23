@@ -270,7 +270,7 @@ afterEach(async () => {
   await disposeSessionReadContexts();
 });
 
-test("archiving one session archives only subagent descendants", async () => {
+test("archiving one session archives hidden workers but keeps visible chats active", async () => {
   const stores = await createConfiguredGlobalAgentSessionStore();
   const { mainStorePath: storePath, workStorePath } = stores;
   try {
@@ -326,7 +326,7 @@ test("archiving one session archives only subagent descendants", async () => {
       )?.archivedAt;
     await expect.poll(() => archivedAt(grandchild)).toEqual(expect.any(Number));
     expect(archivedAt(child)).toEqual(expect.any(Number));
-    expect(archivedAt(visible)).toEqual(expect.any(Number));
+    expect(archivedAt(visible)).toBeUndefined();
     expect(archivedAt(independent)).toBeUndefined();
     expect(archivedAt(independentChild)).toBeUndefined();
     const restored = await directSessionReq(
@@ -347,16 +347,27 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
 }) => {
   const { storePath } = await createSessionStoreDir();
   const parent = "agent:main:old-archive";
+  const visible = "agent:main:dashboard:grouped";
   const running = "agent:main:subagent:running";
-  const settled = "agent:main:subagent:settled";
+  const settled = "agent:main:acp:settled";
   const pinned = "agent:main:subagent:pinned";
   const missing = "agent:main:subagent:missing";
   const unlinked = "agent:main:subagent:unlinked";
   await writeSessionStore({
     entries: {
       [parent]: sessionStoreEntry("old-archive", { archivedAt: 1 }),
+      [visible]: sessionStoreEntry("grouped", {
+        createdVia: "spawn",
+        parentSessionKey: parent,
+        completionOwnerSessionKey: parent,
+        category: "Editorial",
+      }),
       [running]: sessionStoreEntry("running", { spawnedBy: parent }),
-      [settled]: sessionStoreEntry("settled", { spawnedBy: running }),
+      [settled]: sessionStoreEntry("settled", {
+        createdVia: "spawn",
+        spawnedBy: running,
+        completionOwnerSessionKey: running,
+      }),
       [pinned]: sessionStoreEntry("pinned", { spawnedBy: parent, pinnedAt: 1 }),
       [missing]: sessionStoreEntry("missing", { spawnedBy: "agent:main:missing-parent" }),
       [unlinked]: sessionStoreEntry("unlinked"),
@@ -394,6 +405,7 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   }
   expect(await sweep()).toMatchObject({ archived: 1, unresolved: 2 });
   expect(archivedAt(running)).toEqual(expect.any(Number));
+  expect(archivedAt(visible)).toBeUndefined();
   expect(archivedAt(pinned)).toBeUndefined();
   expect(archivedAt(missing)).toBeUndefined();
   expect(archivedAt(unlinked)).toBeUndefined();

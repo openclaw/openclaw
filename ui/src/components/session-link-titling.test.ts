@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,6 +14,7 @@ import {
   type ChatMessageCache,
 } from "../pages/chat/session-message-cache.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -150,11 +151,7 @@ describe("SessionLinkTitler", () => {
     vi.setSystemTime(new Date("2026-08-16T12:00:00Z"));
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true });
 
   it("bounds preview requests across roster refreshes and skips retired or locally resolved links", async () => {
     const gate = Promise.withResolvers<void>();

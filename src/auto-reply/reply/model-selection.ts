@@ -5,31 +5,18 @@ import {
   assertOperatorModelAllowed,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  resolveAgentConfig,
-  resolveAgentDir,
-} from "../../agents/agent-scope.js";
+import { resolveAgentConfig, resolveAgentDir } from "../../agents/agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
-import {
-  clearSessionAuthProfileOverride,
-  resolveSessionAuthSelection,
-} from "../../agents/auth-profiles/session-override.js";
-import { hasExactConfiguredProviderModel } from "../../agents/configured-provider-model.js";
+import { clearSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
 import { assertModelSupportsChat } from "../../agents/failover/error.js";
-import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import type {
-  ModelFallbackCandidate,
-  ModelFallbackRouteResolution,
-} from "../../agents/model-fallback.types.js";
+import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   normalizeProviderId,
-  normalizeModelRef,
   resolveModelRefFromString,
   type ModelAliasIndex,
   resolveModelAliasFromPair,
@@ -39,10 +26,14 @@ import {
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
   createModelVisibilityPolicy,
+  needsSelectionCatalog,
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
-import { OPENAI_PROVIDER_ID } from "../../agents/openai-routing.js";
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
+import {
+  isStaleStoredSelection,
+  resolveStoredSelection,
+} from "../../agents/stored-model-decision.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
@@ -122,16 +113,6 @@ const sessionPersistenceRuntimeLoader = createLazyImportLoader(
   () => import("./session-entry-persistence.js"),
 );
 
-export function resolveStoredModelAlias(
-  params: Parameters<typeof resolveModelAliasFromPair>[0],
-  catalog: ModelCatalogSnapshot["entries"] | undefined,
-) {
-  return hasExactConfiguredProviderModel(params) ||
-    findSelectedCatalogEntry({ catalog, provider: params.provider, model: params.model })
-    ? null
-    : resolveModelAliasFromPair(params);
-}
-
 export function resolveTurnModelSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -185,8 +166,6 @@ export async function createModelSelectionState(params: {
   hasModelDirective: boolean;
   skipStoredModelOverride?: boolean;
   hasResolvedTurnModelOverride?: boolean;
-  progressRefresh?: boolean;
-  progressFallback?: ModelFallbackCandidate;
   preparedModelCatalog?: ModelCatalogSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ModelSelectionState> {
@@ -230,6 +209,7 @@ export async function createModelSelectionState(params: {
   let { provider, model } = params;
   const primaryProvider = params.primaryProvider ?? defaultProvider;
   const primaryModel = params.primaryModel ?? defaultModel;
+  const modelSelectionLocked = sessionEntry?.modelSelectionLocked === true;
   const agentEntry = params.agentId ? resolveAgentConfig(cfg, params.agentId) : undefined;
 
   const createVisibilityPolicy = (catalog: ModelCatalog) =>
@@ -246,16 +226,16 @@ export async function createModelSelectionState(params: {
   const hasConfiguredModels =
     Object.keys(agentCfg?.models ?? {}).length > 0 ||
     Object.keys(agentEntry?.models ?? {}).length > 0;
-  const defaultModelVisibleByWildcard =
-    defaultModel !== undefined &&
-    visibilityPolicy.allowsByWildcard({ provider: defaultProvider, model: defaultModel });
   const configuredModelCatalog = mergePreparedConfiguredCatalog({
     configured: [...visibilityPolicy.configuredCatalog],
     prepared: params.preparedModelCatalog?.entries,
   });
   const needsModelCatalog =
     params.hasModelDirective ||
-    (hasAllowlist && visibilityPolicy.hasProviderWildcards && !defaultModelVisibleByWildcard);
+    needsSelectionCatalog(
+      visibilityPolicy,
+      defaultModel === undefined ? undefined : { provider: defaultProvider, model: defaultModel },
+    );
 
   let allowedModelKeys = new Set<string>();
   let allowedModelCatalog: ModelCatalog = configuredModelCatalog;
@@ -276,54 +256,20 @@ export async function createModelSelectionState(params: {
       manifestPlugins: runtimeModelNormalization.manifestPlugins,
     });
   const effectiveStoredModelOverride = resolveStoredOverride();
-  const modelSelectionLocked =
-    sessionEntry?.modelSelectionLocked === true ||
-    (params.progressRefresh &&
-      (params.hasResolvedTurnModelOverride || effectiveStoredModelOverride != null));
-  const directStoredModelOverride =
-    effectiveStoredModelOverride?.source === "session" ? effectiveStoredModelOverride : null;
-  const primaryHarnessPolicy = resolveAgentHarnessPolicy({
-    provider: primaryProvider,
-    modelId: primaryModel,
-    config: cfg,
+  const selectionContext = {
+    cfg,
     agentId: params.agentId,
     sessionKey,
-  });
+    primary: { provider: primaryProvider, model: primaryModel },
+    incoming: { provider: params.provider, model: params.model },
+    normalization: runtimeModelNormalization,
+  };
   const storedOverrideRef = effectiveStoredModelOverride
     ? {
         provider: effectiveStoredModelOverride.provider ?? defaultProvider,
         model: effectiveStoredModelOverride.model,
       }
     : undefined;
-  const isStaleStoredOverride = (
-    entry: SessionEntry | undefined,
-    override: storedModelOverrides.StoredModelOverride | null,
-  ) => {
-    const overrideProvider = normalizeOptionalString(entry?.providerOverride);
-    const overrideModel = normalizeOptionalString(entry?.modelOverride);
-    const selfOriginSelection =
-      Boolean(overrideProvider && overrideModel) &&
-      overrideProvider === normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider) &&
-      overrideModel === normalizeOptionalString(entry?.modelOverrideFallbackOriginModel);
-    const staleLegacyOpenAICodexAutoOverride =
-      override?.source === "session" &&
-      entry?.modelOverrideSource === "auto" &&
-      !selfOriginSelection &&
-      normalizeProviderId(override.provider ?? "") === OPENAI_PROVIDER_ID &&
-      normalizeProviderId(primaryProvider) === OPENAI_PROVIDER_ID &&
-      primaryHarnessPolicy.runtime === "codex" &&
-      primaryModel !== undefined &&
-      normalizeModelRef(OPENAI_PROVIDER_ID, override.model, runtimeModelNormalization).model ===
-        normalizeModelRef(OPENAI_PROVIDER_ID, primaryModel, runtimeModelNormalization).model;
-    const staleLegacyAutoFallbackWithoutOrigin =
-      override?.source === "session" &&
-      hasLegacyAutoFallbackWithoutOrigin(entry) &&
-      (params.provider !== (override.provider ?? defaultProvider) ||
-        params.model !== override.model);
-    return staleLegacyOpenAICodexAutoOverride || staleLegacyAutoFallbackWithoutOrigin;
-  };
-  const staleDirectStoredOverride = isStaleStoredOverride(sessionEntry, directStoredModelOverride);
-
   if (needsModelCatalog) {
     const catalogSnapshot = await loadRuntimeCatalogSnapshot();
     modelCatalog = catalogSnapshot.entries;
@@ -351,24 +297,19 @@ export async function createModelSelectionState(params: {
       );
     }
     assertOperatorModelAllowed(operatorAuthority, selection);
-    if (params.progressRefresh && params.progressFallback) {
-      assertOperatorModelAllowed(operatorAuthority, params.progressFallback);
-      ({ provider, model } = params.progressFallback);
-      const configuredProfileId = params.progressFallback.configuredFallbackProfileId;
-      if (configuredProfileId) {
-        await resolveSessionAuthSelection({
-          cfg,
-          provider,
-          modelId: model,
-          configuredProfileId,
-          agentId: params.agentId,
-          agentDir: resolveAgentDir(cfg, params.agentId),
-          isNewSession: false,
-        });
-      }
-    }
   }
 
+  const decision = storedOverrideRef
+    ? resolveStoredSelection({
+        ...selectionContext,
+        visibility: visibilityPolicy,
+        model: storedOverrideRef,
+        entry: effectiveStoredModelOverride?.source === "session" ? sessionEntry : undefined,
+        locked: modelSelectionLocked,
+        authoritative: catalogAuthoritative,
+      })
+    : undefined;
+  const staleDirectStoredOverride = decision?.stale === true;
   if (
     sessionEntry &&
     sessionStore &&
@@ -380,20 +321,11 @@ export async function createModelSelectionState(params: {
   ) {
     const key = buildModelCatalogRef(storedOverrideRef.provider, storedOverrideRef.model);
     if (!params.hasModelDirective && !params.hasResolvedTurnModelOverride) {
-      assertModelSupportsChat(
-        findSelectedCatalogEntry({ catalog: visibilityPolicy.catalog, ...storedOverrideRef })
-          ?.inference?.chat,
-        storedOverrideRef,
-      );
+      assertModelSupportsChat(decision?.chat, storedOverrideRef);
     }
-    const overrideAllowed =
-      (effectiveStoredModelOverride?.source === "session" &&
-        hasSessionAutoModelSelection(sessionEntry)) ||
-      visibilityPolicy.allows(storedOverrideRef);
-    const shouldResetOverride =
-      (staleDirectStoredOverride || !overrideAllowed) && !modelSelectionLocked;
-    const overrideTemporarilyUnavailable =
-      shouldResetOverride && !staleDirectStoredOverride && !catalogAuthoritative;
+    const resetDecision = decision?.reset ?? "keep";
+    const shouldResetOverride = resetDecision !== "keep";
+    const overrideTemporarilyUnavailable = resetDecision === "defer";
     storedOverrideResetForRun = shouldResetOverride;
     if (overrideTemporarilyUnavailable) {
       resetModelOverrideRef = key;
@@ -465,31 +397,36 @@ export async function createModelSelectionState(params: {
     !skipStoredOverride &&
     storedOverride?.source === "session" &&
     hasSessionAutoModelSelection(sessionEntry) &&
-    !isStaleStoredOverride(sessionEntry, storedOverride);
+    !isStaleStoredSelection({
+      ...selectionContext,
+      entry: sessionEntry,
+      model: { provider: storedOverride.provider ?? defaultProvider, model: storedOverride.model },
+    });
 
   if (storedOverride?.model && !skipStoredOverride) {
     const storedProvider = storedOverride.provider || defaultProvider;
+    const storedRouteCataloged = Boolean(
+      findSelectedCatalogEntry({
+        catalog: modelCatalog ?? allowedModelCatalog,
+        provider: storedProvider,
+        model: storedOverride.model,
+      }),
+    );
     const storedAlias =
-      storedOverride.routeResolution === "raw"
-        ? resolveStoredModelAlias(
-            {
-              cfg,
-              provider: storedProvider,
-              model: storedOverride.model,
-              defaultProvider,
-              aliasIndex: visibilityPolicy.selectionAliasIndex,
-              ...runtimeModelNormalization,
-            },
-            modelCatalog ?? allowedModelCatalog,
-          )
+      storedOverride.routeResolution === "raw" && !storedRouteCataloged
+        ? resolveModelAliasFromPair({
+            cfg,
+            provider: storedProvider,
+            model: storedOverride.model,
+            defaultProvider,
+            aliasIndex: visibilityPolicy.selectionAliasIndex,
+            ...runtimeModelNormalization,
+          })
         : null;
     const normalizedStoredOverride = storedAlias ?? {
       provider: storedProvider,
       model: storedOverride.model,
     };
-    if (params.progressRefresh && !visibilityPolicy.allows(normalizedStoredOverride)) {
-      throw new Error("The selected model is no longer allowed for progress refresh.");
-    }
     if (
       modelSelectionLocked ||
       usesStoredAutomaticSelection ||
@@ -534,7 +471,6 @@ export async function createModelSelectionState(params: {
   }
 
   if (
-    !params.progressRefresh &&
     !params.skipStoredModelOverride &&
     !params.hasResolvedTurnModelOverride &&
     !operatorModelOverride &&

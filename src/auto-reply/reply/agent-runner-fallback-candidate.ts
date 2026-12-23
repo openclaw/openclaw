@@ -24,6 +24,7 @@ import {
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   buildFallbackNotice,
   resolveFallbackNoticeAudience,
@@ -320,6 +321,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         const onBlockReply = turn.opts?.onBlockReply;
         if (
           onBlockReply &&
+          !isInternalMessageChannel(turn.opts?.providerNoticeDeliveryChannel) &&
           route.stage === "fallback" &&
           !route.selectionChanged &&
           runOptions.previousAttempts?.length &&

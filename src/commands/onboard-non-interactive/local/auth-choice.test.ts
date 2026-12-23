@@ -256,6 +256,16 @@ describe("applyNonInteractiveAuthChoice", () => {
   );
 
   const discoveryKey = "fixture-configured-key";
+  it("reuses the configured custom API key when setup is retried with the same flag", async () => {
+    resolveKey("flag", discoveryKey);
+    const result = await applyCustom(
+      { customProviderId: "local", customModelId: "chat-prod", customApiKey: discoveryKey },
+      localConfig({ apiKey: discoveryKey }),
+    );
+    expect(provider(result, "local")?.apiKey).toBe(discoveryKey);
+    expectCleanRuntime();
+  });
+
   const savedProvider = {
     baseUrl: "https://models.custom.local/v2",
     apiKey: discoveryKey,
