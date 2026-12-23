@@ -455,12 +455,14 @@ export function submitForcedTalkRealtimeRelayToolResult(
     maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
   });
   const providerOptions = suppressedToolResultOptions(session);
-  const deliveredNativeCallIds = session.harness.forcedConsults
-    .nativeCallIds(forcedConsult)
-    .filter(
-      (id) =>
-        session.toolCalls.isProviderCompleted(id) || session.pendingProviderToolResults.has(id),
-    );
+  const deliveredNativeCallIds = new Set(
+    session.harness.forcedConsults
+      .nativeCallIds(forcedConsult)
+      .filter(
+        (id) =>
+          session.toolCalls.isProviderCompleted(id) || session.pendingProviderToolResults.has(id),
+      ),
+  );
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
@@ -482,7 +484,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
       session.harness.forcedConsults.markDelivered(forcedConsult);
       const hasNativeCalls = session.harness.forcedConsults
         .nativeCallIds(forcedConsult)
-        .some((id) => !deliveredNativeCallIds.includes(id));
+        .some((id) => !deliveredNativeCallIds.has(id));
       const speech =
         !suppressResponse && text && (!hasNativeCalls || providerOptions)
           ? sendForcedSpeech(session, callId, buildForcedConsultSpeechPrompt(text))
