@@ -465,12 +465,15 @@ it.each([
   const exit = createDeferred<RunExit>();
   const observed: string[] = [];
   const removal = vi.fn(() => true);
+  const receipt = completedReceipt(removal);
+  const delivery = createDeferred<Awaited<typeof receipt.settled>>();
   enqueueSessionEventMock.mockImplementation((_text, options) => {
     observed.push("enqueue");
     expect(options.deliveryContext).toEqual(deliveryContext);
-    return completedReceipt(removal);
+    return { ...receipt, settled: delivery.promise };
   });
-  queueRun(() => exit.promise, path === "quiet" ? "" : "retained output\n");
+  const output = path === "quiet" ? "" : "retained output\n";
+  queueRun(() => exit.promise, output);
   const run = await runTestExecProcess({
     ...notificationRouting,
     command: "context-release",
@@ -493,6 +496,9 @@ it.each([
   expectRoutingReleased(retained);
   expect(retained?.stdin).toBeUndefined();
   expect(retained?.notifyOnExitRemoval).toBe(trace.includes("enqueue") ? removal : undefined);
+  delivery.resolve(await receipt.settled);
+  await vi.waitFor(() => expect(retained?.notifyOnExitRemoval).toBeUndefined());
+  expect(getFinishedSession(run.session.id)).toMatchObject({ aggregated: output });
   expect(removal).not.toHaveBeenCalled();
 });
 it.each(["task", "persistent task", "stdin"])(
