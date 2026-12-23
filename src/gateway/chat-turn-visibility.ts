@@ -13,6 +13,7 @@ import {
 } from "../shared/chat-message-content.js";
 import { type ContextHandoffFact, readContextHandoffFact } from "../shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
+import { readSessionSendInputRunId } from "../shared/session-send-input.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   extractAssistantTextForSilentCheck,
@@ -199,6 +200,12 @@ export function markSilentTurnActivity(
     }
   }
   return mapChatDisplayMessages(messages, (message) => {
+    const sentRunId = readSessionSendInputRunId(message);
+    if (sentRunId) {
+      return turns.outcome(sentRunId) === "silent" && !keepActivityFor?.has(sentRunId)
+        ? attachOpenClawTranscriptMeta(message, { silentTurnInput: true })
+        : message;
+    }
     const runId = chatTurnRunId(message);
     const handoff = runId && handoffs.get(runId);
     if (handoff) {

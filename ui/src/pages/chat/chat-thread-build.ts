@@ -65,6 +65,7 @@ import {
   displayChatHistory,
   isHiddenChatCommentary,
   type ChatItemsFacts,
+  unansweredSessionInputs,
 } from "./chat-thread-facts.ts";
 import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
 import {
@@ -224,6 +225,7 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
+  const unansweredInputs = unansweredSessionInputs(history);
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
@@ -522,6 +524,16 @@ export function buildChatItems(
     if (visible) {
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
+    }
+    if (unansweredInputs.has(msg)) {
+      const key = `notice:no-response:${itemKey}`;
+      hideSearchMiss(msg, key);
+      items.push({
+        kind: "notice",
+        key,
+        text: t("chat.systemNotice.readWithoutResponse"),
+        timestamp: normalized.timestamp,
+      });
     }
     for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
       facts?.firsts.set(inline.key, msg);

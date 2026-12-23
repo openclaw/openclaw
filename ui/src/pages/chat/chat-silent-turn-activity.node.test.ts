@@ -4,7 +4,8 @@ import { expect, it } from "vitest";
 import { projectChatDisplayMessagesWithState } from "../../../../src/gateway/chat-display-projection.ts";
 import { MemoryCliSessionHistoryIndex } from "../../../../src/gateway/cli-session-history-index-memory.ts";
 import { mergeImportedChatHistoryMessages } from "../../../../src/gateway/cli-session-history.test-support.ts";
-import { displayChatHistory } from "./chat-thread-facts.ts";
+import { sessionMessageTurns } from "../../test-helpers/session-message-turns.ts";
+import { displayChatHistory, unansweredSessionInputs } from "./chat-thread-facts.ts";
 it.each(["silent", "delivered", "error"] as const)(
   "shows only activity outside a settled silent turn with a %s neighbor",
   (neighbor) => {
@@ -141,3 +142,12 @@ it.each(["silent", "delivered", "error"] as const)(
     }
   },
 );
+
+it("keeps what a chat wrote about another session's message when the turn ends silently", () => {
+  const idsOf = (rows: Iterable<unknown>) =>
+    [...rows].map((row) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id);
+  const { messages } = projectChatDisplayMessagesWithState(sessionMessageTurns(1700000000000));
+  const history = displayChatHistory({ messages });
+  expect(idsOf(history)).toEqual(["request", "work", "work-result", "notice"]);
+  expect(idsOf(unansweredSessionInputs(history))).toEqual(["notice"]);
+});
