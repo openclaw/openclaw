@@ -10,11 +10,9 @@ title: "Chat"
 sidebarTitle: "Chat"
 ---
 
-Use Chat to talk to your agent, follow its work, and open files, terminals, and other
-panels beside the conversation.
+Chat with your agent, follow its work, and open files, terminals, and other panels beside your messages.
 
-If your role or the session does not let you send messages, the composer is disabled and
-shows the reason. Your draft stays in place.
+If your role or session prevents sending, the disabled composer explains why and keeps your draft.
 
 <Warning>
 Making a session public asks **Make this session public?** first. Check the conversation
@@ -254,22 +252,23 @@ When a reply fails, a card explains why and offers what you can do:
 
 ### Chat transcript layout
 
-Your messages are on the right, and assistant and tool output is on the left. In shared
-sessions, other people's messages show their avatar and name. **Replying to** and **From**
-rows link to the original message or session.
+Your messages appear on the right. Assistant replies and tool output appear on the left.
+Shared sessions show other participants' names and avatars. **Replying to** and
+**From** link to the original message or session.
 
-- The chat follows new content while you are near the end. Scroll up to stop following; select **Latest** to resume.
-- On wide desktop panes, marks in the left margin jump to each message.
-- **Ctrl+F** (**Cmd+F** on Mac) searches the conversation, including closed sections. Escape closes it.
-- **Settings → Labs → Speech bubbles** (off by default) turns on bubble view. **View → Speech bubbles** in the session menu changes one conversation.
+- Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
+- In wide desktop panes, select a mark in the left margin to jump to its message.
+- **Ctrl+F** (**Cmd+F** on Mac) searches the chat, including collapsed sections. Escape closes search.
+- Enable **Settings → Labs → Speech bubbles** (off by default). For one chat, use **View → Speech bubbles** in the session menu.
 
 #### Chat message width
 
-Set the width under **Settings → Appearance → Chat → Message width**, for example `960px`, `82%`, or a CSS expression such as `min(...)` or `clamp(...)`. It applies to this browser. **Reset** restores the default.
+Under **Settings → Appearance → Chat → Message width**, enter a CSS width for this browser,
+such as `960px`, `82%`, `min(...)`, or `clamp(...)`. **Reset** restores the default.
 
 ### Collaborator drafts
 
-In a shared session, another person's in-progress message appears as a temporary preview, labeled **is typing…** and then **Draft**.
+In shared sessions, draft previews switch from **is typing…** to **Draft** when someone pauses.
 
 ### Reactions
 
@@ -279,7 +278,7 @@ Hover a message and select **Add reaction**. Choose **…** for any emoji. Selec
 
 ### Math rendering
 
-Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
+Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. In link labels, `\[text\]` shows literal brackets. Use `\(x^2\)` for math inside a link. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
 
 ### JSON in chat
 
@@ -377,7 +376,7 @@ For files that cannot be previewed, use **Source** and **Download**.
 
 Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
 
-Official plugins install in chat. For community plugins and skills, open the card and install from the overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured.
+Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
 
 The agent requests cards through `message`:
 

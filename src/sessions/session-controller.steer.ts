@@ -4,6 +4,7 @@ import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
 } from "../auto-reply/reply/queue/lifecycle.js";
+import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type {
   ReplySteerNowResult,
@@ -31,6 +32,7 @@ import {
   finalizeReplyMessageInjectionAttempt,
 } from "./session-controller.message-injection.js";
 import {
+  getOperationBackendRunIds,
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
@@ -250,6 +252,24 @@ function queuedSteerRejectionReason(
   }
 }
 
+export function hasScheduledReplyOwner(operation: ReplyOperation | undefined): boolean {
+  if (operation && !operation.result) {
+    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    if (
+      claim?.operation === operation &&
+      claim.sources.some((source) => source.run.scheduledAutomation)
+    ) {
+      return true;
+    }
+    for (const id of getOperationBackendRunIds(operation) ?? []) {
+      if (readAutomationDisplayState(id) !== "ordinary") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function sendSessionControllerSteer(
   input: SessionControllerInput,
   assertCurrent: () => void,
@@ -289,7 +309,11 @@ export async function sendSessionControllerSteer(
   if (!steer) {
     return queued("unavailable");
   }
-  if (steer.timing === "after-tool" && steer.requestedAtSequence === undefined) {
+  if (
+    steer.timing === "after-tool" &&
+    steer.requestedAtSequence === undefined &&
+    !steer.waitsForAutomation?.()
+  ) {
     steer.requestedAtSequence = ++input.mailbox.nextSequence;
     if (!input.mailbox.owner.active) {
       input.mailbox.wake();
