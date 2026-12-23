@@ -567,7 +567,14 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
+        const prepared = await buildSystemRunApprovalPlan(
+          params,
+          bindApproval,
+          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
+            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
+            ? execPolicy.approvals.allowlist
+            : undefined,
+        );
         if (!prepared.ok) {
           await response.error(
             "INVALID_REQUEST",

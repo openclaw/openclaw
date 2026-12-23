@@ -521,7 +521,7 @@ extensions/onepassword/index.ts	2
 extensions/openai/embedding-batch.ts	2
 extensions/openai/index.ts	1
 extensions/openai/provider-policy-api.ts	2
-extensions/opencode/provider-catalog.ts	2
+extensions/opencode/provider-catalog.ts	1
 extensions/opencode/session-catalog-plugin.ts	1
 extensions/openrouter/music-generation-provider.ts	2
 extensions/openrouter/provider-routing.ts	2
@@ -1774,7 +1774,7 @@ src/infra/directory-durability.ts	3
 src/infra/exec-approval-channel-runtime.ts	4
 src/infra/exec-approval-policy-snapshot.ts	2
 src/infra/exec-approval-reply.ts	1
-src/infra/exec-approvals-allowlist.ts	6
+src/infra/exec-approvals-allowlist.ts	5
 src/infra/exec-approvals-config.ts	4
 src/infra/exec-host.ts	3
 src/infra/fetch-headers.ts	3
@@ -1869,7 +1869,6 @@ src/interactive/payload.ts	1
 src/llm/providers/stream-wrappers/google-thinking-payload.ts	3
 src/llm/providers/stream-wrappers/moonshot-thinking.ts	2
 src/llm/providers/stream-wrappers/openai.ts	5
-src/llm/providers/stream-wrappers/stream-payload-utils.ts	1
 src/llm/utils/node-http-proxy.ts	1
 src/llm/utils/oauth/anthropic.ts	2
 src/llm/utils/oauth/openai-chatgpt.ts	2

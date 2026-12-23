@@ -37,6 +37,7 @@ import {
 } from "./reply-operation-run-state.js";
 import { withQuestionCreator } from "./reply-run-question.test-support.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { shouldWaitForAutomation } from "./steering-delivery-preparation.js";
 
 const text = "candidate committed answer";
 type QueueOptions = Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[2];
@@ -59,12 +60,25 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it.for(["hidden", "silent"])("queues DMs in order behind %s runs", async (mode, { signal }) => {
+  it("lets an announcing job answer a channel while keeping web chat separate", () => {
+    const runId = "announcing-channel";
+    registerAgentRunContext(runId, {
+      cronRunsByJobId: new Map([["job", { nextCheckEnabled: false }]]),
+    });
+    try {
+      expect(shouldWaitForAutomation(runId, "telegram")).toBe(false);
+      expect(shouldWaitForAutomation(runId, "webchat")).toBe(true);
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
+  const owners = ["hidden", "silent", "checking", "no_change"];
+  it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
     const key = `agent:main:${mode}-followup`;
     const first = createQueueTestRun({
       prompt: "first input",
       messageId: `${mode}-first`,
-      originatingChannel: "telegram",
+      originatingChannel: mode === "checking" || mode === "no_change" ? "webchat" : "telegram",
     });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
@@ -93,14 +107,40 @@ describe("question response custody through reply adoption", () => {
           "accepted-backing-work",
           mode === "silent"
             ? { sessionEventDelivery: false }
-            : { isControlUiVisible: false, projectSessionMessages: false },
+            : mode === "hidden"
+              ? { isControlUiVisible: false, projectSessionMessages: false }
+              : {
+                  cronRunsByJobId: new Map([
+                    [
+                      "job",
+                      {
+                        nextCheckEnabled: false,
+                        ...(mode === "no_change"
+                          ? { result: { outcome: "no_change" as const } }
+                          : {}),
+                      },
+                    ],
+                  ]),
+                },
         );
         for (const run of [
           first,
           { ...first, prompt: "second input", messageId: `${mode}-second` },
         ]) {
           const state: ReplyOperationRunState = {};
-          await startSteer(key, run, operation, followup, state);
+          const adoption = startSteer(key, run, operation, followup, state);
+          if (mode === "checking" && run !== first) {
+            const input = run.controllerInput;
+            if (!input) {
+              throw new Error("Missing parked control input");
+            }
+            input.steer = {
+              timing: "after-tool",
+              requestedAtSequence: input.sequence,
+              retry: async () => undefined,
+            };
+          }
+          await adoption;
           expect(state.admission).toEqual({
             status: "accepted",
             mode: "followup",

@@ -76,9 +76,12 @@ export type PreparedToolCallExecution =
   | { kind: "immediate"; outcome: ExecutedToolCallOutcome }
   | ReadyToolCallExecution;
 
-function interruptedResult(result?: AgentToolResult<unknown>): AgentToolResult<unknown> {
+export function interruptedResult(
+  result?: AgentToolResult<unknown>,
+  text = USER_TOOL_INTERRUPTION_MESSAGE,
+): AgentToolResult<unknown> {
   return {
-    content: [...(result?.content ?? []), { type: "text", text: USER_TOOL_INTERRUPTION_MESSAGE }],
+    content: [...(result?.content ?? []), { type: "text", text }],
     details: { status: "interrupted", reason: "user_steer", partialResult: result?.details },
   };
 }

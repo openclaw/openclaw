@@ -176,6 +176,7 @@ packages/openclaw-id-protocol/src/statements/validate.ts
 packages/openclaw-id-protocol/src/v2/generation.ts
 packages/openclaw-id-protocol/src/version.ts
 packages/plugin-package-contract/package.json
+packages/plugin-package-contract/src/capabilities.ts
 packages/plugin-package-contract/src/categories.ts
 packages/plugin-package-contract/src/index.ts
 packages/plugin-package-contract/src/recommended-prompts.ts
@@ -213,6 +214,7 @@ packages/worker-runtime/src/worker-task-pool-core.ts
 packages/worker-runtime/src/worker-task-pool-owned.ts
 packages/worker-runtime/src/worker-task-pool-resources.ts
 packages/worker-runtime/src/worker-task-pool-retirement.ts
+packages/worker-runtime/src/worker-task-pool-stall.ts
 packages/worker-runtime/src/worker-task-pool-worker.ts
 packages/worker-runtime/src/worker-task-server.ts
 packages/worker-runtime/src/worker.ts
@@ -613,6 +615,7 @@ src/cli/command-format.ts
 src/cli/daemon-cli/restart-health.types.ts
 src/cli/parse-bytes.ts
 src/cli/parse-duration.ts
+src/cli/profile-name.ts
 src/cli/profile-utils.ts
 src/cli/program/command-descriptor-utils.ts
 src/cli/quote-cli-arg.ts
@@ -1317,6 +1320,7 @@ src/infra/private-dir-mode.ts
 src/infra/private-directory-creation.ts
 src/infra/private-mode.ts
 src/infra/private-store-file.ts
+src/infra/process-clock.ts
 src/infra/process-env.ts
 src/infra/process-exit-cleanup.ts
 src/infra/prototype-keys.ts
@@ -2810,12 +2814,16 @@ packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts
 packages/ai/src/providers/tool-result-text.ts
 packages/ai/src/providers/transform-messages.ts
+packages/ai/src/providers/web-citation-link.ts
 packages/ai/src/replay-turn-classification.ts
 packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
+packages/ai/src/transports/anthropic-endpoint.ts
+packages/ai/src/transports/anthropic-messages-api.ts
 packages/ai/src/transports/anthropic-prewarm.ts
+packages/ai/src/transports/anthropic-search-replay.ts
 packages/ai/src/transports/host-policy.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts
@@ -2829,6 +2837,7 @@ packages/ai/src/transports/openai-responses-endpoint.ts
 packages/ai/src/transports/openai-responses-payload-policy.ts
 packages/ai/src/transports/openai-responses-service-tier.ts
 packages/ai/src/transports/openai-responses-stream-errors.ts
+packages/ai/src/transports/provider-replay-context.ts
 packages/ai/src/transports/transport-stream-shared.ts
 packages/ai/src/types.ts
 packages/ai/src/utils/compaction-threshold.ts
@@ -2900,6 +2909,7 @@ packages/media-core/src/inline-image-data-url.ts
 packages/memory-host-sdk/src/host/session-entry-projection.ts
 packages/memory-host-sdk/src/host/session-reset-recall.ts
 packages/memory-host-sdk/src/host/session-transcript-corpus-policy.ts
+packages/normalization-core/src/markdown-escape.ts
 packages/normalization-core/src/markdown-plain-text.ts
 packages/tool-call-repair/src/attempt.ts
 packages/tool-call-repair/src/contracts.ts
@@ -3207,6 +3217,9 @@ src/tui/tui-history-full-text.ts
 packages/gateway-client/src/request-error.ts
 packages/gateway-client/src/protocol-request.ts
 packages/gateway-protocol/src/connect-error-details.ts
+packages/gateway-protocol/src/node-permissions.ts
+packages/gateway-protocol/src/node-presence.ts
+packages/gateway-protocol/src/schema/nodes.ts
 packages/gateway-protocol/src/startup-unavailable.ts
 src/agents/agent-bundle-mcp-manager-catalog.ts
 src/agents/agent-bundle-mcp-runtime-owner.ts

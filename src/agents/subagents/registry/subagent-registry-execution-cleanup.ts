@@ -23,6 +23,7 @@ import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import {
   listExecSessionsForCancellation,
   listRunningSessions,
+  listRunningYieldedCommands,
   type ProcessSession,
 } from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
@@ -30,6 +31,7 @@ import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js
 import {
   matchesSubagentChildSessionIdentity,
   resolveSubagentChildAuthority,
+  resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
@@ -544,6 +546,21 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       });
     });
   }
+}
+
+export async function listCommandsAwaitedByReply(
+  entry: SubagentRunRecord,
+  replyEndedAt: number,
+): Promise<ProcessSession[]> {
+  const sessionKey = entry.childSessionKey;
+  const agentId = resolveSubagentChildAgentId(entry);
+  const task = taskCommands(entry, replyEndedAt);
+  const commands =
+    task && agentId ? listRunningYieldedCommands({ agentId, sessionKey }, task.matches) : [];
+  return commands.length > 0 &&
+    (entry.spawnMode !== "session" || (await hasActiveBinding(sessionKey)) === false)
+    ? commands
+    : [];
 }
 
 export function describeReadyEndedSubagentCommands(

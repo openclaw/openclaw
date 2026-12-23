@@ -868,3 +868,48 @@ it.each(["task-first", "pool-first"] as const)(
     expect(worker.terminate).toHaveBeenCalledOnce();
   },
 );
+
+it("adds a bounded worker only while an active task is stalled", async () => {
+  vi.useFakeTimers();
+  const pool = createPool(
+    { workerClass: "singleton" },
+    { stalledTasks: { afterMs: 1_000, extraWorkers: 1 } },
+  );
+  const brief = pool.run("brief", {});
+  const queued = pool.run("queued", {});
+  await vi.advanceTimersByTimeAsync(999);
+  expect(workers).toHaveLength(1);
+  reply(workerFor("brief"), "brief");
+  await brief;
+  const stalled = workerFor("queued");
+  expect(stalled).toBe(workerFor("brief"));
+
+  const next = pool.run("next", {});
+  const last = pool.run("last", {});
+  await vi.advanceTimersByTimeAsync(999);
+  expect(workers).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(workers).toHaveLength(2);
+  const extra = workerFor("next");
+  expect(extra).not.toBe(stalled);
+  expect(extra.options?.resourceLimits).toBeUndefined();
+  expect(extra.options).toEqual(stalled.options);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(workers).toHaveLength(2);
+  reply(extra, "next");
+  await next;
+  expect(workerFor("last")).toBe(extra);
+
+  reply(stalled, "queued");
+  await queued;
+  const serial = pool.run("serial", {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    workers.some((worker) => worker.posted.mock.calls.some(([task]) => task.input === "serial")),
+  ).toBe(false);
+  reply(extra, "last");
+  await last;
+  reply(workerFor("serial"), "serial");
+  await serial;
+  expect(workers).toHaveLength(2);
+});

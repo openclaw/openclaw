@@ -44,6 +44,7 @@ import type { McpServerForm } from "./mcp-server-form.ts";
 import { McpServersForm } from "./mcp-servers-form.tsx";
 import { CopyButton } from "./solid/copy-button.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { MiddleTruncated, splitEnd } from "./solid/middle-truncated.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import {
   DocsLink,
@@ -290,7 +291,7 @@ function McpServerRow(props: {
           onClick={() => props.onToggleOpen()}
         >
           <span class="mcp-server-row__name" id={`${enabledId()}-title`}>
-            {props.server.name}
+            <MiddleTruncated {...splitEnd(props.server.name)} />
           </span>
           <span class="mcp-server-row__status">
             <RowStatus server={props.server} runtime={props.runtime} />

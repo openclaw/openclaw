@@ -17,23 +17,32 @@ struct ChatStatusStripView: View {
     let spaceBelow: CGFloat
     @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var isPerforming = false
+    var showsCompactStatus = true
     /// The last status shown, kept in place while a cleared strip fades out.
     @State private var lastShown: OpenClawChatStatus?
 
     var body: some View {
-        let status = self.strip.current ?? self.lastShown
+        let current = self.strip.current ?? self.lastShown
+        let status = self.showsCompactStatus || current?.isWide == true ? current : nil
         let failure = self.viewModel.replyFailure
         let authRun = self.viewModel.healthOK && failure?.needsSignIn == true ? failure?.latest.runID : nil
         let recovery = self.recovery(for: failure)
         ZStack {
             if let status {
-                self.row(status)
+                ChatStatusStripFace(
+                    status: status,
+                    hasDetails: failure != nil &&
+                        [ChatRunFailure.receiptStripID, ChatModelSignInStrip.id, ChatRunBlockingFailure.stripID]
+                        .contains(status.id),
+                    showsDetails: self.$showsDetails)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        self.panels?.statusStripFrame = $0
+                    }
+                    .onDisappear { self.panels?.statusStripFrame = nil }
                     // Reduce Motion swaps the two widths without resizing: the old row leaves, then the new one
                     // fades in, so no frame shows two sentences.
-                        .id(self.reduceMotion ? Optional(status.isWide) : nil)
-                        .transition(self.reduceMotion ? Self.swap : .opacity)
+                    .id(self.reduceMotion ? Optional(status.isWide) : nil)
+                    .transition(self.reduceMotion ? ChatStatusStripFace.swap : .opacity)
             }
         }
         .opacity(self.strip.current == nil ? 0 : 1)
@@ -121,7 +130,36 @@ struct ChatStatusStripView: View {
             clearing: .onSend))
     }
 
-    private func row(_ status: OpenClawChatStatus) -> some View {
+    /// A new strip is spoken once, without moving focus; one the person can act on interrupts.
+    private struct Announcement: Equatable {
+        let id: String
+        let text: String
+        let isUrgent: Bool
+
+        init(_ status: OpenClawChatStatus) {
+            self.id = status.id
+            self.text = status.text
+            self.isUrgent = status.action != nil
+        }
+
+        @MainActor
+        func post() {
+            var message = AttributedString(self.text)
+            message.accessibilitySpeechAnnouncementPriority = self.isUrgent ? .high : .default
+            AccessibilityNotification.Announcement(message).post()
+        }
+    }
+}
+
+struct ChatStatusStripFace: View {
+    let status: OpenClawChatStatus
+    var hasDetails = false
+    var showsDetails: Binding<Bool> = .constant(false)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var isPerforming = false
+
+    var body: some View {
+        let status = self.status
         HStack(spacing: 10) {
             ZStack {
                 self.mark(status)
@@ -142,12 +180,7 @@ struct ChatStatusStripView: View {
             // Full width: the sentence takes the row up to the action, which keeps its own width.
             .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
             .layoutPriority(1)
-            .modifier(StripSentence(
-                status: status,
-                hasDetails: self.viewModel.replyFailure != nil &&
-                    [ChatRunFailure.receiptStripID, ChatModelSignInStrip.id, ChatRunBlockingFailure.stripID]
-                    .contains(status.id),
-                showsDetails: self.$showsDetails))
+            .modifier(StripSentence(status: status, hasDetails: self.hasDetails, showsDetails: self.showsDetails))
             if let action = status.action {
                 self.actionButton(action)
                     .transition(Self.swap)
@@ -162,8 +195,6 @@ struct ChatStatusStripView: View {
         // edge hides it until it gets there.
         .clipShape(RoundedRectangle(cornerRadius: ChatStatusStripMetrics.radius, style: .continuous))
         .modifier(CleanChatComposerSurface(cornerRadius: ChatStatusStripMetrics.radius))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { self.panels?.statusStripFrame = $0 }
-        .onDisappear { self.panels?.statusStripFrame = nil }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-status-strip")
     }
@@ -303,26 +334,6 @@ struct ChatStatusStripView: View {
         .fixedSize()
         .disabled(self.isPerforming)
         .accessibilityIdentifier("chat-status-strip-action")
-    }
-
-    /// A new strip is spoken once, without moving focus; one the person can act on interrupts.
-    private struct Announcement: Equatable {
-        let id: String
-        let text: String
-        let isUrgent: Bool
-
-        init(_ status: OpenClawChatStatus) {
-            self.id = status.id
-            self.text = status.text
-            self.isUrgent = status.action != nil
-        }
-
-        @MainActor
-        func post() {
-            var message = AttributedString(self.text)
-            message.accessibilitySpeechAnnouncementPriority = self.isUrgent ? .high : .default
-            AccessibilityNotification.Announcement(message).post()
-        }
     }
 }
 
