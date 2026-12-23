@@ -66,8 +66,14 @@ ClawHub package.
   preserve the locked ClawHub version, lock SHA-256, and npm integrity.
 
 If attempt 1 published every selected package but failed verifying registry bytes
-before uploading evidence, do not retry publication or configuration. After
-confirming the live tag, publisher and bytes, use a fresh authorized dispatch of
+before uploading evidence, do not retry publication or configuration. Check the
+original attested parent attempt first. Direct recovery requires `in_progress`
+with no conclusion or `completed` with `success` or `failure`. For a cancelled
+parent or any other state, do not dispatch. Give the release owner the original
+parent and child run IDs, attempts, and retained pack artifact ID and digest.
+
+For an eligible parent, confirm the live tag, publisher and bytes. Use a fresh
+authorized dispatch of
 `plugin-clawhub-new.yml` on `main` with the original approval and target inputs,
 `dry_run=true` and `readback_run_id=<failed-child-id>`. This still requires the
 bootstrap environment gate. Verify the **new** run with the updated verifier;
