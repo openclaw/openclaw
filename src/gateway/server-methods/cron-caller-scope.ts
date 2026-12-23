@@ -27,7 +27,11 @@ import type {
 } from "../../cron/types.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  isSubagentSessionKey,
+  parseAgentSessionKey,
+  parseSessionDeliveryRoute,
+} from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   consumeCronCreatorAuthorityGrant,
@@ -438,10 +442,14 @@ function isOperatorCommandCronJob(job: CronJob): boolean {
 export function cronTrustedJobOwnedByCaller(
   job: Pick<CronJob, "owner">,
   callerScope: Pick<CronCallerScope, "sessionKey" | "accountId">,
-  options: { requireAccount?: boolean } = {},
+  options: { requireAccount?: boolean; inferAccountFromSession?: boolean } = {},
 ): boolean {
   const sessionKey = callerScope.sessionKey?.trim();
-  const ownerAccountId = job.owner?.accountId;
+  const ownerAccountId =
+    job.owner?.accountId ??
+    (options.inferAccountFromSession
+      ? parseSessionDeliveryRoute(job.owner?.sessionKey)?.accountId
+      : undefined);
   return (
     Boolean(sessionKey) &&
     job.owner?.sessionKey?.trim() === sessionKey &&
@@ -521,7 +529,7 @@ export function cronJobMatchesCallerScope(params: {
     !policy &&
     params.job.ownerProfileId &&
     !cronPersonalJobMatches(params.job, params.callerScope) &&
-    !cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
+    !cronTrustedJobOwnedByCaller(params.job, params.callerScope, { inferAccountFromSession: true })
   ) {
     return false;
   }

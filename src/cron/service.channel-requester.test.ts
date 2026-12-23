@@ -18,6 +18,7 @@ import {
   revokeMcpLoopbackClientGrant,
 } from "../gateway/mcp-grant-store.js";
 import { prepareAdmission } from "../gateway/mcp-http-request.test-support.js";
+import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
@@ -310,6 +311,47 @@ it.each(["update", "declaration"] as const)(
     await save("requester-b", () => replacement);
     expect((await readJob())?.runtimeAuthority).toEqual(replacement);
     expect((await readJob())?.runtimeAuthorityRecoveryRequired).toBeUndefined();
+  },
+);
+
+it.each(["update", "declaration"] as const)(
+  "retires app access when an operator-backed job changes channel requester through %s",
+  async (mutation) => {
+    const input = requesterDeclaration();
+    const operatorSource = {
+      version: 1 as const,
+      kind: "gateway" as const,
+      agentId: "ops",
+      sourceRunId: "operator-owner",
+      snapshot: operatorRecoverySnapshotFixture("operator-owner", "capture", {
+        scopes: ["operator.write"],
+      }),
+    };
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { account: "requester-a", apps: [{ id: "calendar" }] },
+    };
+    const created = await cron.add(input, {
+      ...fullAuthority,
+      operatorSource,
+      captureRuntimeAuthority: () => runtimeAuthority,
+    });
+    const save = (senderId: string) => {
+      const mutationOptions = { toolsAllowProvenance: nativeRequester({ senderId }) };
+      return mutation === "update"
+        ? cron.update(created.id, { payload: input.payload }, mutationOptions)
+        : cron.add(input, mutationOptions);
+    };
+    await save("requester-a");
+    expect((await readJob())?.runtimeAuthority).toEqual(runtimeAuthority);
+    await save("requester-b");
+    const stored = (await readJob())!;
+    expect(stored.operatorSource?.source).toEqual(operatorSource);
+    expect(stored.toolsAllowProvenance?.channelRequester?.senderId).toBe("requester-b");
+    expect(stored.runtimeAuthority).toBeUndefined();
+    expect(stored.runtimeAuthorityRecoveryRequired).toBe(true);
   },
 );
 

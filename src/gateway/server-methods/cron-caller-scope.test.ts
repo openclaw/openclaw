@@ -88,6 +88,34 @@ it.each([
   },
 );
 
+it.each([
+  ["encoded account", "agent:main:discord:work:direct:owner", "work", true],
+  ["wrong encoded account", "agent:main:discord:work:direct:owner", "other", false],
+  ["accountless group", "agent:main:discord:group:ops", "work", true],
+] as const)(
+  "preserves the recorded conversation with %s",
+  (_label, sessionKey, accountId, allowed) => {
+    const job = createCronJob({
+      ownerProfileId: "owner",
+      owner: { agentId: "main", sessionKey },
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "private reminder" },
+    });
+    const callerScope = { kind: "agentTool" as const, agentId: "main", sessionKey, accountId };
+    expect(cronJobMatchesCallerScope({ job, callerScope, defaultAgentId: "main" })).toBe(allowed);
+    expect(
+      cronJobMatchesDeclarationScope({ job, input: job, callerScope, defaultAgentId: "main" }),
+    ).toBe(allowed);
+    expect(
+      cronJobMatchesCallerScope({
+        job,
+        callerScope: { ...callerScope, sessionKey: "agent:main:another" },
+        defaultAgentId: "main",
+      }),
+    ).toBe(false);
+  },
+);
+
 it.each(["before dispatch", "after commit"] as const)(
   "handles creator revocation %s without misreporting the stored update",
   async (revocation) => {

@@ -1429,21 +1429,26 @@ it.each([
   ["direct", "update", "ownerless"],
   ["agent", "declaration", "recorded conversation"],
   ["agent", "update", "recorded conversation"],
+  ["agent", "update", "accountless own conversation"],
 ] as const)(
-  "isolates another profile's job from a personal %s %s (%s)",
+  "enforces stored requester ownership for a personal %s %s (%s)",
   async (surface, mutation, ownerKind) => {
     await withSharedOwner(async ({ cron, source, invoke, call, readJobs }) => {
+      const sameRecordedConversation = ownerKind === "accountless own conversation";
+      const callerSessionKey = sameRecordedConversation
+        ? "agent:main:discord:work:direct:owner"
+        : "agent:main:other";
       const input: CronJobCreate = {
         ...jobInput,
         declarationKey: "private-main-reminder",
         sessionTarget: "main",
         payload: { kind: "systemEvent", text: "private reminder" },
-        ...(ownerKind === "recorded conversation"
+        ...(ownerKind !== "ownerless"
           ? {
               owner: {
                 agentId: "main",
-                sessionKey: "agent:main:owner",
-                accountId: "default",
+                sessionKey: sameRecordedConversation ? callerSessionKey : "agent:main:owner",
+                ...(sameRecordedConversation ? {} : { accountId: "default" }),
               },
             }
           : {}),
@@ -1487,7 +1492,8 @@ it.each([
             const identity: AgentRuntimeIdentity = {
               kind: "agentRuntime",
               agentId: "main",
-              sessionKey: "agent:main:other",
+              sessionKey: callerSessionKey,
+              ...(sameRecordedConversation ? { accountId: "work" } : {}),
               operationalRunInstance,
               delegatedAuthority: { kind: "local", ...authority },
               cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
@@ -1513,12 +1519,20 @@ it.each([
           ? await request("cron.update", { id, patch: { schedule } })
           : await request("cron.add", { ...input, schedule });
       const createsOwnJob = mutation === "declaration" && surface === "agent";
-      expect(response[0], response[2]?.message).toBe(createsOwnJob);
+      expect(response[0], response[2]?.message).toBe(createsOwnJob || sameRecordedConversation);
       if (mutation === "declaration" && surface === "direct") {
         expect(response[2]?.message).toBe("missing scope: operator.admin");
       }
       const after = (await readJobs()).jobs;
-      expect(after.find((job) => job.id === id)).toEqual(before);
+      if (sameRecordedConversation) {
+        expect(after.find((job) => job.id === id)).toMatchObject({
+          schedule,
+          owner: before.owner,
+          operatorSource: { source: before.operatorSource?.source },
+        });
+      } else {
+        expect(after.find((job) => job.id === id)).toEqual(before);
+      }
       expect(after.filter((job) => job.id !== id)).toHaveLength(createsOwnJob ? 1 : 0);
     });
   },

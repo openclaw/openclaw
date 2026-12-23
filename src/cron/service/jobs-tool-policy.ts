@@ -684,6 +684,14 @@ export function reconcileRuntimeAuthority(params: {
 }
 
 function cronRuntimeRequestersEqual(previous: CronStoredJob, next: CronStoredJob): boolean {
+  if (
+    !isDeepStrictEqual(
+      resolveCronAuthenticatedChannelRequester(previous),
+      resolveCronAuthenticatedChannelRequester(next),
+    )
+  ) {
+    return false;
+  }
   const a = resolveScheduledRequester(previous);
   const b = resolveScheduledRequester(next);
   if (a.kind === "operator-source" && b.kind === "operator-source") {
