@@ -263,6 +263,8 @@ export class ConversationScribeWork {
 
   recoveryExhausted(key: string, offset: number) {
     if (this.batch && this.pending.has(key) && offset === (this.nextHistoryOffset.get(key) ?? 0)) {
+      this.completeHistory.delete(key);
+      this.readThrough.delete(key);
       this.exhausted.add(key);
       this.incompleteHistory.add(key);
     }
@@ -334,6 +336,13 @@ export class ConversationScribeWork {
       );
     }
     return this.pending.get(key);
+  }
+
+  checkReply(finalText: string) {
+    const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
+    return /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+      ? undefined
+      : this.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
   }
 
   check(allowIncomplete = false): string | undefined {

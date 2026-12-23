@@ -68,10 +68,7 @@ export function prepareAttemptCompletionCheck(
     deferTerminalDelivery: Boolean(scribe),
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
-      const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining = /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
-        ? undefined
-        : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
+      const remaining = scribe?.checkReply(finalText);
       if (!remaining) {
         const notice = fileChanges?.takeNotice();
         return notice

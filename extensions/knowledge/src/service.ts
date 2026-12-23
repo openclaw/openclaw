@@ -370,6 +370,9 @@ export function createKnowledgeService(
             const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
             let queue = queues.get(batch.sources);
             if (queue?.scope !== scope) {
+              if (batch.offset) {
+                throw new Error("The conversation plan changed. Start a new run before refilling.");
+              }
               const plan = await runtime.client.call("planConversations", access, batch);
               queue = { scope, plan };
               queues.set(batch.sources, queue);

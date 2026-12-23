@@ -400,6 +400,17 @@ export async function runAgentHarnessAttempt(
       );
       await nativeSessionRuntime?.assertCurrent();
       modelExecution?.assertCurrent();
+      const batch = internalParams.completionCheck?.conversationScribe;
+      if (
+        !selection.builtIn &&
+        batch?.batch &&
+        result.terminal.kind === "ok" &&
+        batch.checkReply(result.assistantTexts.at(-1) ?? "")
+      ) {
+        throw new Error(
+          "Scribe status: failed — the harness ended before completing the conversation batch.",
+        );
+      }
       return result;
     } finally {
       modelExecution?.release();
