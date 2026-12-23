@@ -14,6 +14,7 @@ import {
   type RouteId,
 } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { isGitHubHost } from "../components/github-link-eligibility.ts";
 import { i18n, isSupportedLocale } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
@@ -342,7 +343,19 @@ export function bootstrapApplication(
   const navigation = createApplicationNavigationPreferences(theme);
   const nativeChatDrafts = createNativeChatDrafts();
   let shell: MountedApplicationShell | undefined;
-  const shouldOpenExternally = () => theme.settings.openLinksExternally === true;
+  const shouldOpenExternally = (hostname: string) => {
+    const { openGitHubLinksExternally, openLinksExternally } = theme.settings;
+    if (
+      openGitHubLinksExternally !== undefined &&
+      (isGitHubHost(hostname) ||
+        gateway.snapshot.pluginCapabilities?.controlUiLinkReaders?.some(
+          (reader) => reader.pluginId === "github" && reader.linkReader.hosts.includes(hostname),
+        ))
+    ) {
+      return openGitHubLinksExternally;
+    }
+    return openLinksExternally === true;
+  };
   const mcpAppRouting = startMcpAppRouting({
     navigate: (route, options) => context.navigate(route, options),
   });

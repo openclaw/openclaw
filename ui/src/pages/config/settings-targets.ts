@@ -426,6 +426,7 @@ export const SETTINGS_SEARCH_TARGETS = {
     ...appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.chat),
     labelKey: "configView.chatPrefs.title",
     searchKeys: [
+      "configView.chatPrefs.githubLinks",
       "configView.chatPrefs.openLinksExternally",
       "configView.chatPrefs.openLinksExternallyHint",
       "configView.chatPrefs.messageWidth",
