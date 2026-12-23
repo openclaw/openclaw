@@ -213,6 +213,7 @@ export async function runOnboardCommand(
       opts.customTextInput === true ? false : opts.customImageInput === true ? true : undefined,
     gatewayPort: parseGatewayPortOption(opts.gatewayPort, "--gateway-port"),
     gatewayBind: opts.gatewayBind as OnboardOptions["gatewayBind"],
+    // SAFETY: validateOnboardingChoiceOptions checks this mode before the wizard uses it.
     gatewayBindDisplay: opts.gatewayBindDisplay as OnboardOptions["gatewayBindDisplay"],
     gatewayAuth: opts.gatewayAuth as OnboardOptions["gatewayAuth"],
     gatewayToken: readStringValue(opts.gatewayToken),
