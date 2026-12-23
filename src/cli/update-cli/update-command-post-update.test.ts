@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { claimNodeHostRuntimeActivation } from "../../../node-host-launcher.mjs";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
 import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
@@ -17,6 +18,7 @@ import {
 import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import { defaultRuntime } from "../../runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { createNodeEvalArgs, resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { registerMaintenanceCommands } from "../program/register.maintenance.js";
 import { registerCurrentCoreServiceReceiptTests } from "./update-command-current-core-service-receipt.test-support.js";
 import {
@@ -226,7 +228,27 @@ describe("successful update finalization ordering", () => {
       const runtime = path.join(stateDir, "node-runtime");
       const retained = path.join(runtime, "releases", "2026.4.25-beta.1");
       await fs.mkdir(retained, { recursive: true });
-      using _ = locked ? { [Symbol.dispose]: claimNodeHostRuntimeActivation(runtime) } : null;
+      if (locked) {
+        const holder = spawn(resolveTestNodeExecPath(), [
+          ...createNodeEvalArgs(
+            `import { claimNodeHostRuntimeActivation } from ${JSON.stringify(new URL("../../../node-host-launcher.mjs", import.meta.url).href)};
+const release = claimNodeHostRuntimeActivation(process.argv[1]);
+process.stdin.on("end", release).resume();
+process.stdout.write("ready");`,
+          ),
+          runtime,
+        ]);
+        const closed = once(holder, "close");
+        onTestFinished(async () => {
+          holder.stdin.end();
+          await closed;
+        });
+        await awaitGateBeforeSettlement(
+          once(holder.stdout, "data"),
+          closed,
+          "The node activation lock holder exited before acquiring its lock.",
+        );
+      }
       for (const name of ["current", "current.previous"]) {
         await fs.symlink(
           retained,

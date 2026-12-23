@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { claimNodeHostRuntimeActivation } from "../../node-host-launcher.mjs";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
@@ -18,6 +18,7 @@ import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-su
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
+import { createNodeEvalArgs, resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { VERSION } from "../version.js";
@@ -736,9 +737,27 @@ it.each(
     const runtime = path.join(home.home, ".openclaw", "node-runtime");
     const retained = path.join(runtime, "releases", "2026.12.2-beta.1");
     await fs.mkdir(retained, { recursive: true });
-    using _ = selectionLocked
-      ? { [Symbol.dispose]: claimNodeHostRuntimeActivation(runtime) }
-      : null;
+    if (selectionLocked) {
+      const holder = spawn(resolveTestNodeExecPath(), [
+        ...createNodeEvalArgs(
+          `import { claimNodeHostRuntimeActivation } from ${JSON.stringify(new URL("../../node-host-launcher.mjs", import.meta.url).href)};
+const release = claimNodeHostRuntimeActivation(process.argv[1]);
+process.stdin.on("end", release).resume();
+process.stdout.write("ready");`,
+        ),
+        runtime,
+      ]);
+      const closed = once(holder, "close");
+      onTestFinished(async () => {
+        holder.stdin.end();
+        await closed;
+      });
+      await awaitGateBeforeSettlement(
+        once(holder.stdout, "data"),
+        closed,
+        "The node activation lock holder exited before acquiring its lock.",
+      );
+    }
     for (const name of ["current", "current.previous"]) {
       await fs.symlink(
         retained,
