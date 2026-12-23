@@ -113,7 +113,7 @@ export async function prepareDoctorSessionSqliteTargets(
     ) {
       const sources = bulkSessionSources(resolved.targets);
       if (sources) {
-        await backupBulkSessionSources(sources, params.authority);
+        await backupBulkSessionSources(sources, resolved.targets, params.authority);
         bulkImport = true;
       }
     }

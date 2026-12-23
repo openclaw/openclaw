@@ -2,19 +2,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import { listLegacySessionTranscriptFiles } from "../config/sessions/legacy-store-inspection.js";
+import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import {
   readMigrationArtifactIdentity,
   sameSourceContent,
 } from "../infra/session-sqlite-migration-artifact.js";
 import { assertSafeSessionSqliteMigrationDirectory } from "../infra/session-sqlite-migration-manifest.js";
+import { readLegacySessionRecords } from "./doctor-session-sqlite-discovery.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 
 const OFFLINE_IMPORT_THRESHOLD = 60_000;
 const BACKUP_DIRECTORY = "before-import";
 
-export function bulkSessionSources(targets: readonly { storePath: string }[]) {
-  const directories = new Map<string, string[]>();
+export function bulkSessionSources(targets: readonly SessionStoreTarget[]) {
+  const directories = new Map<string, Set<string>>();
   let count = 0;
   let resuming = false;
   for (const store of new Set(targets.map((target) => target.storePath))) {
@@ -24,34 +26,46 @@ export function bulkSessionSources(targets: readonly { storePath: string }[]) {
     const directory = path.dirname(store);
     let sources = directories.get(directory);
     if (!sources) {
-      sources = listLegacySessionTranscriptFiles(directory);
-      count += sources.length;
-      const backup = path.join(directory, BACKUP_DIRECTORY);
-      resuming ||=
-        sources.length > 0 &&
-        fs.existsSync(backup) &&
-        sources.some((source) => fs.existsSync(path.join(backup, path.basename(source))));
+      sources = new Set(listLegacySessionTranscriptFiles(directory));
+      count += sources.size;
       directories.set(directory, sources);
     }
     if (fs.existsSync(store)) {
-      sources.push(store);
+      sources.add(store);
     }
+    resuming ||= sources.size > 0 && fs.existsSync(path.join(directory, BACKUP_DIRECTORY));
   }
   return resuming || count >= OFFLINE_IMPORT_THRESHOLD ? directories : undefined;
 }
 
 export async function backupBulkSessionSources(
-  directories: Map<string, string[]>,
+  directories: Map<string, Set<string>>,
+  targets: readonly SessionStoreTarget[],
   authority: DoctorSqliteMaintenanceAuthority,
 ) {
+  for (const target of targets) {
+    const directory = path.dirname(target.storePath);
+    const sources = directories.get(directory);
+    if (!sources?.has(target.storePath)) {
+      continue;
+    }
+    for (const { transcriptPath } of readLegacySessionRecords(target, [])) {
+      if (transcriptPath && !sources.has(transcriptPath) && fs.existsSync(transcriptPath)) {
+        if (path.dirname(transcriptPath) !== directory) {
+          throw new Error(`Cannot back up a chat outside its sessions folder: ${transcriptPath}`);
+        }
+        sources.add(transcriptPath);
+      }
+    }
+  }
   for (const [directory, sources] of directories) {
-    if (!sources.length) {
+    if (!sources.size) {
       continue;
     }
     authority.assertCurrent();
     const backup = path.join(directory, BACKUP_DIRECTORY);
     assertSafeSessionSqliteMigrationDirectory(directory);
-    const missing = sources.filter(
+    const missing = [...sources].filter(
       (source) => !fs.existsSync(path.join(backup, path.basename(source))),
     );
     const bytes = missing.reduce((sum, source) => sum + fs.lstatSync(source).size, 0);

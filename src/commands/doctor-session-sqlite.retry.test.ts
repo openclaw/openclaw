@@ -135,16 +135,19 @@ it("checks existing chat backups and needs space only for the missing copy on re
   onTestFinished,
 }) => {
   const { env, sessionDir, storePath, transcriptPath, unreferencedJsonlPath } = createLegacyStore({
+    entryOverrides: { sessionFile: "history.jsonl.bak" },
     transcriptLines: RECOVERY_TRANSCRIPT_LINES,
   });
   fs.unlinkSync(unreferencedJsonlPath);
+  const transcript = fs.readFileSync(transcriptPath);
+  fs.renameSync(transcriptPath, path.join(sessionDir, "history.jsonl.bak"));
   const backup = path.join(sessionDir, "before-import");
-  const copy = path.join(backup, path.basename(transcriptPath));
+  const copy = path.join(backup, "sessions.json");
   fs.mkdirSync(backup);
   fs.writeFileSync(copy, "different");
   const index = fs.readFileSync(storePath);
   const space = vi.spyOn(disk, "tryReadDiskSpace").mockReturnValue({
-    availableBytes: index.length,
+    availableBytes: transcript.length,
     totalBytes: null,
     targetPath: sessionDir,
     checkedPath: sessionDir,
@@ -159,8 +162,9 @@ it("checks existing chat backups and needs space only for the missing copy on re
         runDoctorSessionSqlite({ mode: "import", env, allAgents: true }, authority),
     });
   await expect(retry()).rejects.toThrow("differs from the original");
-  fs.copyFileSync(transcriptPath, copy);
+  fs.copyFileSync(storePath, copy);
   const result = await retry();
   expect(result.totals.validatedTranscriptEvents).toBe(2);
-  expect(fs.readFileSync(path.join(backup, "sessions.json"))).toEqual(index);
+  expect(fs.readFileSync(copy)).toEqual(index);
+  expect(fs.readFileSync(path.join(backup, "history.jsonl.bak"))).toEqual(transcript);
 });

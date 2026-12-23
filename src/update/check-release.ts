@@ -19,6 +19,7 @@ import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessi
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { findGitRoot } from "../infra/git-root.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
@@ -28,7 +29,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
-import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { resolveRuntimeServiceBuildProvenance, VERSION } from "../version.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
@@ -139,18 +140,17 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         "openclaw doctor --session-sqlite import --session-sqlite-all-agents",
         env,
       );
-      const published = resolveRuntimeServiceBuildId()?.startsWith(`${VERSION}-release-`);
+      const build = resolveRuntimeServiceBuildProvenance();
+      const git = root && findGitRoot(root, { maxDepth: 1 });
+      const published = build?.buildId.startsWith(`${VERSION}-release-`);
       const source = published ? `openclaw@${VERSION}` : "./openclaw.tgz";
       return refuse(
         [
           "Your chat history is too large to import during an update.",
           `Run \`${formatCliCommand("openclaw gateway stop", env)}\` when you can take OpenClaw offline.`,
-          ...(published
-            ? []
-            : [
-                "Save the update package as openclaw.tgz in an empty folder and run the import there.",
-              ]),
-          `Use the new Doctor to back up and import your chats with \`npm exec --package=${source} -- ${command}\`.`,
+          git
+            ? `In a separate checkout of ${build?.commit ?? "the new version"}, run \`pnpm install --frozen-lockfile\` and \`pnpm ${command}\` to back up and import your chats.`
+            : `${published ? "" : "Save the update package as openclaw.tgz in an empty folder and run the import there. "}Use the new Doctor to back up and import your chats with \`npm exec --package=${source} -- ${command}\`.`,
           "If interrupted, repeat the import. After it succeeds, start OpenClaw and retry the update.",
           "Learn more at https://docs.openclaw.ai/cli/doctor/sqlite-maintenance#large-chat-histories",
         ].join(" "),
