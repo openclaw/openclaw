@@ -213,6 +213,8 @@ describe("chat transcript entry lifecycle", () => {
     const bubble = required(view.container, ".chat-group.user .chat-bubble");
     const live = required(view.container, ".chat-delivery-announcement");
     expect(bubble.getAttribute("aria-busy")).toBe("true");
+    const label = () => view.container.querySelector(".chat-steer-now")?.textContent;
+    expect(label()).toBe("Steering…");
     const announcement = required(live, "span");
     view.set({ queue: [{ ...pending }] });
     expect(bubble.getAttribute("aria-busy")).toBe("true");
@@ -227,6 +229,10 @@ describe("chat transcript entry lifecycle", () => {
     view.set({ runActive: false, queue: [restored] });
     expect(bubble.getAttribute("aria-busy")).toBe("true");
     expect(live.firstElementChild).toBe(announcement);
+    expect(label()).toBe("Steering…");
+    view.set({ queue: [{ ...restored, sendState: "waiting-reconnect" }] });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(label()).toBeUndefined();
   });
 
   it("does not retarget a turn-opening steer to a later run during replay", async () => {
@@ -235,6 +241,7 @@ describe("chat transcript entry lifecycle", () => {
     view.set({ queue: [opener], runId: opener.sendRunId, runActive: true });
     const bubble = required(view.container, ".chat-group.user .chat-bubble");
     expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(view.container.querySelector(".chat-steer-now")).toBeNull();
     view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
     view.startReply("later", "Someone else started another turn.");
     view.set({ queue: [{ ...opener, sendAttempts: 2 }] });

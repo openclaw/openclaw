@@ -27,6 +27,10 @@ import {
   normalizeAccountId,
   normalizeOptionalAccountId,
 } from "../../routing/session-key.js";
+import {
+  hasMeaningfulChannelConfig,
+  listExplicitlyDisabledChannelIdsForConfig,
+} from "../config-presence.js";
 import { resolveListedDefaultAccountId } from "./account-helpers.js";
 import { getBundledChannelSetupPlugin } from "./bundled.js";
 import type { ManifestChannelPlugin } from "./manifest-channel-plugin.types.js";
@@ -47,6 +51,7 @@ type ReadOnlyChannelPluginOptions = {
   activationSourceConfig?: OpenClawConfig;
   includePersistedAuthState?: boolean;
   includeSetupFallbackPlugins?: boolean;
+  includeDisabledConfiguredChannels?: boolean;
   metadataSnapshot?: PluginMetadataSnapshot;
   manifestRecords?: readonly PluginManifestRecord[];
 };
@@ -578,6 +583,19 @@ function* resolveReadOnlyChannelPluginsFromIdsSteps(
   const loadFailures: ChannelSetupPluginLoadFailure[] = [];
 
   addChannelPlugins(byId, loadedChannelPlugins);
+  if (options.includeDisabledConfiguredChannels) {
+    const disabledChannelIds = listExplicitlyDisabledChannelIdsForConfig(cfg);
+    for (const channelId of disabledChannelIds) {
+      byId.delete(channelId);
+    }
+    addManifestChannelPlugins(byId, manifestRecords, {
+      pluginIds: new Set(manifestRecords.map((record) => record.id)),
+      channelIds: disabledChannelIds.filter((channelId) =>
+        hasMeaningfulChannelConfig(getChannelConfigRecord(cfg, channelId), channelId),
+      ),
+      includeSetupFallbackPlugins: false,
+    });
+  }
 
   if (includeSetupFallbackPlugins) {
     for (const channelId of configuredChannelIds) {

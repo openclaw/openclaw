@@ -32,6 +32,13 @@ function node(overrides: Partial<DraftEnvironment>): DraftEnvironment {
 describe("device placement projection", () => {
   beforeEach(() => i18n.setLocale("en"));
 
+  it("keeps showing an update while the device restarts", () => {
+    const updateStatus = { requestId: "request-1", phase: "restarting" as const };
+    expect(projectDevicePlacements([node({ status: "unavailable", updateStatus })])).toMatchObject([
+      { remediation: "update-device", updateStatus },
+    ]);
+  });
+
   it.each([
     [
       "ignores prototype capabilities",

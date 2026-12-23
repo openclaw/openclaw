@@ -51,18 +51,21 @@ function fixture(json = true) {
 }
 
 it.each([false, true])(
-  "names node installation and restart in the package result, json=%s",
+  "names the restart for foreground and service nodes in the package result, json=%s",
   async (json) => {
     const params = fixture(json);
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     await completePostUpdateMaintenance(params, params.result, () => {}, { root: params.root });
     const advice = params.result.steps[0]?.stdoutTail;
-    expect(advice).toContain("does not restart a retained node runtime");
+    expect(advice).toContain("does not restart a running node");
+    expect(advice).toMatch(
+      /runs in a terminal, stop it and run `[^`]+openclaw\.mjs\S* --profile work node run`\. That uses the saved pairing.*repeat other options such as `--session-host`\. If it runs as a service, run .*node install --force/u,
+    );
     expect(advice).toContain(path.join(params.root, "openclaw.mjs"));
     expect(advice).toContain("node install --force");
     expect(advice).toContain("node restart");
     expect(advice).toContain("--profile work");
-    expect(advice).toContain("work to be idle");
+    expect(advice).toContain("Wait for its work to finish");
     expect(log).toHaveBeenCalledTimes(json ? 0 : 1);
   },
 );

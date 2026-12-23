@@ -28,6 +28,11 @@ import { resetPluginStateStoreForTests } from "../../plugin-state/plugin-state-s
 import { createManagedPluginArtifactConsentHandler } from "../../plugins/capability-consent.js";
 import { installManagedPlugin } from "../../plugins/management-mutations.js";
 import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
+import {
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
@@ -39,6 +44,10 @@ import {
   readLastSystemAgentAuditEntry,
   type SystemAgentPluginMetadataTestSnapshot,
 } from "../../system-agent/system-agent.test-helpers.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
@@ -108,7 +117,7 @@ describe("Full Access delegated chat", () => {
 
   async function createDelegatedChatFixture(
     scheduler: GatewayScheduler,
-    source: "typed" | "model tool" | "repair" | "plugin" = "typed",
+    source: "typed" | "model tool" | "repair" | "plugin" | "bot setting" = "typed",
     previousRun = "live",
   ) {
     const stateDir = systemAgentTempDirs.make("openclaw-full-access-change-");
@@ -153,21 +162,28 @@ describe("Full Access delegated chat", () => {
         });
         await tool.execute(
           "propose-change",
-          source === "plugin"
+          source === "bot setting"
             ? {
-                action: "plugin_install",
-                spec: "git:github.com/example/consent-fixture@v1.0.0",
+                action: "channel_bot_setting",
+                channel: "telegram",
+                setting: "read_all_group_messages",
+                value: "on",
               }
-            : {
-                action: "config_set",
-                path: source === "repair" ? "gateway.port" : "logging.level",
-                value:
-                  source === "repair"
-                    ? params.input.includes("[config-verify]")
-                      ? "18789"
-                      : "banana"
-                    : "debug",
-              },
+            : source === "plugin"
+              ? {
+                  action: "plugin_install",
+                  spec: "git:github.com/example/consent-fixture@v1.0.0",
+                }
+              : {
+                  action: "config_set",
+                  path: source === "repair" ? "gateway.port" : "logging.level",
+                  value:
+                    source === "repair"
+                      ? params.input.includes("[config-verify]")
+                        ? "18789"
+                        : "banana"
+                      : "debug",
+                },
         );
         return { text: "Change proposed." };
       },
@@ -257,6 +273,96 @@ describe("Full Access delegated chat", () => {
         ).toHaveLength(count),
     };
   }
+
+  it.each(["approved", "denied", "unavailable", "inactive"] as const)(
+    "asks a person before changing a bot setting under Full Access: %s",
+    async (outcome) => {
+      const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "bot setting");
+      const apply = vi.fn(async () => ({ summary: "Privacy mode is now off for @fixture_bot." }));
+      const describeSetting = vi.fn(async () => {
+        if (outcome === "unavailable") {
+          throw new Error("Could not check the bot.");
+        }
+        return {
+          accountId: "alerts",
+          botId: "42",
+          description: "Let @fixture_bot read every message.",
+        };
+      });
+      const previousRegistry = getActivePluginRegistry();
+      setActivePluginRegistry(
+        createTestRegistry(
+          outcome === "inactive"
+            ? []
+            : [
+                {
+                  pluginId: "telegram",
+                  source: "test",
+                  plugin: {
+                    ...createChannelTestPluginBase({ id: "telegram" }),
+                    botSettings: { describe: describeSetting, apply },
+                  },
+                },
+              ],
+        ),
+      );
+      const pending = fixture.callChat("Let the bot read all group messages", {
+        fullPermission: true,
+        sessionFullAccessConsent: true,
+        assertAutoApproveChangesCurrent: () => {},
+      });
+      try {
+        expect(
+          await Promise.race([
+            fixture.requested.promise.then(() => "requested"),
+            pending.then(() => "completed"),
+          ]),
+        ).toBe(outcome === "approved" || outcome === "denied" ? "requested" : "completed");
+        expect(apply).not.toHaveBeenCalled();
+        if (outcome === "unavailable" || outcome === "inactive") {
+          expectReplyParts(
+            (await pending).payload,
+            "No change was made",
+            outcome === "inactive" ? "telegram is not active here" : "Could not check the bot",
+          );
+          expect(describeSetting).toHaveBeenCalledTimes(outcome === "inactive" ? 0 : 1);
+          fixture.expectRequests(0);
+          expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
+          return;
+        }
+        const record = expectDefined(
+          (await fixture.manager.listPendingRecords())[0],
+          "bot setting approval",
+        );
+        expect(record.request.description).toContain("Let @fixture_bot read every message.");
+        await fixture.manager.resolve(
+          record.id,
+          outcome === "approved" ? "allow-once" : "deny",
+          "operator",
+        );
+        expectReplyParts(
+          (await pending).payload,
+          outcome === "approved" ? "Privacy mode is now off" : "Denied",
+        );
+        expect(apply).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
+        if (outcome === "approved") {
+          expect(apply).toHaveBeenCalledWith(
+            expect.objectContaining({ accountId: "alerts", botId: "42", enabled: true }),
+          );
+        }
+      } finally {
+        for (const record of await fixture.manager.listPendingRecords()) {
+          await fixture.manager.resolve(record.id, "deny", "cleanup");
+        }
+        await pending;
+        if (previousRegistry) {
+          setActivePluginRegistry(previousRegistry);
+        } else {
+          resetPluginRuntimeStateForTest();
+        }
+      }
+    },
+  );
 
   it("uses explicit session consent for the requested standing-policy edit", async () => {
     const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "typed");
