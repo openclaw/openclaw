@@ -18,27 +18,27 @@ type ConversationWindow = {
   sources?: { user: boolean; text: string; stamp: number }[];
 };
 
-function supportsCorrection(message: string, excerpt: string) {
+function supportsCorrection(message: string, excerpt: string, followup: string) {
+  const proposal = /\bpropos(?:al|ed)\b/iu;
   const disclaimer =
     /\b(?:rumou?rs?|unconfirmed|unapproved|draft for review|hypothetical|for review only|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
-  const proposal = /\bpropos(?:al|ed)\b/iu;
   const pending =
     /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending|tentative)\b/iu;
+  const qualifiesPrevious = (part: string) =>
+    /^\s*(?:it|this|that|still|pending|awaiting|subject to|approval|tentative)\b/iu.test(part) &&
+    (pending.test(part) || disclaimer.test(part.replace(/n['’]t\b/giu, " not"))) &&
+    !proposal.test(part);
   const start = message.indexOf(excerpt);
   const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
   const after = message.slice(start + excerpt.length);
   const suffix = /[.!]\s*$/u.test(excerpt) ? "" : (after.match(/^[^.!?]*[.!?]?/u)?.[0] ?? "");
   const statement = prefix + excerpt + suffix;
   return (
-    !disclaimer.test(message.replace(/n['’]t\b/giu, " not")) &&
     !proposal.test(statement) &&
     !pending.test(statement) &&
-    !message.split(/[.!?]/u).some(
-      (part) =>
-        pending.test(part) &&
-        !proposal.test(part) &&
-        /^\s*(?:it|this|that|still|pending|awaiting|subject to|approval|tentative)\b/iu.test(part),
-    ) &&
+    !disclaimer.test(message.replace(/n['’]t\b/giu, " not")) &&
+    !message.split(/[.!?]/u).some(qualifiesPrevious) &&
+    !qualifiesPrevious(followup) &&
     !/\b(?:might|maybe|perhaps)\b/iu.test(statement) &&
     !/^\s*(?:yes|ok(?:ay)?|sure|no)[^\p{L}\p{N}]*$/iu.test(excerpt) &&
     !statement.includes("?")
@@ -583,8 +583,7 @@ export class ConversationScribeWork {
         if (
           !source ||
           (retraction && retraction.stamp >= source.stamp) ||
-          /\b(?:that|it)(?: was| is|['’]s) (?:just |only )?a rumou?r\b/iu.test(followup) ||
-          !supportsCorrection(source.text, excerpt)
+          !supportsCorrection(source.text, excerpt, followup)
         ) {
           throw new Error(
             "A correction needs a confirmed statement quoted from the new messages. Nothing was published.",
