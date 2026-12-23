@@ -241,6 +241,9 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             model,
             prompt: req.prompt,
             n: 1,
+            ...(req.attribution
+              ? { user: req.attribution.user, session_id: req.attribution.sessionId }
+              : {}),
             ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
             ...(imageConfig.image_size ? { resolution: imageConfig.image_size } : {}),
             ...(inputReferences.length > 0 ? { input_references: inputReferences } : {}),
@@ -260,8 +263,9 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             n: count,
             ...(Object.keys(imageConfig).length > 0 ? { image_config: imageConfig } : {}),
           };
+      const generationIds: (string | null)[] = [];
       const generated = await Promise.all(
-        Array.from({ length: canonicalBaseUrl ? count : 1 }, async () => {
+        Array.from({ length: canonicalBaseUrl ? count : 1 }, async (_, index) => {
           const payload = await postJsonResponse<unknown>({
             url: canonicalBaseUrl ? `${canonicalBaseUrl}/images` : `${baseUrl}/chat/completions`,
             headers,
@@ -274,6 +278,11 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             dispatcherPolicy,
             errorLabel: "OpenRouter image generation failed",
             responseLabel: "openrouter.image-generation",
+            onResponseHeaders(responseHeaders) {
+              if (canonicalBaseUrl) {
+                generationIds[index] = responseHeaders.get("x-generation-id");
+              }
+            },
             readOptions: {
               maxBytes: resolveInlineImageJsonResponseMaxBytes(
                 canonicalBaseUrl ? 1 : count * CHAT_ENCODED_PAYLOADS_PER_IMAGE,
@@ -293,7 +302,11 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
           return images;
         }),
       );
-      return { images: generated.flat(), model };
+      return {
+        images: generated.flat(),
+        model,
+        ...(generationIds.some(Boolean) ? { metadata: { generationIds } } : {}),
+      };
     },
   };
 }

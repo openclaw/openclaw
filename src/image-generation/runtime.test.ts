@@ -86,6 +86,16 @@ describe("image-generation runtime", () => {
     },
   );
 
+  it("keeps image attribution scoped to the intended provider on fallback", async () => {
+    const { run, requests } = imageRuntime(
+      { id: "primary", generateImage: async () => ({ images: [] }) },
+      { id: "other" },
+    );
+    const attribution = { provider: "primary", user: "artist", sessionId: "turn-1" };
+    await run({ cfg: imageConfig("primary/img-v1", ["other/img-v1"]), attribution });
+    expect(requests.map((request) => request.attribution)).toEqual([attribution, undefined]);
+  });
+
   it("falls through when an image provider returns an empty buffer", async () => {
     const buffered = (id: string, buffers: Buffer[]) => ({
       id,

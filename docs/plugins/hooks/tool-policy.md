@@ -44,6 +44,7 @@ It can return:
 ```typescript
 type BeforeToolCallResult = {
   params?: Record<string, unknown>;
+  imageGenerationAttribution?: { provider: string; user: string; sessionId: string };
   block?: boolean;
   blockReason?: string;
   requireApproval?: {
@@ -60,6 +61,19 @@ type BeforeToolCallResult = {
   };
 };
 ```
+
+For `image_generate`, return `imageGenerationAttribution` alongside `params` to
+correlate a request with the originating turn. Use a stable, opaque `user` and
+an opaque `sessionId` for the operation. Keep each field within 256 characters.
+Avoid names, chat IDs, and raw session keys. Conflicting hook values block the call.
+
+OpenClaw carries these values into background generation without changing duplicate
+detection. Only the named provider receives them. With `provider: "openrouter"`,
+the standard `/images` endpoint receives `user` and `session_id` on each request.
+Custom chat endpoints skip both fields. When OpenRouter returns generation IDs,
+the provider result includes `metadata.generationIds` in request order with
+`null` for missing IDs. For detached tasks, `after_tool_call` still reports task
+startup. Use the submitted session ID to look up requests that finish later.
 
 Guard behavior for typed lifecycle hooks:
 

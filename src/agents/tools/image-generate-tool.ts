@@ -4,6 +4,7 @@ import { extensionForMime } from "@openclaw/media-core/mime";
 import { Type } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
+import { readImageGenerationAttribution } from "../../image-generation/attribution.js";
 import { sniffImageMimeType } from "../../image-generation/image-assets.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import {
@@ -609,6 +610,7 @@ export function createImageGenerateTool(
                       inputImages,
                       timeoutMs,
                       providerOptions,
+                      attribution: readImageGenerationAttribution(params),
                       ssrfPolicy: remoteMediaSsrfPolicy,
                     },
                     createCapabilityProviderRuntimeDeps(

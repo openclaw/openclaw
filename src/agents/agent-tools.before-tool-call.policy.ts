@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { withImageGenerationAttribution } from "../image-generation/attribution.js";
 import { freezeDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { buildAgentHookContextExecRequestFields } from "../plugins/hook-agent-context.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -475,6 +476,16 @@ export async function runBeforeToolCallHookForRun(
         }
       } else if (!trustedApprovalBoundary && hookResult?.params) {
         finalParams = postHookCandidateParams;
+      }
+      if (
+        toolName === "image_generate" &&
+        hookResult?.imageGenerationAttribution &&
+        isPlainObject(finalParams)
+      ) {
+        finalParams = withImageGenerationAttribution(
+          finalParams,
+          hookResult.imageGenerationAttribution,
+        );
       }
     }
     const allowed: HookOutcome = {

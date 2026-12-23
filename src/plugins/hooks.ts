@@ -957,8 +957,22 @@ export function createHookRunner(
               params = cloneHookIsolationValue("before_tool_call", params);
             }
           }
+          const attribution = acc?.imageGenerationAttribution;
+          const proposed =
+            event.toolName === "image_generate" ? next.imageGenerationAttribution : undefined;
+          if (
+            attribution &&
+            proposed &&
+            (attribution.provider !== proposed.provider ||
+              attribution.user !== proposed.user ||
+              attribution.sessionId !== proposed.sessionId)
+          ) {
+            return { block: true, blockReason: "Conflicting image generation attribution" };
+          }
+          const imageGenerationAttribution = attribution ?? (proposed && { ...proposed });
           return {
             params,
+            ...(imageGenerationAttribution && { imageGenerationAttribution }),
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
             requireApproval,

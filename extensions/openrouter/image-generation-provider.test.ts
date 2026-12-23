@@ -139,7 +139,12 @@ describe("openrouter image generation provider", () => {
       images: [{ image_url: { url: "data:image/png;base64,cG5n" } }],
     });
 
-    const result = await generateImage({ cfg: customConfig(requestPolicy) });
+    const result = await generateImage({
+      cfg: customConfig(requestPolicy),
+      attribution: { provider: "openrouter", user: "artist", sessionId: "turn-1" },
+    });
+    expect(postRequest().body).not.toHaveProperty("user");
+    expect(postRequest().body).not.toHaveProperty("session_id");
 
     const request = postRequest();
     const headers = requireHeaders(request.headers);
@@ -255,6 +260,23 @@ describe("openrouter image generation provider", () => {
       expect(result.images.map((image) => image.buffer.toString())).toEqual(["png-one", "png-two"]);
     },
   );
+
+  it("sends attribution on each image and keeps missing generation IDs in batch order", async () => {
+    const first = jsonResponse({ data: [{ b64_json: "cG5nLW9uZQ==" }] });
+    first.response.headers.set("X-Generation-Id", "gen-img-first");
+    postJsonRequestMock
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(jsonResponse({ data: [{ b64_json: "cG5nLXR3bw==" }] }));
+    const result = await generateImage({
+      count: 2,
+      attribution: { provider: "openrouter", user: "artist", sessionId: "turn-1" },
+    });
+    expect(postJsonRequestMock).toHaveBeenCalledTimes(2);
+    for (const [request] of postJsonRequestMock.mock.calls) {
+      expect(request).toMatchObject({ body: { user: "artist", session_id: "turn-1", n: 1 } });
+    }
+    expect(result.metadata?.generationIds).toEqual(["gen-img-first", null]);
+  });
 
   it("fails a canonical batch when any request fails", async () => {
     postJsonRequestMock

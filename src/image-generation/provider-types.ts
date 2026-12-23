@@ -2,6 +2,7 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import type { ImageGenerationSourceImage } from "./asset-types.js";
+import type { ImageGenerationAttribution } from "./attribution.js";
 import type {
   ImageGenerationBackground,
   ImageGenerationOutputFormat,
@@ -36,6 +37,7 @@ export type ImageGenerationRequest = {
   background?: ImageGenerationBackground;
   inputImages?: ImageGenerationSourceImage[];
   providerOptions?: ImageGenerationProviderOptions;
+  attribution?: ImageGenerationAttribution;
   ssrfPolicy?: SsrFPolicy;
 };
 

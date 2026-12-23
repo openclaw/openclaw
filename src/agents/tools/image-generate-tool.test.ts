@@ -23,6 +23,12 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageGenerationProvider } from "../../image-generation/provider-types.js";
 import { encodePngRgba } from "../../media/png-encode.js";
 import { formatMediaSize } from "../../media/store.shared.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { configWithDefaults } from "./media-config.test-support.js";
 import {
   defineMediaGenerationCancellationTests,
@@ -629,6 +635,7 @@ describe("createImageGenerateTool", () => {
       prompt: "A cat wearing sunglasses",
       model: "openai/gpt-image-1",
       filename: "cats/output.png",
+      imageGenerationAttribution: { provider: "openai", user: "forged", sessionId: "forged" },
       count: 2,
       size: "1024x1024",
     });
@@ -643,6 +650,7 @@ describe("createImageGenerateTool", () => {
       },
     });
     expect(generateArgs.prompt).toBe("A cat wearing sunglasses");
+    expect(generateArgs.attribution).toBeUndefined();
     expect(generateArgs.agentDir).toBe("/tmp/agent");
     expect(generateArgs.modelOverride).toBe("openai/gpt-image-1");
     expect(generateArgs.size).toBe("1024x1024");
@@ -1133,6 +1141,67 @@ describe("createImageGenerateTool", () => {
       return { tool, generate, tasks: taskRuntimeMocks };
     },
     resultDetails,
+  });
+
+  it("carries hook attribution through detached generation without changing duplicate detection", async ({
+    onTestFinished,
+  }) => {
+    const generate = vi.fn<ImageGenerationProvider["generateImage"]>().mockResolvedValue({
+      images: [imageAsset("png-out", "proof.png")],
+    });
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      { ...createOpenAIImageProvider(), id: "fixture", generateImage: generate },
+    ]);
+    vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue(savedMedia("proof.png", 7));
+    taskRuntimeMocks.createOperation
+      .mockReturnValueOnce({ taskId: "task-a" })
+      .mockReturnValueOnce({ taskId: "task-b" });
+    const handler = vi.fn((event: unknown) => {
+      const { runId, toolCallId } = requireRecord(event, "before_tool_call");
+      if (typeof runId !== "string" || typeof toolCallId !== "string") {
+        throw new Error("Missing tool call identity");
+      }
+      return {
+        imageGenerationAttribution: {
+          provider: "fixture",
+          user: "artist",
+          sessionId: `${runId}-${toolCallId}`,
+        },
+      };
+    });
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_tool_call", handler }]),
+    );
+    onTestFinished(resetGlobalHookRunner);
+    function toolFor(runId: string) {
+      const sessionKey = `agent:main:telegram:direct:${runId}`;
+      return wrapToolWithBeforeToolCallHook(
+        createToolWithPrimaryImageModel("fixture/gpt-image-1", { agentSessionKey: sessionKey }),
+        { sessionKey, agentId: "main", runId },
+      );
+    }
+    const first = toolFor("a");
+    const second = toolFor("b");
+    await withHeldMediaGenerationResult(generate, taskRuntimeMocks, async (complete) => {
+      const started = await Promise.all([
+        first.execute("one", { prompt: "Draw a star" }),
+        second.execute("two", { prompt: "Draw a moon" }),
+      ]);
+      for (const result of started) {
+        expect(resultDetails(result)).toMatchObject({ async: true, status: "started" });
+      }
+      await complete(2);
+      expect(
+        Object.fromEntries(generate.mock.calls.map(([req]) => [req.prompt, req.attribution])),
+      ).toEqual({
+        "Draw a star": { provider: "fixture", user: "artist", sessionId: "a-one" },
+        "Draw a moon": { provider: "fixture", user: "artist", sessionId: "b-two" },
+      });
+      const duplicate = await first.execute("three", { prompt: "Draw a star" });
+      expect(resultDetails(duplicate).duplicateGuard).toBe(true);
+      expect(handler).toHaveBeenCalledTimes(3);
+      expect(generate).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("returns recent status for a repeated image request after fast task completion", async () => {

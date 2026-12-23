@@ -27,6 +27,24 @@ function toolRunner(hooks: ToolHook[], options?: Parameters<typeof createHookRun
 }
 
 describe("before_tool_call isolation and approval", () => {
+  it("blocks conflicting image attribution from different hooks", async () => {
+    const runner = toolRunner(
+      ["first", "second"].map((sessionId) => ({
+        pluginId: sessionId,
+        handler: () => ({
+          imageGenerationAttribution: { provider: "fixture", user: "artist", sessionId },
+        }),
+      })),
+    );
+    const toolName = "image_generate";
+    await expect(
+      runner.runBeforeToolCall({ toolName, params: {} }, { toolName }),
+    ).resolves.toMatchObject({
+      block: true,
+      blockReason: "Conflicting image generation attribution",
+    });
+  });
+
   it("retains only the first requesting handler's live instance, not a claimed plugin id", async () => {
     const owner = createOwnedTestInstance("policy");
     const late = createOwnedTestInstance("late");
