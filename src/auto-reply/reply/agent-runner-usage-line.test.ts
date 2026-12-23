@@ -1,6 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import {
+  mergeCompletedAgentUsage,
+  buildCompletedAgentUsageMeta,
+} from "../../agents/embedded-agent-runner/completed-usage.js";
+import { createUsageAccumulator } from "../../agents/embedded-agent-runner/usage-accumulator.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
+import { normalizeUsage } from "../../agents/usage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -80,6 +86,79 @@ it.each([
     expect(line).toBe(`90/${lastRate}/2000`);
   },
 );
+
+it("omits the cost when a call has both an unpriced search and unpriced tokens", async () => {
+  const usage = createUsageAccumulator();
+  const diagnosticUsage = createUsageAccumulator();
+  await mergeCompletedAgentUsage({
+    usage,
+    diagnosticUsage,
+    config: {},
+    agentMetas: [
+      { cost: { total: 0.25, totalOrigin: "unpriced" as const, status: "partial" as const } },
+      { cost: { total: 0.5, totalOrigin: "provider-billed" as const } },
+    ].map((call) => ({
+      sessionId: "test",
+      provider: "minimax",
+      model: "MiniMax-M4",
+      usage: normalizeUsage({ input: 10, output: 2, ...call }),
+    })),
+  });
+  const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
+  expect(completed.costUsd).toBeUndefined();
+  const line = await resolveResponseUsageLine({
+    config: { messages: { responseUsage: "full" } },
+    usage: completed.usage,
+    preparePricing: () => {
+      throw new Error("already priced");
+    },
+  });
+  expect(line).toBe("Usage: 20 in / 4 out");
+});
+
+it("shows a lower bound when one call in a completed turn has an unpriced search", async () => {
+  const search = normalizeUsage({ input: 10, output: 2, cost: { total: 0.25, status: "partial" } });
+  const priced = normalizeUsage({
+    input: 10,
+    output: 2,
+    cost: { total: 0.5, totalOrigin: "provider-billed" },
+  });
+  for (const calls of [
+    [search, priced],
+    [priced, search],
+  ]) {
+    const usage = createUsageAccumulator();
+    const diagnosticUsage = createUsageAccumulator();
+    await mergeCompletedAgentUsage({
+      usage,
+      diagnosticUsage,
+      config: {},
+      agentMetas: calls.map((call) => ({
+        sessionId: "test",
+        provider: "clawrouter",
+        model: "anthropic/team-sonnet",
+        usage: call,
+      })),
+    });
+    const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
+    expect(completed.costUsd).toBeUndefined();
+    const footer = {
+      config: { messages: { responseUsage: "full" as const } },
+      usage: completed.usage,
+      preparePricing: () => {
+        throw new Error("already priced");
+      },
+    };
+    const line = await resolveResponseUsageLine(footer);
+    expect(line).toBe("Usage: 20 in / 4 out · est ≥$0.75");
+    const templated = await resolveResponseUsageLine({
+      ...footer,
+      replyUsageState: { turnUsd: completed.costUsd },
+    });
+    expect(templated).toContain("💰≥0.7500");
+    expect(templated).not.toContain("💰0.7500");
+  }
+});
 
 const usageLine = "Usage: 12 in / 3 out";
 

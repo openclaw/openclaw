@@ -931,10 +931,6 @@ span.new-session-page__select {
   color: var(--muted);
 }
 
-.new-session-page__menu-field span {
-  flex: 0 0 auto;
-}
-
 .new-session-page__menu-field input {
   flex: 1 1 auto;
   min-width: 0;

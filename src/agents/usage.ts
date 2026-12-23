@@ -71,7 +71,7 @@ export type UsageLike = UsageTokenFields & {
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
-  costStatus?: "complete" | "unavailable";
+  costStatus?: Usage["cost"]["status"];
 };
 
 export type OpenAiChatCompletionsUsage = ReturnType<typeof toOpenAiChatCompletionsUsage>;
@@ -333,7 +333,11 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
-    ...(unpriced ? { costStatus: "unavailable" } : {}),
+    ...(unpriced
+      ? { costStatus: "unavailable" }
+      : raw.cost?.status === "partial"
+        ? { costStatus: "partial" }
+        : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }
