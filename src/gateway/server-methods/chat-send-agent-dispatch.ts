@@ -78,7 +78,6 @@ import { createAcceptedChatSendRetry, waitForAcceptedChatSendRetry } from "./cha
 import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.js";
 import {
   beginSteeredConsultReply,
-  handOffSteeredConsultReply,
   type SteeredConsultReplyHandle,
 } from "./chat-send-steered-consult-reply.js";
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
@@ -560,6 +559,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     steeredConsult = beginSteeredConsultReply({
                       ctx,
                       requesterConnId: client?.connId,
+                      consultRunId: clientRunId,
                       steeredRunId,
                     });
                   },
@@ -690,18 +690,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         ) {
           await persistGatewayUserTurnTranscriptBestEffort();
           admission.sourceRef.adapter.pendingReplyAfterAdoption = true;
-          await handOffSteeredConsultReply(handle, {
-            context,
-            session,
-            jobSession: captureAgentJobSession({
-              ...getRpcSourceIdentity(admission.sourceRef),
-              lifecycleGeneration: admission.lifecycleGeneration,
-            }),
-            abortSignal: activeRunAbort.controller.signal,
-          });
-          return;
+          await handle.submitReply(activeRunAbort.controller.signal);
+        } else {
+          handle.cancel();
         }
-        handle.cancel();
       }
       if (acceptedMessageInjection || queuedFollowup.isEnqueued() || queuedFollowup.isTerminal()) {
         return;

@@ -1,26 +1,29 @@
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
+  buildAgentRunTerminalOutcomeFromLifecycleEvent,
+  classifyAgentRunTerminalOutcome,
+  isDefinitiveRunLifecycle,
+} from "../../agents/agent-run-terminal-outcome.js";
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import { onAgentEventForRun, type AgentEventPayload } from "../../infra/agent-events.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../shared/talk-consult-voice-reply.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
+import { buildRealtimeVoiceAgentCancelProviderResult } from "../../talk/agent-run-control-shared.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
-import { rememberSteeredConsultReply } from "../../talk/steered-consult-speech.js";
-import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { projectPublicLifecycleChatError } from "../server-chat-error-kind.js";
-import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
-import { broadcastChatError, broadcastChatFinal, broadcastChatTerminal } from "./chat-broadcast.js";
-import type { PreparedChatSendSession } from "./chat-send-session.js";
-import type { GatewayRequestContext } from "./types.js";
+import {
+  hasTalkRealtimeRelayRunCall,
+  submitTalkRealtimeRelayRunResult,
+} from "../talk/relay/operations.js";
 
 export const STEERED_CONSULT_REPLY_TIMEOUT_MS = 90_000;
 
-export type SteeredConsultReply =
+type SteeredConsultReply =
   | { kind: "text"; text: string }
   | { kind: "ended" }
   | { kind: "error"; errorMessage: string }
-  | { kind: "aborted"; stopReason?: string };
+  | { kind: "aborted" };
 
 type Waiter = {
   registeredAt: number;
@@ -35,19 +38,20 @@ type ActiveRunWatch = {
   segment: { start: number; openedAt?: number };
   preambleOpenedAt: Map<string, number>;
   lastCompleted?: string;
+  retryGrace?: ReturnType<typeof setTimeout>;
 };
 
 const watches = new Map<string, ActiveRunWatch>();
 let tick = 0;
 
-export function isRealtimeVoiceConsultProvenance(provenance: InputProvenance | undefined): boolean {
+function isRealtimeVoiceConsultProvenance(provenance: InputProvenance | undefined): boolean {
   return (
     provenance?.kind === "internal_system" &&
     provenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
   );
 }
 
-export function awaitSteeredConsultReply(
+function awaitSteeredConsultReply(
   activeRunId: string,
   options: { timeoutMs?: number; activeRunSpeaksFinal?: boolean } = {},
 ): { reply: Promise<SteeredConsultReply>; cancel: () => void } {
@@ -73,6 +77,7 @@ export function awaitSteeredConsultReply(
     owner.waiters = owner.waiters.filter((entry) => entry !== waiter);
     if (owner.waiters.length === 0 && watches.get(activeRunId) === owner) {
       watches.delete(activeRunId);
+      clearTimeout(owner.retryGrace);
       owner.unsubscribe();
     }
   };
@@ -128,26 +133,42 @@ function observe(watch: ActiveRunWatch, evt: AgentEventPayload): void {
     flush(watch);
     return;
   }
-  if (evt.stream !== "lifecycle" || (data.phase !== "end" && data.phase !== "error")) {
+  if (evt.stream !== "lifecycle") {
     return;
   }
-  flush(watch, true);
-  const aborted = data.aborted === true || data.stopReason === "aborted";
-  const terminal: SteeredConsultReply = aborted
-    ? {
-        kind: "aborted",
-        ...(typeof data.stopReason === "string" ? { stopReason: data.stopReason } : {}),
-      }
-    : data.phase === "error"
-      ? {
-          kind: "error",
-          errorMessage:
-            projectPublicLifecycleChatError(data, data.error, "speech").errorMessage ??
-            "OpenClaw run failed",
-        }
-      : { kind: "ended" };
+  clearTimeout(watch.retryGrace);
+  if (data.phase !== "end" && data.phase !== "error") {
+    return;
+  }
+  const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({ phase: data.phase, data });
+  const classification = classifyAgentRunTerminalOutcome(outcome);
+  if (classification === "success") {
+    flush(watch, true);
+    settleAll(watch, { kind: "ended" });
+    return;
+  }
+  resetSegment(watch);
+  if (classification === "cancellation") {
+    settleAll(watch, { kind: "aborted" });
+    return;
+  }
+  const error: SteeredConsultReply = {
+    kind: "error",
+    errorMessage:
+      projectPublicLifecycleChatError(data, outcome.error ?? data.error, "speech").errorMessage ??
+      "OpenClaw run failed",
+  };
+  if (isDefinitiveRunLifecycle({ phase: data.phase, data })) {
+    settleAll(watch, error);
+    return;
+  }
+  watch.retryGrace = setTimeout(() => settleAll(watch, error), AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+  watch.retryGrace.unref?.();
+}
+
+function settleAll(watch: ActiveRunWatch, reply: SteeredConsultReply): void {
   for (const waiter of watch.waiters) {
-    waiter.settle(terminal);
+    waiter.settle(reply);
   }
 }
 
@@ -206,130 +227,51 @@ function deliver(watch: ActiveRunWatch, rawText: string, openedAt: number, runEn
 }
 
 export type SteeredConsultReplyHandle = {
-  connId: string;
-  activeRunId: string;
-  activeRunSpeaksFinal: boolean;
-  reply: Promise<SteeredConsultReply>;
+  submitReply: (abortSignal: AbortSignal) => Promise<void>;
   cancel: () => void;
 };
 
 export function beginSteeredConsultReply(params: {
   ctx: Pick<RuntimeMsgContext, "InputProvenance">;
   requesterConnId: string | undefined;
-  steeredRunId: string | undefined;
+  consultRunId: string;
+  steeredRunId: string;
 }): SteeredConsultReplyHandle | undefined {
-  const { requesterConnId, steeredRunId } = params;
+  const { requesterConnId: connId, consultRunId, steeredRunId } = params;
   if (
-    !requesterConnId ||
-    !steeredRunId ||
-    !isRealtimeVoiceConsultProvenance(params.ctx.InputProvenance)
+    !connId ||
+    !isRealtimeVoiceConsultProvenance(params.ctx.InputProvenance) ||
+    !hasTalkRealtimeRelayRunCall(connId, consultRunId)
   ) {
     return undefined;
   }
   const activeRunSpeaksFinal = resolveClientVoiceRunBinding(steeredRunId) !== undefined;
+  const { reply, cancel } = awaitSteeredConsultReply(steeredRunId, { activeRunSpeaksFinal });
   return {
-    connId: requesterConnId,
-    activeRunId: steeredRunId,
-    activeRunSpeaksFinal,
-    ...awaitSteeredConsultReply(steeredRunId, { activeRunSpeaksFinal }),
-  };
-}
-
-export function handOffSteeredConsultReply(
-  handle: SteeredConsultReplyHandle,
-  params: {
-    context: GatewayRequestContext;
-    session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
-    jobSession: ReturnType<typeof captureAgentJobSession>;
-    abortSignal: AbortSignal;
-  },
-): Promise<void> {
-  const runId = params.session.clientRunId;
-  setGatewayDedupeEntry({
-    dedupe: params.context.dedupe,
-    key: `chat:${runId}`,
-    session: params.jobSession,
-    entry: { ts: Date.now(), ok: true, payload: { runId, status: "accepted" } },
-  });
-  const cancel = () => handle.cancel();
-  params.abortSignal.addEventListener("abort", cancel, { once: true });
-  return finishSteeredConsultWithReply({ ...params, handle }).finally(() =>
-    params.abortSignal.removeEventListener("abort", cancel),
-  );
-}
-
-async function finishSteeredConsultWithReply(params: {
-  context: GatewayRequestContext;
-  session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
-  jobSession: ReturnType<typeof captureAgentJobSession>;
-  abortSignal: AbortSignal;
-  handle: SteeredConsultReplyHandle;
-}): Promise<void> {
-  const { context } = params;
-  const { connId } = params.handle;
-  const { agentId, clientRunId: runId, sessionKey } = params.session;
-  const reply = await params.handle.reply;
-  if (params.abortSignal.aborted || context.chatRunState.hasAbortMarker(runId)) {
-    return;
-  }
-  if (reply.kind === "text" && params.handle.activeRunSpeaksFinal) {
-    rememberSteeredConsultReply(runId, params.handle.activeRunId, reply.text);
-  }
-  const endedAt = Date.now();
-  const failed = reply.kind === "error";
-  setGatewayDedupeEntry({
-    dedupe: context.dedupe,
-    key: `chat:${runId}`,
-    session: params.jobSession,
-    entry: {
-      ts: endedAt,
-      ok: !failed,
-      payload:
-        reply.kind === "aborted"
-          ? buildAbortedChatSendPayload({ runId, endedAt, stopReason: reply.stopReason })
-          : {
-              runId,
-              status: failed ? "error" : "ok",
-              ...(failed ? { summary: reply.errorMessage } : {}),
-            },
-      ...(failed ? { error: errorShape(ErrorCodes.UNAVAILABLE, reply.errorMessage) } : {}),
+    cancel,
+    submitReply: async (abortSignal) => {
+      abortSignal.addEventListener("abort", cancel, { once: true });
+      if (abortSignal.aborted) {
+        cancel();
+      }
+      const settled = await reply;
+      abortSignal.removeEventListener("abort", cancel);
+      if (abortSignal.aborted || settled.kind === "ended") {
+        return;
+      }
+      submitTalkRealtimeRelayRunResult({
+        connId,
+        runId: consultRunId,
+        result:
+          settled.kind === "text"
+            ? { result: settled.text }
+            : settled.kind === "error"
+              ? { error: settled.errorMessage }
+              : buildRealtimeVoiceAgentCancelProviderResult(),
+        ...(settled.kind === "text" && activeRunSpeaksFinal
+          ? { spoken: { activeRunId: steeredRunId, text: settled.text } }
+          : {}),
+      });
     },
-  });
-  const broadcast = { context, runId, sessionKey, agentId, terminalEntry: undefined };
-  if (reply.kind === "error") {
-    const requester = new Set([connId]);
-    broadcastChatError({
-      ...broadcast,
-      context: {
-        agentRunSeq: context.agentRunSeq,
-        chatRunState: context.chatRunState,
-        getRuntimeConfig: context.getRuntimeConfig,
-        broadcast: (event, payload, opts) =>
-          context.broadcastToConnIds(event, payload, requester, opts),
-        nodeSendToSession: () => {},
-      },
-      errorMessage: reply.errorMessage,
-    });
-  } else if (reply.kind === "aborted") {
-    broadcastChatTerminal({ ...broadcast, state: "aborted", stopReason: reply.stopReason });
-  } else {
-    broadcastChatFinal({
-      ...broadcast,
-      ...(reply.kind === "text"
-        ? {
-            privateDisplay: {
-              connId,
-              message: {
-                role: "assistant",
-                content: [{ type: "text", text: reply.text }],
-                text: reply.text,
-                timestamp: endedAt,
-                stopReason: "stop",
-                [TALK_CONSULT_VOICE_REPLY_FIELD]: true,
-              },
-            },
-          }
-        : {}),
-    });
-  }
+  };
 }

@@ -291,6 +291,7 @@ export type RelaySession = {
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
   unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
+  spokenSteeredReplies?: Map<string, Set<string>>;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;

@@ -15,10 +15,7 @@ import type {
   RealtimeVoiceToolResultOptions,
 } from "../../../talk/provider-types.js";
 import { resolveRealtimeVoiceBargeIn } from "../../../talk/realtime-session-policy.js";
-import {
-  acceptSteeredConsultReply,
-  removeSpokenSteeredReplies,
-} from "../../../talk/steered-consult-speech.js";
+import { removeSpokenSteeredReplies } from "../../../talk/steered-consult-speech.js";
 import { abortChatRunById } from "../../chat-abort.js";
 import { createTalkRunCancel } from "../realtime-run-control.js";
 import { decodeTalkRelayAudioBase64 } from "../relay-audio-base64.js";
@@ -324,9 +321,12 @@ export function submitTalkRealtimeRelayToolResult(
   if (!runId || params.options?.willContinue === true) {
     return submitRelayToolResult(params);
   }
-  const spoken = removeSpokenSteeredReplies(session.id, runId, params.result);
+  const spoken = removeSpokenSteeredReplies(
+    params.result,
+    session.spokenSteeredReplies?.get(runId),
+  );
   const forced = session.harness.forcedConsults.handles().some(({ id }) => id === params.callId);
-  const completion = submitRelayToolResult(
+  return submitRelayToolResult(
     spoken?.allSpoken
       ? {
           ...params,
@@ -339,18 +339,59 @@ export function submitTalkRealtimeRelayToolResult(
         }
       : { ...params, result: spoken?.result ?? params.result },
   );
-  void Promise.resolve(completion).then(
-    () => {
+}
+
+function relayCallsForRun(connId: string, runId: string) {
+  return [...relaySessions.values()]
+    .filter((session) => session.connId === connId)
+    .flatMap((session) =>
+      [...session.activeAgentToolCalls]
+        .filter(([, registration]) => registration.run.runId === runId)
+        .map(([callId]) => ({ session, callId })),
+    );
+}
+
+export function hasTalkRealtimeRelayRunCall(connId: string, runId: string): boolean {
+  return relayCallsForRun(connId, runId).length > 0;
+}
+
+export function submitTalkRealtimeRelayRunResult(params: {
+  connId: string;
+  runId: string;
+  result: unknown;
+  spoken?: { activeRunId: string; text: string };
+}): void {
+  const { connId, spoken } = params;
+  for (const { session, callId } of relayCallsForRun(connId, params.runId)) {
+    const epoch = session.toolResultEpoch;
+    const superseded =
+      session.pendingFinalToolResults.has(callId) || session.toolCalls.hasCancelled(callId);
+    const submit = async () => {
+      await submitTalkRealtimeRelayToolResult({
+        relaySessionId: session.id,
+        connId,
+        callId,
+        result: params.result,
+      });
       if (
-        params.options?.suppressResponse !== true &&
-        session.toolCalls.isAgentCompleted(params.callId)
+        spoken &&
+        !superseded &&
+        session.toolResultEpoch === epoch &&
+        session.toolCalls.isAgentCompleted(callId)
       ) {
-        acceptSteeredConsultReply(session.id, runId);
+        const replies = (session.spokenSteeredReplies ??= new Map<string, Set<string>>());
+        replies.set(
+          spoken.activeRunId,
+          (replies.get(spoken.activeRunId) ?? new Set<string>()).add(spoken.text),
+        );
       }
-    },
-    () => {},
-  );
-  return completion;
+    };
+    void submit().catch((error: unknown) => {
+      session.context.logGateway.warn(
+        `failed to submit steered consult reply to realtime relay: ${formatError(error)}`,
+      );
+    });
+  }
 }
 
 function submitRelayToolResult(params: RelayToolResultParams): void | Promise<void> {

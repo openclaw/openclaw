@@ -7,7 +7,6 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
-import { isTalkConsultVoiceReply } from "../../../../src/shared/talk-consult-voice-reply.js";
 import { t } from "../../i18n/index.ts";
 import { trimAccumulatedStreamPrefix } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
@@ -164,9 +163,8 @@ export function handleChatGatewayEvent(
     return null;
   }
   const wireMessage = asRecord(incoming.message);
-  const displayMessage = isTalkConsultVoiceReply(wireMessage)
-    ? undefined
-    : wireMessage && incoming.state !== "delta" && incoming.state !== "status"
+  const displayMessage =
+    wireMessage && incoming.state !== "delta" && incoming.state !== "status"
       ? projectAssistantDisplayContent(wireMessage)
       : incoming.message;
   const displayEvent =
