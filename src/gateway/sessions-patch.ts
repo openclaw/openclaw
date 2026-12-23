@@ -50,6 +50,7 @@ import {
   buildSessionCreationStamp,
   type SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
+import type { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   createAgentPatchedSessionModelFallback,
   realignModelFallbackPreferences,
@@ -103,6 +104,7 @@ type SessionPatchProjectionParams = {
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
+  validationSelection?: ReturnType<typeof inheritSessionSelection>;
   isLabelInUse: (label: string) => boolean;
   storeKey: string;
   agentId?: string;
@@ -227,7 +229,9 @@ function* projectSessionPatchSteps(
         modelId: model,
         agentId: sessionAgentId,
         sessionKey: storeKey,
-        sessionEntry: entry,
+        sessionEntry: params.validationSelection
+          ? { ...entry, ...params.validationSelection }
+          : entry,
       })
     );
   };
@@ -288,6 +292,9 @@ function* projectSessionPatchSteps(
     // Stamp only genuinely new rows; existing placeholder aliases must not be restamped.
     ...(creation && params.existingEntry === undefined ? buildSessionCreationStamp(creation) : {}),
   };
+  const inheritedModel = params.validationSelection
+    ? resolveSessionModelRef(cfg, { ...next, ...params.validationSelection }, sessionAgentId)
+    : undefined;
   if (existing && !existing.sessionId) {
     delete next.label;
     delete next.autoLabel;
@@ -382,9 +389,13 @@ function* projectSessionPatchSteps(
     const normalized = normalizeThinkLevel(rawThinking);
     if (!normalized) {
       const hintProvider =
-        normalizeOptionalString(existing?.providerOverride) || getResolvedDefault().provider;
+        inheritedModel?.provider ||
+        normalizeOptionalString(existing?.providerOverride) ||
+        getResolvedDefault().provider;
       const hintModel =
-        normalizeOptionalString(existing?.modelOverride) || getResolvedDefault().model;
+        inheritedModel?.model ||
+        normalizeOptionalString(existing?.modelOverride) ||
+        getResolvedDefault().model;
       const fallback = thinkingFallback(hintProvider, hintModel);
       const profile = yield* loadThinkingProfileForPatch(
         fallback?.provider ?? hintProvider,
@@ -664,8 +675,10 @@ function* projectSessionPatchSteps(
   }
 
   if (typeof rawThinking === "string") {
-    const effectiveProvider = next.providerOverride ?? getResolvedDefault().provider;
-    const effectiveModel = next.modelOverride ?? getResolvedDefault().model;
+    const effectiveProvider =
+      inheritedModel?.provider ?? next.providerOverride ?? getResolvedDefault().provider;
+    const effectiveModel =
+      inheritedModel?.model ?? next.modelOverride ?? getResolvedDefault().model;
     let profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
     const supportsLevel = () => profile.levels.some(({ id }) => id === next.thinkingLevel);
     if (!supportsLevel()) {
@@ -683,6 +696,7 @@ function* projectSessionPatchSteps(
 
   const contextWindowPatch = yield* applySessionContextWindowPatch({
     resolveDefaultModel: getResolvedDefault,
+    modelSelection: inheritedModel,
     loadModelCatalog: loadPreparedModelCatalogForPatch,
     runtimeId: resolveThinkingRuntime,
     routeVariants: () => loadedModelCatalog?.routeVariants,

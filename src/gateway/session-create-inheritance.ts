@@ -70,6 +70,8 @@ export function inheritSessionCreateParentFields(params: {
     CreateGatewaySessionParams,
     | "catalogTarget"
     | "model"
+    | "contextWindow"
+    | "thinkingLevel"
     | "toolOverrides"
     | "fastMode"
     | "communication"
@@ -81,6 +83,12 @@ export function inheritSessionCreateParentFields(params: {
     overrides.catalogTarget?.model.trim() || overrides.model?.trim()
       ? {}
       : inheritSessionSelection(parent);
+  if (normalizeOptionalString(overrides.contextWindow)) {
+    delete inherited.contextWindow;
+  }
+  if (normalizeOptionalString(overrides.thinkingLevel)) {
+    delete inherited.thinkingLevel;
+  }
   if (overrides.toolOverrides !== undefined) {
     delete inherited.toolOverrides;
   }
