@@ -151,10 +151,6 @@ function normalizedAppName(name: string): string {
   return name.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
-function missing(error: unknown): "missing" | undefined {
-  return error instanceof ClawHubRequestError && error.status === 404 ? "missing" : undefined;
-}
-
 export async function resolveClawHubRecommendations(
   params: OfferContext & { request: unknown },
 ): Promise<ClawHubRecommendationResult> {
@@ -168,6 +164,23 @@ export async function resolveClawHubRecommendations(
     cards: [],
     text: "ClawHub recommendations are unavailable. OpenClaw couldn’t verify any matches or their installation status. Try again.",
   };
+  const lookupFailed =
+    (page: "Plugins" | "Skills") =>
+    (error: unknown): undefined => {
+      if (error instanceof ClawHubRequestError && (error.status === 401 || error.status === 403)) {
+        unavailable.text =
+          params.config.gateway?.controlUi?.enabled === false
+            ? "ClawHub requires access. Ask the operator to review this request with an authorized ClawHub account."
+            : `ClawHub requires access. Sign in to the Control UI and review this request on the ${page} page with an authorized ClawHub account.`;
+      }
+      return undefined;
+    };
+  const detailFailed =
+    (page: "Plugins" | "Skills") =>
+    (error: unknown): "missing" | undefined =>
+      error instanceof ClawHubRequestError && error.status === 404
+        ? "missing"
+        : lookupFailed(page)(error);
   let cards: ClawHubRecommendation[] = [];
   let notice: string | undefined;
   if ("plugin" in request || "skill" in request) {
@@ -175,7 +188,7 @@ export async function resolveClawHubRecommendations(
       const found = await Promise.all([
         fetchClawHubPluginDetail({ ...access, packageName: request.plugin }),
         inventory(),
-      ]).catch(missing);
+      ]).catch(detailFailed("Plugins"));
       if (!found) {
         return unavailable;
       }
@@ -185,7 +198,7 @@ export async function resolveClawHubRecommendations(
     } else {
       const requested = parseRequestedClawHubSkillRef(request.skill.toLowerCase());
       const identity = { ...access, slug: requested.slug, ownerHandle: requested.ownerHandle };
-      const detail = await fetchClawHubSkillDetail(identity).catch(missing);
+      const detail = await fetchClawHubSkillDetail(identity).catch(detailFailed("Skills"));
       if (!detail) {
         return unavailable;
       }
@@ -196,7 +209,7 @@ export async function resolveClawHubRecommendations(
           return unavailable;
         }
         const installRef = `@${owner}/${slug}`;
-        const listing = await fetchClawHubSkillListing(identity).catch(missing);
+        const listing = await fetchClawHubSkillListing(identity).catch(detailFailed("Skills"));
         let official = listing && listing !== "missing" ? listing.official : undefined;
         if (official == null) {
           const matches = await fetchClawHubSkillCatalog({
@@ -204,7 +217,7 @@ export async function resolveClawHubRecommendations(
             query: slug,
             officialOnly: true,
             limit: 100,
-          }).catch(() => undefined);
+          }).catch(lookupFailed("Skills"));
           if (!matches) {
             return unavailable;
           }
@@ -235,7 +248,7 @@ export async function resolveClawHubRecommendations(
           limit,
         }),
         inventory(),
-      ]).catch(() => undefined);
+      ]).catch(lookupFailed("Plugins"));
       if (!found) {
         return undefined;
       }
@@ -282,13 +295,13 @@ export async function resolveClawHubRecommendations(
           )
           .slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
       const catalog = await fetchClawHubSkillCatalog({ ...options, officialOnly: true }).catch(
-        () => undefined,
+        lookupFailed("Skills"),
       );
       const listed = eligible(catalog?.items ?? [], true);
       if (listed.length) {
         return skillCards(listed, params);
       }
-      const semantic = await searchClawHubSkills(options).catch(() => undefined);
+      const semantic = await searchClawHubSkills(options).catch(lookupFailed("Skills"));
       if (!semantic) {
         return undefined;
       }

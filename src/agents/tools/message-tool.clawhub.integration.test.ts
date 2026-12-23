@@ -638,6 +638,63 @@ it.each([
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(registry.skills).not.toHaveBeenCalled();
 });
+it.each([
+  ["plugin", 401, true],
+  ["plugin", 403, false],
+  ["skill", 401, false],
+  ["skill", 403, true],
+  ["plugin search", 401, true],
+  ["skill search", 403, true],
+  ["semantic search", 401, false],
+] as const)(
+  "offers authorized review for %s when the registry returns %s (UI enabled: %s)",
+  async (kind, status, enabled) => {
+    const error = new ClawHubRequestError({
+      path: "/private",
+      status,
+      body: "private-registry.example/internal",
+    });
+    const plugin = kind.startsWith("plugin");
+    const exact = kind === "plugin" || kind === "skill";
+    const lookup =
+      kind === "plugin"
+        ? registry.detail
+        : kind === "plugin search"
+          ? registry.plugins
+          : kind === "skill search"
+            ? registry.officialSkills
+            : registry.skills;
+    if (kind === "skill") {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response("private-registry.example/internal", { status }),
+      );
+    } else {
+      lookup.mockRejectedValue(error);
+    }
+    const request = exact
+      ? { [kind]: "@maker/example" }
+      : { query: "calendar", kind: plugin ? "plugin" : "skill" };
+    const { recommendations, reply } = await search(
+      request,
+      "Checking.",
+      "/workspace",
+      {},
+      { gateway: { controlUi: { enabled } } },
+    );
+    expect(recommendations).toEqual([]);
+    expect(reply?.text).toContain("Checking.");
+    expect(reply?.text).toContain("authorized ClawHub account");
+    expect(reply?.text).toContain(enabled ? (plugin ? "Plugins" : "Skills") : "operator");
+    expect(reply?.text).not.toMatch(/private-registry|Try again/iu);
+    if (!enabled) {
+      expect(reply?.text).not.toContain("Control UI");
+    }
+    if (kind !== "skill") {
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ skipAuth: true }));
+    }
+  },
+);
+
 it("delivers anonymous miss guidance alongside the introduction and attachment caption exactly once", async () => {
   registry.detail.mockRejectedValue(
     new ClawHubRequestError({ path: "/detail", status: 404, body: "Not found" }),
