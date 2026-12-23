@@ -1,6 +1,5 @@
 import {
   createDeferred,
-  createEffect,
   createMemo,
   createSignal,
   Errored,
@@ -24,6 +23,8 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
+import { createScrollPosition } from "../../lib/reactive/scroll-state.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { SessionsSearch } from "../sessions/sessions-search.tsx";
@@ -169,7 +170,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   );
   const [readingScope, setReadingScope] = createSignal<string>();
   let main!: HTMLDivElement;
-  let page: Element | null;
+  let page: HTMLElement | null;
   const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
   let peopleTrigger: HTMLButtonElement | undefined;
   let focusPeople = false;
@@ -181,16 +182,19 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     const search = sessionActivityLocation(props.filters).search;
     return previous?.search === search ? previous : { search, offset: 0 };
   });
-  createEffect(profile, (showProfile, previous) => {
-    if (previous === undefined) {
-      return;
-    }
-    const scroller = page && getComputedStyle(page).overflowY === "auto" ? page : main;
-    scroller.scrollTop = showProfile ? 0 : listReturn().offset;
-    if (!showProfile && focusPeople) {
-      peopleTrigger?.focus({ preventScroll: true });
+  createScrollPosition(() => ({
+    restore: {
+      identity: [profile()],
+      target: page && getComputedStyle(page).overflowY === "auto" ? page : main,
+      top: profile() ? 0 : listReturn().offset,
+    },
+  }));
+  createPendingFocus(profile, {
+    requested: (showProfile, previous) => previous && !showProfile && focusPeople,
+    focus: () => {
       focusPeople = false;
-    }
+      peopleTrigger?.focus({ preventScroll: true });
+    },
   });
   const settle = createTimeout(() => {
     if (scrollOffset() <= 1) {
@@ -198,7 +202,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     }
   }, 180);
   onSettled(() => {
-    page = main.closest("main.content");
+    page = main.closest<HTMLElement>("main.content");
     const scroll = () => {
       if (scrollOffset() > 1) {
         settle.cancel();
