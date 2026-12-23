@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
 import {
+  CHAT_HISTORY_COMPACT_LIMIT,
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
@@ -39,6 +40,7 @@ export const LogsTailResultSchema = closedObject({
 
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
+  prefetchTail: Type.Optional(Type.Literal(CHAT_HISTORY_COMPACT_LIMIT)),
   agentId: Type.Optional(NonEmptyString),
   resumeToolEventsForRun: Type.Optional(
     Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),

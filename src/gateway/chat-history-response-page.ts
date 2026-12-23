@@ -1,5 +1,6 @@
 import { constants as zlibConstants, deflateRawSync } from "node:zlib";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { CHAT_HISTORY_COMPACT_LIMIT } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import { readLegacyCompactionMetrics } from "../config/sessions/legacy-compaction-history.js";
 import type {
@@ -398,6 +399,7 @@ export function encodeChatHistoryResponsePage(
   });
   const encoder = new TextEncoder();
   let modelRangeCount = 0;
+  let compactTailStart = 1;
   const encodeArray = (values: unknown[], modelRanges?: number[]) => {
     const parts = values.map((value) => serialize(value) ?? "null");
     const bytes = new Uint8Array(
@@ -412,6 +414,9 @@ export function encodeChatHistoryResponsePage(
         bytes[offset++] = 0x2c;
       }
       const start = offset;
+      if (modelRanges && index === values.length - CHAT_HISTORY_COMPACT_LIMIT) {
+        compactTailStart = start;
+      }
       offset += encoder.encodeInto(part, bytes.subarray(offset)).written;
       const row = modelRanges && asOptionalRecord(values[index]);
       if (
@@ -447,6 +452,7 @@ export function encodeChatHistoryResponsePage(
     messageModelIndex: {
       byteLength: messages.byteLength,
       rowCount: response.messages.length,
+      compactTailStart,
       ranges,
     },
     encodedResponse: {

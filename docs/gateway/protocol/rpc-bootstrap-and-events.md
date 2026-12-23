@@ -93,13 +93,13 @@ messages of every role automatically.
 
 `sessions.messages.subscribe` subscribes one connection to a session's live messages.
 
-| Field                     | Meaning                                                                                                                                                        |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`, optional `agentId` | Selects the session. The acknowledgment returns the normalized `key` and resolved `agentId`; keep the `agentId` for `global` sessions.                         |
-| `mode`                    | Omit for full `chat` and `agent` streams. `"narration"` sends bounded snapshots.                                                                               |
-| `subscriptionId`          | Stable opaque ID for this observer. Send it on resubscribe and unsubscribe. Omitting it selects the legacy single observer.                                    |
-| `includeApprovals: true`  | Adds approval events, subject to normal approval authority.                                                                                                    |
-| `initialHistory`          | Returns the first `chat.startup` snapshot in the acknowledgment. Accepts `cursor`, `knownState`, `limit`, `maxBytes`, `toolResultMaxChars`, and `inputRunIds`. |
+| Field                     | Meaning                                                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`, optional `agentId` | Selects the session. The acknowledgment returns the normalized `key` and resolved `agentId`; keep the `agentId` for `global` sessions.                                                |
+| `mode`                    | Omit for full `chat` and `agent` streams. `"narration"` sends bounded snapshots.                                                                                                      |
+| `subscriptionId`          | Stable opaque ID for this observer. Send it on resubscribe and unsubscribe. Omitting it selects the legacy single observer.                                                           |
+| `includeApprovals: true`  | Adds approval events, subject to normal approval authority.                                                                                                                           |
+| `initialHistory`          | Returns the first `chat.startup` snapshot in the acknowledgment. Accepts `cursor`, `knownState`, `limit`, `maxBytes`, `toolResultMaxChars`, `prefetchedRequestId`, and `inputRunIds`. |
 
 `sessions.messages.unsubscribe` removes one observer. Repeating a subscribe replaces that
 observer's mode. If several observers on a connection share a session, any full-stream
@@ -110,6 +110,15 @@ With `initialHistory`, the response adds `initialHistory: { ok: true, payload }`
 `initialHistory: { ok: false, error }`. A history error leaves the subscription active;
 retry the history read. It requires a Gateway that supports it and does not change wire
 protocol v4.
+
+If a `chat.history` page is still in flight, the Control UI can pass its request
+ID as `initialHistory.prefetchedRequestId` on the same connection. The earlier
+request sets `prefetchTail: 8` for the compact opening window.
+The Gateway reads the current startup state as usual. If the transcript version,
+branch, and projected tail match, `payload.prefetchedMessages` replaces `messages`
+with the number of messages to take from the end of the earlier reply. Use the
+other fields from the new reply. If those messages aren't available, request
+`chat.startup` immediately rather than waiting for the prefetch.
 
 Connect capabilities that narrow event delivery (they change delivery, not permissions):
 

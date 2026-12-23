@@ -165,8 +165,9 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               },
             );
             initialHistory = { ok: false, error: unavailable };
+            const { prefetchedRequestId, ...initialParams } = params.initialHistory;
             const historyParams = {
-              ...params.initialHistory,
+              ...initialParams,
               sessionKey: canonicalKey,
               agentId: requestedAgentId,
             };
@@ -175,6 +176,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               await handleChatHistoryRequest({
                 ...options,
                 method: "chat.startup",
+                prefetchedRequestId,
                 params: historyParams,
                 req: { ...options.req, method: "chat.startup", params: historyParams },
                 respond: (ok, payload, error) => {

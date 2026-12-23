@@ -1,4 +1,5 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
+import { CHAT_HISTORY_COMPACT_LIMIT } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
@@ -31,6 +32,7 @@ import { matchesChatHistoryTarget, type InitialChatHistoryReceipt } from "./chat
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
+import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 export { chatHistoryRequestParams } from "./chat-history-request-params.ts";
 
 export function captureChatHistoryRun(
@@ -66,6 +68,7 @@ type SharedChatHistoryRequest = {
   controller: AbortController;
   consumers: Set<SharedChatHistoryConsumer>;
   promise: Promise<SharedChatHistoryResponse>;
+  prefetch?: { requestId?: string; messages?: unknown[] };
 };
 
 type SharedChatHistoryConsumer = {
@@ -74,12 +77,32 @@ type SharedChatHistoryConsumer = {
   signal?: AbortSignal;
   captureRun?: () => ChatHistoryRunObservation | undefined;
   onRetry?: () => void;
+  prefetchKey?: string;
 };
 
 const sharedChatHistoryRequests = new WeakMap<
   GatewayBrowserClient,
   WeakMap<object, Map<string, SharedChatHistoryRequest>>
 >();
+
+export function readOpeningPrefetch(state: ChatState) {
+  const client = state.client;
+  const pending =
+    client &&
+    sharedChatHistoryRequests
+      .get(client)
+      ?.get(client)
+      ?.get(resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }));
+  const prefetch = pending?.prefetch;
+  const requestId = prefetch?.requestId;
+  if (!requestId || pending?.controller.signal.aborted) {
+    return undefined;
+  }
+  return {
+    requestId,
+    messages: () => (prefetch.requestId === requestId ? prefetch.messages : undefined),
+  };
+}
 
 type SharedChatHistoryArgs = [
   client: GatewayBrowserClient,
@@ -90,7 +113,7 @@ type SharedChatHistoryArgs = [
   consumerOwner: object,
   consumerObservation: Pick<
     SharedChatHistoryConsumer,
-    "isCurrent" | "signal" | "captureRun" | "onRetry"
+    "isCurrent" | "signal" | "captureRun" | "onRetry" | "prefetchKey"
   >,
   cursor?: string,
   inputRunIds?: string[],
@@ -120,13 +143,14 @@ export function requestSharedHistory(
     consumerObservation,
     cursor,
     inputRunIds = [],
-    historyState,
+    requestedHistoryState,
     initialHistory,
     compactOpening,
     fresh = false,
   ]: SharedChatHistoryArgs
 ): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
   consumerObservation.signal?.throwIfAborted();
+  let historyState = requestedHistoryState;
   const params = chatHistoryRequestParams(
     method,
     sessionKey,
@@ -136,7 +160,35 @@ export function requestSharedHistory(
     historyState,
     compactOpening,
   );
-  const requestKey = baseRequestKey + JSON.stringify([params.limit, params.knownState]);
+  let prepared =
+    !fresh &&
+    method === "chat.startup" &&
+    initialHistory?.isCurrent() &&
+    initialHistory.paramsKey === JSON.stringify(params)
+      ? initialHistory
+      : undefined;
+  let opening = prepared?.result.ok
+    ? (prepared.result.payload as ChatHistoryResponse & { prefetchedMessages?: number }) // SAFETY: canonical chat.startup payload.
+    : undefined;
+  if (opening && !isHistoryCursor(opening) && opening.prefetchedMessages !== undefined) {
+    const messages = prepared?.prefetchedMessages;
+    if (messages?.length && messages.length === opening.prefetchedMessages) {
+      opening = { ...opening, messages };
+    } else {
+      if (opening.stateRevision?.commands && opening.metadata?.commands) {
+        params.knownState.commands = opening.stateRevision.commands;
+        historyState = {
+          stateRevision: opening.stateRevision,
+          commands: opening.metadata.commands,
+        };
+      }
+      prepared = undefined;
+      opening = undefined;
+    }
+  }
+  const requestKey =
+    consumerObservation.prefetchKey ??
+    baseRequestKey + JSON.stringify([params.limit, params.knownState]);
   let owners = sharedChatHistoryRequests.get(client);
   if (!owners) {
     owners = new WeakMap();
@@ -150,15 +202,9 @@ export function requestSharedHistory(
     shared && [...shared.consumers].some((entry) => entry.owner === consumerOwner);
   const consumer: SharedChatHistoryConsumer = { owner: consumerOwner, ...consumerObservation };
   if (fresh || !shared || shared.controller.signal.aborted || existingOwner) {
-    let prepared =
-      !fresh &&
-      method === "chat.startup" &&
-      initialHistory?.isCurrent() &&
-      initialHistory.paramsKey === JSON.stringify(params)
-        ? initialHistory
-        : undefined;
     const controller = new AbortController();
     const consumers = new Set([consumer]);
+    const prefetch: SharedChatHistoryRequest["prefetch"] = consumer.prefetchKey ? {} : undefined;
     const attempt = async () => {
       const initial = prepared;
       prepared = undefined;
@@ -174,14 +220,28 @@ export function requestSharedHistory(
       if (initial && !initial.result.ok) {
         throw new GatewayRequestError(initial.result.error);
       }
-      const response = attachHistoryActivity(
-        initial?.result.ok
-          ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
-          : await client.request<ChatHistoryResponse>(method, params, {
-              signal: controller.signal,
-              timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-            }),
-      );
+      const raw =
+        initial && opening
+          ? opening
+          : await client.request<ChatHistoryResponse>(
+              method,
+              prefetch ? { ...params, prefetchTail: CHAT_HISTORY_COMPACT_LIMIT } : params,
+              {
+                ...(prefetch
+                  ? {
+                      onSent: (id: string) => {
+                        prefetch.requestId = id;
+                      },
+                    }
+                  : {}),
+                signal: controller.signal,
+                timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+              },
+            );
+      if (prefetch && !isHistoryCursor(raw)) {
+        prefetch.messages = raw.messages?.slice(-CHAT_HISTORY_COMPACT_LIMIT);
+      }
+      const response = attachHistoryActivity(raw);
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
         if (
           response.metadata &&
@@ -227,7 +287,7 @@ export function requestSharedHistory(
         requests.delete(requestKey);
       }
     });
-    shared = { controller, consumers, promise };
+    shared = { controller, consumers, promise, prefetch };
     requests.set(requestKey, shared);
   } else {
     shared.consumers.add(consumer);
