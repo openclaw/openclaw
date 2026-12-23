@@ -6,6 +6,7 @@ import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
+import { cronJobNeedsCreatorReauthorization } from "../cron/tools-allow.js";
 import type { CronJobPatch, CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
@@ -35,7 +36,8 @@ import {
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
-import type { GatewayRequestContext } from "./server-methods/types.js";
+import type { CronCallerScope } from "./server-methods/cron-caller-scope.js";
+import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 
 export async function restoreCronOperatorSource(params: {
   job: CronStoredJob;
@@ -147,6 +149,69 @@ export async function restoreCronOperatorSource(params: {
     }
     throw new CronOperatorSourceError(error);
   }
+}
+
+export function isChannelOwnerCapRecovery(params: {
+  job: CronStoredJob;
+  patch: CronJobPatch;
+  executionRevision: string;
+  scope: CronCallerScope;
+  client: GatewayClient | null;
+}) {
+  const { job, patch, scope } = params;
+  const source = job.operatorSource?.source;
+  const authority = params.client?.internal?.operatorRunAuthority;
+  const sender = authority?.channelOwner;
+  if (
+    !job.enabled ||
+    job.sessionTarget !== "isolated" ||
+    job.trigger ||
+    job.requiresOperatorSource ||
+    job.ownerTransferPending ||
+    job.pendingOwnerProfileId ||
+    job.openClawIdSuspension ||
+    job.payload.kind !== "agentTurn" ||
+    !job.payload.toolsAllow ||
+    job.payload.toolsAllowIsDefault ||
+    job.payload.toolsAllow.includes("*") ||
+    !isDeepStrictEqual(patch, {
+      payload: { kind: "agentTurn", toolsAllow: job.payload.toolsAllow },
+    }) ||
+    !cronJobNeedsCreatorReauthorization({ job })
+  ) {
+    return false;
+  }
+  const provenance = scope.toolsAllowProvenance;
+  const requester = provenance?.channelRequester;
+  if (
+    !sender ||
+    !authority.grant.owner ||
+    authority.participationCeiling ||
+    !requester ||
+    provenance.callerOrigin?.kind !== "external" ||
+    provenance.callerOrigin.channel !== sender.channelId ||
+    requester.channel !== sender.channelId ||
+    requester.accountId !== sender.accountId ||
+    requester.senderId !== sender.senderId ||
+    scope.accountId !== sender.accountId ||
+    scope.personalEditsOnly ||
+    scope.currentJobId ||
+    !scope.sessionKey ||
+    job.owner?.sessionKey !== scope.sessionKey ||
+    job.owner.accountId !== scope.accountId ||
+    job.owner.agentId !== scope.agentId ||
+    job.ownerProfileId !== authority.profileId
+  ) {
+    return false;
+  }
+  return (
+    source?.kind === "gateway" &&
+    source.snapshot.localOperator === true &&
+    source.snapshot.profileId === authority.profileId &&
+    !source.snapshot.participationCeiling &&
+    !source.snapshot.openclawIdPrincipal &&
+    job.operatorSource?.executionRevision === params.executionRevision
+  );
 }
 
 export async function cronDeviceSignInEnded(params: {

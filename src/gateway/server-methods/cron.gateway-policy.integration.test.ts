@@ -65,8 +65,14 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
+import { decideChannelOwnerPrincipal } from "../operator-admission.js";
 import { readOperatorRefusalCause, refuseMissingCronPinnedAccount } from "../operator-refusal.js";
-import { pairedOperator, recoveryFixture } from "../operator-run-recovery.test-support.js";
+import { captureChannelOperatorRunAuthority } from "../operator-run-authority.js";
+import {
+  pairedOperator,
+  persistDevices,
+  recoveryFixture,
+} from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -1809,6 +1815,126 @@ it("stops a Shared enqueue on request cancellation or a changed stored owner", a
     expect(enqueued).toBe(0);
     expect((await readJobs()).jobs[0]?.ownerProfileId).toBe(ownerProfileId);
   }, 2);
+});
+
+it("reauthorizes only the unchanged cap from the original channel owner", async () => {
+  await withSharedOwner(async ({ cron, stateDir, context, invoke, readJobs }) => {
+    const profileId = "gateway-owner";
+    const sessionKey = "agent:main:telegram:direct:123:thread:123:4";
+    const accountId = "work";
+    const sender = { channelId: "telegram", accountId, senderId: "123" };
+    const config = { ...managed, commands: { ownerAllowFrom: ["telegram:123"] } };
+    const channelOwner = expectDefined(
+      decideChannelOwnerPrincipal(config, sender),
+      "channel owner",
+    );
+    const device = pairedOperator();
+    const { snapshot } = await recoveryFixture(stateDir, profileId, {
+      context,
+      config,
+      sessionKey,
+      localOperator: true,
+      sourceIngress: "internal",
+      device,
+    });
+    const { id } = await cron.add(
+      {
+        ...jobInput,
+        enabled: true,
+        owner: { agentId: "main", sessionKey, accountId },
+        payload: { kind: "agentTurn", message: "Revised instructions", toolsAllow: ["read"] },
+      },
+      {
+        ...ownedBy(profileId, {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: "prior",
+          snapshot,
+        }),
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: sessionKey,
+          ownerAccountId: accountId,
+        }),
+      },
+    );
+    const before = await readJobs();
+    expect((await cron.status()).reauthorizationRequired).toBe(1);
+    const update = async (toolsAllow: string[], senderId = sender.senderId, message?: string) => {
+      const { operationalRunInstance } = createTestAdmittedRunContext("creator-reauth");
+      const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+      const channel = sender.channelId;
+      const scope = createCronCreatorAuthorityRunScope(
+        operationalRunInstance.runId,
+        { kind: "external", channel },
+        { source: "channel-owner" },
+        undefined,
+        { version: 1, channel, accountId, senderId },
+      );
+      try {
+        const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
+        client.internal = {
+          ...client.internal,
+          operatorRunAuthority: captureChannelOperatorRunAuthority({
+            ...channelOwner,
+            getRuntimeConfig: () => config,
+          }),
+        };
+        const identity: AgentRuntimeIdentity = {
+          kind: "agentRuntime",
+          agentId: "main",
+          sessionKey,
+          operationalRunInstance,
+          delegatedAuthority: { kind: "local", ...authority },
+          turnSourceChannel: channel,
+          turnSourceAccountId: accountId,
+          cronToolsAllowCapture: "final-executable-surface",
+          cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(scope),
+        };
+        return await runWithCronCreatorAuthorityCapability(scope, () =>
+          withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, () =>
+            invoke(
+              "cron.update",
+              {
+                id,
+                patch: {
+                  payload: { kind: "agentTurn", toolsAllow, ...(message ? { message } : {}) },
+                },
+              },
+              identity,
+              undefined,
+              client,
+            ),
+          ),
+        );
+      } finally {
+        revokeCronCreatorAuthorityRunScope(scope);
+        releaseAgentRunDelegatedAuthority(authority);
+      }
+    };
+    const refusal = "original authenticated authority could not be retained";
+    expectDenied(await update(["read", "write"]), refusal);
+    expectDenied(await update(["read"], sender.senderId, "Changed"), refusal);
+    expectDenied(await update(["read"], "999"), refusal);
+    persistDevices(stateDir, [], "both");
+    expectDenied(await update(["read"]), "operator authority");
+    persistDevices(stateDir, [device], "both");
+    expect(await readJobs()).toEqual(before);
+    const [ok, result, error] = await update(["read"]);
+    expect(ok, error?.message).toBe(true);
+    expect(result).toMatchObject({ id, reauthorizationRequired: false });
+    const [listed, page] = await invoke("cron.list", {});
+    expect(listed).toBe(true);
+    expect(page).toMatchObject({ jobs: [{ id, reauthorizationRequired: false }] });
+    expect((await cron.status()).reauthorizationRequired).toBe(0);
+    const original = expectDefined(before.jobs[0], "original job");
+    expect(cron.getJob(id)).toMatchObject({
+      operatorSource: original.operatorSource,
+      scheduledToolPolicy: original.scheduledToolPolicy,
+      payload: original.payload,
+      toolsAllowProvenance: { callerOrigin: { kind: "external", channel: "telegram" } },
+    });
+  });
 });
 
 it("verifies the personal turn's owner device before delegated edits and runs", async () => {

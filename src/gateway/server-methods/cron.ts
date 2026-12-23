@@ -43,7 +43,12 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
+import {
+  cronDeviceSignInEnded,
+  isChannelOwnerCapRecovery,
+  restoreCronOperatorSource,
+  retainCronControlSource,
+} from "../cron-operator-source.js";
 import {
   AutomationEditError,
   CronPermissionRefusal,
@@ -618,6 +623,42 @@ export const cronHandlers: GatewayRequestHandlers = {
       captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
+        creatorScope &&
+        !keepExecutionSource &&
+        isChannelOwnerCapRecovery({
+          job: currentJob,
+          patch,
+          executionRevision: operatorSourceExecutionRevision,
+          scope: creatorScope,
+          client,
+        })
+      ) {
+        const revision = resolveCronJobConfigRevision(currentJob);
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw new CronJobConfigRevisionConflictError(expectedRevision, revision);
+        }
+        expectedRevision = revision;
+        const restored = await restoreCronOperatorSource({
+          job: currentJob,
+          context,
+          signal,
+          deliveryAttemptFence: null,
+          sourceGuard: sessionMutationCommitGuard,
+        });
+        if (!restored) {
+          throw new AutomationEditError("changed");
+        }
+        operatorCapture = {
+          operatorSourceUnavailable: false,
+          disposeOperatorSource: restored.release,
+          assertOperatorSourceCurrent: () => {
+            restored.authority.signal?.throwIfAborted();
+            if (context.cron.getJob(jobId)?.pendingOwnerProfileId) {
+              throw new AutomationEditError("changed");
+            }
+          },
+        };
+      } else if (
         captureSource &&
         !sharedOffer &&
         !transferredCreator &&
