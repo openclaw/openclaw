@@ -152,6 +152,7 @@ async function beginSessionControllerInputSteer(
     params.options.assertCurrent?.();
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
+      onInputSubmitted: () => injection.submitted(),
       queueIdentity,
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
