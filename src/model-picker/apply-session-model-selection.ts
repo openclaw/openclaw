@@ -251,6 +251,7 @@ export async function applySessionModelSelectionInternal(
     model: request.model,
     catalog: params.thinkingCatalog ?? params.modelCatalog,
     thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey], target),
+    prepareNativeCatalog: (operation) => operation(),
     rawRuntime:
       request.runtime.kind === "set"
         ? request.runtime.runtime
