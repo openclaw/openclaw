@@ -125,6 +125,7 @@ export function createDeviceEnrollment(inputs: {
       assertCurrent: () => void,
       signal?: AbortSignal,
       actor: MembershipActor = { kind: "owner" },
+      approvalExpiresAtMs = Date.now() + APPROVAL_WAIT_MS,
     ): Promise<DeviceApproval> {
       const member = actor.kind === "member" ? actor : undefined;
       const candidate = pending(member?.accountId, operationId);
@@ -142,7 +143,6 @@ export function createDeviceEnrollment(inputs: {
         return { ok: false, refused: "no_matching_request" };
       }
       const relay = inputs.relay;
-      const approvalExpiresAtMs = Date.now() + APPROVAL_WAIT_MS;
       const assertApproval = () => {
         if (Date.now() >= approvalExpiresAtMs) {
           throw new MembershipApprovalExpired();

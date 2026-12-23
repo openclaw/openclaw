@@ -173,7 +173,13 @@ it("isolates self and owner decisions through listing, signature preparation, de
   expect(await api.approve(self.operationId, self.code, guard, signal, alice)).toEqual({
     ok: true,
   });
-  expect(f.claim).toHaveBeenCalledWith("claw", "holder", "alice", signal, self.operationId);
+  expect(f.claim).toHaveBeenCalledWith(
+    "claw",
+    "holder",
+    "alice",
+    expect.any(AbortSignal),
+    self.operationId,
+  );
   expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, owner)).toEqual({
     ok: true,
   });
@@ -297,6 +303,30 @@ it.each(["fails", "hangs"])(
     expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
   },
 );
+
+it("stops a stalled check when the signed approval expires", async () => {
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  const stall: EnrollRelay["readProof"] = (_claw, _holder, _id, read) =>
+    new Promise((_resolve, reject) => {
+      read.addEventListener("abort", () => reject(read.reason as Error), { once: true });
+    });
+  f.claim.mockImplementationOnce(stall);
+  const signedUntil = Date.now() + 50;
+  expect(
+    await api.approve(waiting.operationId, waiting.code, guard, signal, undefined, signedUntil),
+  ).toEqual({ ok: false, refused: "approval_expired" });
+  expect(api.pending()).toEqual(waiting);
+  f.claim.mockImplementationOnce(stall);
+  const caller = new AbortController();
+  const approval = api.approve(waiting.operationId, waiting.code, guard, caller.signal);
+  caller.abort(new Error("Owner left"));
+  await expect(approval).rejects.toThrow("Owner left");
+  expect(api.pending()).toEqual(waiting);
+  expect(f.complete).not.toHaveBeenCalled();
+});
 
 it("keeps relay failures distinct and reports a request that ended with its approval", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });

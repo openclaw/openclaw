@@ -69,9 +69,11 @@ it("requires both enrolled signatures for the exact current action, consumes onc
   const consume = (auth: unknown) => approvals.consume(actor, method, params, auth);
   const signed = await sign();
   trust = { ...trust, activity: { [peerKey]: 3600 } };
-  const guard = await consume(signed);
+  const { assertCurrent: guard, expiresAtMs } = await consume(signed);
   guard();
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 60_000 });
+  vi.useFakeTimers({ toFake: ["Date"], now: expiresAtMs - 1 });
+  guard();
+  vi.setSystemTime(expiresAtMs);
   expect(guard).toThrow(MembershipApprovalExpired);
   vi.useRealTimers();
   await expect(consume(signed)).rejects.toThrow();

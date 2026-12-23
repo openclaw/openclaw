@@ -158,7 +158,7 @@ export function createMembershipApprovals(read: () => ClientTrust | undefined) {
         ),
       );
       check();
-      return check;
+      return { assertCurrent: check, expiresAtMs: statement.expiresAtMs };
     },
   };
 }

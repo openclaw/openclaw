@@ -485,9 +485,9 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     return;
   }
   const authority = readGatewayRequestMutationAuthority(opts);
-  let signedCurrent: (() => void) | undefined;
+  let signed: Awaited<ReturnType<typeof live.approvals.consume>> | undefined;
   const assertCurrent = () => {
-    signedCurrent?.();
+    signed?.assertCurrent();
     authority.assertCurrent();
     if (enrolled && !enrolled()) {
       throw new Error("Owner device disconnected");
@@ -510,7 +510,7 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
       ((membership && params.action !== "list") ||
         opts.req.method === "openclawId.enrollment.approve")
     ) {
-      signedCurrent = await live.approvals.consume(actor, opts.req.method, params, authorization);
+      signed = await live.approvals.consume(actor, opts.req.method, params, authorization);
       assertCurrent();
     }
   } catch {
@@ -582,6 +582,7 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     assertCurrent,
     opts.signal,
     actor,
+    signed?.expiresAtMs,
   );
   if (!approval.ok) {
     opts.context.logGateway.warn(`openclaw-id: device approval refused (${approval.refused})`);
