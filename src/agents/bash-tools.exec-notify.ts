@@ -453,7 +453,10 @@ const currentStartKey = ({ sessionKey, agentId }: { sessionKey: string; agentId:
 export const hasResultKeptForNextStart = (chat: Parameters<typeof currentStartKey>[0]) =>
   keptForNextStart.has(currentStartKey(chat));
 
-function keepForNextStart(owed: Owed, cause: unknown) {
+export function keepForNextStart(
+  owed: { id: string; to: Parameters<typeof currentStartKey>[0] },
+  cause: unknown,
+) {
   keptForNextStart.add(currentStartKey(owed.to));
   logWarn(
     `exec: completion ${owed.id} is saved and arrives at the next start (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
