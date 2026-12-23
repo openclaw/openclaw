@@ -91,6 +91,11 @@ openclaw pairing list line
 openclaw pairing approve line <CODE>
 ```
 
+If the connection drops after OpenClaw sends a pairing code or a question notice,
+OpenClaw skips the follow-up push to avoid sending the same message twice.
+If the code never arrives, [dismiss the pending request](/channels/pairing#approve-from-the-control-ui)
+and ask the sender to message the bot again.
+
 | Key under `channels.line` | Values                                                                                                                                                                  |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dmPolicy`                | `pairing \| allowlist \| open \| disabled` (default `pairing`)                                                                                                          |
