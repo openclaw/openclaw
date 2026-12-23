@@ -13,6 +13,7 @@ import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { ChannelOnboardingPostWriteHook } from "../channels/plugins/setup-wizard-types.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import * as localStateOwner from "../cli/local-state-owner.js";
 import { defaultRuntime } from "../runtime.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -303,26 +304,22 @@ describe("agents add command", () => {
     expectUnused(runtime.error, runtime.exit, writeConfig);
   }
 
-  it("rejects a workspace path that is a file before creation", async ({ state }) => {
-    const blocker = path.join(state.root, "blocker");
-    await fs.writeFile(blocker, "");
-
-    await expect(
-      add({ name: "work", workspace: blocker, nonInteractive: true }),
-    ).rejects.toMatchObject({
-      name: "ExpectedCliError",
-      message: expect.stringContaining(`Invalid --workspace: "${blocker}"`),
-    });
-
-    expectUnused(createAgent, writeConfig);
-  });
-
-  it("resolves a relative workspace against this process before forwarding it", async () => {
-    await add({ name: "work", workspace: "relative-workspace", nonInteractive: true });
-
-    expect(createAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ workspace: path.resolve("relative-workspace") }),
-    );
+  it("passes a relative workspace unchanged to the Gateway request and offline creation", async () => {
+    const owner = vi.spyOn(localStateOwner, "runWithLocalStateOwner");
+    try {
+      await add({ name: "work", workspace: "relative-workspace", nonInteractive: true });
+      expect(owner).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "agents.create",
+          params: expect.objectContaining({ workspace: "relative-workspace" }),
+        }),
+      );
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ workspace: "relative-workspace" }),
+      );
+    } finally {
+      owner.mockRestore();
+    }
   });
 
   it("preserves the recovery owner's refusal for an existing held agent", async () => {

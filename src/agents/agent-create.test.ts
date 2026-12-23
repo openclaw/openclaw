@@ -213,6 +213,20 @@ describe("createAgent", () => {
     );
   });
 
+  it("rejects a file-valued workspace before creating agent files or publishing config", async () => {
+    const blocker = fileURLToPath(import.meta.url);
+    await expectCreation(
+      { name: "researcher", workspace: blocker },
+      {
+        status: "error",
+        reason: "invalid-workspace",
+        message: `Invalid --workspace: "${blocker}" is not a directory. Choose a workspace inside a directory.`,
+      },
+    );
+    expect(mocks.ensureAgentWorkspace).not.toHaveBeenCalled();
+    expect(mocks.persisted).toEqual({});
+  });
+
   it.each(["missing", "empty", "mismatched"])(
     "refuses a %s retained PostgreSQL store before creation effects",
     async (kind) => {

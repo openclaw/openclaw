@@ -145,16 +145,6 @@ export async function agentsAddCommand(
       runtime.log(terminalText`Normalized agent id to "${agentId}".`);
     }
 
-    const resolvedWorkspace = workspaceFlag ? resolveUserPath(workspaceFlag) : undefined;
-    if (resolvedWorkspace) {
-      const issue = (await import("../wizard/setup.workspace.js")).inspectSetupWorkspacePath(
-        resolvedWorkspace,
-      );
-      if (issue && !issue.missingLinkTarget) {
-        throwExpectedCliError(`Invalid --workspace: ${issue.message}`);
-      }
-    }
-
     const created = await runWithLocalStateOwner<
       Pick<
         CreateAgentSuccess,
@@ -164,7 +154,7 @@ export async function agentsAddCommand(
       method: "agents.create",
       params: {
         name: nameInput,
-        workspace: resolvedWorkspace,
+        workspace: workspaceFlag,
         ...(opts.model ? { model: opts.model } : {}),
       },
       target: agentId,
@@ -176,7 +166,7 @@ export async function agentsAddCommand(
         withPluginLifecycleLease({}, async () => {
           const result = await createAgent({
             name: nameInput,
-            workspace: resolvedWorkspace,
+            workspace: workspaceFlag,
             ...(opts.role ? { role: opts.role } : {}),
             ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
             ...(opts.model ? { model: opts.model } : {}),
