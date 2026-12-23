@@ -121,18 +121,30 @@ describe("Doctor installation replacement diagnostics", () => {
     { mode: "normal", profile: "work", cli: "openclaw --profile work" },
     { mode: "lint", profile: "default", cli: "openclaw --profile default" },
     { mode: "lint", profile: undefined, cli: "openclaw" },
+    { mode: "lint", profile: "dev", cli: "openclaw", inheritedDev: true },
+    { mode: "normal", profile: "dev", cli: "openclaw --profile dev", gatewayPort: "19001" },
+    { mode: "normal", profile: "dev", cli: "openclaw --profile dev", gatewayPort: "19443" },
+    { mode: "lint", profile: "dev", cli: "openclaw --container demo", container: "demo" },
   ])(
     "reports unavailable history with profile $profile without losing $mode health results",
-    async ({ mode, profile, cli }) => {
+    async ({ mode, profile, cli, inheritedDev, gatewayPort, container }) => {
       vi.stubEnv("OPENCLAW_PROFILE", mode === "normal" ? profile : "ambient");
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", gatewayPort);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
       const env = { ...process.env, OPENCLAW_PROFILE: profile };
+      const cfg: OpenClawConfig = { gateway: { port: 19442 } };
+      const statusCommand = !inheritedDev
+        ? `${cli} gateway status --deep`
+        : process.platform === "win32"
+          ? 'cmd /d /c "set OPENCLAW_PROFILE=dev&& openclaw gateway status --deep"'
+          : "env OPENCLAW_PROFILE=dev openclaw gateway status --deep";
       const reported: HealthFinding[] = [];
       const scope = new AsyncWorkScope();
       const pending = scope.run(() =>
         mode === "lint"
-          ? collectGatewayHealthFindings({ cfg: {}, env })
+          ? collectGatewayHealthFindings({ cfg, env })
           : checkGatewayHealth({
-              cfg: {},
+              cfg,
               runtime,
               onFinding: (finding) => reported.push(finding),
             }),
@@ -143,7 +155,7 @@ describe("Doctor installation replacement diagnostics", () => {
         expect(mode === "lint" ? result : reported).toContainEqual(
           expect.objectContaining({
             message: `${mode === "normal" ? "Gateway crashes: " : ""}Gateway crash history unavailable: History inspection deadline`,
-            fixHint: `Inspect \`${cli} gateway status --deep\` using the same profile and account.`,
+            fixHint: `Inspect \`${statusCommand}\` using the same profile and account.`,
           }),
         );
         const message =

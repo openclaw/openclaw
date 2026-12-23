@@ -140,19 +140,36 @@ function gatewayCrashFinding(crashes: readonly GatewayCrashRecord[]): HealthFind
     : [];
 }
 
-async function readLocalGatewayCrashFindings(cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) {
+async function readLocalGatewayCrashFindings(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+) {
   if (cfg.gateway?.mode === "remote") {
     return [];
   }
   try {
     return gatewayCrashFinding(await readGatewayRecentCrashesAsync(env));
   } catch (error) {
+    const inheritedDevProfile =
+      env.OPENCLAW_PROFILE?.trim() === "dev" &&
+      !env.OPENCLAW_GATEWAY_PORT?.trim() &&
+      !env.OPENCLAW_CONTAINER_HINT?.trim();
+    let statusCommand = formatRecoveryCommand(
+      "openclaw gateway status --deep",
+      inheritedDevProfile ? { ...env, OPENCLAW_PROFILE: undefined } : env,
+    );
+    if (inheritedDevProfile) {
+      statusCommand =
+        process.platform === "win32"
+          ? `cmd /d /c "set OPENCLAW_PROFILE=dev&& ${statusCommand}"`
+          : `env OPENCLAW_PROFILE=dev ${statusCommand}`;
+    }
     return [
       {
         checkId: "core/doctor/gateway-health",
         severity: "warning" as const,
         message: `Gateway crash history unavailable: ${formatGatewayHealthDiagnostic(error)}`,
-        fixHint: `Inspect \`${formatRecoveryCommand("openclaw gateway status --deep", env)}\` using the same profile and account.`,
+        fixHint: `Inspect \`${statusCommand}\` using the same profile and account.`,
       },
     ];
   }
