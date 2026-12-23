@@ -42,7 +42,7 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 ### Chat results
 
-With `gateway.publicOrigin` set and the Control UI enabled, owners listed in `commands.ownerAllowFrom` get an **Inspect** link in their own direct messages only.
+With `gateway.publicOrigin` set and the Control UI enabled, only direct messages matching `commands.ownerAllowFrom` include **Inspect**. Otherwise, open the run in [Automations](/automation/cron-jobs).
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
