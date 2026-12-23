@@ -76,9 +76,12 @@ export type PreparedToolCallExecution =
   | { kind: "immediate"; outcome: ExecutedToolCallOutcome }
   | ReadyToolCallExecution;
 
-export function interruptedResult(result?: AgentToolResult<unknown>): AgentToolResult<unknown> {
+export function interruptedResult(
+  result?: AgentToolResult<unknown>,
+  text = USER_TOOL_INTERRUPTION_MESSAGE,
+): AgentToolResult<unknown> {
   return {
-    content: [...(result?.content ?? []), { type: "text", text: USER_TOOL_INTERRUPTION_MESSAGE }],
+    content: [...(result?.content ?? []), { type: "text", text }],
     details: { status: "interrupted", reason: "user_steer", partialResult: result?.details },
   };
 }
@@ -123,10 +126,6 @@ export async function prepareToolCallExecution(
         }
       : undefined,
   };
-  const runInToolCall = <T>(run: () => T): T =>
-    runWithAgentToolExecutionContext(scopedExecutionContext, () =>
-      interruption ? interruption.run(run) : run(),
-    );
   const closeUpdates = () => {
     interruption?.dispose();
     acceptingUpdates = false;
@@ -272,7 +271,7 @@ export async function prepareToolCallExecution(
       if (signal?.aborted) {
         throw signal.reason ?? new Error("Operation aborted");
       }
-      return await runInToolCall(() => {
+      return await runWithAgentToolExecutionContext(scopedExecutionContext, () => {
         onImplementationStart();
         return prepared.tool.execute(
           prepared.toolCall.id,
@@ -287,7 +286,7 @@ export async function prepareToolCallExecution(
 
   let internalPreparation: InternalToolExecutionPreparation;
   try {
-    internalPreparation = await runInToolCall(() =>
+    internalPreparation = await runWithAgentToolExecutionContext(scopedExecutionContext, () =>
       preparer({
         toolCallId: prepared.toolCall.id,
         args: prepared.args,
@@ -354,7 +353,10 @@ export async function prepareToolCallExecution(
   const readyPreparation = internalPreparation;
   return readyExecution(
     readyPreparation.args,
-    (onImplementationStart) => runInToolCall(() => readyPreparation.execute(onImplementationStart)),
+    (onImplementationStart) =>
+      runWithAgentToolExecutionContext(scopedExecutionContext, () =>
+        readyPreparation.execute(onImplementationStart),
+      ),
     readyPreparation.dispose,
   );
 }

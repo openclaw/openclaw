@@ -34,7 +34,7 @@ This page covers ordinary messages in `steer` mode. For the explicit command, se
 The agent reads a steer between steps, not in the middle of one:
 
 - The current model response finishes normally.
-- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background. A command still waiting for approval keeps waiting for that decision.
+- A tool that is already running finishes. In the Control UI, **Steer** ends a wait for subagents or a background process, but lets a foreground command finish. Other clients and channels can also end the wait for a foreground command; the command continues in the background.
 - Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
 - The model then sees the tool results and your message together, before it decides what to do next.
 
@@ -64,7 +64,7 @@ The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`
 ### Runtime differences
 
 - **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
-- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. Claude's own tools, such as its web search, finish first.
+- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
 - **CLI backends from plugins** accept steering when the plugin supports it. See [CLI backend plugins](/plugins/cli-backend-plugins).
 
 ### In the Control UI

@@ -1,6 +1,10 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { interruptedResult } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { ToolInterruptions } from "../../../packages/agent-core/src/tool-interruption.js";
 import type { AnyAgentTool } from "../tools/common.js";
+
+const WAIT_ENDED_MESSAGE =
+  "This wait ended early because a new message arrived. What it was waiting for keeps running; do not start it again.";
 
 type LoopbackRun = { waits: Set<ToolInterruptions>; unreadMessages: number };
 
@@ -41,12 +45,13 @@ export async function runLoopbackTool(
       wait.interrupt();
     }
     const result = await execution;
-    return interruption.interrupted
-      ? { result: interruptedResult(result), interrupted: true }
+    const status = asOptionalRecord(result.details)?.status;
+    return interruption.interrupted && status !== "completed" && status !== "failed"
+      ? { result: interruptedResult(result, WAIT_ENDED_MESSAGE), interrupted: true }
       : { result, interrupted: false };
   } catch (error) {
     if (interruption.interrupted && !signal?.aborted) {
-      return { result: interruptedResult(), interrupted: true };
+      return { result: interruptedResult(undefined, WAIT_ENDED_MESSAGE), interrupted: true };
     }
     throw error;
   } finally {

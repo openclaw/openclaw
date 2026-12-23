@@ -224,8 +224,10 @@ describe("before_model_request on CLI runtimes", () => {
     });
     const event = handler.mock.calls[0]?.[0] as { messages?: unknown[] } | undefined;
     expect(event?.messages?.at(-1)).toMatchObject({ role: "user", content: handback });
-    expect(queueMessage).toHaveBeenCalledWith("[held]", expect.any(Function), {
-      promptContext: { prependContext: "[held context]" },
-    });
+    expect(queueMessage).toHaveBeenCalledWith(
+      "[held]",
+      expect.any(Function),
+      expect.objectContaining({ promptContext: { prependContext: "[held context]" } }),
+    );
   });
 });

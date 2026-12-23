@@ -2,12 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  captureAgent,
-  makeCall,
-  toolResultMessages,
-  user,
-} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
@@ -15,7 +9,6 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
@@ -25,7 +18,6 @@ import {
   runLoopbackTool,
 } from "./cli-runner/loopback-tool-interruption.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
-import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
@@ -170,34 +162,20 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   });
 
   it.each([
-    { runtime: "built-in", approval: "human", outcome: "allowed" },
-    { runtime: "built-in", approval: "auto", outcome: "allowed" },
-    { runtime: "built-in", approval: "auto", outcome: "denied" },
-    { runtime: "built-in", approval: "auto", outcome: "permissions changed" },
-    { runtime: "Claude CLI", approval: "human", outcome: "allowed" },
-    { runtime: "Claude CLI", approval: "auto", outcome: "permissions changed" },
+    { approval: "human", outcome: "allowed" },
+    { approval: "auto", outcome: "allowed" },
+    { approval: "auto", outcome: "denied" },
+    { approval: "auto", outcome: "permissions changed" },
   ] as const)(
-    "a new message during $approval approval leaves the decision alone ($runtime, $outcome)",
-    async ({ runtime, approval, outcome }) => {
+    "a Claude CLI message during $approval approval leaves the decision alone ($outcome)",
+    async ({ approval, outcome }) => {
       const permissions = new AbortController();
       const tool = wrapToolWithAbortSignal(
         makeTool(approval === "auto" ? "auto" : "ask"),
         permissions.signal,
       );
-      const { agent, events } = captureAgent(
-        toToolDefinitions([tool]).map((definition) => wrapToolDefinition(definition)),
-        {},
-        [
-          [{ ...makeCall("exec", "steered"), arguments: { command: "ls" } }],
-          [{ type: "text", text: "done" }],
-        ],
-      );
       const steer = () => {
-        if (runtime === "built-in") {
-          agent.steer(user("steer"));
-        } else {
-          endLoopbackToolWaitsUntilRead("steered-run")();
-        }
+        endLoopbackToolWaitsUntilRead("steered-run")();
         if (outcome === "permissions changed") {
           permissions.abort(new Error("permissions changed"));
         }
@@ -218,12 +196,11 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         return { status: "accepted", id: "steered-approval" };
       });
 
-      const result =
-        runtime === "built-in"
-          ? await agent.prompt("start").then(() => toolResultMessages(events))
-          : await runLoopbackTool(tool, "steered-run", "steered", { command: "ls" }).catch(String);
+      const result = await runLoopbackTool(tool, "steered-run", "steered", {
+        command: "ls",
+      }).catch(String);
       const ran = outcome === "allowed";
-      expect(JSON.stringify(result).includes("Interrupted by a new message.")).toBe(ran);
+      expect(JSON.stringify(result).includes("do not start it again")).toBe(ran);
       expect(spawn).toHaveBeenCalledTimes(ran ? 1 : 0);
     },
   );

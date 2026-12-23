@@ -8,6 +8,8 @@ import type { AnyAgentTool } from "../tools/common.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
 
 const RUN_ID = "cli-run";
+const WAIT_ENDED =
+  "This wait ended early because a new message arrived. What it was waiting for keeps running; do not start it again.";
 
 it("only a user message ends the current tool waits of a CLI run", async () => {
   const stop = new AbortController();
@@ -109,22 +111,22 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   await expect.poll(() => waits.length).toBe(6);
   written.resolve();
   await expect(beforeWrite).resolves.toMatchObject({
-    content: [{ text: "Process still running." }, { text: "Interrupted by a new message." }],
+    content: [{ text: "Process still running." }, { text: WAIT_ENDED }],
   });
   await expect(call("poll")).resolves.toMatchObject({
-    content: [{ text: "Process still running." }, { text: "Interrupted by a new message." }],
+    content: [{ text: "Process still running." }, { text: WAIT_ENDED }],
   });
   untouched.push(call("write"));
   await expect.poll(() => waits.length).toBe(8);
   await expect(poll).resolves.toEqual({
     content: [
       { type: "text", text: "Process still running." },
-      { type: "text", text: "Interrupted by a new message." },
+      { type: "text", text: WAIT_ENDED },
     ],
     isError: false,
   });
   await expect(sleep).resolves.toEqual({
-    content: [{ type: "text", text: "Interrupted by a new message." }],
+    content: [{ type: "text", text: WAIT_ENDED }],
     isError: false,
   });
 
@@ -158,6 +160,6 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   await expect.poll(() => waits.length).toBe(10);
   await steer({ isInboundUserMessage: true });
   await expect(next).resolves.toMatchObject({
-    content: [{ text: "Interrupted by a new message." }],
+    content: [{ text: WAIT_ENDED }],
   });
 });
