@@ -32,6 +32,12 @@ When an administrator connects to the Control UI, Knowledge schedules
 model account and runs on Sundays at 3:45 a.m. in their time zone. Choose **Run
 now** to review sooner.
 
+<Note>
+Automatic weekly scheduling requires OpenClaw 2026.12.18 or later. On earlier
+releases, turn on **Knowledge Consolidation** from the Scribes tab; nothing is
+scheduled until an administrator does.
+</Note>
+
 Setup needs a writable store and the agent's review tools. If you remove the
 automation, it stays removed while the agent keeps the scribe session under its
 original title. If setup stopped before scheduling, choose **Turn on** next to

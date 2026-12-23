@@ -29,7 +29,8 @@ provider. Switching does not need a Gateway restart and leaves your existing
 - **Scribes:** [Scribes](/plugins/knowledge/scribes) learn from conversations, Granola
   meetings, or Slack channels, and import `memory-core` notes. When an administrator
   connects to the Control UI, Knowledge schedules weekly consolidation for the default
-  agent.
+  agent (OpenClaw 2026.12.18 or later; on earlier releases, turn on **Knowledge
+  Consolidation** from the Scribes tab).
 - **History:** you can correct, supersede, withdraw, or merge records without erasing
   the originals. Knowledge also commits changes to a local Git repository when `git` is
   installed.

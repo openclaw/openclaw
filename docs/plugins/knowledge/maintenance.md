@@ -92,6 +92,12 @@ an administrator opens the Control UI, it runs weekly for the default agent, on
 Sundays at 3:45 AM. Nightly runs cost more.
 Use the Scribes tab to change the schedule or set it up for another agent.
 
+<Note>
+Automatic weekly scheduling requires OpenClaw 2026.12.18 or later. On earlier
+releases, turn on **Knowledge Consolidation** from the Scribes tab; nothing is
+scheduled until an administrator does.
+</Note>
+
 You can also ask an agent to run the `knowledge-claim-consolidation` skill on one
 page, or on the claims about one subject since a date.
 
