@@ -95,3 +95,23 @@ it("keeps a parked result owed and reads it at a slow pace while its database re
   expect(admitted).toEqual(["A"]);
   expect(withhold).not.toHaveBeenCalled();
 });
+
+it("never delivers a parked result that its agent read while the lookup was refused", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const open = fillWakeQueue();
+  read.mockRejectedValue(new AgentDatabaseExecutionAdmissionClosedError("reopening"));
+  const onWake = vi.fn<(cancel: () => boolean) => void>();
+  const settled = wakeOwedExec(owed("A"), {}, onWake, 1);
+  await open();
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(onWake.mock.lastCall?.[0]()).toBe(true);
+  read.mockImplementation(async (item: Owed) => item);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await settled;
+  expect(withhold).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "exec:A" }),
+    "user-stop",
+  );
+  expect(admitted).toEqual([]);
+});

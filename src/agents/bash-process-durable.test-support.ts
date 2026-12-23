@@ -1426,6 +1426,11 @@ for (const [room, expected] of [
           await waitUntil(
             async () => (await store.list()).length === 0 && (await reports()).length >= reported,
           );
+          if (room === "saved it but kept its record") {
+            // Its real result is saved, so no "outcome is unknown" entry may stay behind for polls.
+            await waitUntil(async () => !getSession(record.id) && !getFinishedSession(record.id));
+            assert.equal(getSession(record.id) ?? getFinishedSession(record.id), undefined);
+          }
           await disposeDurableProcesses();
           const found = await reports();
           assert.equal(found.length, reported, "wrong number of reports");

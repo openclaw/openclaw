@@ -25,6 +25,7 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const START = "START_BACKGROUND_SERVICE";
 const NOTICE = /Exec (?:completed|failed) \(/g;
+const RESULT = /Exec completed \([^)]*code 0[^)]*\)[^\n]*?(?:\\n|\n)answer 42/g;
 
 // The test environment replaces the runtime directory, but the user manager lives in the real one.
 const managerEnv = {
@@ -55,6 +56,7 @@ it(
     let lastInput = "";
     // The history a model request carries, so a repeated result shows up as a second notice.
     const noticeCounts: number[] = [];
+    const resultCounts: number[] = [];
     const provider = restartProviderServer(
       failed,
       async (_request, response, body) => {
@@ -68,6 +70,7 @@ it(
             items.filter((item) => JSON.stringify(item).includes("function_call")),
           );
           noticeCounts.push(input.match(NOTICE)?.length ?? 0);
+          resultCounts.push(input.match(RESULT)?.length ?? 0);
         }
         if (agentTurn && calls === 1) {
           writeRestartToolCall(
@@ -149,7 +152,7 @@ it(
       await send(marker);
       await vi.waitFor(() => expect(noticeCounts.length).toBeGreaterThan(before), 30_000);
       await delay(3_000);
-      return noticeCounts.at(-1);
+      return { notices: noticeCounts.at(-1), results: resultCounts.at(-1) };
     };
     await runQaGatewayFixture(
       async () => {
@@ -191,7 +194,7 @@ it(
           expect(JSON.parse(processRecord()!.record_json).notificationSettled).toBe(true);
         }, 30_000);
         await delay(3_000);
-        expect(await deliveredCount("AFTER_THE_CRASH")).toBe(1);
+        expect(await deliveredCount("AFTER_THE_CRASH")).toEqual({ notices: 1, results: 1 });
 
         // As if the settled record never reached the disk either: the row was delivered by now.
         await disconnect();
@@ -210,7 +213,7 @@ it(
           expect(JSON.parse(processRecord()!.record_json).notificationSettled).toBe(true);
         }, 30_000);
         await delay(3_000);
-        expect(await deliveredCount("AFTER_A_SECOND_RESTART")).toBe(1);
+        expect(await deliveredCount("AFTER_A_SECOND_RESTART")).toEqual({ notices: 1, results: 1 });
       },
       disconnect,
       () => instance.cleanup(),

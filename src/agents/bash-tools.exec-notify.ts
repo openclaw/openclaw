@@ -457,6 +457,7 @@ function wakeWhenQueueHasRoom(
   wake: (stored: Owed) => Promise<void>,
 ): Promise<void> {
   return new Promise<void>((resolve) => {
+    const withdrawn = new AbortController();
     const unpark = retryWhenWakeQueueHasRoom(
       resolveSystemEventQueueKey(owed.to.sessionKey, owed.to.agentId),
       () => {
@@ -467,11 +468,12 @@ function wakeWhenQueueHasRoom(
         const limit = (owed.retryLimit ??= {});
         // Wrapped so the admission attempt settles before the wake is delivered.
         const admitted = retryWhileQueuesAreFull(
-          () => readPendingOwed(owed),
-          undefined,
+          async () => (withdrawn.signal.aborted ? undefined : readPendingOwed(owed)),
+          withdrawn.signal,
           limit,
         ).then(
-          (stored) => stored && { delivered: wake(stored) },
+          (stored) =>
+            stored && !withdrawn.signal.aborted ? { delivered: wake(stored) } : undefined,
           (error) => ({
             // Only a queue that stayed full to the limit fails the result; otherwise it stays owed.
             delivered:
@@ -484,10 +486,10 @@ function wakeWhenQueueHasRoom(
         return admitted;
       },
     );
+    // The next wake replaces this once it starts, so a result read until then is not delivered.
     onWake?.(() => {
-      if (!unpark()) {
-        return false;
-      }
+      withdrawn.abort();
+      unpark();
       resolve(settleBeforeShutdown(() => withhold(owed, "user-stop")).catch(warnStaysOwed(owed)));
       return true;
     });
@@ -546,7 +548,7 @@ export function wakeOwedExec(
       const queuesFull =
         storedRetries !== undefined &&
         !outcome.executionStarted &&
-        (await receipt.accepted.then((start) => !start.ok && isCapacityRefusal(start.cause)));
+        (await receipt.accepted.then((start) => !start.ok && isTemporaryRefusal(start.cause)));
       // Waiting for a place has no limit. Refused attempts do; then the row is closed as failed.
       const refused = queuesFull && canRetry((owed.retryLimit ??= {}));
       const retryOnce = queuesFull ? undefined : wakeAgain;

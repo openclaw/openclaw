@@ -36,6 +36,7 @@ import {
   addSession,
   appendOutput,
   createProcessSession,
+  deleteSession,
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
