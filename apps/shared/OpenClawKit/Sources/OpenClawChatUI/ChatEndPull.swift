@@ -106,6 +106,20 @@ final class ChatEndPullTracker {
 }
 
 #if os(iOS)
+/// What the transcript's scroller reports to the pull: a drag starting or ending, and how far it sits
+/// past its end (`ChatEndPull.overscroll`).
+enum ChatEndPullScroll {
+    case dragBegan(overscroll: CGFloat)
+    case scrolled(overscroll: CGFloat)
+    case dragEnded
+}
+
+extension EnvironmentValues {
+    /// Set by `ChatEndPullTracking` for the scroller inside it: the List reports through
+    /// `ChatEndPullListScroll`, the UIKit transcript collection from its delegate.
+    @Entry var openClawChatEndPullScroll: (@MainActor (ChatEndPullScroll) -> Void)?
+}
+
 /// Feeds the tracker from the transcript's scroll position and drag phase, and draws the ring over the
 /// transcript. Owns the tracker and reads the destination from the environment directly, so the
 /// transcript body does not depend on either.
@@ -121,30 +135,51 @@ struct ChatEndPullTracking: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        // The overscroll is clamped at the end, so ordinary scrolling above it never reaches the tracker.
         content
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, Self.overscroll(geometry))
-            } action: { _, overscroll in
-                self.tracker.update { $0.scrolled(overscroll: overscroll) }
-            }
-            .onScrollPhaseChange { old, new, context in
-                if new == .interacting, old != .interacting {
-                    guard self.isEnabled, self.endPull != nil else { return }
-                    let overscroll = Self.overscroll(context.geometry)
-                    self.tracker.update { $0.dragBegan(overscroll: overscroll) }
-                } else if old == .interacting, new != .interacting {
-                    var opens = false
-                    self.tracker.update { opens = $0.dragEnded() }
-                    if opens {
-                        self.endPull?.action()
-                    }
-                }
-            }
+            .environment(\.openClawChatEndPullScroll) { self.scrolled($0) }
             .onChange(of: self.isEnabled) { _, isEnabled in
                 if !isEnabled { self.tracker.update { $0.cancel() } }
             }
             .overlay { ChatEndPullIndicator(tracker: self.tracker) }
+    }
+
+    private func scrolled(_ event: ChatEndPullScroll) {
+        switch event {
+        case let .dragBegan(overscroll):
+            guard self.isEnabled, self.endPull != nil else { return }
+            self.tracker.update { $0.dragBegan(overscroll: overscroll) }
+        case let .scrolled(overscroll):
+            // Clamped at the end, so ordinary scrolling above it never changes the tracker.
+            self.tracker.update { $0.scrolled(overscroll: max(0, overscroll)) }
+        case .dragEnded:
+            var opens = false
+            self.tracker.update { opens = $0.dragEnded() }
+            if opens {
+                self.endPull?.action()
+            }
+        }
+    }
+}
+
+/// Reports the List's scrolling to the pull. Only on the List: around the UIKit collection, SwiftUI
+/// would hand these observers to a scroll view inside a row instead.
+struct ChatEndPullListScroll: ViewModifier {
+    @Environment(\.openClawChatEndPullScroll) private var report
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, Self.overscroll(geometry))
+            } action: { _, overscroll in
+                self.report?(.scrolled(overscroll: overscroll))
+            }
+            .onScrollPhaseChange { old, new, context in
+                if new == .interacting, old != .interacting {
+                    self.report?(.dragBegan(overscroll: Self.overscroll(context.geometry)))
+                } else if old == .interacting, new != .interacting {
+                    self.report?(.dragEnded)
+                }
+            }
     }
 
     private static func overscroll(_ geometry: ScrollGeometry) -> CGFloat {

@@ -581,11 +581,8 @@ extension OpenClawChatView {
                 geometry: { top, distance, height in
                     self.handleTranscriptDistanceChange(distance)
                     self.widgetPages.readerMoved(to: .init(distanceFromEnd: distance, viewportHeight: height))
-                    if self.olderHistory.observe(topDistance: top, readerScrolling: self.scroll.isUserScrolling),
-                       !self.viewModel.olderHistoryLoadFailed
-                    {
-                        self.loadOlderHistory()
-                    }
+                    self.olderHistory.readerMoved(
+                        topDistance: top, viewModel: self.viewModel, scroll: self.scroll, load: self.loadOlderHistory)
                 },
                 row: { cell in
                     VStack(alignment: .leading, spacing: 0) {
@@ -604,11 +601,7 @@ extension OpenClawChatView {
         .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
         .environment(\.openClawReadingPosition, self.scroll.readingPosition)
         .modifier(ChatWorkingLineExit(self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText))
-        .chatOlderHistoryTrigger(
-            self.olderHistory,
-            viewModel: self.viewModel,
-            scroll: self.scroll,
-            load: self.loadOlderHistory)
+        .chatOlderHistoryPrepends(viewModel: self.viewModel, scroll: self.scroll)
     }
 
     private var canShowNativeHistory: Bool {
@@ -689,6 +682,11 @@ extension OpenClawChatView {
                     .onScrollPhaseChange { _, phase in
                         self.handleTranscriptScrollPhase(phase, hasVisibleContent: hasVisibleContent)
                     }
+                    .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
+                        self.scroll.readingPosition.safeAreaChanged()
+                    }
+                    .modifier(ChatEndPullListScroll())
+                    .chatBehaviorProbeScroll()
                     .onAppear {
                         self.scroll.readingPosition.listHistory = self.listHistory
                         self.scroll.readingPosition.seekRow = { id in
@@ -749,11 +747,6 @@ extension OpenClawChatView {
                 #if !os(macOS)
                 .scrollDismissesKeyboard(.interactively)
                 #endif
-                #if os(iOS)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
-                    self.scroll.readingPosition.safeAreaChanged()
-                }
-                #endif
                 .modifier(ChatTranscriptNoticeInset(error: notice, banner: self.messageListNoticeBanner))
                 // Let native layout follow a growing live bubble without issuing a command per word.
                 #if !os(iOS)
@@ -771,9 +764,7 @@ extension OpenClawChatView {
                 .onScrollPhaseChange { _, phase in
                     self.handleTranscriptScrollPhase(phase, hasVisibleContent: hasVisibleContent)
                 }
-                #endif
-                .chatBehaviorProbeScroll()
-                #if os(iOS)
+                #else
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
                 // Off while typing: the keyboard owns that edge, and a pull there should not leave the draft.
                 .modifier(ChatEndPullTracking(isPaused: self.isKeyboardVisible || self.viewModel.isLoading))

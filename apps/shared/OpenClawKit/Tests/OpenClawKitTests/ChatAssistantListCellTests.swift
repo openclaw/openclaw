@@ -106,6 +106,26 @@ struct ChatAssistantListCellTests {
         }
     }
 
+    /// Settings > Chat > Swipe up shortcut, and how often its destination opened.
+    @MainActor
+    @Observable
+    final class EndPullSetting {
+        var isOn = true
+        var opened = 0
+    }
+
+    struct HostedRoot: View {
+        let model: OpenClawChatViewModel
+        let endPull: EndPullSetting?
+
+        var body: some View {
+            OpenClawChatView(viewModel: self.model, loadsOnAppear: false)
+                .environment(\.openClawChatEndPull, self.endPull.flatMap { setting in
+                    setting.isOn ? OpenClawChatEndPull(title: "Sessions") { setting.opened += 1 } : nil
+                })
+        }
+    }
+
     /// The real chat view in a window, over a transport that serves `texts` as alternating turns.
     @MainActor
     final class HostedChat {
@@ -114,7 +134,7 @@ struct ChatAssistantListCellTests {
         let window: UIWindow
         let list: UICollectionView
 
-        init(_ texts: [String]) async throws {
+        init(_ texts: [String], endPull: EndPullSetting? = nil) async throws {
             let messages = texts.enumerated().map { index, text in
                 AnyCodable([
                     "role": index.isMultiple(of: 2) ? "user" : "assistant",
@@ -125,7 +145,7 @@ struct ChatAssistantListCellTests {
             let model = OpenClawChatViewModel(sessionKey: "main", transport: HistoryTransport(messages: messages))
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
-            let host = UIHostingController(rootView: OpenClawChatView(viewModel: model, loadsOnAppear: false))
+            let host = UIHostingController(rootView: HostedRoot(model: model, endPull: endPull))
             window.rootViewController = host
             window.isHidden = false
             model.load()
@@ -174,6 +194,11 @@ struct ChatAssistantListCellTests {
             self.list.delegate?.scrollViewWillBeginDragging?(self.list)
             move()
             self.list.delegate?.scrollViewDidEndDragging?(self.list, willDecelerate: false)
+        }
+
+        /// The transcript's last resting offset.
+        var end: CGFloat {
+            self.list.contentSize.height + self.list.adjustedContentInset.bottom - self.list.bounds.height
         }
 
         func dragToEnd() {
@@ -268,6 +293,110 @@ struct ChatAssistantListCellTests {
         #expect(list.indexPathsForVisibleItems.contains(IndexPath(item: 0, section: 0)))
         #expect(follow.followTarget == nil)
         #expect(follow.hasNewerContentBelow)
+    }
+
+    @MainActor
+    @Test func `pulling past the end opens the shortcut only from a drag that starts there`() async throws {
+        let setting = EndPullSetting()
+        let chat = try await HostedChat((0..<100).map { "Message \($0)" }, endPull: setting)
+        defer { chat.close() }
+        let list = chat.list
+        chat.dragToEnd()
+        try await chat.settle()
+        // UIKit reports the drag, moves the transcript past its end and bounces it back after the release.
+        func pull(from start: CGFloat = 0, to overscroll: CGFloat, during: () async throws -> Void = {}) async throws {
+            let end = chat.end
+            list.contentOffset.y = end + start
+            list.delegate?.scrollViewWillBeginDragging?(list)
+            try await during()
+            list.contentOffset.y = end + overscroll
+            list.delegate?.scrollViewDidEndDragging?(list, willDecelerate: true)
+            list.contentOffset.y = end
+            list.delegate?.scrollViewDidEndDecelerating?(list)
+            try await chat.settle()
+        }
+
+        NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: nil)
+        try await chat.settle()
+        try await pull(to: 140)
+        #expect(setting.opened == 0)
+        NotificationCenter.default.post(name: UIResponder.keyboardWillHideNotification, object: nil)
+        try await chat.settle()
+
+        setting.isOn = false
+        try await chat.settle()
+        try await pull(to: 140) {
+            setting.isOn = true
+            try await chat.settle()
+        }
+        #expect(setting.opened == 0)
+
+        try await pull(from: -300, to: 140)
+        try await pull(to: 60)
+        #expect(setting.opened == 0)
+
+        try await pull(to: 140)
+        #expect(setting.opened == 1)
+    }
+
+    @MainActor
+    @Observable
+    final class TimeReveal {
+        var sliding = false
+    }
+
+    /// What `ChatTranscriptTimeReveal` asks of the scroller while the transcript slides sideways.
+    struct Sliding<Content: View>: View {
+        let reveal: TimeReveal
+        let content: Content
+
+        var body: some View {
+            self.content.scrollIndicators(self.reveal.sliding ? .hidden : .automatic, axes: .vertical)
+        }
+    }
+
+    @MainActor
+    @Test func `the transcript hides its scroll thumb while the reply times slide in`() async throws {
+        let rows = (0..<40).map {
+            ChatTranscriptRow.message(testChatText(role: "assistant", text: "Message \($0)", at: Double($0)))
+        }
+        let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        let reading = ChatScrollFollowState().readingPosition
+        let reveal = TimeReveal()
+        let host = UIHostingController(rootView: Sliding(reveal: reveal, content: ChatTranscriptCollection(
+            history: ChatAssistantListCell.History(),
+            boundary: nil,
+            status: Text?.none,
+            cells: ChatAssistantListCell.cells(groups[...]),
+            topInset: 0,
+            revision: 1,
+            generation: 1,
+            target: OpenClawChatSessionTarget(sessionKey: "main", agentID: "main"),
+            reading: reading,
+            phase: { _ in },
+            geometry: { _, _, _ in },
+            row: { cell in Text(verbatim: "Message \(cell.position)").frame(height: 120) })))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func settle() async throws {
+            for _ in 0..<3 {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await settle()
+        let list = try #require(HostedChat.collections(in: host.view).first)
+        #expect(list.showsVerticalScrollIndicator)
+
+        reveal.sliding = true
+        try await settle()
+        #expect(!list.showsVerticalScrollIndicator)
+        reveal.sliding = false
+        try await settle()
+        #expect(list.showsVerticalScrollIndicator)
     }
 
     @MainActor

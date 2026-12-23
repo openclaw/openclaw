@@ -71,6 +71,11 @@ struct ChatTranscriptCollection<Row: View, Status: View>: UIViewRepresentable {
         if list.contentInset.top != self.topInset + 6 {
             list.contentInset.top = self.topInset + 6
         }
+        let indicator = context.environment.verticalScrollIndicatorVisibility
+        let showsIndicator = indicator != .hidden && indicator != .never
+        if list.showsVerticalScrollIndicator != showsIndicator {
+            list.showsVerticalScrollIndicator = showsIndicator
+        }
         context.coordinator.update(list, state: self, environment: context.environment)
     }
 
@@ -217,30 +222,52 @@ struct ChatTranscriptCollection<Row: View, Status: View>: UIViewRepresentable {
             self.configure(cell, for: element)
         }
 
+        /// Feeds what the List's SwiftUI scroll observers feed; those observers stay off this path.
+        private func report(_ phase: ScrollPhase) {
+            self.state?.phase(phase)
+            ChatBehaviorProbe.scrollPhase(phase)
+        }
+
+        private var endPull: (@MainActor (ChatEndPullScroll) -> Void)? {
+            self.environment.openClawChatEndPullScroll
+        }
+
+        private static func overscroll(_ scrollView: UIScrollView) -> CGFloat {
+            ChatEndPull.overscroll(
+                offsetY: scrollView.contentOffset.y,
+                contentHeight: scrollView.contentSize.height,
+                containerHeight: scrollView.bounds.height,
+                insetTop: scrollView.adjustedContentInset.top,
+                insetBottom: scrollView.adjustedContentInset.bottom)
+        }
+
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-            self.state?.phase(.interacting)
+            self.report(.interacting)
+            self.endPull?(.dragBegan(overscroll: Self.overscroll(scrollView)))
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            self.state?.phase(decelerate ? .decelerating : .idle)
+            self.report(decelerate ? .decelerating : .idle)
+            self.endPull?(.dragEnded)
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            self.state?.phase(.idle)
+            self.report(.idle)
         }
 
         func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
             if scrollView.contentOffset.y > -scrollView.adjustedContentInset.top {
-                self.state?.phase(.animating)
+                self.report(.animating)
             }
             return true
         }
 
         func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
-            self.state?.phase(.idle)
+            self.report(.idle)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            self.endPull?(.scrolled(overscroll: Self.overscroll(scrollView)))
             guard !self.pendingGeometry else { return }
             self.pendingGeometry = true
             DispatchQueue.main.async { [weak self, weak scrollView] in
