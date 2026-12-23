@@ -2515,7 +2515,7 @@ install_node() {
 
 
 check_git() {
-    if command -v git &> /dev/null; then
+    if git --version &> /dev/null; then
         ui_success "Git already installed"
         return 0
     fi

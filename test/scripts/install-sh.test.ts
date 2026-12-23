@@ -2327,12 +2327,13 @@ EOF
     },
   );
 
-  it("installs Homebrew lazily before macOS Git installs", () => {
+  it("installs Git through Homebrew when the macOS Git stub fails", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
       OS=macos
+      git() { return 1; }
       install_homebrew() { echo "install_homebrew"; }
       run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
-      install_git
+      check_git || install_git
     `);
     expect(result.stdout).toMatch(
       /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
