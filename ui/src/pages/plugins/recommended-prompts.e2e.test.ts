@@ -86,6 +86,14 @@ const navigate = (page: Page, pathname: string) =>
     pathname,
   );
 
+const followExample = (page: Page, prompt: string) => {
+  const url = new URL(tryPath(prompt), page.url());
+  return evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+    pathname: url.pathname,
+    search: url.search,
+  });
+};
+
 const settleLaunch = (page: Page) =>
   page.evaluate(async () => {
     await new Promise<number>(requestAnimationFrame);
@@ -230,6 +238,74 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it.each(["current", "stale"] as const)(
+    "reports an installed bundle's catalog fallback only for the current example: %s",
+    async (state) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const plugin = {
+        ...installed,
+        clawhubFamily: "bundle-plugin" as const,
+        recommendedPrompts: undefined,
+      };
+      const exact = publishedRelease(plugin.version, [prompts[1]]);
+      const fallback = {
+        ...exact,
+        plugin: { ...exact.plugin, catalog: { ...exact.plugin.catalog, family: undefined } },
+        detail: {
+          ...exact.detail,
+          origin: "local",
+          selectedRelease: null,
+          recommendedPrompts: undefined,
+          remoteError: "ClawHub details are unavailable",
+        },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(plugin),
+          "plugins.list": inventory([plugin]),
+          "plugins.catalog.get": fallback,
+        },
+      });
+      try {
+        await page.goto(new URL("/new", server.baseUrl).href);
+        await waitForControlUiRoute(page, { routeId: "new-session" });
+        const after = await gateway.deferNext("plugins.catalog.get");
+        await followExample(page, prompts[1]);
+        await gateway.waitForRequest("plugins.catalog.get", { after });
+        if (state === "stale") {
+          await navigate(page, "/plugins");
+          await waitForControlUiRoute(page, { routeId: "plugins", pathname: "/plugins" });
+        }
+        await gateway.resolveDeferred("plugins.catalog.get");
+        const notice = page.getByRole("alert").filter({ hasText: "Reopen the example in ClawHub" });
+        if (state === "current") {
+          await notice.waitFor();
+        } else {
+          await settleLaunch(page);
+          expect(await notice.count()).toBe(0);
+        }
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        if (state === "current") {
+          await page
+            .getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
+            .waitFor();
+          await gateway.setMethodResponse("plugins.catalog.get", exact);
+          await gateway.setMethodResponse("plugins.inspect", {
+            ...calendarInspection,
+            plugin,
+            overview: { recommendedPrompts: [prompts[1]] },
+          });
+          await followExample(page, prompts[1]);
+          await expectUnsent(page, gateway, prompts[1]);
+        }
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it("consumes the desktop example before creating a chat so reload cannot replay it", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -602,23 +678,26 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
-  it.each(["mirror", "missing embedded release"] as const)(
+  it.each(["mirror", "missing embedded release", "no saved version"] as const)(
     "publishes local Settings details before recovering the installed release: %s",
     async (scenario) => {
       const context = await newContext();
       const page = await context.newPage();
       const mirror = scenario === "mirror";
+      const versionless = scenario === "no saved version";
       const localId = "local_Y2FsZW5kYXItcGx1cw";
       const plugin = {
         ...installed,
         recommendedPrompts: undefined,
-        version: "1.2.3",
+        version: versionless ? undefined : "1.2.3",
+        ...(versionless ? { clawhubFamily: "bundle-plugin" as const } : {}),
         catalogId: mirror ? localId : installed.catalogId,
         clawhubPackage: mirror ? undefined : installed.clawhubPackage,
       };
       const source = {
         ...calendarInspection.source,
         packageName: mirror ? "@mirror/calendar" : installed.clawhubPackage,
+        ...(versionless ? { spec: "clawhub:calendar-plus@1.2.5" } : {}),
         integrity: "a".repeat(64),
         integrityKind: "sha256",
       };
@@ -659,20 +738,48 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
                   { match: { id: installed.catalogId }, response: remote },
                 ],
               }
-            : remote,
+            : versionless
+              ? {
+                  cases: [
+                    { match: { id: plugin.catalogId, version }, response: remote },
+                    {
+                      match: { id: plugin.catalogId },
+                      response: {
+                        ...remote,
+                        plugin: {
+                          ...remote.plugin,
+                          catalog: {
+                            ...remote.plugin.catalog,
+                            family: "code-plugin",
+                            latestVersion: undefined,
+                          },
+                        },
+                        detail: {
+                          ...remote.detail,
+                          selectedRelease: null,
+                          recommendedPrompts: undefined,
+                        },
+                      },
+                    },
+                  ],
+                }
+              : remote,
         },
       });
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
-        const params = { id: plugin.catalogId, ...(!mirror ? { version: plugin.version } : {}) };
+        const params = {
+          id: plugin.catalogId,
+          ...(!mirror && plugin.version ? { version: plugin.version } : {}),
+        };
         await gateway.deferNext("plugins.catalog.get", params);
         await navigate(page, "/settings/plugins/calendar-plus");
         await gateway.waitForRequest("plugins.catalog.get", { match: params });
         await page.getByText("Local install details", { exact: true }).waitFor();
         expect(await recommendation(page).count()).toBe(0);
         await gateway.setMethodResponse("plugins.inspect", recovered);
-        if (mirror) {
+        if (mirror || versionless) {
           await gateway.resolveDeferred("plugins.catalog.get");
         } else {
           await gateway.rejectDeferred("plugins.catalog.get", {
@@ -692,7 +799,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         expect(
           (await gateway.getRequests("plugins.catalog.get")).map((read) => read.params),
         ).toEqual(mirror ? [params] : [params, { id: plugin.catalogId, version }]);
-        if (mirror) {
+        if (versionless) {
+          await followExample(page, prompts[1]);
+          await expectUnsent(page, gateway, prompts[1]);
+        } else if (mirror) {
           await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
           await waitForControlUiRoute(page, { routeId: "plugins", pathname: "/plugins" });
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);

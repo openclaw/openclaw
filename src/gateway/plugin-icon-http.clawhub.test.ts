@@ -225,6 +225,33 @@ describe("ClawHub branding through the public icon route", () => {
     },
   );
 
+  it("keeps publisher-only art for a current files-only ZIP", async () => {
+    mocks.resolveIconSource.mockResolvedValue([
+      {
+        ...source,
+        legacyRelease: {
+          baseUrl: source.baseUrl,
+          packageName,
+          version: "1.0.0",
+          integrity: "a".repeat(64),
+          artifactKind: "legacy-zip",
+          pinned: true,
+        },
+      },
+    ]);
+    mocks.fetchMetadata.mockResolvedValue(
+      Response.json({
+        package: { name: packageName, family: "bundle-plugin", latestVersion: "1.0.0" },
+        owner: { image: publisherUrl },
+        version: { version: "1.0.0", files: [{ path: "plugin.json", sha256: "b".repeat(64) }] },
+      }),
+    );
+    expect((await request()).status).toBe(200);
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+      publisherUrl,
+    ]);
+  });
+
   it("keeps package art for the current files-only ZIP without trusting release-specific art", async () => {
     mocks.resolveIconSource.mockResolvedValue([
       {

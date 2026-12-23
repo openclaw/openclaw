@@ -9,6 +9,7 @@ import { inspectPlugin } from "../../lib/plugins/capability-consent-error.ts";
 import { loadPluginDiscoveryDetail, type PluginDiscoveryEntry } from "../../lib/plugins/index.ts";
 import { pluginRowKey } from "./plugin-row-message.tsx";
 import {
+  canRecoverInstalledClawHubRelease,
   installedClawHubFamily,
   inspectedClawHubRelease,
   type createPluginsPageState,
@@ -174,8 +175,8 @@ export function createPluginDetailReads(options: {
         return;
       }
       if (
-        release &&
         requestedVersion === plugin.version &&
+        canRecoverInstalledClawHubRelease(plugin, inspected) &&
         installedClawHubFamily(plugin, catalogDetail, inspected) !== "code-plugin"
       ) {
         const prepared = await inspectPlugin(client, plugin.id).catch(() => undefined);

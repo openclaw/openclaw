@@ -366,11 +366,7 @@ export const listManagedPlugins = withManagedPluginCache(
           normalizedPluginId,
           Boolean(
             resolvePluginIconSource({ metadata, pluginId: record.pluginId }) ||
-            (presentation.clawhubBundle
-              ? presentation.releaseIconUrl ||
-                presentation.legacyRelease ||
-                (installRecord?.clawhubUrl && installRecord.clawhubReleasePresentation)
-              : remoteIcon),
+            (presentation.clawhubBundle ? presentation.hasReleaseIconSource : remoteIcon),
           ),
         );
         if (record.origin !== "bundled" && remoteIcon) {

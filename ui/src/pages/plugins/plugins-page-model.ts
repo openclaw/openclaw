@@ -29,24 +29,31 @@ export function installedClawHubFamily(
   return owner.clawhubFamily ?? (fromClawHub ? catalog?.plugin.catalog.family : undefined);
 }
 
+export function canRecoverInstalledClawHubRelease(
+  owner: PluginCatalogItem,
+  inspection: PluginsInspectResult,
+): boolean {
+  const { plugin, source } = inspection;
+  return (
+    owner.installed &&
+    owner.recommendedPrompts === undefined &&
+    plugin.installed &&
+    plugin.id === owner.id &&
+    source?.kind === "clawhub" &&
+    Boolean(source.packageName) &&
+    (owner.clawhubPackage
+      ? source.packageName === owner.clawhubPackage
+      : Boolean(owner.catalogId?.startsWith("local_") && source.integrity)) &&
+    (Boolean(source.integrity) || (Boolean(owner.version) && plugin.version === owner.version))
+  );
+}
+
 export function inspectedClawHubRelease(
   owner: PluginCatalogItem,
   inspection: PluginsInspectResult,
 ): InspectedClawHubRelease | undefined {
-  const { plugin, source } = inspection;
-  if (
-    !owner.installed ||
-    owner.recommendedPrompts !== undefined ||
-    !plugin.installed ||
-    plugin.id !== owner.id ||
-    !plugin.version ||
-    source?.kind !== "clawhub" ||
-    !source.packageName ||
-    (owner.clawhubPackage
-      ? source.packageName !== owner.clawhubPackage
-      : !owner.catalogId?.startsWith("local_") || !source.integrity) ||
-    (plugin.version !== owner.version && !source.integrity)
-  ) {
+  const { plugin } = inspection;
+  if (!plugin.version || !canRecoverInstalledClawHubRelease(owner, inspection)) {
     return undefined;
   }
   return {

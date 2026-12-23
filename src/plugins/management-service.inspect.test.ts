@@ -140,14 +140,14 @@ describe("managed plugin inspection", () => {
     },
   );
 
-  it.each(["same", "pinned", "unpinned", "npm-pack", "local-prompts", "historical"])(
+  it.each(["same", "pinned", "unpinned", "npm-pack", "local-prompts", "historical", "no-version"])(
     "recovers only the digest-matched prompts of a persisted pre-presentation receipt: %s",
     async (scenario) => {
       const stateDir = dirs.make("openclaw-legacy-release-");
       const id = "maps";
       const packageName = "@partner/maps";
-      const version = "1.2.3";
-      const published = scenario === "same" ? version : "1.2.5";
+      const version = scenario === "no-version" ? undefined : "1.2.3";
+      const published = scenario === "same" ? "1.2.3" : "1.2.5";
       const localPrompts = scenario === "local-prompts" ? ["Local fallback."] : undefined;
       const digest = "a".repeat(64);
       const baseUrl = "https://registry.example.test";
@@ -156,10 +156,10 @@ describe("managed plugin inspection", () => {
         clawhubUrl: baseUrl,
         clawhubFamily: "bundle-plugin" as const,
         clawhubPackage: packageName,
-        version,
+        ...(version ? { version } : {}),
         artifactKind: scenario === "npm-pack" ? ("npm-pack" as const) : ("legacy-zip" as const),
         integrity: `sha256-${Buffer.from(digest, "hex").toString("base64")}`,
-        spec: `clawhub:${packageName}${scenario === "pinned" ? `@${published}` : ""}`,
+        spec: `clawhub:${packageName}${scenario === "pinned" || scenario === "no-version" ? `@${published}` : ""}`,
         installPath: "/tmp/maps",
       };
       await writePersistedInstalledPluginIndex(
@@ -242,7 +242,7 @@ describe("managed plugin inspection", () => {
       expect(list.plugins[0]).toMatchObject({
         id,
         hasIcon: true,
-        version,
+        ...(version ? { version } : {}),
         clawhubFamily: "bundle-plugin",
       });
       expect(list.plugins[0]?.recommendedPrompts).toBeUndefined();
@@ -257,6 +257,13 @@ describe("managed plugin inspection", () => {
         });
       await Promise.all([prepare(), prepare()]);
       const calls = request.mock.calls.length;
+      const refreshed = await listManagedPlugins({
+        config: {},
+        env: {},
+        cachedCatalogOnly: true,
+        officialCatalog: { entries: [] },
+      });
+      expect(refreshed.plugins[0]).toMatchObject({ id, version: published, hasIcon: true });
       const result = await inspect();
       await inspect();
       expect(request).toHaveBeenCalledTimes(calls);

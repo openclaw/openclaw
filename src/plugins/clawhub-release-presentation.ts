@@ -217,25 +217,28 @@ export async function recoverInstalledClawHubRelease(
         typeof packageIcon === "string"
           ? normalizeCatalogIconUrl(resolveClawHubImageUrl(packageIcon, baseUrl) ?? packageIcon)
           : undefined;
-      if (
-        artwork &&
-        iconUrl &&
+      const currentFilesOnly =
         lookup.artifactKind !== "npm-pack" &&
         digest == null &&
         version === lookup.version &&
+        pkg.latestVersion === version &&
         Array.isArray(release.files) &&
-        release.files.length
-      ) {
-        artwork.packageIcon = iconUrl;
+        release.files.length > 0;
+      const verified =
+        typeof digest === "string" && normalizeClawHubSha256Integrity(digest) === integrity;
+      if (artwork && (verified || currentFilesOnly)) {
+        const image = asRecord(response.owner).image;
+        if (typeof image === "string") {
+          artwork.publisherIcon = normalizeCatalogIconUrl(
+            resolveClawHubImageUrl(image, baseUrl) ?? image,
+          );
+        }
+        if (currentFilesOnly) {
+          artwork.packageIcon = iconUrl;
+        }
       }
-      if (typeof digest !== "string" || normalizeClawHubSha256Integrity(digest) !== integrity) {
+      if (!verified) {
         continue;
-      }
-      const image = asRecord(response.owner).image;
-      if (artwork && typeof image === "string") {
-        artwork.publisherIcon = normalizeCatalogIconUrl(
-          resolveClawHubImageUrl(image, baseUrl) ?? image,
-        );
       }
       const presentation = parseClawHubReleasePresentation({
         response,

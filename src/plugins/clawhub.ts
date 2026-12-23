@@ -440,7 +440,14 @@ async function resolveCompatiblePackageVersion(params: {
   }
   const pkg = params.detail.package;
   let presentation: ClawHubReleasePresentation | undefined;
-  if (pkg?.family === "bundle-plugin") {
+  const exactFamily =
+    artifactResponse.package?.name === pkg?.name ? artifactResponse.package?.family : undefined;
+  if (
+    pkg &&
+    (exactFamily === "bundle-plugin" ||
+      pkg.family === "bundle-plugin" ||
+      (pkg.family === "code-plugin" && resolvedVersion !== latestVersion && !exactFamily))
+  ) {
     versionDetail ??= await fetchClawHubPackageVersion({
       name: pkg.name,
       version: resolvedVersion,
@@ -664,7 +671,7 @@ export async function installPluginFromClawHub(
   if (!resolved.ok) {
     return resolved;
   }
-  const { detail, versionState, expectedPluginId, clawhubFamily } = resolved;
+  const { detail, versionState, expectedPluginId } = resolved;
   const expectedClawPackSha256 = normalizeClawHubClawPackInstallFields(
     versionState.clawpack,
   ).clawpackSha256;
@@ -898,11 +905,19 @@ export async function installPluginFromClawHub(
             artifactFormat: "zip",
           } satisfies Partial<ClawHubPluginInstallRecordFields>);
     const expectedTarballName = normalizeOptionalString(versionState.clawpack?.npmTarballName);
+    const format = installResult.artifactInspection?.format;
+    const clawhubFamily = format
+      ? format === "openclaw"
+        ? "code-plugin"
+        : "bundle-plugin"
+      : versionState.presentation
+        ? "bundle-plugin"
+        : resolved.clawhubFamily;
     const resolvedVersion =
       clawhubFamily === "bundle-plugin"
         ? versionState.version
         : (installResult.version ?? versionState.version);
-    const presentation = versionState.presentation;
+    const presentation = clawhubFamily === "bundle-plugin" ? versionState.presentation : undefined;
     const manifestVersion = installResult.version;
     return {
       ...installResult,

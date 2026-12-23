@@ -60,6 +60,7 @@ export function createPluginPromptLaunch(host: {
     catalog: PluginDiscoveryDetailResult,
     installed: PluginCatalogItem,
   ) =>
+    Boolean(installed.clawhubPackage) &&
     installed.clawhubPackage === catalog.detail.packageName &&
     Boolean(installed.version) &&
     installed.version === catalog.detail.selectedRelease?.version;
@@ -347,10 +348,11 @@ export function createPluginPromptLaunch(host: {
         }
         const installedBundle = owner && installedClawHubFamily(owner, catalog) === "bundle-plugin";
         installed = owner;
-        if (installedBundle) {
-          if (!owner.clawhubPackage || owner.clawhubPackage !== catalog.detail.packageName) {
-            return;
-          }
+        if (
+          installedBundle &&
+          owner.clawhubPackage &&
+          owner.clawhubPackage === catalog.detail.packageName
+        ) {
           if (owner.recommendedPrompts === undefined) {
             const read = await inspectPlugin(scope.client, owner.id);
             if (!isCurrent() || findInstalled(catalog) !== owner) {
@@ -358,10 +360,11 @@ export function createPluginPromptLaunch(host: {
             }
             installed = inspectedClawHubRelease(owner, read)?.plugin;
           }
-          if (!installed?.version || !installed.recommendedPrompts?.length) {
-            return;
-          }
-          if (catalog.detail.selectedRelease?.version !== installed.version) {
+          if (
+            installed?.version &&
+            installed.recommendedPrompts?.length &&
+            catalog.detail.selectedRelease?.version !== installed.version
+          ) {
             catalog = await loadPluginDiscoveryDetail(
               scope.client,
               catalogId,

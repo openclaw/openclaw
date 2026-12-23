@@ -650,17 +650,13 @@ function resolveLegacyInstalledClawHubRelease(params: {
   installRecord?: PluginInstallRecord;
 }) {
   const { installRecord } = params;
-  const version = installRecord?.version;
   const packageName = installRecord?.clawhubPackage;
   if (
-    !matchesInstalledClawHubRelease(params) ||
-    installRecord?.clawhubReleasePresentation ||
-    installRecord?.clawhubFamily === "code-plugin" ||
+    !isInstalledClawHubBundle(params) ||
     !installRecord?.clawhubUrl ||
     !installRecord.integrity ||
     !packageName ||
-    !version ||
-    !isExactRegistryVersion(version)
+    installRecord.clawhubReleasePresentation
   ) {
     return undefined;
   }
@@ -669,6 +665,16 @@ function resolveLegacyInstalledClawHubRelease(params: {
     return undefined;
   }
   const pin = spec?.version && isExactRegistryVersion(spec.version) ? spec.version : undefined;
+  const version = installRecord.version ?? pin;
+  if (
+    !version ||
+    !isExactRegistryVersion(version) ||
+    (installRecord.version
+      ? !matchesInstalledClawHubRelease(params)
+      : !pin || Boolean(params.manifest?.version))
+  ) {
+    return undefined;
+  }
   if (installRecord.clawhubBundleManifestVersion !== undefined && pin && pin !== version) {
     return undefined;
   }
@@ -714,7 +720,9 @@ export function resolveInstalledPluginPresentation(params: {
     longDescription: release?.longDescription,
     recommendedPrompts: release?.recommendedPrompts ?? manifest?.recommendedPrompts,
     clawhubBundle,
-    releaseIconUrl: release?.iconUrl,
+    hasReleaseIconSource: Boolean(
+      release?.iconUrl || lookup || (release && params.installRecord?.clawhubUrl),
+    ),
     legacyRelease,
   };
 }
