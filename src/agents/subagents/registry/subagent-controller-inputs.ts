@@ -12,7 +12,7 @@ import {
 } from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
+import { buildRequesterSettleBatchKey } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
@@ -61,7 +61,26 @@ function* subagentControllerInputs(
       member.requesterSettleWake.rearmGeneration === wake?.rearmGeneration
     );
   });
-  const belongsToBatch = batchRunIds?.includes(entry.runId) === true;
+  const batchKeys = batchRunIds?.includes(entry.runId)
+    ? new Map<string | undefined, string>()
+    : undefined;
+  const batchKeyFor = (agentId: string | undefined) => {
+    if (!batchKeys || !batchRunIds) {
+      return undefined;
+    }
+    let key = batchKeys.get(agentId);
+    if (key === undefined) {
+      key = buildRequesterSettleBatchKey({
+        requesterSessionKey: entry.requesterSessionKey,
+        requesterAgentId: agentId,
+        batchRunIds,
+        rearmGeneration: wake?.rearmGeneration,
+        pause,
+      });
+      batchKeys.set(agentId, key);
+    }
+    return key;
+  };
   for (const mailbox of sessionControllerMailboxes()) {
     for (const input of mailbox.entries.slice()) {
       const sourceTarget = input.target ?? mailbox.owner.target;
@@ -77,26 +96,21 @@ function* subagentControllerInputs(
       ) {
         continue;
       }
-      const batchIds = belongsToBatch
-        ? [entry.requesterAgentId, sourceTarget.agentId].map(
-            (batchRequesterAgentId) =>
-              buildRequesterSettleWakeIdentity({
-                requesterSessionKey: entry.requesterSessionKey,
-                requesterAgentId: batchRequesterAgentId,
-                batchRunIds: batchRunIds!,
-                rearmGeneration: wake?.rearmGeneration,
-                pause,
-              }).batchKey,
-          )
-        : [];
+      const { sourceTurnId } = input;
       if (
-        (!entry.requesterStorePath ||
-          (sourceTarget.physicalStorePath ?? sourceTarget.storeScope) ===
-            entry.requesterStorePath) &&
-        input.phase !== "consumed" &&
-        (input.sourceTurnId === completionId ||
-          (correctionId !== undefined && input.sourceTurnId === correctionId) ||
-          (input.sourceTurnId !== undefined && batchIds.includes(input.sourceTurnId)))
+        input.phase === "consumed" ||
+        sourceTurnId === undefined ||
+        (entry.requesterStorePath &&
+          (sourceTarget.physicalStorePath ?? sourceTarget.storeScope) !== entry.requesterStorePath)
+      ) {
+        continue;
+      }
+      if (
+        sourceTurnId === completionId ||
+        sourceTurnId === correctionId ||
+        sourceTurnId === batchKeyFor(entry.requesterAgentId) ||
+        (sourceTarget.agentId !== entry.requesterAgentId &&
+          sourceTurnId === batchKeyFor(sourceTarget.agentId))
       ) {
         yield input;
       }

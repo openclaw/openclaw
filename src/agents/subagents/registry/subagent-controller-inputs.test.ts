@@ -232,6 +232,27 @@ it.each<[string, string, Partial<SubagentRunRecord> | undefined]>([
   },
 );
 
+it("matches both legacy and resolved batch keys only in the current requester", () => {
+  const sessionKey = "agent:main:global";
+  const entry = child({
+    requesterSessionKey: sessionKey,
+    requesterAgentId: undefined,
+    requesterSettleWake: pendingWake(["child-a"]),
+  });
+  const scope = { sessionKey };
+  const key = (agent: string) => `requester-settle:${agent}:${sessionKey}:child-a:yield-4`;
+  const recorded = reserve(key("unknown"), scope);
+  const wrongAgent = reserve(key("research"), scope);
+  const wrongSession = reserve(key("main"), { sessionKey: "agent:main:other" });
+  const resolved = reserve(key("main"), scope);
+
+  retireInputs(entry);
+  expect(recorded.abortSignal.aborted).toBe(true);
+  expect(resolved.abortSignal.aborted).toBe(true);
+  expect(wrongAgent.abortSignal.aborted).toBe(false);
+  expect(wrongSession.abortSignal.aborted).toBe(false);
+});
+
 it("keeps a pause notice's singleton identity separate from its completion batch", () => {
   const wake = {
     ...pendingWake(["child-a", "child-b"]),
