@@ -587,6 +587,50 @@ it.each([
   }
 });
 
+it("resumes a job that parks after the successor scheduler starts", async () => {
+  const store = await seedJobs([dueJob("late", Date.now())]);
+  const entered = createDeferred();
+  const park = createDeferred();
+  const publication = createDeferred();
+  const execute = vi.fn();
+  const session = new AbortController();
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      entered.resolve();
+      await park.promise;
+      await waitForReplacement?.(publication.promise, session.signal);
+      execute();
+      return { status: "ok" };
+    },
+  });
+  const successor = cron.createCronRegressionState({
+    storePath: store.storePath,
+    runIsolatedAgentJob: state.deps.runIsolatedAgentJob,
+  });
+  try {
+    await start(state);
+    await entered.promise;
+    handOver(state);
+    await start(successor);
+    park.resolve();
+    await vi.waitFor(async () =>
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
+      ).toBeTruthy(),
+    );
+    publication.resolve();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  } finally {
+    session.abort();
+    park.resolve();
+    publication.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+    stop(successor);
+  }
+});
+
 it("starts one run past the eight default slots per drain while 1 GiB is free", async () => {
   let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
   const dueAtMs = nowMs + 1_000;

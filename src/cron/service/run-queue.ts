@@ -365,6 +365,11 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
     (![...launchState(state).contexts.values()].some((pending) => !pending.started) &&
       !state.store?.jobs.some(
         (job) => job.state.queuedAtMs !== undefined || job.state.runSlotWaitReceiptId !== undefined,
+      ) &&
+      !listCronRunQueueOwners(state).some(
+        (owner) =>
+          owner.handedOver &&
+          owner.store?.jobs.some((job) => job.state.runSlotWaitReceiptId !== undefined),
       ))
   ) {
     return;
