@@ -7,7 +7,6 @@ import { createServer } from "node:http";
 import { createRequire, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
 const fromWhatsApp = createRequire(resolve("extensions/whatsapp/package.json"));
@@ -263,117 +262,6 @@ async function send(chatJid, messageId, message, authorJid = senderJid) {
   console.log("PROOF inbound", messageId, delivery);
   assert.equal(delivery, "delivered", "simulator did not deliver " + messageId);
 }
-async function proveQueuedRevoke() {
-  const chat = "120363000000000009@g.us";
-  const bob = "15550000002@s.whatsapp.net";
-  const name = "Deleted Contact Example";
-  const phone = "+12025550199";
-  const card = {
-    contactMessage: {
-      displayName: name,
-      vcard: [
-        "BEGIN:VCARD",
-        "VERSION:3.0",
-        "FN:" + name,
-        "TEL;TYPE=CELL:" + phone,
-        "END:VCARD",
-        "",
-      ].join("\r\n"),
-    },
-  };
-  const mention = { mentionedJid: [selfJid] };
-  const start = requests.length;
-  ({ promise: blockedModel, resolve: releaseModel } = Promise.withResolvers());
-  await send(
-    chat,
-    "BUSY",
-    {
-      extendedTextMessage: { text: "@15550000000 Start a long task", contextInfo: mention },
-    },
-    bob,
-  );
-  await until(() => requests.length === start + 1, "held model request", 120000);
-  await send(chat, "DELETEDCARD", card);
-  await until(() => readReceipts.has("DELETEDCARD"), "contact processed", 30000);
-  await send(
-    chat,
-    "QUEUEDQUESTION",
-    {
-      extendedTextMessage: {
-        text: "@15550000000 What number is on Alice's contact card?",
-        contextInfo: {
-          ...mention,
-          participant: senderJid,
-          stanzaId: "DELETEDCARD",
-          quotedMessage: card,
-        },
-      },
-    },
-    bob,
-  );
-  await send(chat, "REVOKE", {
-    protocolMessage: {
-      key: { remoteJid: chat, id: "DELETEDCARD", participant: senderJid, fromMe: false },
-      type: proto.Message.ProtocolMessage.Type.REVOKE,
-    },
-  });
-  await until(() => readReceipts.has("REVOKE"), "revoke processed", 30000);
-  assert.equal(requests.length, start + 1, "queued question started before revoke");
-  let questionIngressStatus;
-  try {
-    const state = new DatabaseSync(root + "/state/openclaw.sqlite", { readOnly: true });
-    try {
-      questionIngressStatus = state
-        .prepare("SELECT status FROM channel_ingress_events WHERE event_id LIKE ?")
-        .all("%QUEUEDQUESTION%")
-        .map((row) => row.status);
-    } finally {
-      state.close();
-    }
-  } catch (error) {
-    questionIngressStatus = "unavailable: " + error.message;
-  }
-  releaseModel();
-  await until(() => requests.length === start + 2, "queued question model request", 120000);
-  const prompt = requests[start + 1];
-  const result = {
-    scenario: "queued-quoted-contact-revoked",
-    transport: "Crabline simulator, real unmodified Gateway and bundled WhatsApp plugin",
-    queueMode: queueMode ?? "stock default (no messages.queue config)",
-    liveMeta: false,
-    questionDeferredWhenRevokeProcessed: true,
-    questionIngressStatusAfterRevoke: questionIngressStatus,
-    revokeProcessedBeforeModelRequest: true,
-    questionPresent: prompt.includes("What number is on Alice's contact card?"),
-    replyTargetPresent:
-      /reply target of current user message|reply chain of current user message/i.test(prompt),
-    historyPresent: /chat history since last reply|recent chat history/i.test(prompt),
-    contactNamePresent: prompt.includes(name),
-    contactNumberPresent: prompt.includes(phone),
-    rawVcardPresent: prompt.includes("BEGIN:VCARD"),
-    linesWithDeletedContact: prompt
-      .split("\n")
-      .filter((line) => line.includes(name) || line.includes(phone)),
-  };
-  const output = resolve(
-    process.env.OPENCLAW_PROOF_OUTPUT_DIR ?? ".artifacts/qa-e2e/whatsapp-contact-revoke",
-  );
-  mkdirSync(output, { recursive: true });
-  writeFileSync(
-    output + "/queued-revoke-" + (queueMode ?? "default") + ".json",
-    JSON.stringify(result, null, 2) + "\n",
-  );
-  console.log("PROOF " + JSON.stringify(result));
-  assert(result.questionPresent, "queued question missing");
-  assert(!result.rawVcardPresent, "raw vCard leaked into model request");
-  if (result.contactNamePresent || result.contactNumberPresent) {
-    console.log("PROOF RED deleted contact name or number reached the queued model request");
-    process.exitCode = 10;
-  } else {
-    console.log("PROOF GREEN queued model request excludes revoked contact details");
-  }
-}
-
 try {
   await until(
     () => log.includes("Listening for WhatsApp inbound messages"),
@@ -385,7 +273,7 @@ try {
   );
   const rows = [];
   for (const [index, scenario] of (queuedRevoke
-    ? []
+    ? ["queued-revoke"]
     : ["control", "quote", "combined", "history"]
   ).entries()) {
     const chat = "12036300000000000" + index + "@g.us";
@@ -406,25 +294,56 @@ try {
       },
     };
     const mention = { mentionedJid: [selfJid] };
-    const start = requests.length;
+    let start = requests.length;
+    if (queuedRevoke) {
+      ({ promise: blockedModel, resolve: releaseModel } = Promise.withResolvers());
+      await send(
+        chat,
+        "BUSY",
+        { extendedTextMessage: { text: "@15550000000 Start a long task", contextInfo: mention } },
+        "15550000002@s.whatsapp.net",
+      );
+      await until(() => requests.length === start + 1, "held model request", 120000);
+    }
     if (scenario === "control") {
       await send(chat, id, { contactMessage: { ...card.contactMessage, contextInfo: mention } });
     } else {
       if (scenario !== "quote") {
         await send(chat, id, card);
-        await delay(5000);
-        assert.equal(requests.length, start, "unmentioned card started a turn");
+        await until(() => readReceipts.has(id), "contact processed", 30000);
+        assert.equal(
+          requests.length,
+          start + (queuedRevoke ? 1 : 0),
+          "unmentioned card started a turn",
+        );
       }
       const contextInfo =
         scenario === "history"
           ? mention
           : { ...mention, participant: senderJid, stanzaId: id, quotedMessage: card };
-      await send(chat, "ASK0" + index, {
-        extendedTextMessage: {
-          text: "@15550000000 What is the name and number on that card?",
-          contextInfo,
+      await send(
+        chat,
+        "ASK0" + index,
+        {
+          extendedTextMessage: {
+            text: "@15550000000 What is the name and number on that card?",
+            contextInfo,
+          },
+        },
+        queuedRevoke ? "15550000002@s.whatsapp.net" : senderJid,
+      );
+    }
+    if (queuedRevoke) {
+      await send(chat, "REVOKE", {
+        protocolMessage: {
+          key: { remoteJid: chat, id, participant: senderJid, fromMe: false },
+          type: proto.Message.ProtocolMessage.Type.REVOKE,
         },
       });
+      await until(() => readReceipts.has("REVOKE"), "revoke processed", 30000);
+      assert.equal(requests.length, start + 1, "queued question started before revoke");
+      releaseModel();
+      start += 1;
     }
     await until(() => requests.length > start, scenario + " model request", 120000);
     const prompt = requests[start];
@@ -454,15 +373,17 @@ try {
   for (const row of rows) {
     const { scenario } = row;
     assert(!row.rawVcard, "raw vCard in " + scenario);
-    assert(row.placeholders >= 1, "missing contact placeholder " + scenario);
+    if (!queuedRevoke) {
+      assert(row.placeholders >= 1, "missing contact placeholder " + scenario);
+    }
     assert.equal(
       row.history,
-      scenario === "history" || scenario === "combined",
+      scenario === "history" || scenario === "combined" || queuedRevoke,
       "unexpected history " + scenario,
     );
     assert.equal(
       row.quote,
-      scenario === "quote" || scenario === "combined",
+      scenario === "quote" || scenario === "combined" || queuedRevoke,
       "unexpected reply context " + scenario,
     );
     if (scenario === "control") {
@@ -472,7 +393,12 @@ try {
     }
   }
   if (queuedRevoke) {
-    await proveQueuedRevoke();
+    const leaked = rows.some((row) => row.name || row.phones);
+    console.log(
+      "PROOF " +
+        (leaked ? "RED deleted contact reached the model" : "GREEN deleted contact absent"),
+    );
+    process.exitCode = leaked ? 10 : 0;
   } else if (rows.slice(1).every((row) => !row.name && row.phones === 0)) {
     console.log("PROOF RED reproduced on all three follow-ups, mentioned control passed");
     process.exitCode = 10;

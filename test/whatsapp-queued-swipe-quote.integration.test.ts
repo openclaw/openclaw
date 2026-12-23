@@ -71,6 +71,16 @@ it.each([
     total: 1,
     contacts: [{ name: "Dispatch Desk", phones: ["+12025550110", "+12025550120"] }],
   };
+  if (kind === "quoted-contact") {
+    contact.kind = "contacts";
+    contact.contacts.push(
+      ...Array.from({ length: 40 }, (_, index) => ({
+        name: `Example shared contact ${index}`,
+        phones: [`+120255501${30 + index}`],
+      })),
+    );
+    contact.total = contact.contacts.length;
+  }
   await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
     const group = "123@g.us";
     const cfg: OpenClawConfig = {
@@ -227,6 +237,8 @@ it.each([
         }
       } else if (isContact) {
         if (quotedContact) {
+          expect(prompt).toContain("Example shared contact 20");
+          expect(prompt).toContain("+12025550150");
           expect(prompt).toMatch(
             /Reply target of current user message[^\n]*\n```json\n[^\n]*Dispatch Desk/,
           );
