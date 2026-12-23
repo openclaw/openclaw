@@ -13,6 +13,7 @@ import {
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { ToolSearchConfig } from "../tool-search-protocol.js";
+import { getInProcessGatewayToolContext } from "../tools/in-process-gateway.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
@@ -105,6 +106,9 @@ export function resolveSessionToolPolicyDigest(
               permission: participationPermission(participantSeries),
             },
           ]
+        : []),
+      ...(getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId
+        ? ["session-orchestrator"]
         : []),
       ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
