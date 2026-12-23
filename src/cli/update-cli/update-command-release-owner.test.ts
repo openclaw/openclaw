@@ -990,7 +990,8 @@ it.each<NodeSelectionCase>([
     name: "a live activation lock",
     lock: () => `${process.pid}:node`,
     kept: true,
-    message: /^Warning: .*run the same update command again.*Another node update holds/u,
+    message:
+      /^Warning: .*run the same update command again, then start the node\..*Another node update holds/u,
   },
   {
     name: "an unwritten activation lock",
