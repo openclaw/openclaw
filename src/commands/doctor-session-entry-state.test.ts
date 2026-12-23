@@ -1042,7 +1042,7 @@ it.each(["registered owner", "conflicting registrations"])(
     const run = withMaintenance((authority) =>
       repairLegacySessionEntryStates({
         apply: true,
-        cfg: { agents: { list: [{ id: "scribe", default: true }] } },
+        cfg: { agents: { entries: { scribe: {} } } },
         env: state.env,
         authority,
       }),
