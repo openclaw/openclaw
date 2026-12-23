@@ -91,6 +91,7 @@ import {
   rescanJsonlQuarterLatency,
   scanUsageCostRollupInWorker,
   USAGE_REPLAY_BYTES,
+  UsageReplayBudgetDeferredError,
 } from "./session-cost-usage-worker-refresh.js";
 import { projectUsageCostSessionsInWorker } from "./session-cost-usage-worker-report.js";
 import type {
@@ -935,6 +936,7 @@ export async function executeUsageCostWorker(
       remaining.push(file);
       continue;
     }
+    const replayBytesBeforeFile = replayBytes;
     attemptedFiles++;
     replayBytes += file.size;
     if (backfill && row && envelope) {
@@ -1069,6 +1071,9 @@ export async function executeUsageCostWorker(
       resolveCosts,
       readGeneration,
       readRows,
+      ...(operation.background && attemptedFiles > 1
+        ? { maxReplayBytes: Math.max(0, USAGE_REPLAY_BYTES - replayBytesBeforeFile) }
+        : {}),
       checkProgress,
     };
     const scan = (from: UsageCostRollupEntry | undefined) =>
@@ -1102,6 +1107,11 @@ export async function executeUsageCostWorker(
         replayBytes += entry.checkpoint.size - file.size;
       }
     } catch (error) {
+      if (error instanceof UsageReplayBudgetDeferredError) {
+        replayBytes = USAGE_REPLAY_BYTES;
+        remaining.push(file);
+        continue;
+      }
       if (
         file.kind === "jsonl" &&
         error instanceof Error &&

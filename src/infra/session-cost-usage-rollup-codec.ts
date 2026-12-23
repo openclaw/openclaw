@@ -391,9 +391,11 @@ export function isUsageCostRollupFresh(params: {
     checkpoint.mtimeMs === params.file.mtimeMs &&
     checkpoint.eventCount === params.file.eventCount &&
     checkpoint.maxSeq === params.file.maxSeq &&
-    (params.file.generation === undefined ||
-      (checkpoint.generation ?? null) === params.file.generation) &&
-    (params.file.rewriteUpdatedAtMs === undefined ||
+    (checkpoint.generation === undefined ||
+      params.file.generation === undefined ||
+      checkpoint.generation === params.file.generation) &&
+    (checkpoint.rewriteUpdatedAtMs === undefined ||
+      params.file.rewriteUpdatedAtMs === undefined ||
       checkpoint.rewriteUpdatedAtMs === params.file.rewriteUpdatedAtMs)
   );
 }

@@ -783,6 +783,37 @@ it("replays a rewrite at an unchanged maxSeq and computes exact counts when stat
   expect(isUsageCostRollupFresh({ checkpoint: baseline.checkpoint, file: rewrittenFile })).toBe(
     false,
   );
+  // Compact deferred metadata omits raw generation (verified separately via hash).
+  const { generation: _omitted, ...compactCheckpoint } = baseline.checkpoint;
+  expect(
+    isUsageCostRollupFresh({
+      checkpoint: compactCheckpoint,
+      file: { ...rewrittenFile, generation: "gen-1", rewriteUpdatedAtMs: undefined },
+    }),
+  ).toBe(true);
+  const { UsageReplayBudgetDeferredError } = await import("./session-cost-usage-worker-refresh.js");
+  await expect(
+    scanUsageCostRollupInWorker({
+      file: rewrittenFile,
+      previous: baseline,
+      pricingFingerprint: "test",
+      resolveCosts: async (pairs) => pairs.map(() => undefined),
+      sqliteRollup: { kind: "quarters" },
+      readGeneration: async () => "gen-2",
+      maxReplayBytes: 10,
+      readRows: async (_marker, afterSeq, throughSeq, consume) => {
+        let last = afterSeq;
+        for (const row of rewrittenRows) {
+          if (row.seq > afterSeq && row.seq <= throughSeq) {
+            const json = JSON.stringify(row.event);
+            consume(row.seq, row.event, undefined, undefined, Buffer.byteLength(json));
+            last = row.seq;
+          }
+        }
+        return last;
+      },
+    }),
+  ).rejects.toThrow(UsageReplayBudgetDeferredError);
   const replayed = await scanUsageCostRollupInWorker({
     file: rewrittenFile,
     previous: baseline,

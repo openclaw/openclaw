@@ -50,6 +50,13 @@ const USAGE_FIELD_PROJECTION_BYTES = 256 * 1024;
 const USAGE_LEGACY_RECORD_BYTES = 64 * 1024 * 1024;
 export const USAGE_REPLAY_BYTES = 16 * 1024 * 1024;
 
+export class UsageReplayBudgetDeferredError extends Error {
+  constructor() {
+    super("Usage background replay budget reached");
+    this.name = "UsageReplayBudgetDeferredError";
+  }
+}
+
 type ConsumeUsageEvent = (
   seq: number,
   event: unknown,
@@ -478,6 +485,7 @@ type RollupScanInput = {
     throughSeq: number,
     consume: ConsumeUsageEvent,
   ) => Promise<number>;
+  maxReplayBytes?: number;
   checkProgress?: () => void;
 };
 
@@ -590,6 +598,9 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
             selection.append(seq, event, usage);
             scannedEvents += 1;
             scannedRawBytes += size ?? 0;
+            if (params.maxReplayBytes !== undefined && scannedRawBytes > params.maxReplayBytes) {
+              throw new UsageReplayBudgetDeferredError();
+            }
             if (seq === maxSeq) {
               anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
             }
