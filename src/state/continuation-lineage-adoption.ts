@@ -363,6 +363,27 @@ export function recordInterruptedObligationWithDimensions(
   });
 }
 
+const openTransitionIntents = new Set<string>();
+
+export function trackOpenSessionTransition(intentId: string): () => void {
+  openTransitionIntents.add(intentId);
+  return () => void openTransitionIntents.delete(intentId);
+}
+
+export function abortAbandonedSessionTransitions(db: DatabaseSync): void {
+  runSqliteImmediateTransactionSync(db, () => {
+    const pending = db
+      .prepare(`SELECT intent_id FROM session_transition_journal WHERE status = 'pending'`)
+      // SAFETY: SQLite prepared statement projection matches the declared column list.
+      .all() as Array<{ intent_id: string }>;
+    for (const { intent_id: intentId } of pending) {
+      if (!openTransitionIntents.has(intentId)) {
+        abortSessionTransitionJournal(db, intentId);
+      }
+    }
+  });
+}
+
 export function beginSessionTransitionJournal(
   db: DatabaseSync,
   params: {

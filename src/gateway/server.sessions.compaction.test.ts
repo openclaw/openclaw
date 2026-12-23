@@ -32,6 +32,7 @@ import {
   getSessionStateVersion,
   listSessionStateEventsSince,
 } from "../sessions/session-state-events.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import {
@@ -316,6 +317,42 @@ test("sessions.compact accounts against the host-accepted successor before retur
       compactionCount: 1,
       totalTokens: 42,
     });
+  } finally {
+    ws.close();
+  }
+});
+
+test("sessions.compact records a compaction refused for a changed session as aborted", async () => {
+  const { sessionId, sessionKey, storePath } = await createCompactionSession("sess-changed", {
+    entry: { lifecycleRevision: "before" },
+  });
+  const readJournal = () =>
+    openOpenClawAgentDatabase({ agentId: "main" })
+      .db.prepare(
+        "SELECT kind, status FROM session_transition_journal WHERE predecessor_session_id = ?",
+      )
+      .all(sessionId);
+  expect(readJournal()).toEqual([]);
+  embeddedRunMock.compactEmbeddedAgentSession.mockImplementationOnce(async () => {
+    await upsertSessionEntryCore(
+      { sessionKey, storePath },
+      sessionStoreEntry(sessionId, { lifecycleRevision: "changed" }),
+    );
+    return {
+      ok: true,
+      compacted: true,
+      compactionKind: "context-engine",
+      result: { summary: "summary", tokensBefore: 120, tokensAfter: 42 },
+    };
+  });
+
+  const { ws } = await openClient();
+  try {
+    const response = await rpcReq(ws, "sessions.compact", { key: "main" });
+
+    expect(response.ok).toBe(false);
+    expect(response.error?.message).toContain("changed before compaction completed");
+    expect(readJournal()).toEqual([{ kind: "compaction", status: "aborted" }]);
   } finally {
     ws.close();
   }
