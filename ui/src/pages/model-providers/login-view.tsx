@@ -269,7 +269,11 @@ function PickerDialog(props: {
                             }
                           }}
                           label={
-                            provider().apiKeyProviders.length > 1
+                            provider().apiKeyProviders.length > 1 ||
+                            provider().choices.some(
+                              (other) =>
+                                other.kind === "secret" && other.authProvider !== apiKeyProvider(),
+                            )
                               ? t("modelProviders.login.apiKeyFor", {
                                   provider: providerDisplayLabel(apiKeyProvider()),
                                 })

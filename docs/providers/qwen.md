@@ -37,7 +37,8 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## Getting started
 
-Choose your plan type and follow the setup steps.
+In **Settings → Models**, connect **Qwen Cloud** and choose the plan and region that match your key.
+For command-line setup, follow the steps for your plan below.
 
 If you supply only `QWEN_API_KEY` (or `MODELSTUDIO_API_KEY` / `DASHSCOPE_API_KEY`),
 without `models.providers.qwen.baseUrl`, OpenClaw uses the Global Coding Plan

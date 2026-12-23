@@ -4149,7 +4149,6 @@
 ["src/gateway/server-methods/migrations.test.ts","../../commands/migrate/apply.js","78ae6c61b238603b3ee8e92c9c0225381409df996a52d6c2b8e0e6f688a17172",1]
 ["src/gateway/server-methods/migrations.test.ts","../../plugins/migration-provider-runtime.js","b91e8a9310e8e3bf5d5743090ff530657ef81def8353119fefd1f6db76b18552",1]
 ["src/gateway/server-methods/models-auth-login.test.ts","../../commands/models/auth.js","597f27fde2ff953fe53e1e5e9eae6035a55672d6a653bc21957c62ec3059ae13",1]
-["src/gateway/server-methods/models-auth-login.test.ts","../../plugins/provider-auth-choices.js","feaac3f8a4c14c9ec97e0aad78311e56e21641357488cf2a7e9b17dd785b11b0",1]
 ["src/gateway/server-methods/models-auth-login.test.ts","../../wizard/setup.migration-snapshot.js","e1a824ce5f058c33127b32933999df145f9b4148b8e822e34be1cec334f17982",1]
 ["src/gateway/server-methods/models-auth-status.test.ts","../../agents/prepared-model-runtime.js","fa6d5b8abe37e8d3943fd0a5f9da570c75ec5c456018c0f0a7161b8cedff122e",1]
 ["src/gateway/server-methods/models-auth-status.test.ts","../../commands/models/auth-api-key.js","6b1c7f0f0b959aac580930729dcd5fb1214742762f119e8c187286de76770c3d",1]
