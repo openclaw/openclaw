@@ -715,7 +715,7 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
-    const receivingRunId = crypto.randomUUID();
+    const receivingRunId = options.source === "continuation" ? crypto.randomUUID() : undefined;
     const interaction = readSessionEventInteraction(target);
     if (interaction) {
       checkInteraction = async () => {
@@ -768,7 +768,7 @@ export function enqueueSessionEventForHost(
         },
       },
       replyOptions: {
-        runId: receivingRunId,
+        ...(receivingRunId ? { runId: receivingRunId } : {}),
         onModelSelected: options.scheduledAutomation
           ? (selection) => {
               input.configPolicy.selectModel(selection);
