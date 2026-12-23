@@ -609,7 +609,7 @@ export function createChatPaneSessionActionCallbacks(params: {
     );
   };
   let canStop = false;
-  let stopScope: "session" | undefined;
+  let stopScope: ReturnType<typeof chatStopScope>;
   const readAccess = () => {
     const snapshot = params.getSnapshot();
     const session = selectedChatSessionRow(state);

@@ -1,3 +1,4 @@
+import type { SessionManager } from "../agents/sessions/session-manager.js";
 import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -15,6 +16,7 @@ type BackgroundOperation = {
   live?: {
     operation: SessionControllerOperation;
     backendRunId?: string;
+    transcript?: { manager: SessionManager; release: () => void };
     attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
   };
@@ -76,6 +78,7 @@ export function clearBackgroundSessionOperation(operation: ReplyOperation): bool
   if (!moved) {
     return false;
   }
+  moved.live?.transcript?.release();
   moved.live = undefined;
   return true;
 }

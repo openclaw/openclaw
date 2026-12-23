@@ -8,6 +8,7 @@ import type { ContextEngineSessionTarget } from "../../../context-engine/types.j
 import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
+import { getBackgroundSessionOwner } from "../../../sessions/session-controller.background.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CustomMessage } from "../../sessions/messages.js";
@@ -251,7 +252,18 @@ export async function createEmbeddedRunSessionPromptState(input: {
       try {
         await initialOwner?.close();
       } finally {
-        backgroundTranscript?.[sessionManagerReleaseTranscript]();
+        if (backgroundTranscript) {
+          const manager = backgroundTranscript;
+          const owner = params.replyOperation && getBackgroundSessionOwner(params.replyOperation);
+          if (owner) {
+            owner.transcript = {
+              manager,
+              release: () => manager[sessionManagerReleaseTranscript](),
+            };
+          } else {
+            manager[sessionManagerReleaseTranscript]();
+          }
+        }
         releaseContinuation();
       }
     },

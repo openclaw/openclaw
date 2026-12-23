@@ -30,7 +30,9 @@ export function selectInFlightRun(
     agentId: params.agentId ?? params.defaultAgentId,
   });
   return selectForegroundChatRun(
-    listRpcSourceEntriesForTarget(chat).filter(([, entry]) => matchesGateway(entry.input)),
+    listRpcSourceEntriesForTarget(chat).filter(
+      ([, entry]) => entry.adapter.kind !== "agent" && matchesGateway(entry.input),
+    ),
     params.client,
   );
 }
@@ -48,8 +50,7 @@ export function selectForegroundChatRun(
       !resolveRpcSourceSessionProgressState(entry) ||
       entry.input.phase === "waiting" ||
       entry.adapter.controlUiVisible === false ||
-      entry.input.abortSignal.aborted ||
-      entry.adapter.kind === "agent"
+      entry.input.abortSignal.aborted
     ) {
       continue;
     }

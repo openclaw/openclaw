@@ -4,6 +4,10 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   validateSessionsAbortParams,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -377,15 +381,22 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) => matchesGateway(ref.input))
         : [],
     );
-    const stopRunId =
-      requestedRunId ??
-      (p.userInitiated &&
+    let stopRunId = requestedRunId;
+    if (
+      !stopRunId &&
+      p.userInitiated &&
       !p.clearQueued &&
+      hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_BACKGROUND_RUNS) &&
       [...preAbortRuns.values()].some((ref) =>
         getBackgroundSessionOperation(ref.input.claim?.operation),
       )
-        ? selectForegroundChatRun(preAbortRuns, client)?.runId
-        : undefined);
+    ) {
+      stopRunId = selectForegroundChatRun(preAbortRuns, client)?.runId;
+      if (!stopRunId) {
+        respond(true, sessionAbortResult(null, false));
+        return;
+      }
+    }
     const dedupeKeyForRun = (runId: string) =>
       `${preAbortRuns.get(runId)?.adapter.kind === "agent" ? "agent" : "chat"}:${runId}`;
     const preAbortDedupe = new Map(

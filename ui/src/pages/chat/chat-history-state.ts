@@ -420,8 +420,14 @@ export function chatBackgroundRuns(state: ChatState) {
     : undefined;
 }
 
-export function chatStopScope(state: ChatState): "session" | undefined {
-  return state.chatRunId && chatBackgroundRuns(state)?.length ? undefined : "session";
+export function chatStopScope(state: ChatState) {
+  const runs = chatBackgroundRuns(state);
+  if (!runs?.length) {
+    return "session" as const;
+  }
+  return state.chatRunId
+    ? undefined
+    : runs.filter((run) => run.canStop !== false).map((run) => run.runId);
 }
 
 export function getAcceptedChatRetryTarget(host: ChatState) {

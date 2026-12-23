@@ -308,10 +308,7 @@ export async function handleChatHistoryRequest({
       const backgroundRuns =
         liveTarget &&
         (deltaCursor === undefined ||
-          hasGatewayClientCap(
-            client?.connect.caps,
-            GATEWAY_CLIENT_CAPS.CHAT_HISTORY_BACKGROUND_RUNS,
-          ))
+          hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_BACKGROUND_RUNS))
           ? listBackgroundChatRuns(context, liveTarget, client, {
               ok: true,
               value: selectedSession,

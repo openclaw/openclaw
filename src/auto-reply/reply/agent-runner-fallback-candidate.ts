@@ -247,7 +247,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         });
       },
       runCandidate: async (provider, model, runOptions) => {
-        if (getBackgroundSessionOperation(turn.replyOperation)) {
+        if (runOptions.route.kind === "cli" && getBackgroundSessionOperation(turn.replyOperation)) {
           throw new SessionTranscriptWriterClaimReboundError();
         }
         bindReplyFallbackSteeringRoute({

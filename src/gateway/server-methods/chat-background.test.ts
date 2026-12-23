@@ -145,21 +145,20 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       const legacy = await delta();
       expect(legacy).toMatchObject({ kind: "delta" });
       expect(legacy).not.toHaveProperty("backgroundRuns");
-      owner.connect.caps = ["chat-history-background-runs"];
+      owner.connect.caps = ["chat-background-runs"];
       expect(await delta()).toMatchObject({ kind: "delta", backgroundRuns: [{ runId, label }] });
       const next = await registerActiveRpcSourceForTest(
         "next",
-        { kind: "chat-send", requester: { connectionId: owner.connId } },
+        { kind: "agent", requester: { connectionId: owner.connId } },
         target,
       );
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
       expect(handle.moveToBackground).toHaveBeenCalledTimes(2);
-      const stopped = await chatRpc(context, owner, "sessions.abort", {
-        key: scope.sessionKey,
-        userInitiated: true,
-      });
-      expect(stopped[1]).toMatchObject({ abortedRunId: "next" });
+      const stop = () =>
+        chatRpc(context, owner, "sessions.abort", { key: scope.sessionKey, userInitiated: true });
+      expect((await stop())[1]).toMatchObject({ abortedRunId: "next" });
       expect(next.input.abortSignal.aborted).toBe(true);
+      expect((await stop())[1]).toMatchObject({ status: "no-active-run" });
       expect(first.input.abortSignal.aborted).toBe(false);
       expect(await chatRpc(context, owner, "chat.abort", params)).toMatchObject([
         true,

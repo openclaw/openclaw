@@ -41,7 +41,10 @@ import {
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
-import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
+import {
+  getBackgroundSessionOperation,
+  getBackgroundSessionOwner,
+} from "../../../sessions/session-controller.background.js";
 import { isCurrentSessionControllerOperation } from "../../../sessions/session-controller.identity.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
@@ -232,6 +235,15 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     normalizeOptionalString(paramsInput.agentId);
   const queuedLifecycleGeneration = getAgentEventLifecycleGeneration();
   const supplied = applyAgentRunSessionTargetIdentity(paramsInput);
+  const operation = supplied.replyOperation;
+  if (operation && getBackgroundSessionOperation(operation)) {
+    const transcript = getBackgroundSessionOwner(operation)?.transcript;
+    if (!transcript) {
+      throw new SessionTranscriptWriterClaimReboundError();
+    }
+    supplied.sessionManager = transcript.manager;
+    supplied.sessionPersistence = "detached";
+  }
   const paramsBase = {
     ...supplied,
     ...(await backfillSessionIdentity(supplied)),
@@ -612,7 +624,10 @@ async function claimPersistedAgentSessionWriter(
 export async function claimAgentSessionWriter(
   params: RunEmbeddedAgentParams,
 ): Promise<AgentSessionWriterFence | undefined> {
-  if (getBackgroundSessionOperation(params.replyOperation)) {
+  if (
+    params.sessionPersistence !== "detached" &&
+    getBackgroundSessionOperation(params.replyOperation)
+  ) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
   const snapshot = await assertAgentHarnessRunAdmission(params);

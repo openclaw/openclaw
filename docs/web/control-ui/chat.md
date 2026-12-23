@@ -541,7 +541,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - **Stop** or `/stop` ends your current reply and its [sub-agents](/tools/subagents#stopping). Check `/subagents list` if any remain.
 - Your draft stays. Choose **Resume** or **Clear paused** for queued messages.
 - You can stop only your work, from any device. Plain `stop` sends a message.
-- **Run in background** frees the composer. Results return here. **Stop** beside a request cancels it. With no foreground reply, `/stop` cancels all your background requests.
+- **Run in background** frees the composer. Results return here. **Stop** beside a request cancels it. With no foreground reply, `/stop` cancels your listed requests.
 
 ### Follow-ups while the agent is working
 
@@ -562,7 +562,7 @@ send** invitation, your messages always wait their turn.
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.
 - `chat.inject` appends an assistant note and broadcasts a `chat` event without an agent run or channel delivery.
 - `chat.abort` targets one `runId`. With only `sessionKey`, it stops all authorized runs, including queued work, channel replies and their children.
-- Stopped replies retain any buffered text and abort metadata.
+- Stopped foreground replies retain buffered text and abort metadata.
 
 ## Run transcripts
 
