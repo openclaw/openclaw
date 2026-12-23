@@ -277,6 +277,78 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  function fillLiveSessions(owner: PreparedCliRunContext) {
+    return Array.from({ length: 16 }, (_, index) => {
+      owner.params.sessionId = `busy-${index}`;
+      return registerOwnerSession(owner, owner.params.sessionId, false);
+    });
+  }
+
+  it("gives idle CLI slots to uncancelled user turns first without counting the wait as silence", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const busy = fillLiveSessions(owner);
+    const starts: string[] = [];
+    const queue = async (name: string, trigger: "event" | "user") => {
+      const controller = new AbortController();
+      const { context } = await createExecution({ runId: name, abortSignal: controller.signal });
+      context.params.sessionId = name;
+      context.params.trigger = trigger;
+      const run = runTurn(context, () => starts.push(name), {
+        liveSession: true,
+        noOutputTimeoutMs: 100,
+      });
+      return { run, controller };
+    };
+    const internal = await queue("internal", "event");
+    const stopped = await queue("stopped", "user");
+    const first = await queue("first", "user");
+    const second = await queue("second", "user");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(starts).toEqual([]);
+    stopped.controller.abort();
+    await expect(stopped.run).rejects.toMatchObject({ name: "AbortError" });
+    const last = busy[15];
+    await runTurn(owner, () => vi.spyOn(last.handle, "isIdle").mockReturnValue(true), {
+      liveSession: true,
+      useResume: true,
+    });
+    expect(last.close).toHaveBeenCalledWith("idle");
+    await Promise.all([internal.run, first.run, second.run]);
+    expect(starts).toEqual(["first", "second", "internal"]);
+  });
+
+  it("keeps the overall deadline while waiting for a live session", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    fillLiveSessions(owner);
+    const { context } = await createExecution({ timeoutMs: 250 });
+    const execute = vi.fn(async function* () {
+      yield SUCCESS_RESULT;
+    });
+    const waiting = runPlugin(context, execute, { liveSession: true, noOutputTimeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(waiting).resolves.toMatchObject({ reason: "overall-timeout" });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
+    const { context: owner } = await createExecution();
+    const busy = fillLiveSessions(owner);
+    const { context } = await createExecution();
+    const execute = vi.fn(async function* () {
+      yield SUCCESS_RESULT;
+    });
+    const waiting = runPlugin(context, execute, { liveSession: true });
+    hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+    busy[0].handle.close("abort");
+    await expect(waiting).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
+    expect(execute).not.toHaveBeenCalled();
+    hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+    await runPlugin(context, execute, { liveSession: true });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it("starts at the configured CLI memory floor without evicting an idle process", async () => {
     const owner = await createExecution();
     owner.context.params.sessionId = "other-owner";

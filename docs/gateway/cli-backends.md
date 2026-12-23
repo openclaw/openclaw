@@ -173,7 +173,8 @@ Managed Claude CLI turns use OpenClaw's `exec` and `process` for shell work; nat
 OpenClaw talks directly to the installed Claude Code executable. Claude Code owns its login and subscription. Agent turns never read or forward its tokens. Usage polling is separate; see [Usage tracking](/concepts/usage-tracking).
 
 - **Version.** OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Run `claude --version` and `claude update` on the execution host, then restart the Gateway.
-- **Memory.** Before starting another warm process, OpenClaw needs 1024 MiB of available host memory and closes idle processes if needed. On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole number such as `512`, or `0` to skip the check. Lower values increase out-of-memory risk. At most 16 sessions stay warm.
+- **Capacity.** When all 16 sessions are busy, new turns wait for a slot. User messages go first. **Stop** cancels the wait.
+- **Memory.** OpenClaw closes idle processes to keep 1024 MiB available before launch. Lower `agents.defaults.cliLiveSessionMinFreeMiB` (for example, `512`) or disable the check (`0`) at greater out-of-memory risk.
 - **Tool names.** Claude Code sees OpenClaw tools as `mcp__openclaw__<name>` and can load a deferred one with `select:mcp__openclaw__<name>`.
 - **Permissions.** OpenClaw always uses Claude Code's default permission mode and checks that each native tool is available to the run, even when Claude settings would preapprove it. OpenClaw's exec policy does not gate Claude's own tools or third-party MCP tools Claude calls.
 

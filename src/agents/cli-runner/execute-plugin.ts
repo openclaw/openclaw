@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
@@ -31,7 +33,8 @@ import { compileStructuredInputQuestions } from "../harness/structured-input.js"
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
-  ensureCliLiveSessionMemory,
+  finishCliLiveSessionTurn,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { createCliAbortError } from "./execute-node-claude.js";
 import { closePluginIterator, waitForIteratorValue } from "./execute-plugin-iterator.js";
@@ -358,6 +361,36 @@ export async function executePluginOwnedProcess(params: {
   };
   let watchdog: ReturnType<typeof createCliPluginWatchdog> | undefined;
 
+  let waitingForSlot = false;
+  const onSlotWait = (waiting: boolean) => {
+    waitingForSlot = waiting;
+    if (waiting) {
+      watchdog?.reset();
+    } else {
+      watchdog?.noteOutput();
+    }
+    const runContext = getAgentRunContext(run.runId);
+    if (!runContext || run.executionMode === "side-question") {
+      return;
+    }
+    if (waiting) {
+      runContext.localModelWait = { requestId: run.runId };
+    } else if (runContext.localModelWait?.requestId === run.runId) {
+      delete runContext.localModelWait;
+    }
+    emitAgentEventForRunContext(
+      {
+        runId: run.runId,
+        sessionKey: run.sessionKey,
+        stream: "run_status",
+        data: waiting
+          ? { phase: "waiting_for_model", reason: "slot" }
+          : { phase: "starting_model" },
+      },
+      runContext,
+    );
+  };
+
   let messageInjection: CliBackendMessageInjection | undefined;
   let turnStatus: ReplyBackendTurnStatus | undefined;
   const detachReplyBackend = attachCliReplyBackend(
@@ -413,6 +446,7 @@ export async function executePluginOwnedProcess(params: {
       activeToolCount: () => Math.max(params.activeToolCount?.() ?? 0, outstanding.approvals),
       backgroundTaskCount: () => outstanding.background,
       compactionActive: () => params.compactionActive?.() ?? false,
+      waitingForSlot: () => waitingForSlot,
       hasObservedActivity: () => outstanding.observed,
       hasReplayUnsafeActivity: () => outstanding.replayUnsafe,
       onNoOutputTimeout: (error) => {
@@ -440,13 +474,17 @@ export async function executePluginOwnedProcess(params: {
       await restartCliLiveSession(params.context, signal);
     }
     if (params.liveSession) {
-      await ensureCliLiveSessionMemory(params.context, signal);
+      if (!params.liveSession.requiredGeneration) {
+        await prepareCliLiveSessionStart(params.context, signal, onSlotWait);
+      }
+      signal.throwIfAborted();
       liveSession = createCliLiveSessionCapability({
         context: params.context,
         argv: [command, ...executionArgs],
         argv0: params.executionArgv0,
         env: params.env,
         ...params.liveSession,
+        onSlotWait,
         captureKey: params.mcpCapture?.captureKey,
         beginCapture: (captureKey) =>
           params.mcpCapture?.beginCapture(captureKey, assertCaptureCurrent),
@@ -616,6 +654,9 @@ export async function executePluginOwnedProcess(params: {
     try {
       await closePluginIterator(iterator);
     } finally {
+      if (params.liveSession) {
+        finishCliLiveSessionTurn(signal);
+      }
       await worktreeOwner?.settle();
     }
   }

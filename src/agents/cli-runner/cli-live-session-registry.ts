@@ -11,6 +11,7 @@ import {
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   FailoverError,
 } from "../failover/error.js";
+import { resolveModelCallUrgency } from "../run-trigger.js";
 import { runCliCleanup } from "./cleanup.js";
 import { createCliFailoverError } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
@@ -41,6 +42,76 @@ type CliLiveSessionRecord = {
 const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiredSessionCleanup = new Map<string, Promise<void>>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
+
+const starting = new Set<AbortSignal>();
+const waiters: Array<{
+  signal: AbortSignal;
+  foreground: boolean;
+  ready: PromiseWithResolvers<void>;
+}> = [];
+
+function hasFreeSlot(): boolean {
+  return liveSessions.size + starting.size + retiredSessionCleanup.size < MAX_LIVE_SESSIONS;
+}
+
+function admitWaitingStarts(): void {
+  while (waiters.length > 0) {
+    if (!hasFreeSlot()) {
+      if (retiredSessionCleanup.size < waiters.length) {
+        const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
+        idle?.handle.close("idle");
+      }
+      return;
+    }
+    const index = waiters.findIndex((entry) => entry.foreground);
+    const [next] = waiters.splice(Math.max(0, index), 1);
+    if (!next.signal.aborted) {
+      starting.add(next.signal);
+      next.ready.resolve();
+    }
+  }
+}
+
+export async function prepareCliLiveSessionStart(
+  context: PreparedCliRunContext,
+  signal: AbortSignal,
+  onWait: (waiting: boolean) => void,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (liveSessions.has(buildCliLiveSessionKey(context)) || starting.has(signal)) {
+    return;
+  }
+  if (waiters.length === 0 && hasFreeSlot()) {
+    starting.add(signal);
+    return ensureCliLiveSessionMemory(context, signal);
+  }
+  const entry = {
+    signal,
+    foreground: resolveModelCallUrgency(context.params) === "foreground",
+    ready: Promise.withResolvers<void>(),
+  };
+  waiters.push(entry);
+  admitWaitingStarts();
+  if (!starting.has(signal)) {
+    try {
+      onWait(true);
+      await racePromiseWithAbortSignal(entry.ready.promise, signal);
+      signal.throwIfAborted();
+    } finally {
+      const index = waiters.indexOf(entry);
+      if (index !== -1) {
+        waiters.splice(index, 1);
+      }
+      onWait(false);
+    }
+  }
+  await ensureCliLiveSessionMemory(context, signal);
+}
+
+export function finishCliLiveSessionTurn(signal: AbortSignal): void {
+  starting.delete(signal);
+  admitWaitingStarts();
+}
 
 function buildCliLiveRegistryKey(owner: CliLiveSessionOwner): string {
   return `${owner.backendId}:${buildCliLiveOwnerKey(owner)}`;
@@ -125,6 +196,9 @@ async function closeRecord(
 }
 
 export async function disposeAllCliLiveSessions(): Promise<void> {
+  for (const entry of waiters.splice(0)) {
+    entry.ready.reject(new Error("CLI live sessions are shutting down."));
+  }
   const results = await Promise.allSettled([
     ...retiredSessionCleanup.values(),
     ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
@@ -228,6 +302,7 @@ export function createCliLiveSessionCapability(params: {
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
   onProcessReused?: () => void;
+  onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
@@ -381,6 +456,9 @@ export function createCliLiveSessionCapability(params: {
         throw requiredSessionError("cli_live_session_changed");
       }
       await restartCliLiveSession(params.context, params.abortSignal);
+      if (params.onSlotWait) {
+        await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait);
+      }
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
@@ -415,6 +493,7 @@ export function createCliLiveSessionCapability(params: {
             }
           : {}),
       };
+      starting.delete(params.abortSignal);
       liveSessions.set(ownerKey, record);
       startedHandle = handle;
       retainCleanup(params.context, record);
@@ -454,6 +533,7 @@ export function createCliLiveSessionCapability(params: {
           retiringSessionHandles.delete(handle);
           if (retiredSessionCleanup.get(ownerKey) === record.cleanupPromise) {
             retiredSessionCleanup.delete(ownerKey);
+            admitWaitingStarts();
           }
         });
       retiredSessionCleanup.set(ownerKey, record.cleanupPromise);
