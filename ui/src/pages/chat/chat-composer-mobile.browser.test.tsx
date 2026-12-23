@@ -15,7 +15,6 @@ import { makeCapabilities } from "./components/chat-composer-menu.test-support.t
 import "../../styles/base.css";
 import "../../styles/chat/composer.css";
 
-// Wait for the lazy attachment renderer before starting layout checks.
 beforeAll(() => import("./components/chat-attachment-preview-strip.tsx"));
 
 let viewport: { width: number; height: number };
