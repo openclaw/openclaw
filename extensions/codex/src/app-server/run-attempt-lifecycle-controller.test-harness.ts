@@ -24,6 +24,7 @@ export function createTerminalReleaseHarness(options?: {
   telemetry?: ReturnType<typeof buildEmptyToolTelemetry>;
   yieldDetected?: boolean;
   resumed?: boolean;
+  unbound?: boolean;
 }) {
   const order: string[] = [];
   const notificationHandlers = new Set<(notification: unknown) => void>();
@@ -122,7 +123,7 @@ export function createTerminalReleaseHarness(options?: {
   };
   const turnRuntime = {
     state,
-    turnIdRef: { current: "turn-1" },
+    turnIdRef: { current: options?.unbound ? undefined : scope.turnId },
     noteProgress: vi.fn(),
     deadlines: { beginSettlement: vi.fn() },
     activeTurnItemIds,
@@ -189,6 +190,7 @@ export function createTerminalReleaseHarness(options?: {
       toolState.captureNativeWaitDecisions?.(...args),
     completeTurn,
     controller,
+    turnIdRef: turnRuntime.turnIdRef,
     receive: (notification: CodexServerNotification) =>
       notifications.noteNotificationReceived(
         prepareCodexServerNotification(notification),

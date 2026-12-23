@@ -120,6 +120,7 @@ import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
+import { captureCodexTurnReceipt } from "./turn-router.js";
 
 function finalRecoveredCompletion(recovery: HistoryCompletion) {
   const completion = recovery.completion;
@@ -1433,7 +1434,7 @@ class Monitor {
       params.item.tool === "wait"
         ? readString(params.item, "id")
         : undefined;
-    const receiptGroup =
+    const capture = () =>
       receiptParent && receiptTurn
         ? arrivalOwner?.captureNativeWaitDecisions?.(
             receiptParent.parentThreadId,
@@ -1441,6 +1442,11 @@ class Monitor {
             waitCallId,
           )
         : undefined;
+    const receiptContext =
+      !replay && arrivalOwner?.captureNativeWaitDecisions && receiptParent && params
+        ? captureCodexTurnReceipt(this.client, receiptParent.parentThreadId, params, capture)
+        : undefined;
+    const immediateGroup = receiptContext ? undefined : capture();
     if (
       notification.method === "rawResponseItem/completed" &&
       params &&
@@ -1501,29 +1507,43 @@ class Monitor {
       (!nativeNotification.receipts.length ||
         (parent === receiptParent && recipient === arrivalOwner))
     ) {
-      observeCodexNativeSubagentDeliveryReceipts({
-        state: parent,
-        notification: nativeNotification,
-        explicitWait: waitCallId !== undefined,
-        captureWaits:
-          receiptGroup &&
-          ((tracker, refresh) =>
-            receiptGroup(tracker, () => {
-              if (
-                this.isCurrentParent(parent) &&
-                parent.turnIds.has(receiptTurn) &&
-                !recipient.modelExecutionCancelled &&
-                !recipient.modelExecutionSettled &&
-                [...parent.owners.values()].includes(recipient) &&
-                (!recipient.turnId || recipient.turnId === receiptTurn)
-              ) {
-                refresh();
-              }
-            })),
-        knownChildren: this.knownChildren.values(),
-        canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
-        applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
-      });
+      const apply = (receiptGroup: ReturnType<typeof capture>) => {
+        if (
+          this.disposed ||
+          !this.isCurrentParent(parent) ||
+          nativeParentCompletionOwner(parent, receiptTurn) !== recipient
+        ) {
+          return;
+        }
+        observeCodexNativeSubagentDeliveryReceipts({
+          state: parent,
+          notification: nativeNotification,
+          explicitWait: waitCallId !== undefined,
+          captureWaits:
+            receiptGroup &&
+            ((tracker, refresh) =>
+              receiptGroup(tracker, () => {
+                if (
+                  this.isCurrentParent(parent) &&
+                  parent.turnIds.has(receiptTurn) &&
+                  !recipient.modelExecutionCancelled &&
+                  !recipient.modelExecutionSettled &&
+                  [...parent.owners.values()].includes(recipient) &&
+                  (!recipient.turnId || recipient.turnId === receiptTurn)
+                ) {
+                  refresh();
+                }
+              })),
+          knownChildren: this.knownChildren.values(),
+          canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
+          applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
+        });
+      };
+      if (receiptContext) {
+        receiptContext(apply);
+      } else {
+        apply(immediateGroup);
+      }
     }
     if (
       replay !== "recovery" &&

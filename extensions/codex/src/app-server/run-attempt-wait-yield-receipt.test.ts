@@ -600,3 +600,70 @@ it.each([
     expect(f.consume.mock.calls).toEqual([["second"]]);
   }
 });
+
+it.each([
+  "ordinary",
+  "declined",
+  "accepted",
+  "yield first",
+  "interrupted",
+  "compacted",
+  "unfinished",
+  "commentary",
+  "stopped",
+] as const)(
+  "requires a natural foreground finish for an answered wait without usage: %s",
+  async (mode) => {
+    await using h = createTerminalReleaseHarness({ resumed: true, yieldDetected: true });
+    const f = receiptFixture(h);
+    const yieldResult = terminalYieldResult(true);
+    if (mode === "yield first") {
+      h.controller.recordDynamicToolResult(yieldResult);
+    }
+    f.observe("typed-wait", "w");
+    if (mode === "accepted" || mode === "declined") {
+      h.controller.recordDynamicToolResult(
+        mode === "declined"
+          ? { ...yieldResult, response: { ...yieldResult.response, terminate: false } }
+          : yieldResult,
+      );
+    }
+    const item = (type: string, id: string, text?: string) =>
+      h.notify({
+        method: "item/completed",
+        params: {
+          ...scope,
+          item: {
+            type,
+            id,
+            ...(text ? { text, ...(mode === "commentary" ? { phase: "commentary" } : {}) } : {}),
+          },
+        },
+      });
+    if (mode === "compacted") {
+      await item("contextCompaction", "rewrite");
+    }
+    await item("agentMessage", "reply", "The reading is complete.");
+    expect(f.consume).not.toHaveBeenCalled();
+    if (mode === "unfinished") {
+      return;
+    }
+    if (mode === "stopped") {
+      h.runAbortController.abort(new DOMException("Stopped", "AbortError"));
+    }
+    h.controller.recordModelResponseNotification({
+      method: "turn/completed",
+      params: {
+        threadId: scope.threadId,
+        turn: {
+          id: scope.turnId,
+          status: mode === "interrupted" ? "interrupted" : "completed",
+          items: [],
+        },
+      },
+    });
+    expect(f.consume.mock.calls).toEqual(
+      mode === "ordinary" || mode === "declined" ? [["first"]] : [],
+    );
+  },
+);

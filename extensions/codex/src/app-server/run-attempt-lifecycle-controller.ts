@@ -85,7 +85,7 @@ export function createCodexAttemptLifecycleController(
     { threadId?: string; turnId?: string; decision: NativeWaitDecision }
   >();
   let resumedWait:
-    | (ReceiptRefreshers & { decision: NativeWaitDecision; drained: boolean })
+    | (ReceiptRefreshers & { decision: NativeWaitDecision; drained: boolean; answered?: boolean })
     | undefined;
   const resumed = resources.state.thread.lifecycle?.action === "resumed";
   let lastOutputTokens = 0;
@@ -127,6 +127,7 @@ export function createCodexAttemptLifecycleController(
         drained: false,
       });
       pending.drained = false;
+      pending.answered = false;
       return bindWaitGroup(pending, { open: false, waits: [pending.decision] });
     }
     if (!response || response.threadId !== threadId || response.turnId !== turnId) {
@@ -380,6 +381,26 @@ export function createCodexAttemptLifecycleController(
       typeof notificationParams.threadId === "string" ? notificationParams.threadId : undefined;
     const turnId =
       typeof notificationParams.turnId === "string" ? notificationParams.turnId : undefined;
+    const terminal =
+      notification.method === "turn/completed" && isJsonObject(notificationParams.turn)
+        ? notificationParams.turn
+        : undefined;
+    if (
+      resumedWait &&
+      terminal &&
+      threadId === resources.state.thread.threadId &&
+      terminal.id === turnRuntime.turnIdRef.current
+    ) {
+      settleResumedWait(
+        terminal.status === "completed" &&
+          !terminal.error &&
+          resumedWait.answered === true &&
+          !acceptedYield &&
+          !state.completed &&
+          !state.localCompletionRequested &&
+          !runAbortController.signal.aborted,
+      );
+    }
     if (
       !modelResponse &&
       threadId === resources.state.thread.threadId &&
@@ -401,6 +422,15 @@ export function createCodexAttemptLifecycleController(
         (notification.method === "item/started" || notification.method === "item/completed")
       ) {
         const item = readCodexNotificationItem(notificationParams);
+        if (
+          notification.method === "item/completed" &&
+          item?.type === "agentMessage" &&
+          item.phase !== "commentary" &&
+          typeof item.text === "string" &&
+          item.text.trim()
+        ) {
+          resumedWait.answered = true;
+        }
         if (item?.type === "contextCompaction") {
           settleResumedWait(false);
         } else if (
