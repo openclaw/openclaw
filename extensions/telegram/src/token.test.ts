@@ -166,6 +166,14 @@ it.each([
   }),
 );
 
+it("inspects channel groups inherited by a single account with empty groups", () => {
+  const cfg = telegramConfig({
+    groups: { "-100123": { topics: { "99": { requireMention: false } } } },
+    accounts: { default: { botToken: "123:default", groups: {} } },
+  });
+  expect(inspectTelegramAccount({ cfg, accountId: "default" }).allowUnmentionedGroups).toBe(true);
+});
+
 it.runIf(process.platform !== "win32")(
   "treats symlinked token files as configured_unavailable",
   () => {

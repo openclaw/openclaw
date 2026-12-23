@@ -1,16 +1,20 @@
-import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { GroupPolicy, TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   AuditTelegramGroupMembershipParams,
   TelegramGroupMembershipAudit,
 } from "./audit.types.js";
 
-// Merges topics as message delivery does: group, then the "*" topic, then the exact topic.
-function groupAllowsUnmentioned(group: TelegramGroupConfig | undefined): boolean {
+// Merges settings as message delivery does: account, group, "*" topic, then exact topic.
+function groupAllowsUnmentioned(
+  group: TelegramGroupConfig | undefined,
+  accountGroupPolicy: GroupPolicy | undefined,
+): boolean {
   if (!group || group.enabled === false) {
     return false;
   }
-  const { topics = {}, ...base } = group;
+  const { topics = {}, ...groupSettings } = group;
+  const base = { groupPolicy: accountGroupPolicy, ...groupSettings };
   const topicPolicies = Object.values(topics).map((topic) => ({
     ...base,
     ...topics["*"],
@@ -26,13 +30,17 @@ function groupAllowsUnmentioned(group: TelegramGroupConfig | undefined): boolean
 
 export function collectTelegramUnmentionedGroupIds(
   groups: Record<string, TelegramGroupConfig> | undefined,
+  accountGroupPolicy?: GroupPolicy,
 ) {
   const configuredGroups = groups && typeof groups === "object" ? groups : undefined;
-  const hasWildcardUnmentionedGroups = groupAllowsUnmentioned(configuredGroups?.["*"]);
+  const hasWildcardUnmentionedGroups = groupAllowsUnmentioned(
+    configuredGroups?.["*"],
+    accountGroupPolicy,
+  );
   const groupIds: string[] = [];
   let unresolvedGroups = 0;
   for (const [key, value] of Object.entries(configuredGroups ?? {})) {
-    if (key === "*" || !groupAllowsUnmentioned(value)) {
+    if (key === "*" || !groupAllowsUnmentioned(value, accountGroupPolicy)) {
       continue;
     }
     const id = normalizeOptionalString(key) ?? "";

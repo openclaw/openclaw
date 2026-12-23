@@ -44,7 +44,6 @@ import {
 import {
   resolveDefaultTelegramAccountId,
   resolveTelegramAccount,
-  resolveTelegramAccountConfig,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
@@ -633,11 +632,11 @@ export const telegramPlugin = createChatChannelPlugin({
         return lines;
       },
       auditAccount: async ({ account, timeoutMs, probe, cfg }) => {
-        const groups =
-          resolveTelegramAccountConfig(cfg, account.accountId)?.groups ??
-          cfg.channels?.telegram?.groups;
         const { groupIds, unresolvedGroups, hasWildcardUnmentionedGroups } =
-          auditModule.collectTelegramUnmentionedGroupIds(groups);
+          auditModule.collectTelegramUnmentionedGroupIds(
+            account.config.groups,
+            account.config.groupPolicy ?? cfg.channels?.defaults?.groupPolicy,
+          );
         if (!groupIds.length && unresolvedGroups === 0 && !hasWildcardUnmentionedGroups) {
           return undefined;
         }

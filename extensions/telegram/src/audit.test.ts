@@ -86,6 +86,16 @@ it("collects unmentioned numeric group ids and flags wildcard", () => {
     groupIds: ["-1001", "-1002", "-1003", "-1008"],
     unresolvedGroups: 0,
   });
+  expect(
+    collectTelegramUnmentionedGroupIds(
+      {
+        "-1001": { topics: { "99": { requireMention: false } } },
+        "-1002": { topics: { "99": { requireMention: false, groupPolicy: "open" } } },
+        "-1003": { requireMention: false, groupPolicy: "allowlist" },
+      },
+      "disabled",
+    ).groupIds,
+  ).toEqual(["-1002", "-1003"]);
 });
 
 it("reports bot not in group when status is left", async () => {

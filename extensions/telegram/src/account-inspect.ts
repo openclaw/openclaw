@@ -196,10 +196,10 @@ export function inspectTelegramAccount(
   const ownerAccountId = account.token
     ? findTelegramTokenOwnerAccountId({ ...params, accountId: account.accountId })
     : null;
-  const groups =
-    resolveTelegramAccountConfig(params.cfg, account.accountId)?.groups ??
-    params.cfg.channels?.telegram?.groups;
-  const unmentioned = collectTelegramUnmentionedGroupIds(groups);
+  const unmentioned = collectTelegramUnmentionedGroupIds(
+    account.config.groups,
+    account.config.groupPolicy ?? params.cfg.channels?.defaults?.groupPolicy,
+  );
   return {
     ...account,
     configured: account.configured && !ownerAccountId,
