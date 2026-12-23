@@ -2,6 +2,8 @@
   "id": "vercel-ai-gateway",
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
+  "homepage": "https://vercel.com/ai-gateway",
+  "termsOfServiceUrl": "https://vercel.com/legal/ai-product-terms",
   "activation": {
     "onStartup": false
   },

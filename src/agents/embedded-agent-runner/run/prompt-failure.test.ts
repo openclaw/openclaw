@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
-  resolveAgentRunFailureText,
+  resolveAgentRunFailure,
 } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import { assertCurrentSessionTranscriptHeader } from "../../../config/sessions/session-entry-codec.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
@@ -558,12 +558,12 @@ describe("handleEmbeddedPromptFailure", () => {
       });
       const reply = buildExternalRunFailureReply({ message: String(error), error });
       expect(
-        resolveAgentRunFailureText({
+        resolveAgentRunFailure({
           ...reply,
           replyExpectation: "optional",
           visibleReplyDelivered: false,
         }),
-      ).toBe(reply.text);
+      ).toEqual({ text: reply.text });
     },
   );
 });

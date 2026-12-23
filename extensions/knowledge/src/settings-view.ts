@@ -443,7 +443,7 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
               return result.message;
             }
             ui.announce(result.message);
-            void load(true);
+            void load("background");
             return undefined;
           } catch {
             return t("knowledge.settings.accessFailed");
@@ -624,7 +624,7 @@ function assignmentApplied(
     s.vocabulary = undefined;
   }
   if (s.tab === "settings") {
-    void load(true);
+    void load("background");
   }
   void refresh();
 }

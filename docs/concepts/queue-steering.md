@@ -64,7 +64,7 @@ The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`
 ### Runtime differences
 
 - **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
-- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run.
+- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
 - **CLI backends from plugins** accept steering when the plugin supports it. See [CLI backend plugins](/plugins/cli-backend-plugins).
 
 ### In the Control UI
@@ -123,7 +123,9 @@ history.
 
 - A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access.
 - When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Other people and other channels wait for the next turn.
-- These always wait for a follow-up turn: private or silent wakes, cron and scheduled turns, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.
+- In web chat, a message sent during a scheduled job waits for its own turn, even if the job normally announces results. This keeps your answer separate when the job has nothing to report.
+- In messaging channels, your message waits for its own reply during a silent job. Owners can still steer a job that announces its result.
+- Messages wait for a follow-up turn during private or silent wakes, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.
 - Messages from `sessions_send` carry no authority. See [Session tools](/concepts/session-tool#sending-cross-session-messages).
 
 ### What steering never does

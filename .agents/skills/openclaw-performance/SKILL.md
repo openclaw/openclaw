@@ -57,7 +57,7 @@ Done when the waste is gone from the counts, or the PR says which step stopped a
 - Rerun the step 1 workload on baseline and candidate under the same rule.
 - **Every user-facing metric holds or improves:** latency, p95/p99, frames, cold start, CPU, memory, counts. A worse metric needs the owner's explicit acceptance in the PR. A 20% move in one cell is a stop, never "within spread".
 - Revert changes without a measurable gain.
-- Benchmark tables do not replace [committed regression coverage](../test-audit/SKILL.md#authoring-gate) for fixes or the interleaved cache test in step 3.
+- Benchmark tables do not replace [committed regression coverage](../openclaw-testing/SKILL.md#what-to-keep) for fixes or the interleaved cache test in step 3.
 - PR evidence: workload command, acceptance rule, before/after table (counts and times, median and p95, samples), waste removed, and any metric that moved the wrong way.
 
 ## Related
