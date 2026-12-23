@@ -10,6 +10,11 @@ import { beginGatewayUpdatePreparation } from "../infra/restart-pending.js";
 import * as restartModule from "../infra/restart.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  getPluginRegistryForContext,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import {
   resetGatewayWorkAdmission,
@@ -379,6 +384,37 @@ describe("gateway restart readiness preflight", () => {
       expect(requestRecoveryRestart).toHaveBeenCalledOnce();
     } finally {
       await instance.dispose();
+    }
+  });
+
+  it("restarts when the request still holds the registry of a retired plugin", async () => {
+    const retiredRegistry = createEmptyPluginRegistry();
+    const retired = new PluginInstance("firecrawl");
+    const replacement = new PluginInstance("firecrawl");
+    const coordinator = createCoordinator();
+    const { logReload, requestRecoveryRestart } = coordinator;
+    // Like the web provider secret check: call the plugin from the registry in scope.
+    const prepareRuntimeConfig = async () => {
+      const plugin = getPluginRegistryForContext() === retiredRegistry ? retired : replacement;
+      return plugin.run((): OpenClawConfig => ({}));
+    };
+
+    try {
+      await retired.dispose();
+      await withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: retiredRegistry, isWebchatConnect: () => false },
+        async () => {
+          await expect(prepareRuntimeConfig()).rejects.toThrow("Plugin firecrawl was reloaded");
+          expect(coordinator.request(prepareRuntimeConfig).status).toBe("accepted");
+        },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+      expect(logReload.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining("gateway restart preflight failed"),
+      );
+    } finally {
+      await replacement.dispose();
     }
   });
 
