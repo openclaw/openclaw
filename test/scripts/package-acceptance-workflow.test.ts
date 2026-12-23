@@ -9697,9 +9697,7 @@ test "$package_manager" = "pnpm@12.1.0"
       "prepare_docker_release",
       "release_execution_plan",
     ];
-    expect(decision.uses).toBe(
-      "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b",
-    );
+    expect(decision.uses).toBe("./.github/workflows/full-release-state-watcher.yml");
     expect(drain.uses).toBe(decision.uses);
     expect(decision.with?.mode).toBe("decision");
     expect(drain.with?.mode).toBe("drain");
