@@ -713,14 +713,13 @@ export async function runPreparedEmbeddedLoop(
           ...(terminalRetryState.completionCheck?.unfinishedPlan
             ? { unfinishedPlanSaved: true as const }
             : {}),
-          ...(terminalPrepared.finalAssistantMessageRawText === undefined
-            ? {}
-            : {
-                meta: {
-                  ...result.meta,
-                  finalAssistantMessageRawText: terminalPrepared.finalAssistantMessageRawText,
-                },
-              }),
+          meta: {
+            ...result.meta,
+            ...(terminalPrepared.finalAssistantMessageRawText === undefined
+              ? {}
+              : { finalAssistantMessageRawText: terminalPrepared.finalAssistantMessageRawText }),
+            ...(recovery.providerRefusalHandoff ? { providerRefusalHandoff: true as const } : {}),
+          },
         });
       }
     }

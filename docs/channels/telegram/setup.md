@@ -97,10 +97,15 @@ openclaw pairing approve telegram <CODE>
   <Accordion title="Privacy mode and group visibility">
     Telegram bots default to **Privacy Mode**, which limits which group messages they receive.
 
-    To see all group messages, either:
+    To see all group messages, do one of these:
 
-    - disable privacy mode via `/setprivacy`, or
+    - run `openclaw channels add`, choose Telegram, and answer **Yes** when it asks whether the bot may receive every message in all its groups,
+    - disable privacy mode in BotFather via `/setprivacy`, or
     - make the bot a group admin.
+
+    Setup asks this only when it can reach Telegram, and changes the bot after your configuration is saved. Run it again and answer **No** to turn privacy mode back on.
+
+    You can also ask your agent, if you own the Gateway. It proposes the change, and OpenClaw asks you to approve it, naming the bot and what it will be able to read. It asks every time, even with Full access.
 
     With privacy mode on, a plain `@<bot_username>` message may not reach the bot. Commands addressed to it, such as `/status@<bot_username>`, and replies to its messages do.
 

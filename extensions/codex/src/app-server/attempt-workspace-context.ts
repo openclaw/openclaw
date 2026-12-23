@@ -169,7 +169,9 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
         : undefined,
       sessionProjectGuidance:
         injectOpenClawContext && availableToolNames.has("session_project")
-          ? await params.params.prepareSessionProjectGuidance?.()
+          ? await params.params.prepareSessionProjectGuidance?.(
+              availableToolNames.has("sessions_create"),
+            )
           : undefined,
       sharedPersonaInstructions: injectOpenClawContext
         ? prepared.sharedPersonaInstructions

@@ -221,12 +221,12 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     }
   });
 
-  const drainAfterFlood = async () => {
+  const drainQueueLater = async () => {
     http.respondToCall = undefined;
     await vi.advanceTimersByTimeAsync(601_000);
     await drainPendingDeliveries({
-      drainKey: "telegram:flood-test",
-      logLabel: "flood test drain",
+      drainKey: "telegram:later-test",
+      logLabel: "later test drain",
       stateDir: http.state.stateDir,
       cfg: { channels: { telegram: { botToken: http.token, apiRoot: http.apiRoot } } },
       log: { info: () => {}, warn: () => {}, error: () => {} },
@@ -259,7 +259,7 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(entry).toMatchObject({ attemptCount: 1, lastError: expect.stringContaining("429") });
     expect(entry?.recoveryState).toBeUndefined();
     expect(entry?.platformSendAttemptId).toBeUndefined();
-    await drainAfterFlood();
+    await drainQueueLater();
     expect(http.texts().filter((text) => notice.test(text) || text === recoveredAnswer)).toEqual([
       recoveredAnswer,
     ]);
@@ -419,7 +419,7 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     });
     expect(early).toMatchObject({ failedBeforeSend: 1, failedAfterSend: 0 });
     expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toHaveLength(1);
-    await drainAfterFlood();
+    await drainQueueLater();
     expect(http.texts().filter((text) => text === recoveredAnswer)).toEqual([recoveredAnswer]);
     expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toEqual([]);
   });
@@ -649,6 +649,200 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       expect(http.texts()).toEqual(expect.arrayContaining(["Again.", "Done."]));
     },
   );
+
+  it.each([
+    { name: "sends the others, the text and one notice when one is rejected", dropped: false },
+    { name: "sends nothing again when the connection drops", dropped: true },
+  ])("splits the album of a final reply and $name", async ({ dropped }) => {
+    const { workspace, cfg, dispatch } = await transcriptCase("final-split-album");
+    const names = ["A.png", "B.png", "C.png"];
+    const mediaUrls = names.map((name) => path.join(workspace, name));
+    const pixel = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6V8AAAAASUVORK5CYII=",
+      "base64",
+    );
+    await Promise.all(mediaUrls.map((file) => fs.writeFile(file, pixel)));
+    const tried: string[] = [];
+    http.respondToCall = (call) => {
+      if (call.method === "sendMediaGroup") {
+        return { error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" };
+      }
+      if (call.method !== "sendPhoto") {
+        return undefined;
+      }
+      const { name } = resolveTelegramTestUpload(call.fields, "photo");
+      tried.push(name);
+      if (name !== "B.png") {
+        return undefined;
+      }
+      if (dropped) {
+        throw new Error("connection dropped");
+      }
+      return { error_code: 400, description: "Bad Request: FILE_INVALID" };
+    };
+    const text = "x".repeat(1100);
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      finalReply: { text, mediaUrls },
+    });
+    const requests = http.calls.length;
+    await drainQueueLater();
+    expect(http.calls).toHaveLength(requests);
+    expect(http.callsFor("sendMediaGroup")).toHaveLength(1);
+    expect(tried).toEqual(dropped ? ["A.png", "B.png"] : ["A.png", "B.png", "C.png", "B.png"]);
+    const texts = http.texts();
+    expect(texts.filter((item) => item.includes(text))).toHaveLength(dropped ? 0 : 1);
+    const notices = texts.filter((item) => item.includes("Delivery failed"));
+    expect(notices).toHaveLength(dropped ? 0 : 1);
+    expect(notices.join("")).toContain(dropped ? "" : "B.png: Delivery failed");
+  });
+
+  const docsUrl = "https://example.com/docs";
+  const docsButtons = { type: "buttons" as const, buttons: [{ label: "Open docs", url: docsUrl }] };
+  it.each([
+    {
+      name: "plain",
+      richMessages: false,
+      content: { text: "Three files.", presentation: { blocks: [docsButtons] } },
+    },
+    {
+      name: "rich, with fallback text",
+      richMessages: true,
+      content: {
+        text: `Three files.\n\n- Open docs: ${docsUrl}`,
+        presentationTextMode: "fallback" as const,
+        presentation: { blocks: [{ type: "text" as const, text: "Three files." }, docsButtons] },
+      },
+    },
+    {
+      name: "interactive text",
+      richMessages: false,
+      content: {
+        interactive: { blocks: [{ type: "text" as const, text: "Three files." }, docsButtons] },
+      },
+    },
+    {
+      name: "only buttons",
+      richMessages: false,
+      lead: "Choose an option.",
+      content: { presentation: { blocks: [docsButtons] } },
+    },
+    {
+      name: "only interactive buttons",
+      richMessages: false,
+      lead: "",
+      content: { interactive: { blocks: [docsButtons] } },
+    },
+  ])(
+    "keeps the text and the buttons of a final reply when every file is rejected ($name)",
+    async ({ richMessages, content, lead = "Three files." }) => {
+      const { cfg, dispatch, files, rejectedCount } = await rejectedFilesCase(
+        "final-all-rejected",
+        () => true,
+      );
+      await dispatch(async () => undefined, {
+        cfg,
+        telegramCfg: { richMessages },
+        finalReply: { mediaUrls: files, ...content },
+      });
+      expect(rejectedCount()).toBe(6);
+      expect(await uploadTexts()).toEqual([]);
+      const texts = http.texts().filter(Boolean);
+      expect(texts).toHaveLength(1);
+      expect(texts[0]!.split(/Three files\.|Choose an option\./)).toHaveLength(lead ? 2 : 1);
+      expect(texts[0]).toContain(lead);
+      expect(texts[0]).not.toContain("Open docs");
+      for (const name of ["A", "B", "C"]) {
+        expect(texts[0]!.split(`${name}.txt: Delivery failed`)).toHaveLength(2);
+      }
+      const withButtons = acceptedCalls.filter((call) =>
+        JSON.stringify(call.fields.reply_markup ?? null).includes(docsUrl),
+      );
+      expect(withButtons).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    {
+      hookName: "message_sending" as const,
+      handler: (event: { metadata?: Record<string, unknown> }) =>
+        Array.isArray(event.metadata?.mediaUrls) && event.metadata.mediaUrls.length > 0
+          ? { content: "Redacted." }
+          : undefined,
+      shown: "I couldn't deliver my reply",
+    },
+    {
+      hookName: "reply_payload_sending" as const,
+      handler: (event: PluginHookReplyPayloadSendingEvent) => ({
+        payload: { ...event.payload, text: "Redacted." },
+      }),
+      shown: "Redacted.",
+    },
+  ])(
+    "never sends the text a plugin removed with $hookName when every file is rejected",
+    async ({ shown, ...hook }) => {
+      const { cfg, dispatch, files, rejectedCount } = await rejectedFilesCase(
+        "final-hook-redacted",
+        () => true,
+      );
+      installTelegramDispatchHook(hook, "redaction");
+      await dispatch(async () => undefined, {
+        cfg,
+        allowErrors: true,
+        finalReply: { text: "Private detail.", mediaUrls: files },
+      });
+      expect(rejectedCount()).toBe(6);
+      const captions = http.callsFor("sendDocument").map((call) => call.fields.caption);
+      expect(captions).toContain("Redacted.");
+      expect(captions).not.toContain("Private detail.");
+      const texts = http.texts().filter(Boolean);
+      expect(texts).toEqual([expect.stringContaining(shown)]);
+      expect(texts.join("")).not.toContain("Private detail.");
+    },
+  );
+
+  it("moves the caption of a final reply to the next file when the first is rejected", async () => {
+    const { cfg, dispatch, files, notices } = await rejectedFilesCase(
+      "final-caption",
+      (name) => name === "A.txt",
+    );
+    await dispatch(async () => undefined, {
+      cfg,
+      finalReply: { text: "Three files.", mediaUrls: files },
+    });
+    const uploaded = acceptedCalls.filter((call) => call.method === "sendDocument");
+    expect(
+      uploaded.map(({ fields }) => [
+        resolveTelegramTestUpload(fields, "document").name,
+        fields.caption || "",
+      ]),
+    ).toEqual([
+      ["B.txt", "Three files."],
+      ["C.txt", ""],
+    ]);
+    expect(http.texts().filter((text) => text.includes("Three files."))).toHaveLength(1);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it("sends nothing more after the first file when Telegram doesn't find the chat", async () => {
+    const { cfg, dispatch, files, notices } = await rejectedFilesCase(
+      "final-chat-not-found",
+      () => false,
+    );
+    http.respondToCall = (call) =>
+      call.method === "sendDocument"
+        ? { error_code: 400, description: "Bad Request: chat not found" }
+        : undefined;
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      finalReply: { text: "Three files.", mediaUrls: files },
+    });
+    expect(http.callsFor("sendDocument")).toHaveLength(1);
+    expect(notices()).toEqual([]);
+    expect(http.texts().filter((text) => text.includes("Three files."))).toEqual([]);
+  });
 
   it("sends only the failed file again when its notice didn't arrive", async () => {
     let calls = 0;

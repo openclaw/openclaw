@@ -477,7 +477,7 @@ function createReplyDeliverer(
   return { deliverTextReply, deliverMediaReply };
 }
 
-function describeFailedMedia(text: string | undefined, labels: string[]): string {
+export function describeFailedMedia(text: string | undefined, labels: string[]): string {
   const failures = labels.map(
     (label) => ({ code: "delivery-failed", kind: "document", label }) as const,
   );
