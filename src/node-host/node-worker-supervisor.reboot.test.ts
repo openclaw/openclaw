@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import * as pidAlive from "../shared/pid-alive.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
@@ -166,6 +167,49 @@ describe("node worker reboot recovery", () => {
       if (interrupted) {
         expect(await turns.get(claim.launchId)).toMatchObject({
           errorText: "node host rebooted before the worker launch completed",
+        });
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each([
+    { mode: "linux-subreaper", recorded: "linux:boot-a", namespaceStart: 101, interrupted: true },
+    { mode: "owned-anchor", recorded: "linux:boot-a", namespaceStart: 101, interrupted: true },
+    { mode: "linux-subreaper", recorded: "linux:boot-a", namespaceStart: 100, interrupted: false },
+    { mode: "linux-subreaper", recorded: "linux:boot-a", namespaceStart: null, interrupted: false },
+    { mode: "owned-anchor", recorded: "darwin:boot-a", namespaceStart: 101, interrupted: false },
+    { mode: "linux-subreaper", recorded: null, namespaceStart: 101, interrupted: false },
+  ] as const)(
+    "$mode recovery on boot $recorded in a PID namespace started at $namespaceStart releases capacity only for a worker that predates it",
+    async ({ mode, recorded, namespaceStart, interrupted }) => {
+      await using f = fixture("node-worker-replaced-namespace-", "replaced-namespace-launch");
+      const { store, claim, capacity, snapshots } = f;
+      const turns = new NodeWorkerTurnStore(f.journal);
+      const supervisor = { pid: 2_147_483_646, startTime: 90 };
+      const worker = { pid: 2_147_483_647, startTime: 100 };
+      vi.spyOn(processIdentity, "getNodeWorkerBootIdentity").mockReturnValue(recorded);
+      const readStartTime = pidAlive.getProcessStartTime;
+      vi.spyOn(pidAlive, "getProcessStartTime").mockImplementation((pid) =>
+        pid === 1 ? namespaceStart : readStartTime(pid),
+      );
+      const recover = f.recover();
+      await store.claim(claim, supervisor, 4);
+      await turns.claim({ claim, ownerLaunchId: claim.launchId, supervisor });
+      await store.markRunning({ ...claim, supervisor, worker, cleanupMode: mode });
+
+      await capacity.initialize(async (receipt) => {
+        await recover(receipt, false);
+      });
+
+      expect(await store.get(claim.launchId)).toMatchObject({
+        state: interrupted ? "interrupted" : "running",
+      });
+      expect(await store.nonterminalCount()).toBe(interrupted ? 0 : 1);
+      expect(snapshots.at(-1)).toEqual({ total: 4, available: interrupted ? 4 : 3 });
+      if (interrupted) {
+        expect(await turns.get(claim.launchId)).toMatchObject({
+          state: "interrupted",
+          errorText: "node host container restarted before the worker launch completed",
         });
       }
     },
